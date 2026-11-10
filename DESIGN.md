@@ -8,7 +8,7 @@ Each claim carries an evidence label:
 - **[secondhand]** — known from a summary in `corpus/papers/*/README.md`, or from the reviewer's reading of the paper or notebook. Read the source before relying on it.
 - **[guess]** — plausible reasoning with no direct evidence yet.
 
-Papers are cited by author and year; the indexes in `corpus/papers/*/README.md` give the files. Paths beginning `corpus/` or `personal/` are relative to the reference tree, `../ezber-reference/`, which is outside this repository (see `CLAUDE.md`).
+Papers are cited by author and year; the indexes in `corpus/papers/*/README.md` give the files. Apart from the index files under `corpus/` in this repository, paths beginning `corpus/` or `personal/` are in the reference tree, `../ezber-reference/`, which is outside it (see `CLAUDE.md`).
 
 ## 1. What the user should experience
 

@@ -1,0 +1,730 @@
+# Cognitive science of memorization
+
+Reference papers from experimental and cognitive psychology on human memory: spacing, forgetting, retrieval practice, encoding, interleaving, mnemonics, metamemory, sleep, and L2 vocabulary learning. The aim is the underlying science, plus anything that could make an SRS teach better or that beats or complements spaced repetition.
+
+Scope boundaries: SM/FSRS/Anki algorithm papers and datasets are in `../fsrs/` and `../../data/`. Computational memory models and schedule optimization (ACT-R, MCM, DASH, HLR, MEMORIZE, RL schedulers, knowledge tracing) are in `../computational/`. A few papers here straddle the line (Anderson & Schooler 1991, Cepeda 2009, Averell & Heathcote 2011); they're here because they're primarily empirical.
+
+Files are `<firstauthor><year>-<slug>.pdf` with a `pdftotext` `.txt` beside each. "Text only, no PDF" means no PDF could be fetched legitimately with curl, so only plain text is stored: from the PMC open-data S3 bucket (Europe PMC and PMC PDFs sit behind bot challenges) or, for Latimier 2021, from the preprint's .docx. Scanned PDFs without a text layer (Bjork 1992, Bjork 1994, Craik & Tulving 1975, de Groot & Keijzer 2000, Nation 2000, Tulving & Thomson 1973, Wixted & Ebbesen 1991) have Tesseract OCR text instead, so expect OCR noise. "Lead only" means no free copy was found; the citation and DOI are given so a copy can be obtained another way. Some local copies are accepted manuscripts, preprints, technical reports, or dissertations rather than the version of record; the entry says so where it matters. Third-party content: copyright remains with the authors and publishers.
+
+Annotations are short and written for the design question. For entries with a local copy, most quoted figures were spot-checked against the text. For lead-only entries the annotation comes from the abstract or well-known secondary descriptions, so check the paper before relying on an exact number.
+
+**Counts:** 217 entries. 162 have local full text (158 PDFs + 4 text-only), and 55 are lead only. Fifteen PDFs were supplied by the project owner on 2026-11-10 (noted per entry). The other copies came from lab and author pages, institutional repositories, OSF/PsyArXiv/bioRxiv, publisher free-to-read PDFs, and, where a lab site has since died or sits behind Cloudflare, the Wayback Machine's capture of that lab page (noted per entry). Copies found only on third-party personal sites (gwern.net, andymatuschak.org) or library-proxy mirrors were not used, and the entry notes where they exist.
+
+## Most promising ideas beyond (or on top of) plain SRS
+
+A pointer list only; see the entries for details and caveats.
+
+1. **Successive relearning.** Retrieve to a criterion within a session, with feedback, then re-reach the criterion in spaced later sessions. This is the cognitive literature's closest analogue to SRS, and it says the payoff comes from *relearning sessions*, not extra in-session repetitions. After a lapse, relearn to one correct recall within the session; don't demand several. Sources: rawson2011, rawson2013, rawson2022, vaughn2016, higham2022, janes2020, bahrick1979, bahrick1993, nakata2017.
+2. **Storage strength vs retrieval strength, and desirable difficulty.** Gains are larger when an item is retrieved at low (but nonzero) accessibility, and in-session performance is a poor index of learning. This is the theoretical basis for DSR-style models and for reviewing "late but not too late". Sources: bjork1992, bjork1994, bjork2011, bjork2020, soderstrom2015, pyc2009, carpenter2009, benjamin2010, storm2011.
+3. **The first gap matters more than the expansion ratio.** Expanding vs uniform intervals barely matters long-term. Delaying the first retrieval and spacing at all does. Optimal gap shrinks as a fraction of the retention interval (≈ 20% for a few weeks, ≈ 5–10% for a year), and overshooting is cheaper than undershooting. Sources: cepeda2006, cepeda2008, cepeda2009, karpicke2007-expanding, karpicke2010, kang2014, latimier2021, nakata2015.
+4. **Fix self-grading.** Learners over-credit partial or wrong answers, are fooled by fluency and by seeing the answer (foresight bias), and drop cards too early. Delayed, cue-only judgments (which SRS already uses) are far more accurate than immediate ones. Possible fixes: typed or objective answers, idea-unit checklists for long answers, per-user grade calibration, forcing a retrieval attempt before reveal, system-controlled graduation. Sources: dunlosky2012, rawson2007, dunlosky2011, koriat2005, nelson1991, rhodes2008, kornell2008-dropping, karpicke2008, karpicke2009-metacognitive, putnam2013, smith2013.
+5. **Mnemonic encoding for hard items, combined with spacing.** Method-of-loci training is learnable by ordinary people and durable over months, and virtual palaces work. Keyword mnemonics give large immediate gains but are forgotten faster unless retrieval practice is added. Candidate use: a mnemonic-assist mode for leeches, plus SRS on the mnemonic. Sources: dresler2017, wagner2021, twomey2021, maguire2003, legge2012, krokos2019, atkinson1975, pressley1982, wang1992, wang1995, pyc2010, roediger1980, bellezza1981, higbee1997, ericsson1980.
+6. **Guess first and treat errors as learning events.** Failed retrieval attempts followed by feedback are about as valuable as successes. Pretesting and guessing before the first exposure help. High-confidence errors are hypercorrected. Feedback matters most after errors and for unsure-correct answers, and delayed feedback can beat immediate. Implications: introduce new cards as prompts, show the answer after every response, and consider capturing confidence. Sources: kornell2009-unsuccessful, kornell2015, kornell2016, hays2013, richland2009, potts2014, pan2023, metcalfe2017, butterfield2001, butler2008, pashler2005, butler2007, metcalfe2009.
+7. **Manage similarity on purpose.** Similar items interfere when learned together (introduce confusable cards and siblings apart), but juxtaposing confusable categories (discriminative contrast) helps once they're known. Interleaving helps for similar visual/conceptual categories and can hurt plain word lists. Retrieval-induced forgetting is a possible cost of reviewing only part of a related set. Sources: tinkham1997, nakata2019, nation2000, underwood1957, kornell2008-interleaving, kang2012, birnbaum2013, carvalho2014, brunmair2019, anderson1994, murayama2014.
+8. **Practise the direction and format you need.** Transfer-appropriate processing means L1→L2 (production) cards are harder but transfer better. Retrieval beats imitation for spoken vocabulary. Speaking the answer aloud gives a small production benefit. Sources: morris1977, tulving1973, webb2009, schneider2002, steinel2007, griffin1996, kang2013, barcroft2007, macleod2010, fawcett2013.
+9. **Encoding quality at card creation.** Generation, elaborative interrogation ("why is this true?"), self-explanation and drawing all help. Pictures help only if they don't induce overconfidence. Concreteness and cognate status predict difficulty and could seed priors. Sources: slamecka1978, bertsch2007, pressley1987, bisra2018, fiorella2016, wammes2016, paivio1991, carpenter2012-pictures, degroot2000.
+10. **Sleep-aware scheduling.** Study new material before sleep and relearn the next morning. Targeted memory reactivation (audio cues during NREM sleep) is a real but small effect. Overall sleep benefits are smaller than early claims. Sources: mazza2016, gais2006, diekelmann2010, rasch2013, berres2021, cordi2021, hu2020, schreiner2015.
+11. **Very long intervals are safe after enough spaced learning.** Bahrick's permastore results show knowledge acquired with extended spaced relearning survives decades with almost no further loss. Retention targets can relax for mature items. Sources: bahrick1984, bahrick1991, bahrick1993, averell2011 (nonzero asymptote), radvansky2022.
+12. **Don't trust learner choices about schedule, but do trust in-trial time allocation.** Learners mass, block, and drop items early. They are decent at deciding how long to look at an item. Sources: kornell2007, karpicke2009, tauber2013, yan2016, kornell2009-flashcards, bjork2013, tullis2011, metcalfe2005.
+
+Things that look *less* promising than their popularity suggests: learning styles, brain training, disfluent fonts, survival processing as a practical tool, and interleaving of plain vocabulary lists (see §12).
+
+## Gaps and highest-value leads
+
+- **Important papers with no free copy found** (worth obtaining another way): Soderstrom & Bjork 2015 (learning vs performance), Rowland 2014 and Adesope 2017 (testing meta-analyses), Rawson et al. 2013 and Rawson & Dunlosky 2022 (successive relearning), Bahrick 1979/1984/1993 (long-term maintenance and permastore), Ericsson & Kintsch 1995, Nakata 2011 (flashcard-software critique), Webb et al. 2020, Twomey & Kroneisen 2021, Anderson & Schooler 1991, Pimsleur 1967.
+- **Thin or uncovered topics:** time-of-day / circadian effects (nothing collected); exercise (one meta-analysis, lead only); evidence on the major/phonetic system (one study, lead only); method-of-loci studies on non-list material and at retention intervals beyond months; curiosity and reward effects on encoding (e.g. Gruber et al. 2014); emotion and arousal; motivation, habit and gamification (relevant to the Duolingo side of the megaproject); skill-acquisition and automaticity accounts of vocabulary use (e.g. DeKeyser); listening and pronunciation learning; age differences beyond Kornell et al. 2010.
+- **Replication status:** no registered multi-lab replication of the spacing or testing effects turned up. Their support comes from many independent studies and bias-corrected meta-analyses (e.g. Yang et al. 2021). The clearer failures in this area are survival processing in cued tests, disfluent fonts, human reconsolidation, and early sleep claims.
+
+## 1. Broad reviews and hubs
+
+- Dunlosky, J., Rawson, K. A., Marsh, E. J., Nathan, M. J., & Willingham, D. T. (2013). Improving students' learning with effective learning techniques: Promising directions from cognitive and educational psychology. *Psychological Science in the Public Interest*, 14(1), 4–58. [doi:10.1177/1529100612453266](https://doi.org/10.1177/1529100612453266)
+  - Local: `dunlosky2013-effective-learning-techniques.pdf` (+ `.txt`) — free copy via web.archive.org (published version (PSPI free-to-read PDF from SAGE, via Wayback 2014 capture))
+  - Rates ten techniques by breadth of evidence: practice testing and distributed practice "high utility"; interleaving and elaborative interrogation / self-explanation "moderate"; highlighting, rereading, summarization, keyword mnemonic, imagery for text "low". The standard citation hub; its low rating for the keyword mnemonic is mostly about durability (see §8).
+- Carpenter, S. K., Pan, S. C., & Butler, A. C. (2022). The science of effective learning with spacing and retrieval practice. *Nature Reviews Psychology*, 1, 496–511. [doi:10.1038/s44159-022-00089-1](https://doi.org/10.1038/s44159-022-00089-1)
+  - Local: `carpenter2022-spacing-retrieval-nat-rev.pdf` (+ `.txt`) — free copy via sc-pan.github.io (author manuscript (accepted version; Pan site))
+  - Up-to-date review of spacing + retrieval practice, their mechanisms, moderators and why learners underuse them. Best single entry point to the post-2010 literature.
+- Weinstein, Y., Madan, C. R., & Sumeracki, M. A. (2018). Teaching the science of learning. *Cognitive Research: Principles and Implications*, 3, 2. [doi:10.1186/s41235-017-0087-y](https://doi.org/10.1186/s41235-017-0087-y)
+  - Local: `weinstein2018-teaching-science-of-learning.pdf` (+ `.txt`) — free copy via pmc-oa-opendata.s3.amazonaws.com (published version, open access (PMC OA S3 bucket PDF))
+  - Open-access tutorial review of six strategies (spacing, interleaving, retrieval practice, elaboration, concrete examples, dual coding) with honest notes on where evidence is thin.
+- Bjork, R. A., Dunlosky, J., & Kornell, N. (2013). Self-regulated learning: Beliefs, techniques, and illusions. *Annual Review of Psychology*, 64, 417–444. [doi:10.1146/annurev-psych-113011-143823](https://doi.org/10.1146/annurev-psych-113011-143823)
+  - Local: `bjork2013-self-regulated-learning.pdf` (+ `.txt`) — free copy via bjorklab.psych.ucla.edu (published version (Bjork lab))
+  - Reviews what learners believe vs what works: people prefer massing, rereading, and blocking because they feel fluent. Core argument for why the scheduler, not the learner, should make study decisions.
+- Soderstrom, N. C., & Bjork, R. A. (2015). Learning versus performance: An integrative review. *Perspectives on Psychological Science*, 10(2), 176–199. [doi:10.1177/1745691615569000](https://doi.org/10.1177/1745691615569000)
+  - Local: **lead only** (wrong paper at bjorklab.psych.ucla.edu .../Soderstrom_Bjork_Learning_versus_Performance.pdf (that is their Oxford Bibliographies entry, not the PPS review); hwb.gov.wales copy 404)
+  - Performance during acquisition is an unreliable index of learning: conditions that depress in-session accuracy (spacing, interleaving, variation) often raise long-term retention, and vice versa. Directly relevant to which signals an SRS treats as evidence of learning.
+- Pashler, H., Rohrer, D., Cepeda, N. J., & Carpenter, S. K. (2007). Enhancing learning and retarding forgetting: Choices and consequences. *Psychonomic Bulletin & Review*, 14(2), 187–193. [doi:10.3758/BF03194050](https://doi.org/10.3758/BF03194050)
+  - Local: `pashler2007-enhancing-learning-retarding-forgetting.pdf` (+ `.txt`) — free copy via escholarship.org (eScholarship (UC San Diego) copy)
+  - Short review from the Pashler group of spacing, testing, feedback and overlearning results, framed as practical choices about how to spend study time.
+- Karpicke, J. D. (2017). Retrieval-based learning: A decade of progress. In J. H. Byrne (Ed.), *Learning and Memory: A Comprehensive Reference* (2nd ed.), 487–514. Elsevier. [doi:10.1016/B978-0-12-809324-5.21055-9](https://doi.org/10.1016/B978-0-12-809324-5.21055-9)
+  - Local: `karpicke2017-retrieval-based-learning-decade.pdf` (+ `.txt`) — free copy via learninglab.psych.purdue.edu (lab-hosted (Karpicke lab))
+  - Comprehensive review of the retrieval-practice literature 2006–2016 (lab-hosted copy). Good map of moderators and theories.
+- Karpicke, J. D., Lehman, M., & Aue, W. R. (2014). Retrieval-based learning: An episodic context account. *Psychology of Learning and Motivation*, 61, 237–284. [doi:10.1016/B978-0-12-800283-4.00007-1](https://doi.org/10.1016/B978-0-12-800283-4.00007-1)
+  - Local: `karpicke2014-episodic-context-account.pdf` (+ `.txt`) — free copy via learninglab.psych.purdue.edu (lab-hosted (Karpicke lab))
+  - Theory: retrieval works by reinstating and updating the item's *temporal/episodic context*, which restricts the search set for later retrieval. A mechanism account that also explains why spaced, effortful retrievals help most.
+- Karpicke, J. D. (2025). Retrieval-based learning. In *Learning and Memory: A Comprehensive Reference* (3rd ed.), ch. 4.21. Elsevier. <https://learninglab.psych.purdue.edu/publications/>
+  - Local: `karpicke2025-retrieval-based-learning-review.pdf` (+ `.txt`) — free copy via learninglab.psych.purdue.edu (lab-hosted (Karpicke lab))
+  - Short 2025 update of the above (lab-hosted).
+- Kang, S. H. K. (2016). Spaced repetition promotes efficient and effective learning: Policy implications for instruction. *Policy Insights from the Behavioral and Brain Sciences*, 3(1), 12–19. [doi:10.1177/2372732215624708](https://doi.org/10.1177/2372732215624708)
+  - Local: **lead only** (only paywalled (SAGE); no lab/repository copy found (Scribd upload exists, not used))
+  - Brief policy-oriented review of spacing across verbal, motor, math and classroom settings.
+- Pan, S. C., & Bjork, R. A. (2022). Acquiring an accurate mental model of human learning: Towards an owner's manual. In M. J. Kahana & A. D. Wagner (Eds.), *Oxford Handbook of Human Memory*, Vol. II: Applications (ch. 11.3). Oxford University Press. <https://bjorklab.psych.ucla.edu/wp-content/uploads/sites/13/2020/01/2020-Pan-Bjork-Mental-Model-Human-Learning-Owners-Manual-IN-PRESS-embedded-figures.pdf>
+  - Local: `pan2022-owners-manual.pdf` (+ `.txt`) — free copy via bjorklab.psych.ucla.edu (in-press chapter)
+  - Lists the "learning principles" that a learner's mental model gets wrong (fluency, massing, blocking, rereading). Useful as a checklist of misconceptions an app's UI should counteract.
+- Pashler, H., McDaniel, M., Rohrer, D., & Bjork, R. (2008). Learning styles: Concepts and evidence. *Psychological Science in the Public Interest*, 9(3), 105–119. [doi:10.1111/j.1539-6053.2009.01038.x](https://doi.org/10.1111/j.1539-6053.2009.01038.x)
+  - Local: `pashler2008-learning-styles.pdf` (+ `.txt`) — free copy via bjorklab.psych.ucla.edu (published version (Bjork lab))
+  - Finds no adequate evidence for the meshing hypothesis (matching instruction to "learning style"). Don't build per-style modes.
+- Simons, D. J., Boot, W. R., Charness, N., Gathercole, S. E., Chabris, C. F., Hambrick, D. Z., & Stine-Morrow, E. A. L. (2016). Do "brain-training" programs work? *Psychological Science in the Public Interest*, 17(3), 103–186. [doi:10.1177/1529100616661983](https://doi.org/10.1177/1529100616661983)
+  - Local: `simons2016-brain-training.pdf` (+ `.txt`) — free copy via www.vumc.org (published version (Vanderbilt psychiatry journal-club page))
+  - Training improves the trained task, with little evidence of far transfer to general memory or cognition. Argues for memorizing the content you actually want rather than training "memory" as a faculty.
+
+## 2. Spacing: meta-analyses, optimal gaps, schedules
+
+- Cepeda, N. J., Pashler, H., Vul, E., Wixted, J. T., & Rohrer, D. (2006). Distributed practice in verbal recall tasks: A review and quantitative synthesis. *Psychological Bulletin*, 132(3), 354–380. [doi:10.1037/0033-2909.132.3.354](https://doi.org/10.1037/0033-2909.132.3.354)
+  - Local: `cepeda2006-distributed-practice-meta.pdf` (+ `.txt`) — free copy via escholarship.org
+  - Meta-analysis of 317 experiments (184 articles). Spacing beats massing robustly; the optimal inter-study interval (ISI) grows with the retention interval (RI), while the optimal ISI/RI ratio shrinks as RI grows. Very few studies had RIs beyond a month, which the authors flag.
+- Cepeda, N. J., Vul, E., Rohrer, D., Wixted, J. T., & Pashler, H. (2008). Spacing effects in learning: A temporal ridgeline of optimal retention. *Psychological Science*, 19(11), 1095–1102. [doi:10.1111/j.1467-9280.2008.02209.x](https://doi.org/10.1111/j.1467-9280.2008.02209.x)
+  - Local: `cepeda2008-temporal-ridgeline.pdf` (+ `.txt`) — free copy via escholarship.org
+  - Internet study (>1,350 people, ISIs up to 3.5 months, RIs up to 1 year). Optimal gap ≈ 20% of the RI for RIs of a few weeks, falling to ≈ 5% at a 1-year RI (fitted surface: 23-day gap, 7%, for RI = 350 days). Recall rises steeply up to the optimal gap and declines only gradually beyond it, so overshooting a review costs less than undershooting. The optimal gap gave up to a 64% gain over massing. Treat these ratios as a check on any scheduler's behaviour for two-exposure learning.
+- Cepeda, N. J., Coburn, N., Rohrer, D., Wixted, J. T., Mozer, M. C., & Pashler, H. (2009). Optimizing distributed practice: Theoretical analysis and practical implications. *Experimental Psychology*, 56(4), 236–246. [doi:10.1027/1618-3169.56.4.236](https://doi.org/10.1027/1618-3169.56.4.236)
+  - Local: `cepeda2009-optimizing-distributed-practice.pdf` (+ `.txt`) — free copy via escholarship.org (eScholarship (UC San Diego) copy)
+  - Two more ISI × RI experiments (up to 6-month RI) confirm the ridgeline: optimal gap grows with RI, the ratio shrinks, and too-short gaps hurt most. Compares the data against MCM-style models.
+- Donovan, J. J., & Radosevich, D. J. (1999). A meta-analytic review of the distribution of practice effect: Now you see it, now you don't. *Journal of Applied Psychology*, 84(5), 795–805. [doi:10.1037/0021-9010.84.5.795](https://doi.org/10.1037/0021-9010.84.5.795)
+  - Local: **lead only** (only paywalled (APA); CiteSeerX listing defunct)
+  - Broader meta-analysis (verbal + motor tasks). Overall spacing effect is moderate, and it shrinks as task complexity rises. The spacing effect is not uniform across material types.
+- Latimier, A., Peyre, H., & Ramus, F. (2021). A meta-analytic review of the benefit of spacing out retrieval practice episodes on retention. *Educational Psychology Review*, 33, 959–987. [doi:10.1007/s10648-020-09572-8](https://doi.org/10.1007/s10648-020-09572-8)
+  - Local: `latimier2021-spaced-retrieval-meta.txt` (text only, no PDF) — free copy via osf.io (PsyArXiv preprint, only available as .docx; plain text extracted; no PDF found, HAL records have no file)
+  - 29 studies. Spaced beats massed retrieval practice (g ≈ 0.74); expanding vs uniform schedules don't differ reliably (g ≈ 0.03). Suggests that the specific ratio by which intervals grow matters less than delaying the first review and spacing them at all.
+- Karpicke, J. D., & Roediger, H. L. (2007). Expanding retrieval practice promotes short-term retention, but equally spaced retrieval enhances long-term retention. *JEP: Learning, Memory, and Cognition*, 33(4), 704–719. [doi:10.1037/0278-7393.33.4.704](https://doi.org/10.1037/0278-7393.33.4.704)
+  - Local: `karpicke2007-expanding-retrieval-practice.pdf` (+ `.txt`) — free copy via learninglab.psych.purdue.edu (lab-hosted (Karpicke lab))
+  - Expanding schedules helped at a 10-minute test; equal spacing won at 2 days. The decisive factor was the delay before the *first* retrieval, which makes it effortful. An argument against very short first intervals in learning steps.
+- Karpicke, J. D., & Roediger, H. L. (2010). Is expanding retrieval a superior method for learning text materials? *Memory & Cognition*, 38(1), 116–124. [doi:10.3758/MC.38.1.116](https://doi.org/10.3758/MC.38.1.116)
+  - Local: `karpicke2010-expanding-retrieval-text.pdf` (+ `.txt`) — free copy via learninglab.psych.purdue.edu (lab-hosted (Karpicke lab))
+  - Same conclusion with prose passages: no advantage of expanding over equal spacing at a 1-week test.
+- Kang, S. H. K., Lindsey, R. V., Mozer, M. C., & Pashler, H. (2014). Retrieval practice over the long term: Should spacing be expanding or equal-interval? *Psychonomic Bulletin & Review*, 21, 1544–1550. [doi:10.3758/s13423-014-0636-z](https://doi.org/10.3758/s13423-014-0636-z)
+  - Local: `kang2014-expanding-vs-equal-spacing.pdf` (+ `.txt`) — free copy via home.cs.colorado.edu (published version (Mozer lab reprint))
+  - Over a schedule spanning days, expanding and equal-interval review gave equivalent recall on a test 8 weeks later. Expanding gave much higher recallability *during* training, i.e. fewer failures and a more pleasant experience, at no long-term cost.
+- Landauer, T. K., & Bjork, R. A. (1978). Optimum rehearsal patterns and name learning. In M. M. Gruneberg, P. E. Morris, & R. N. Sykes (Eds.), *Practical Aspects of Memory* (pp. 625–632). Academic Press. (book chapter, no DOI)
+  - Local: `landauer1978-optimum-rehearsal-patterns.pdf` (+ `.txt`) — free copy via bjorklab.psych.ucla.edu (published chapter scan with OCR text (Bjork lab))
+  - Origin of "expanding retrieval practice": tests at expanding intervals beat uniform ones for learning names. Historically important. Later work (above) shows the advantage is short-term or absent.
+- Pimsleur, P. (1967). A memory schedule. *The Modern Language Journal*, 51(2), 73–75. [doi:10.1111/j.1540-4781.1967.tb06700.x](https://doi.org/10.1111/j.1540-4781.1967.tb06700.x)
+  - Local: **lead only** (only paywalled (Wiley/JSTOR))
+  - "Graduated interval recall": review at roughly ×5 growing intervals (5 s, 25 s, 2 min, 10 min, 1 h, 5 h, 1 d, 5 d, 25 d, 4 mo, 2 y). Proposed from intuition plus small-scale data, not derived empirically. A historical antecedent of SRS interval multipliers.
+- Bahrick, H. P. (1979). Maintenance of knowledge: Questions about memory we forgot to ask. *Journal of Experimental Psychology: General*, 108(3), 296–308. [doi:10.1037/0096-3445.108.3.296](https://doi.org/10.1037/0096-3445.108.3.296)
+  - Local: **lead only** (only paywalled (APA))
+  - English–Spanish pairs relearned to criterion across sessions spaced 0, 1, or 30 days. Wider spacing slowed acquisition but gave far better retention a month later. An early demonstration of what is now called successive relearning.
+- Bahrick, H. P., Bahrick, L. E., Bahrick, A. S., & Bahrick, P. E. (1993). Maintenance of foreign language vocabulary and the spacing effect. *Psychological Science*, 4(5), 316–321. [doi:10.1111/j.1467-9280.1993.tb00571.x](https://doi.org/10.1111/j.1467-9280.1993.tb00571.x)
+  - Local: **lead only** (FIU Digital Commons record exists (submittedVersion) but site returns bot challenge (HTTP 202) to curl; a gwern.net mirror exists (not author/institution, not used))
+  - Four family members learned 300 word pairs with 13 or 26 relearning sessions at 14-, 28- or 56-day intervals and were tested up to 5 years later. 13 sessions at 56 days ≈ 26 sessions at 14 days. This is the rare multi-year spacing study, and it suggests long review intervals pay off even though more items fail during training.
+- Kornell, N. (2009). Optimising learning using flashcards: Spacing is more effective than cramming. *Applied Cognitive Psychology*, 23(9), 1297–1317. [doi:10.1002/acp.1537](https://doi.org/10.1002/acp.1537)
+  - Local: `kornell2009-flashcards-spacing-vs-cramming.pdf` (+ `.txt`) — free copy via web.archive.org (published version (Kornell site at Williams, via Wayback; live site behind Cloudflare))
+  - Studying one big stack (spaced within session) beat several small stacks (massed) for ~90% of participants. Yet most participants believed massing had worked better, a metacognitive illusion. It also shows within-session spacing matters, not just across days.
+- Rohrer, D., & Pashler, H. (2007). Increasing retention without increasing study time. *Current Directions in Psychological Science*, 16(4), 183–186. [doi:10.1111/j.1467-8721.2007.00500.x](https://doi.org/10.1111/j.1467-8721.2007.00500.x)
+  - Local: `rohrer2007-increasing-retention-without-time.pdf` (+ `.txt`) — free copy via escholarship.org
+  - Short review: overlearning (extra massed practice) gives quickly fading benefits; spacing gives durable ones for the same time. A brief statement of why reviews should be spread out rather than repeated within a session.
+- Delaney, P. F., Verkoeijen, P. P. J. L., & Spirgel, A. (2010). Spacing and testing effects: A deeply critical, lengthy, and at times discursive review of the literature. *Psychology of Learning and Motivation*, 53, 63–147. [doi:10.1016/S0079-7421(10)53003-2](https://doi.org/10.1016/S0079-7421(10)53003-2)
+  - Local: **lead only** (book chapter, paywalled; only a gwern.net mirror found (not used); try Delaney UNCG NC DOCKS)
+  - Critical survey of spacing theories (deficient processing, encoding variability, study-phase retrieval, consolidation) and of the spacing–testing interaction. The best place to see which mechanisms are still contested.
+- Benjamin, A. S., & Tullis, J. (2010). What makes distributed practice effective? *Cognitive Psychology*, 61(3), 228–247. [doi:10.1016/j.cogpsych.2010.05.004](https://doi.org/10.1016/j.cogpsych.2010.05.004)
+  - Local: `benjamin2010-what-makes-distributed-practice-effective.txt` (text only, no PDF) — free copy via pmc-oa-opendata.s3.amazonaws.com (PMC author manuscript text (lab PDF at publish.illinois.edu/benjaminlab is image-only/unverifiable, deleted))
+  - "Reminding" account: a repetition helps to the extent it triggers retrieval of the earlier occurrence, and that retrieval is more potent when it is harder. This predicts an inverted-U over lag. It links the spacing effect to the retrieval-effort results in §4.
+- Glenberg, A. M. (1979). Component-levels theory of the effects of spacing of repetitions on recall and recognition. *Memory & Cognition*, 7(2), 95–112. [doi:10.3758/BF03197590](https://doi.org/10.3758/BF03197590)
+  - Local: `glenberg1979-component-levels-spacing.pdf` (+ `.txt`) — free copy via link.springer.com (published version (Springer free/bronze; fetched with curl UA - browser UA gets bot challenge))
+  - Classic encoding-variability account of spacing: spaced repetitions are encoded with more varied contextual components, giving more retrieval routes. Rationale for varying card context/presentation.
+- Smolen, P., Zhang, Y., & Byrne, J. H. (2016). The right time to learn: Mechanisms and optimization of spaced learning. *Nature Reviews Neuroscience*, 17(2), 77–88. [doi:10.1038/nrn.2015.18](https://doi.org/10.1038/nrn.2015.18)
+  - Local: `smolen2016-right-time-to-learn-neuro.pdf` (+ `.txt`) — free copy via arxiv.org
+  - Reviews the molecular/synaptic basis of spacing effects (from Aplysia to humans) and the idea of computing intervals that align with plasticity cascades. Mostly short (minutes–hours) timescales. Relevant to intraday learning steps more than to multi-month intervals.
+- Gerbier, E., & Toppino, T. C. (2015). The effect of distributed practice: Neuroscience, cognition, and education. *Trends in Neuroscience and Education*, 4(3), 49–59. [doi:10.1016/j.tine.2015.01.001](https://doi.org/10.1016/j.tine.2015.01.001)
+  - Local: **lead only** (HAL record is metadata-only (no file per HAL API); publisher paywalled)
+  - Bridges neural, cognitive and classroom spacing research; includes discussion of expanding vs uniform schedules and of relearning across days.
+- Carpenter, S. K., Cepeda, N. J., Rohrer, D., Kang, S. H. K., & Pashler, H. (2012). Using spacing to enhance diverse forms of learning: Review of recent research and implications for instruction. *Educational Psychology Review*, 24, 369–378. [doi:10.1007/s10648-012-9205-z](https://doi.org/10.1007/s10648-012-9205-z)
+  - Local: `carpenter2012-spacing-diverse-learning-review.pdf` (+ `.txt`) — free copy via web.archive.org (published version (Pashler lab copy, via Wayback; lab site now offline))
+  - Spacing works beyond word lists: concepts, procedures, math, classroom content. Notes the extremely limited classroom uptake.
+- Kim, A. S. N., Wong-Kee-You, A. M. B., Wiseheart, M., & Rosenbaum, R. S. (2019). The spacing effect stands up to big data. *Behavior Research Methods*, 51, 1485–1497. [doi:10.3758/s13428-018-1184-7](https://doi.org/10.3758/s13428-018-1184-7)
+  - Local: `kim2019-spacing-big-data.pdf` (+ `.txt`) — free copy via www.yorku.ca (published version (Wiseheart lab, York))
+  - Longitudinal data from 10,514 people (~220,000 data points) in naturally occurring workplace training show that lab spacing effects hold "in the wild". Methodologically relevant to mining Ezber's own review logs.
+- Kornell, N., Castel, A. D., Eich, T. S., & Bjork, R. A. (2010). Spacing as the friend of both memory and induction in young and older adults. *Psychology and Aging*, 25(2), 498–503. [doi:10.1037/a0017807](https://doi.org/10.1037/a0017807)
+  - Local: `kornell2010-spacing-memory-induction-aging.pdf` (+ `.txt`) — free copy via bjorklab.psych.ucla.edu (published version (Bjork lab))
+  - Spacing helps category induction as well as memory, in young and older adults, while learners still judge massing to be better.
+- Emeny, W. G., Hartwig, M. K., & Rohrer, D. (2021). Spaced mathematics practice improves test scores and reduces overconfidence. *Applied Cognitive Psychology*, 35(4), 1082–1089. [doi:10.1002/acp.3814](https://doi.org/10.1002/acp.3814)
+  - Local: `emeny2021-spaced-math-overconfidence.pdf` (+ `.txt`) — free copy via web.archive.org (published version (Rohrer USF site, via Wayback))
+  - Classroom study: spaced practice raised delayed test scores and made students' predictions more accurate. Spacing also corrects metacognition.
+
+## 3. Forgetting: curve shape, consolidation, interference, disuse
+
+- Ebbinghaus, H. (1885/1913). *Memory: A Contribution to Experimental Psychology* (H. A. Ruger & C. E. Bussenius, Trans.). Teachers College, Columbia University. public domain
+  - Local: `ebbinghaus1913-memory.pdf` (+ `.txt`) — free copy via archive.org (public-domain 1913 Ruger & Bussenius translation, archive.org scan (Univ. Toronto))
+  - The original savings-method forgetting curve and the first spacing data. The curve is steep then shallow. Ebbinghaus also showed that distributing relearning reduced total effort.
+- Murre, J. M. J., & Dros, J. (2015). Replication and analysis of Ebbinghaus' forgetting curve. *PLoS ONE*, 10(7), e0120644. [doi:10.1371/journal.pone.0120644](https://doi.org/10.1371/journal.pone.0120644)
+  - Local: `murre2015-ebbinghaus-replication.pdf` (+ `.txt`) — free copy via journals.plos.org
+  - Single-subject replication (70 h of nonsense syllables, delays to 31 days) closely matches Ebbinghaus. A "jump" up at 24 h is attributed to sleep consolidation. Fits several curve families. Data included; useful for testing curve-shape assumptions.
+- Rubin, D. C., & Wenzel, A. E. (1996). One hundred years of forgetting: A quantitative description of retention. *Psychological Review*, 103(4), 734–760. [doi:10.1037/0033-295X.103.4.734](https://doi.org/10.1037/0033-295X.103.4.734)
+  - Local: `rubin1996-hundred-years-forgetting.pdf` (+ `.txt`) — free copy via dukespace.lib.duke.edu (published version (DukeSpace, hdl 10161/10157))
+  - Fit 105 two-parameter functions to 210 published retention datasets. Logarithmic, power, exponential-in-square-root-of-time and hyperbola-in-square-root functions fit best; pure exponential fits poorly. Supports a heavy-tailed retention function.
+- Wixted, J. T., & Ebbesen, E. B. (1991). On the form of forgetting. *Psychological Science*, 2(6), 409–415. [doi:10.1111/j.1467-9280.1991.tb00175.x](https://doi.org/10.1111/j.1467-9280.1991.tb00175.x)
+  - Local: `wixted1991-form-of-forgetting.pdf` (+ `.txt`) — free copy via wixtedlab.ucsd.edu (published version (Wixted lab); scanned image, no text layer - identity from PDF Title metadata + 8pp)
+  - Power functions describe forgetting across tasks and species better than exponentials. The rate of forgetting slows as memories age.
+- Wixted, J. T., & Ebbesen, E. B. (1997). Genuine power curves in forgetting: A quantitative analysis of individual subject forgetting functions. *Memory & Cognition*, 25(5), 731–739. [doi:10.3758/BF03211316](https://doi.org/10.3758/BF03211316)
+  - Local: `wixted1997-genuine-power-curves.pdf` (+ `.txt`) — free copy via wixtedlab.ucsd.edu (published version (Wixted lab))
+  - Power-law forgetting holds for individual subjects, not only as an averaging artifact. This matters for whether per-card curves should be power-like.
+- Averell, L., & Heathcote, A. (2011). The form of the forgetting curve and the fate of memories. *Journal of Mathematical Psychology*, 55(1), 25–35. [doi:10.1016/j.jmp.2010.08.009](https://doi.org/10.1016/j.jmp.2010.08.009)
+  - Local: `averell2011-form-of-forgetting.pdf` (+ `.txt`) — free copy via ndownloader.figshare.com (author final version (figshare, Univ. of Newcastle; article 29001986))
+  - Longitudinal cued recall and stem completion from 1 minute to 28 days, analysed with hierarchical Bayesian models to avoid averaging artifacts. An exponential fit individuals best, but Bayesian model selection (penalizing flexibility) favoured a power function. All analyses supported an above-chance *asymptote*: some memories were effectively permanent even after brief study. This bears directly on whether a model's retrievability should decay to 0.
+- Wixted, J. T. (2004). The psychology and neuroscience of forgetting. *Annual Review of Psychology*, 55, 235–269. [doi:10.1146/annurev.psych.55.090902.141555](https://doi.org/10.1146/annurev.psych.55.090902.141555)
+  - Local: `wixted2004-psychology-neuroscience-forgetting.pdf` (+ `.txt`) — free copy via cenl.ucsd.edu (published version (UCSD lab journal-club copy))
+  - Argues that much everyday forgetting is retroactive interference from subsequent mental activity disrupting consolidation of recent memories. Rest and sleep after learning protect memories. Gives the theoretical link from consolidation to curve shape.
+- Wixted, J. T. (2004). On common ground: Jost's (1897) law of forgetting and Ribot's (1881) law of retrograde amnesia. *Psychological Review*, 111(4), 864–879. [doi:10.1037/0033-295X.111.4.864](https://doi.org/10.1037/0033-295X.111.4.864)
+  - Local: `wixted2004-jost-ribot-laws.pdf` (+ `.txt`) — free copy via wixtedlab.ucsd.edu (published version (Wixted lab))
+  - Jost's law: of two memories equally strong now, the older one decays more slowly. Wixted ties this to consolidation and power-law forgetting. Essentially a justification for state models where decay rate depends on memory age/stability, not just current strength.
+- Fisher, J. S., & Radvansky, G. A. (2018). Patterns of forgetting. *Journal of Memory and Language*, 102, 130–141. [doi:10.1016/j.jml.2018.05.008](https://doi.org/10.1016/j.jml.2018.05.008)
+  - Local: **lead only** (only paywalled (Elsevier); no repository copy found)
+  - Review arguing forgetting isn't one curve: different memory types and levels of representation (surface, propositional, situation model) show different patterns, including flat and even rising curves.
+- Radvansky, G. A., Doolen, A. C., Pettijohn, K. A., & Ritchey, M. (2022). A new look at memory retention and forgetting. *JEP: Learning, Memory, and Cognition*, 48(11), 1698–1723. [doi:10.1037/xlm0001110](https://doi.org/10.1037/xlm0001110)
+  - Local: **lead only** (only paywalled (APA); only supplemental material is free (supp.apa.org xlm0001110_sm1.pdf))
+  - Proposes a stage view: rapid early forgetting, then a "stabilization" region, then long-term "permanent" retention. A recent challenge to treating forgetting as one smooth function.
+- Anderson, J. R., & Schooler, L. J. (1991). Reflections of the environment in memory. *Psychological Science*, 2(6), 396–408. [doi:10.1111/j.1467-9280.1991.tb00174.x](https://doi.org/10.1111/j.1467-9280.1991.tb00174.x)
+  - Local: **lead only** (ACT-R site (act-r.psy.cmu.edu) unreachable from here, likely hosts it; CiteSeerX defunct)
+  - Rational analysis: the probability that an item is needed again (newspaper headlines, child-directed speech, email) follows power functions of recency and frequency, with spacing effects, mirroring human memory. Memory's forgetting may be tuned to environmental need. (Straddles the computational corpus; ACT-R decay builds on it.)
+- Bahrick, H. P. (1984). Semantic memory content in permastore: Fifty years of memory for Spanish learned in school. *Journal of Experimental Psychology: General*, 113(1), 1–29. [doi:10.1037/0096-3445.113.1.1](https://doi.org/10.1037/0096-3445.113.1.1)
+  - Local: **lead only** (only paywalled (APA); no repository copy found)
+  - Cross-sectional study of several hundred people who had studied Spanish in school, tested up to 50 years later. Retention drops for 3–6 years, then stays almost flat for ~25 years ("permastore"), with a further decline only in old age. How much reaches permastore depends on the original level of (spaced, multi-year) learning. Bears directly on whether very long intervals are safe.
+- Bahrick, H. P., & Hall, L. K. (1991). Lifetime maintenance of high school mathematics content. *Journal of Experimental Psychology: General*, 120(1), 20–33. [doi:10.1037/0096-3445.120.1.20](https://doi.org/10.1037/0096-3445.120.1.20)
+  - Local: **lead only** (only paywalled (APA); CiteSeerX listing defunct (redirects to uncaptured Wayback))
+  - Algebra/geometry retention over 50 years. People who took college-level math (i.e., extended, spaced relearning) retained near-perfectly; others decayed to near-chance. Acquisition spread over years determines lifetime retention, not test scores at the time.
+- Underwood, B. J. (1957). Interference and forgetting. *Psychological Review*, 64(1), 49–60. [doi:10.1037/h0044616](https://doi.org/10.1037/h0044616)
+  - Local: **lead only** (only paywalled (APA))
+  - Most of the forgetting in classic lab studies came from proactive interference from previously learned lists, not decay. Similar previously learned material is a major driver of forgetting, which is relevant to large decks of similar items.
+- Postman, L., & Underwood, B. J. (1973). Critical issues in interference theory. *Memory & Cognition*, 1(1), 19–40. [doi:10.3758/BF03198064](https://doi.org/10.3758/BF03198064)
+  - Local: `postman1973-interference-theory-issues.pdf` (+ `.txt`) — free copy via link.springer.com (publisher free copy (scan))
+  - State-of-the-art summary of classical interference theory (response competition, unlearning, set). Background for the "similar cards interfere" problem.
+- Dewar, M. T., Cowan, N., & Della Sala, S. (2007). Forgetting due to retroactive interference: A fusion of Müller and Pilzecker's (1900) early insights into everyday forgetting and recent research on anterograde amnesia. *Cortex*, 43(5), 616–634. [doi:10.1016/S0010-9452(08)70492-1](https://doi.org/10.1016/S0010-9452(08)70492-1)
+  - Local: **lead only** (author manuscript in PMC/Europe PMC but both blocked (Cloudflare) and not in PMC OA S3 bucket; Europe PMC fullTextXML unavailable (not OA))
+  - Shows that even dissimilar mental activity just after learning causes forgetting, consistent with a consolidation-interference account.
+- McGaugh, J. L. (2000). Memory—A century of consolidation. *Science*, 287(5451), 248–251. [doi:10.1126/science.287.5451.248](https://doi.org/10.1126/science.287.5451.248)
+  - Local: **lead only** (only paywalled (Science, free with registration); no repository copy found)
+  - Classic review of memory consolidation from Müller & Pilzecker onward, including emotional/arousal modulation.
+- Bjork, R. A., & Bjork, E. L. (1992). A new theory of disuse and an old theory of stimulus fluctuation. In A. Healy, S. Kosslyn, & R. Shiffrin (Eds.), *From Learning Processes to Cognitive Processes: Essays in Honor of William K. Estes* (Vol. 2, pp. 35–67). Erlbaum. (book chapter, no DOI)
+  - Local: `bjork1992-new-theory-of-disuse.pdf` (+ `.txt`) — free copy via bjorklab.psych.ucla.edu (published chapter scan (Bjork lab), image-only, verified by OCR)
+  - **Key theory.** Each memory has *storage strength* (how well learned; never decreases) and *retrieval strength* (current accessibility; decays and is lost to competition). Gains in storage strength from a study/retrieval event are larger when retrieval strength is *low*. Retrieval itself is a potent modifier that also inhibits competitors. This is the conceptual ancestor of the DSR/FSRS stability-vs-retrievability split, and it predicts the desirable-difficulty effects in §4.
+- Bjork, E. L., & Bjork, R. A. (2011). Making things hard on yourself, but in a good way: Creating desirable difficulties to enhance learning. In M. A. Gernsbacher et al. (Eds.), *Psychology and the Real World* (pp. 56–64). Worth. (book chapter, no DOI)
+  - Local: `bjork2011-making-things-hard-desirable-difficulties.pdf` (+ `.txt`) — free copy via bjorklab.psych.ucla.edu (published chapter (Bjork lab))
+  - Accessible statement of desirable difficulties (spacing, interleaving, testing, variation) via the storage/retrieval-strength distinction. Also explains why learners misjudge them.
+- Bjork, R. A. (1994). Memory and metamemory considerations in the training of human beings. In J. Metcalfe & A. Shimamura (Eds.), *Metacognition: Knowing about Knowing* (pp. 185–205). MIT Press. (book chapter, no DOI)
+  - Local: `bjork1994-memory-metamemory-training.pdf` (+ `.txt`) — free copy via bjorklab.psych.ucla.edu (published chapter scan (Bjork lab), image-only, verified by OCR)
+  - Origin of the term "desirable difficulties". Trainers and trainees optimize for in-training performance and so choose conditions that hurt retention.
+- Bjork, E. L., & Bjork, R. A. (2020). Desirable difficulties in theory and practice. *Journal of Applied Research in Memory and Cognition*, 9(4), 475–479. [doi:10.1016/j.jarmac.2020.09.003](https://doi.org/10.1016/j.jarmac.2020.09.003)
+  - Local: `bjork2020-desirable-difficulties-theory-practice.pdf` (+ `.txt`) — free copy via bjorklab.psych.ucla.edu (author manuscript (Bjork lab))
+  - Short retrospective clarifying which difficulties are "desirable" (those that engage encoding/retrieval processes the learner can successfully perform) vs merely difficult.
+- Anderson, M. C., Bjork, R. A., & Bjork, E. L. (1994). Remembering can cause forgetting: Retrieval dynamics in long-term memory. *JEP: Learning, Memory, and Cognition*, 20(5), 1063–1087. [doi:10.1037/0278-7393.20.5.1063](https://doi.org/10.1037/0278-7393.20.5.1063)
+  - Local: `anderson1994-retrieval-induced-forgetting.pdf` (+ `.txt`) — free copy via bjorklab.psych.ucla.edu (published version (Bjork lab))
+  - Retrieval-induced forgetting (RIF): practising some items from a category impairs later recall of unpractised related items. A potential cost of reviewing only a subset of tightly related cards (e.g. siblings, items sharing a cue).
+- Murayama, K., Miyatsu, T., Buchli, D., & Storm, B. C. (2014). Forgetting as a consequence of retrieval: A meta-analytic review of retrieval-induced forgetting. *Psychological Bulletin*, 140(5), 1383–1409. [doi:10.1037/a0037505](https://doi.org/10.1037/a0037505)
+  - Local: `murayama2014-rif-meta.pdf` (+ `.txt`) — free copy via centaur.reading.ac.uk (author accepted manuscript (CentAUR, Univ. of Reading))
+  - First major meta-analysis of RIF. The effect is reliable overall, and the results largely support inhibitory accounts, with some challenging findings that vary by how RIF is measured. Other work suggests the effect is weaker with integrated or well-learned material.
+- Storm, B. C. (2011). The benefit of forgetting in thinking and remembering. *Current Directions in Psychological Science*, 20(5), 291–295. [doi:10.1177/0963721411418469](https://doi.org/10.1177/0963721411418469)
+  - Local: **lead only** (only paywalled (SAGE/APS); no author copy found)
+  - Forgetting (low retrieval strength) is adaptive and is what makes relearning potent, which is the positive side of the new theory of disuse.
+- Schacter, D. L. (1999). The seven sins of memory: Insights from psychology and cognitive neuroscience. *American Psychologist*, 54(3), 182–203. [doi:10.1037/0003-066X.54.3.182](https://doi.org/10.1037/0003-066X.54.3.182)
+  - Local: `schacter1999-seven-sins-memory.pdf` (+ `.txt`) — free copy via sites.harvard.edu (published version (Schacter lab Harvard))
+  - Taxonomy of memory failures (transience, absent-mindedness, blocking, misattribution, suggestibility, bias, persistence). Useful vocabulary for classifying *why* a card lapses (transience vs blocking vs interference).
+
+## 4. Retrieval practice, testing effect, successive relearning
+
+- Roediger, H. L., & Karpicke, J. D. (2006). Test-enhanced learning: Taking memory tests improves long-term retention. *Psychological Science*, 17(3), 249–255. [doi:10.1111/j.1467-9280.2006.01693.x](https://doi.org/10.1111/j.1467-9280.2006.01693.x)
+  - Local: `roediger2006-test-enhanced-learning.pdf` (+ `.txt`) — free copy via learninglab.psych.purdue.edu (lab-hosted (Karpicke lab))
+  - Prose passages: restudy wins at 5 minutes, testing wins at 2 days and 1 week, even without feedback. Students predicted the opposite. The canonical testing-effect demonstration.
+- Roediger, H. L., & Karpicke, J. D. (2006). The power of testing memory: Basic research and implications for educational practice. *Perspectives on Psychological Science*, 1(3), 181–210. [doi:10.1111/j.1745-6916.2006.00012.x](https://doi.org/10.1111/j.1745-6916.2006.00012.x)
+  - Local: `roediger2006-power-of-testing.pdf` (+ `.txt`) — free copy via learninglab.psych.purdue.edu (lab-hosted (Karpicke lab))
+  - Historical review of the testing effect back to Gates (1917) and Spitzer (1939).
+- Karpicke, J. D., & Roediger, H. L. (2007). Repeated retrieval during learning is the key to long-term retention. *Journal of Memory and Language*, 57(2), 151–162. [doi:10.1016/j.jml.2006.09.004](https://doi.org/10.1016/j.jml.2006.09.004)
+  - Local: `karpicke2007-repeated-retrieval-key.pdf` (+ `.txt`) — free copy via learninglab.psych.purdue.edu (lab-hosted (Karpicke lab))
+  - Repeated retrieval, not repeated study, drives long-term retention of word lists.
+- Karpicke, J. D., & Roediger, H. L. (2008). The critical importance of retrieval for learning. *Science*, 319(5865), 966–968. [doi:10.1126/science.1152408](https://doi.org/10.1126/science.1152408)
+  - Local: `karpicke2008-critical-importance-retrieval.pdf` (+ `.txt`) — free copy via learninglab.psych.purdue.edu (lab-hosted (Karpicke lab))
+  - Swahili–English pairs: once an item was recalled, dropping it from further *study* didn't hurt, but dropping it from further *testing* cut 1-week recall from ~80% to ~35%. Learners didn't predict this. Directly relevant: "graduating" a card after one correct recall is costly.
+- Karpicke, J. D., & Blunt, J. R. (2011). Retrieval practice produces more learning than elaborative studying with concept mapping. *Science*, 331(6018), 772–775. [doi:10.1126/science.1199327](https://doi.org/10.1126/science.1199327)
+  - Local: `karpicke2011-retrieval-vs-concept-mapping.pdf` (+ `.txt`) — free copy via learninglab.psych.purdue.edu (lab-hosted (Karpicke lab))
+  - Free-recall practice beat concept mapping on both verbatim and inference questions a week later, including when the final test was concept mapping.
+- Roediger, H. L., & Butler, A. C. (2011). The critical role of retrieval practice in long-term retention. *Trends in Cognitive Sciences*, 15(1), 20–27. [doi:10.1016/j.tics.2010.09.003](https://doi.org/10.1016/j.tics.2010.09.003)
+  - Local: `roediger2011-critical-role-retrieval.pdf` (+ `.txt`) — free copy via bpb-us-e2.wpmucdn.com (published version (WashU Memory Lab site))
+  - Concise review: retrieval practice yields durable, transferable learning. Feedback and spacing amplify it.
+- Roediger, H. L., & Karpicke, J. D. (2018). Reflections on the resurgence of interest in the testing effect. *Perspectives on Psychological Science*, 13(2), 236–241. [doi:10.1177/1745691617718873](https://doi.org/10.1177/1745691617718873)
+  - Local: `roediger2018-resurgence-testing-effect.pdf` (+ `.txt`) — free copy via learninglab.psych.purdue.edu (lab-hosted (Karpicke lab))
+  - Retrospective on a decade of testing-effect research after their 2006 papers.
+- Rowland, C. A. (2014). The effect of testing versus restudy on retention: A meta-analytic review of the testing effect. *Psychological Bulletin*, 140(6), 1432–1463. [doi:10.1037/a0037559](https://doi.org/10.1037/a0037559)
+  - Local: **lead only** (only paywalled (APA))
+  - 159 effect sizes, g ≈ 0.50. Larger with recall (vs recognition) tests, with feedback, and when initial retrieval success is high. Supports elaborative/effortful-retrieval accounts. Some publication-bias adjustment.
+- Adesope, O. O., Trevisan, D. A., & Sundararajan, N. (2017). Rethinking the use of tests: A meta-analysis of practice testing. *Review of Educational Research*, 87(3), 659–701. [doi:10.3102/0034654316689306](https://doi.org/10.3102/0034654316689306)
+  - Local: **lead only** (only paywalled (SAGE/AERA))
+  - 272 effect sizes, g ≈ 0.51 vs restudy, ~0.93 vs no activity. Multiple-choice practice works well. A single practice test is often enough for a gain, and effects hold in classrooms.
+- Yang, C., Luo, L., Vadillo, M. A., Yu, R., & Shanks, D. R. (2021). Testing (quizzing) boosts classroom learning: A systematic and meta-analytic review. *Psychological Bulletin*, 147(4), 399–435. [doi:10.1037/bul0000309](https://doi.org/10.1037/bul0000309)
+  - Local: `yang2021-testing-effect-classroom-meta.pdf` (+ `.txt`) — free copy via repositorio.uam.es (author manuscript (UAM institutional repository, hdl 10486/725400))
+  - 48,000+ students, 222 studies: g ≈ 0.50 for classroom quizzing. Effects are robust across subjects and ages and after bias correction. Benefit is larger with feedback and when quiz and exam formats match.
+- Pan, S. C., & Rickard, T. C. (2018). Transfer of test-enhanced learning: Meta-analytic review and synthesis. *Psychological Bulletin*, 144(7), 710–756. [doi:10.1037/bul0000151](https://doi.org/10.1037/bul0000151)
+  - Local: `pan2018-transfer-test-enhanced-learning.pdf` (+ `.txt`) — free copy via sc-pan.github.io (published version (author site))
+  - Transfer from retrieval practice to *different* questions is modest (d ≈ 0.40) and depends on elaborative feedback, multiple formats and response congruency. Flashcards mainly strengthen the trained cue→response mapping.
+- Agarwal, P. K., Nunes, L. D., & Blunt, J. R. (2021). Retrieval practice consistently benefits student learning: A systematic review of applied research in schools and classrooms. *Educational Psychology Review*, 33, 1409–1453. [doi:10.1007/s10648-021-09595-9](https://doi.org/10.1007/s10648-021-09595-9)
+  - Local: `agarwal2021-retrieval-practice-classrooms.pdf` (+ `.txt`) — free copy via osf.io (accepted manuscript (PsyArXiv/OSF))
+  - 57% of classroom experiments show medium-to-large benefits. Few show none, and the effect holds across ages and subjects. Accepted-manuscript copy from OSF.
+- Rickard, T. C., & Pan, S. C. (2018). A dual memory theory of the testing effect. *Psychonomic Bulletin & Review*, 25, 847–869. [doi:10.3758/s13423-017-1298-4](https://doi.org/10.3758/s13423-017-1298-4)
+  - Local: `rickard2018-dual-memory-testing.pdf` (+ `.txt`) — free copy via sc-pan.github.io (published version (author site))
+  - A successful test creates a second, test-based memory alongside the study memory. Recall later succeeds if either survives. This explains why testing helps most when initial retrieval succeeds and why it scales with retention interval. A candidate structural model for "successful review" vs "restudy after failure".
+- Pyc, M. A., & Rawson, K. A. (2010). Why testing improves memory: Mediator effectiveness hypothesis. *Science*, 330(6002), 335. [doi:10.1126/science.1191465](https://doi.org/10.1126/science.1191465)
+  - Local: `pyc2010-mediator-effectiveness.pdf` (+ `.txt`) — supplied by the project owner 2026-11-10 (published version)
+  - Swahili–English with keyword-like mediators: testing makes learners generate *better* mediators and remember them. Retrieval practice and mnemonic mediators interact.
+- Pyc, M. A., & Rawson, K. A. (2009). Testing the retrieval effort hypothesis: Does greater difficulty correctly recalling information lead to higher levels of memory? *Journal of Memory and Language*, 60(4), 437–447. [doi:10.1016/j.jml.2009.01.004](https://doi.org/10.1016/j.jml.2009.01.004)
+  - Local: `pyc2009-retrieval-effort-hypothesis.pdf` (+ `.txt`) — free copy via web.archive.org (published version, Elsevier author personal copy (Kent State lab, via Wayback))
+  - Longer within-session lags between successful retrievals (harder but still successful) yield better final memory. Additional correct retrievals have diminishing returns. Empirical basis for "review when retrievability is lowish but still above failure."
+- Carpenter, S. K. (2009). Cue strength as a moderator of the testing effect: The benefits of elaborative retrieval. *JEP: Learning, Memory, and Cognition*, 35(6), 1563–1569. [doi:10.1037/a0017021](https://doi.org/10.1037/a0017021)
+  - Local: `carpenter2009-cue-strength-elaborative-retrieval.pdf` (+ `.txt`) — supplied by the project owner 2026-11-10 (published version)
+  - Retrieval from weakly associated cues (harder) yields larger testing benefits than strong cues. The elaborative-retrieval account suggests card prompts shouldn't be trivially easy.
+- Fiechter, J. L., & Benjamin, A. S. (2017). Diminishing-cues retrieval practice: A memory-enhancing technique that works when regular testing doesn't. *Psychonomic Bulletin & Review*, advance online publication. [doi:10.3758/s13423-017-1366-9](https://doi.org/10.3758/s13423-017-1366-9)
+  - Local: `fiechter2017-diminishing-cues-retrieval-practice.pdf` (+ `.txt`) — supplied by the project owner 2026-11-10 (published version, online-first copy without volume or page numbers)
+  - Diminishing cues: the target is shown with progressively more letters removed across practice rounds. With hard pairs (25% initial retrievability) and no feedback, standard retrieval practice was no better than restudy (.27 vs .31) while diminishing cues beat both (.39; d = 0.51 and 0.37). With feedback, which produced a strong testing effect, diminishing cues matched standard retrieval practice (.36 vs .39, both above restudy at .26). A candidate scaffold for new cards and lapsed items, where plain retrieval mostly fails.
+- Glisky, E. L., Schacter, D. L., & Tulving, E. (1986). Learning and retention of computer-related vocabulary in memory-impaired patients: Method of vanishing cues. *Journal of Clinical and Experimental Neuropsychology*, 8(3), 292–312.
+  - Local: `glisky1986-vanishing-cues.pdf` (+ `.txt`) — supplied by the project owner 2026-11-10 (published version; the text layer is the publisher's OCR of a scan, so expect OCR noise in the `.txt`)
+  - Origin of the vanishing-cues method: definitions are shown with letter fragments of the target word, and letters are withdrawn across trials. Four memory-impaired patients learned computer vocabulary slowly but eventually produced the words without fragment cues and retained them over 6 weeks. Vanishing cues gave higher performance than a standard anticipation (test-then-feedback) method in later sessions, in three of the four patients. Tiny clinical sample; the ancestor of Fiechter & Benjamin's diminishing cues.
+- Kornell, N., Bjork, R. A., & Garcia, M. A. (2011). Why tests appear to prevent forgetting: A distribution-based bifurcation model. *Journal of Memory and Language*, 65(2), 85–97. [doi:10.1016/j.jml.2011.04.002](https://doi.org/10.1016/j.jml.2011.04.002)
+  - Local: `kornell2011-bifurcation-model.pdf` (+ `.txt`) — free copy via web.williams.edu (published version (author site))
+  - Testing splits items into those successfully retrieved (boosted a lot) and those not (boosted little), unlike restudy. This explains why testing sometimes loses at short delays. The implication is that retention gains are item-dependent and bimodal, which an item-level model should capture.
+- Halamish, V., & Bjork, R. A. (2011). When does testing enhance retention? A distribution-based interpretation of retrieval as a memory modifier. *JEP: Learning, Memory, and Cognition*, 37(4), 801–812. [doi:10.1037/a0023219](https://doi.org/10.1037/a0023219)
+  - Local: `halamish2011-testing-distribution.pdf` (+ `.txt`) — free copy via bjorklab.psych.ucla.edu (published version (Bjork lab))
+  - Companion to the bifurcation model. Whether testing beats restudy depends on test difficulty and where items sit relative to the threshold.
+- Kornell, N., & Vaughn, K. E. (2016). How retrieval attempts affect learning: A review and synthesis. *Psychology of Learning and Motivation*, 65, 183–215. [doi:10.1016/bs.plm.2016.03.003](https://doi.org/10.1016/bs.plm.2016.03.003)
+  - Local: `kornell2016-retrieval-attempts-review.pdf` (+ `.txt`) — free copy via web.archive.org (Elsevier author's personal copy (Kornell site, via Wayback; live site Cloudflare-blocked))
+  - Synthesis: unsuccessful retrieval attempts followed by feedback are about as beneficial as successful ones (two-stage model: attempt + feedback). Argues that guessing before seeing the answer helps, even when the guess is wrong.
+- Kornell, N., Klein, P. J., & Rawson, K. A. (2015). Retrieval attempts enhance learning, but retrieval success (versus failure) does not matter. *JEP: Learning, Memory, and Cognition*, 41(1), 283–294. [doi:10.1037/a0037850](https://doi.org/10.1037/a0037850)
+  - Local: `kornell2015-retrieval-success-doesnt-matter.pdf` (+ `.txt`) — free copy via web.archive.org (published version (Kornell author site, via Wayback; live site Cloudflare-blocked))
+  - When feedback follows, failed retrievals produce learning comparable to successful ones. Lapses with feedback are not wasted. A schedule should not equate failure with zero gain.
+- Smith, M. A., Roediger, H. L., & Karpicke, J. D. (2013). Covert retrieval practice benefits retention as much as overt retrieval practice. *JEP: Learning, Memory, and Cognition*, 39(6), 1712–1725. [doi:10.1037/a0033569](https://doi.org/10.1037/a0033569)
+  - Local: `smith2013-covert-retrieval.pdf` (+ `.txt`) — free copy via learninglab.psych.purdue.edu (lab-hosted (Karpicke lab))
+  - Retrieving silently ("in your head") helped as much as saying/typing the answer. Classic flip-cards are fine mechanistically, but covert retrieval relies on honest self-grading (§9).
+- Putnam, A. L., & Roediger, H. L. (2013). Does response mode affect amount recalled or the magnitude of the testing effect? *Memory & Cognition*, 41, 36–48. [doi:10.3758/s13421-012-0245-x](https://doi.org/10.3758/s13421-012-0245-x)
+  - Local: `putnam2013-response-mode-testing.pdf` (+ `.txt`) — free copy via web.archive.org (published version (Roediger Memory Lab, via Wayback))
+  - Typing vs speaking (vs writing) responses made little difference to the testing effect. Typed answers are a viable objective-grading mode without a learning cost.
+- van Gog, T., & Sweller, J. (2015). Not new, but nearly forgotten: The testing effect decreases or even disappears as the complexity of learning materials increases. *Educational Psychology Review*, 27, 247–264. [doi:10.1007/s10648-015-9310-x](https://doi.org/10.1007/s10648-015-9310-x)
+  - Local: `vangog2015-testing-complexity.pdf` (+ `.txt`) — free copy via dspace.library.uu.nl (published version, open access (Utrecht repository; EUR copy was truncated))
+  - Challenge paper: for high-element-interactivity material (problem solving), testing benefits shrink or vanish. Bounds the scope of flashcard-style retrieval. Rebuttals followed (e.g. Karpicke & Aue 2015), so it's a contested boundary condition.
+- Agarwal, P. K., Finley, J. R., Rose, N. S., & Roediger, H. L. (2017). Benefits from retrieval practice are greater for students with lower working memory capacity. *Memory*, 25(6), 764–771. [doi:10.1080/09658211.2016.1220579](https://doi.org/10.1080/09658211.2016.1220579)
+  - Local: `agarwal2017-retrieval-wmc.pdf` (+ `.txt`) — free copy via osf.io (published version (authors' OSF project tm3v2))
+  - On a 2-day test, benefits of retrieval practice with feedback were larger for lower-WMC students (r = −.42), and longer study–test lags helped. Retrieval practice isn't just for strong learners.
+- Little, J. L., Bjork, E. L., Bjork, R. A., & Angello, G. (2012). Multiple-choice tests exonerated, at least of some charges: Fostering test-induced learning and avoiding test-induced forgetting. *Psychological Science*, 23(11), 1337–1344. [doi:10.1177/0956797612443370](https://doi.org/10.1177/0956797612443370)
+  - Local: `little2012-multiple-choice-exonerated.pdf` (+ `.txt`) — free copy via bjorklab.psych.ucla.edu (published version (Bjork lab))
+  - Well-constructed multiple-choice questions with competitive lures trigger retrieval of the lures too, aiding related items. MC is a legitimate card type when lures are plausible.
+- Kang, S. H. K., McDermott, K. B., & Roediger, H. L. (2007). Test format and corrective feedback modify the effect of testing on long-term retention. *European Journal of Cognitive Psychology*, 19(4–5), 528–558. [doi:10.1080/09541440601056620](https://doi.org/10.1080/09541440601056620)
+  - Local: `kang2007-test-format-feedback.pdf` (+ `.txt`) — free copy via web.archive.org (published version (Roediger Memory Lab, via Wayback))
+  - Initial test then a final test 3 days later. Without feedback, an intervening MC test beat short answer, presumably because more items were answered correctly. With corrective feedback, short-answer practice produced the best final performance. More demanding retrieval helps, provided feedback rescues failures.
+- Rawson, K. A., & Dunlosky, J. (2011). Optimizing schedules of retrieval practice for durable and efficient learning: How much is enough? *Journal of Experimental Psychology: General*, 140(3), 283–302. [doi:10.1037/a0023956](https://doi.org/10.1037/a0023956)
+  - Local: `rawson2011-optimizing-retrieval-schedules.pdf` (+ `.txt`) — free copy via web.archive.org (published version (Rawson lab, Kent State, via Wayback))
+  - **Key paper for SRS design.** Varies the initial criterion (1–4 correct recalls in session) and the number of relearning sessions. Beyond ~1 correct recall per session, extra in-session retrievals give little; *relearning sessions* (re-reaching criterion on later days) are what give durable retention. Authors' prescription: recall to an initial criterion of 3 correct, then relearn 3 times at widely spaced intervals.
+- Rawson, K. A., Dunlosky, J., & Sciartelli, S. M. (2013). The power of successive relearning: Improving performance on course exams and long-term retention. *Educational Psychology Review*, 25, 523–548. [doi:10.1007/s10648-013-9240-4](https://doi.org/10.1007/s10648-013-9240-4)
+  - Local: **lead only** (only paywalled (Springer EPR); only hits are library-proxy mirrors (bibliotecabuap.elogim.com), not used)
+  - In a real course, successive relearning of key concepts raised exam scores substantially and gave strong retention weeks later.
+- Rawson, K. A., & Dunlosky, J. (2022). Successive relearning: An underexplored but potent technique for obtaining and maintaining knowledge. *Current Directions in Psychological Science*, 31(4), 362–368. [doi:10.1177/09637214221100484](https://doi.org/10.1177/09637214221100484)
+  - Local: **lead only** (only paywalled (SAGE CDPS); no author manuscript found)
+  - Review of successive relearning: retrieval practice to criterion with feedback, repeated in spaced sessions. Summarizes durability, efficiency (relearning sessions get faster) and classroom evidence. The closest the cognitive literature comes to a principled SRS protocol.
+- Higham, P. A., Zengel, B., Bartlett, L. K., & Hadwin, J. A. (2022). The benefits of successive relearning on multiple learning outcomes. *Journal of Educational Psychology*, 114(5), 928–944. [doi:10.1037/edu0000693](https://doi.org/10.1037/edu0000693)
+  - Local: `higham2022-successive-relearning-outcomes.pdf` (+ `.txt`) — free copy via repository.essex.ac.uk
+  - Classroom study: successive relearning improved exam performance and also reduced test anxiety and improved metacognitive accuracy. Accepted-manuscript copy.
+- Vaughn, K. E., Dunlosky, J., & Rawson, K. A. (2016). Effects of successive relearning on recall: Does relearning override the effects of initial learning criterion? *Memory & Cognition*, 44, 897–909. [doi:10.3758/s13421-016-0606-y](https://doi.org/10.3758/s13421-016-0606-y)
+  - Local: `vaughn2016-relearning-overrides-criterion.pdf` (+ `.txt`) — free copy via web.archive.org (published version (Springer free PDF per OpenAlex/S2, fetched via Wayback since Springer blocks curl))
+  - Initial-criterion differences largely wash out after a few relearning sessions. The number of correct responses demanded in the first session matters less than relearning.
+- Janes, J. L., Dunlosky, J., Rawson, K. A., & Jasnow, A. (2020). Successive relearning improves performance on a high-stakes exam in a difficult biopsychology course. *Applied Cognitive Psychology*, 34(5), 1118–1132. [doi:10.1002/acp.3699](https://doi.org/10.1002/acp.3699)
+  - Local: **lead only** (only paywalled (Wiley); OhioLink ETD listed by OpenAlex is Janes dissertation, not this article)
+  - Field replication: successive relearning boosted high-stakes exam performance by about a letter grade.
+- Rohrer, D., Taylor, K., Pashler, H., Wixted, J. T., & Cepeda, N. J. (2005). The effect of overlearning on long-term retention. *Applied Cognitive Psychology*, 19(3), 361–374. [doi:10.1002/acp.1083](https://doi.org/10.1002/acp.1083)
+  - Local: `rohrer2005-overlearning.pdf` (+ `.txt`) — free copy via escholarship.org
+  - Extra test-with-feedback trials after the first perfect recall (geography facts, word definitions; 218 students) gave a large advantage at 1 week that shrank dramatically by 3–9 weeks. In-session overlearning is an inefficient use of time.
+- Driskell, J. E., Willis, R. P., & Copper, C. (1992). Effect of overlearning on retention. *Journal of Applied Psychology*, 77(5), 615–622. [doi:10.1037/0021-9010.77.5.615](https://doi.org/10.1037/0021-9010.77.5.615)
+  - Local: **lead only** (only paywalled (APA J Appl Psych))
+  - Meta-analysis: overlearning helps retention, but the effect decays with delay and is larger for cognitive than physical tasks.
+- Hartwig, M. K., & Dunlosky, J. (2012). Study strategies of college students: Are self-testing and scheduling related to achievement? *Psychonomic Bulletin & Review*, 19, 126–134. [doi:10.3758/s13423-011-0181-y](https://doi.org/10.3758/s13423-011-0181-y)
+  - Local: `hartwig2012-study-strategies.pdf` (+ `.txt`) — free copy via link.springer.com (publisher free copy)
+  - Survey: self-testing and planned (non-cramming) schedules correlate with GPA. Many students use flashcards but cram.
+- Wissman, K. T., Rawson, K. A., & Pyc, M. A. (2012). How and when do students use flashcards? *Memory*, 20(6), 568–579. [doi:10.1080/09658211.2012.687052](https://doi.org/10.1080/09658211.2012.687052)
+  - Local: **lead only** (only paywalled (Taylor & Francis); no repository copy in OpenAlex/CORE)
+  - Students mostly use flashcards for cramming and drop cards after one correct answer. Many don't know the value of spacing. Describes the behaviour that a scheduler has to counteract.
+
+## 5. Errors, pretesting, feedback, hypercorrection
+
+- Kornell, N., Hays, M. J., & Bjork, R. A. (2009). Unsuccessful retrieval attempts enhance subsequent learning. *JEP: Learning, Memory, and Cognition*, 35(4), 989–998. [doi:10.1037/a0015729](https://doi.org/10.1037/a0015729)
+  - Local: `kornell2009-unsuccessful-retrieval-attempts.pdf` (+ `.txt`) — free copy via web.williams.edu (published version (author site))
+  - Trying (and failing) to answer before seeing the answer improves later recall vs simply studying, even when nearly all guesses are wrong. Suggests showing new cards as a "guess first" prompt.
+- Hays, M. J., Kornell, N., & Bjork, R. A. (2013). When and why a failed test potentiates the effectiveness of subsequent study. *JEP: Learning, Memory, and Cognition*, 39(1), 290–296. [doi:10.1037/a0028468](https://doi.org/10.1037/a0028468)
+  - Local: `hays2013-failed-test-potentiates.pdf` (+ `.txt`) — free copy via bjorklab.psych.ucla.edu (published version, online-first 2012 (Bjork lab))
+  - Failed retrieval helps only when the answer (feedback) follows soon. Delayed feedback eliminates the pretest benefit for these materials.
+- Richland, L. E., Kornell, N., & Kao, L. S. (2009). The pretesting effect: Do unsuccessful retrieval attempts enhance learning? *Journal of Experimental Psychology: Applied*, 15(3), 243–257. [doi:10.1037/a0016496](https://doi.org/10.1037/a0016496)
+  - Local: `richland2009-pretesting.pdf` (+ `.txt`) — free copy via web.williams.edu (published version (author site))
+  - Pretesting on text content before reading improved later learning more than extended study, even for items answered wrongly.
+- Pan, S. C., & Carpenter, S. K. (2023). Prequestioning and pretesting effects: A review of empirical research, theoretical perspectives, and implications for educational practice. *Educational Psychology Review*, 35, 97. [doi:10.1007/s10648-023-09814-5](https://doi.org/10.1007/s10648-023-09814-5)
+  - Local: `pan2023-pretesting-review.pdf` (+ `.txt`) — free copy via link.springer.com (published version (open access))
+  - Recent review: pretesting reliably helps memory for the pretested information. Effects on non-pretested content are mixed. Discusses mechanisms (attention, curiosity, error correction).
+- Potts, R., & Shanks, D. R. (2014). The benefit of generating errors during learning. *Journal of Experimental Psychology: General*, 143(2), 644–667. [doi:10.1037/a0033194](https://doi.org/10.1037/a0033194)
+  - Local: `potts2014-benefit-generating-errors.pdf` (+ `.txt`) — free copy via discovery.ucl.ac.uk
+  - Four experiments with unfamiliar English words and foreign vocabulary, where nearly all guesses were wrong and unrelated to the answer. Generating a guess and then getting feedback beat reading the answer and beat choosing among options. Errorful generation helps even for completely novel material.
+- Metcalfe, J. (2017). Learning from errors. *Annual Review of Psychology*, 68, 465–489. [doi:10.1146/annurev-psych-010416-044022](https://doi.org/10.1146/annurev-psych-010416-044022)
+  - Local: `metcalfe2017-learning-from-errors.pdf` (+ `.txt`) — free copy via web.archive.org (published version (Annual Reviews review-in-advance; Metcalfe lab via Wayback). ERIC ED574569 copy is only 8 of 25 pages)
+  - Review overturning errorless-learning doctrine: errors followed by corrective feedback enhance learning, especially high-confidence errors (hypercorrection), provided the feedback is attended to.
+- Butterfield, B., & Metcalfe, J. (2001). Errors committed with high confidence are hypercorrected. *JEP: Learning, Memory, and Cognition*, 27(6), 1491–1494. [doi:10.1037/0278-7393.27.6.1491](https://doi.org/10.1037/0278-7393.27.6.1491)
+  - Local: `butterfield2001-hypercorrection.pdf` (+ `.txt`) — free copy via web.archive.org (published version (Metcalfe lab, via Wayback; live copy corrupt/blocked))
+  - High-confidence errors are *more* likely to be corrected after feedback than low-confidence errors. A confident wrong answer is a strong learning moment, so collecting confidence alongside correctness could inform scheduling.
+- Butler, A. C., Karpicke, J. D., & Roediger, H. L. (2008). Correcting a metacognitive error: Feedback increases retention of low-confidence correct responses. *JEP: Learning, Memory, and Cognition*, 34(4), 918–928. [doi:10.1037/0278-7393.34.4.918](https://doi.org/10.1037/0278-7393.34.4.918)
+  - Local: `butler2008-feedback-low-confidence-correct.pdf` (+ `.txt`) — free copy via learninglab.psych.purdue.edu (lab-hosted (Karpicke lab))
+  - Feedback helps not only errors but also correct-but-unsure answers. "Hard but correct" reviews benefit from showing the answer. Supports always revealing the answer after a response.
+- Pashler, H., Cepeda, N. J., Wixted, J. T., & Rohrer, D. (2005). When does feedback facilitate learning of words? *JEP: Learning, Memory, and Cognition*, 31(1), 3–8. [doi:10.1037/0278-7393.31.1.3](https://doi.org/10.1037/0278-7393.31.1.3)
+  - Local: `pashler2005-feedback-word-learning.pdf` (+ `.txt`) — free copy via escholarship.org
+  - Luganda–English pairs, N = 258. Giving the answer after an error raised 1-week retention by 494%, while feedback after correct responses made little difference, whatever the learner's confidence (contrast butler2008). The value of feedback is concentrated on failures.
+- Butler, A. C., Karpicke, J. D., & Roediger, H. L. (2007). The effect of type and timing of feedback on learning from multiple-choice tests. *Journal of Experimental Psychology: Applied*, 13(4), 273–281. [doi:10.1037/1076-898X.13.4.273](https://doi.org/10.1037/1076-898X.13.4.273)
+  - Local: `butler2007-feedback-type-timing.pdf` (+ `.txt`) — free copy via learninglab.psych.purdue.edu (lab-hosted (Karpicke lab))
+  - Delayed feedback (after the whole test) produced better 1-week retention than immediate feedback. One explanation is that the delay acts as an additional spaced exposure.
+- Metcalfe, J., Kornell, N., & Finn, B. (2009). Delayed versus immediate feedback in children's and adults' vocabulary learning. *Memory & Cognition*, 37(8), 1077–1087. [doi:10.3758/MC.37.8.1077](https://doi.org/10.3758/MC.37.8.1077)
+  - Local: `metcalfe2009-delayed-feedback-vocab.pdf` (+ `.txt`) — free copy via web.williams.edu (published version (author site))
+  - For Grade 6 children learning vocabulary, delayed feedback beat immediate feedback. For college students, delayed feedback won only when lag to the final test was uncontrolled, and the advantage disappeared when the lag was equated. This suggests much of the delayed-feedback benefit is a spacing effect.
+
+## 6. Encoding: depth, generation, elaboration, imagery, production, context
+
+- Craik, F. I. M., & Lockhart, R. S. (1972). Levels of processing: A framework for memory research. *Journal of Verbal Learning and Verbal Behavior*, 11(6), 671–684. [doi:10.1016/S0022-5371(72)80001-X](https://doi.org/10.1016/S0022-5371(72)80001-X)
+  - Local: `craik1972-levels-of-processing.pdf` (+ `.txt`) — free copy via psych205.stanford.edu (published version (Stanford course page))
+  - Memory durability depends on depth of processing (meaning > sound > appearance) rather than store/rehearsal time. Foundational for "make cards meaningful".
+- Craik, F. I. M., & Tulving, E. (1975). Depth of processing and the retention of words in episodic memory. *Journal of Experimental Psychology: General*, 104(3), 268–294. [doi:10.1037/0096-3445.104.3.268](https://doi.org/10.1037/0096-3445.104.3.268)
+  - Local: `craik1975-depth-of-processing.pdf` (+ `.txt`) — free copy via alicekim.ca (published version, scanned image (no text layer; verified by OCR) from Tulving archive site alicekim.ca)
+  - Ten experiments: semantic encoding, and especially congruent/elaborate semantic encoding, yields far better retention than shallow encoding.
+- Morris, C. D., Bransford, J. D., & Franks, J. J. (1977). Levels of processing versus transfer appropriate processing. *Journal of Verbal Learning and Verbal Behavior*, 16(5), 519–533. [doi:10.1016/S0022-5371(77)80016-9](https://doi.org/10.1016/S0022-5371(77)80016-9)
+  - Local: **lead only** (only paywalled (Elsevier JVLVB))
+  - Rhyme encoding beats semantic encoding when the test is rhyme-based. What matters is the match between encoding and retrieval processes. Practise in the format/direction you'll need (see §11 card direction).
+- Tulving, E., & Thomson, D. M. (1973). Encoding specificity and retrieval processes in episodic memory. *Psychological Review*, 80(5), 352–373. [doi:10.1037/h0020071](https://doi.org/10.1037/h0020071)
+  - Local: `tulving1973-encoding-specificity.pdf` (+ `.txt`) — free copy via alicekim.ca (published version, scanned image (no text layer; verified by OCR) from Tulving archive site alicekim.ca)
+  - Retrieval cues work to the extent they match how the item was encoded. A card learned against one cue may not be retrievable from another, which is a caution about narrow card contexts.
+- Slamecka, N. J., & Graf, P. (1978). The generation effect: Delineation of a phenomenon. *Journal of Experimental Psychology: Human Learning and Memory*, 4(6), 592–604. [doi:10.1037/0278-7393.4.6.592](https://doi.org/10.1037/0278-7393.4.6.592)
+  - Local: `slamecka1978-generation-effect.pdf` (+ `.txt`) — supplied by the project owner 2026-11-10 (published version)
+  - Words generated from a rule/cue (e.g. "rapid – f___") are remembered better than words read.
+- Bertsch, S., Pesta, B. J., Wiscott, R., & McDaniel, M. A. (2007). The generation effect: A meta-analytic review. *Memory & Cognition*, 35(2), 201–210. [doi:10.3758/BF03193441](https://doi.org/10.3758/BF03193441)
+  - Local: `bertsch2007-generation-effect-meta.pdf` (+ `.txt`) — free copy via mcdaniel97.github.io (published version (coauthor Michael McDaniel site))
+  - 86 studies, mean benefit d ≈ 0.40. Larger with longer retention intervals and with more cognitive effort. Supports user-authored or user-completed cards over passive ones.
+- Pressley, M., McDaniel, M. A., Turnure, J. E., Wood, E., & Ahmad, M. (1987). Generation and precision of elaboration: Effects on intentional and incidental learning. *JEP: Learning, Memory, and Cognition*, 13(2), 291–300. [doi:10.1037/0278-7393.13.2.291](https://doi.org/10.1037/0278-7393.13.2.291)
+  - Local: **lead only** (only paywalled (APA))
+  - Asking "why would that be true?" about facts ("elaborative interrogation") substantially improved fact learning vs reading elaborations. A cheap prompt for fact cards.
+- Chi, M. T. H., de Leeuw, N., Chiu, M.-H., & LaVancher, C. (1994). Eliciting self-explanations improves understanding. *Cognitive Science*, 18(3), 439–477. [doi:10.1207/s15516709cog1803_3](https://doi.org/10.1207/s15516709cog1803_3)
+  - Local: `chi1994-self-explanation.pdf` (+ `.txt`) — free copy via education.asu.edu (published version (ASU Chi lab))
+  - Prompting learners to self-explain while reading improved understanding, especially deep inferences. More relevant to the megaproject's conceptual learning than to rote cards.
+- Bisra, K., Liu, Q., Nesbit, J. C., Salimi, F., & Winne, P. H. (2018). Inducing self-explanation: A meta-analysis. *Educational Psychology Review*, 30, 703–725. [doi:10.1007/s10648-018-9434-x](https://doi.org/10.1007/s10648-018-9434-x)
+  - Local: **lead only** (third-party copy at gwern.net (not used); SFU Summit item 34322 is Bisra 2020 dissertation incl. meta-analysis, not the article)
+  - 64 reports, g ≈ 0.55 for prompted self-explanation across domains.
+- Fiorella, L., & Mayer, R. E. (2016). Eight ways to promote generative learning. *Educational Psychology Review*, 28, 717–741. [doi:10.1007/s10648-015-9348-9](https://doi.org/10.1007/s10648-015-9348-9)
+  - Local: **lead only** (only paywalled (Springer EPR))
+  - Reviews summarizing, mapping, drawing, imagining, self-testing, self-explaining, teaching and enacting, with effect sizes and boundary conditions.
+- Paivio, A. (1991). Dual coding theory: Retrospect and current status. *Canadian Journal of Psychology*, 45(3), 255–287. [doi:10.1037/h0084295](https://doi.org/10.1037/h0084295)
+  - Local: **lead only** (only paywalled (Can J Psychol / APA))
+  - Verbal and imaginal codes are separate, additive memory systems. Concrete/imageable items are learned better because they get both. Rationale for images on cards and for imagery mnemonics.
+- Standing, L. (1973). Learning 10,000 pictures. *Quarterly Journal of Experimental Psychology*, 25(2), 207–222. [doi:10.1080/14640747308400340](https://doi.org/10.1080/14640747308400340)
+  - Local: `standing1973-10000-pictures.pdf` (+ `.txt`) — free copy via www.sas.upenn.edu (published version (UPenn Rust lab site))
+  - Recognition memory for pictures is enormous: accuracy stays high even after single viewings of 10,000 pictures, and pictures beat words at every set size. Picture superiority over words. Note this is *recognition*, not cued recall.
+- Brady, T. F., Konkle, T., Alvarez, G. A., & Oliva, A. (2008). Visual long-term memory has a massive storage capacity for object details. *PNAS*, 105(38), 14325–14329. [doi:10.1073/pnas.0803390105](https://doi.org/10.1073/pnas.0803390105)
+  - Local: `brady2008-visual-ltm-capacity.pdf` (+ `.txt`) — free copy via bradylab.ucsd.edu (published version incl. SI (Brady lab))
+  - After viewing 2,500 objects once, people distinguished them from same-category exemplars and state changes at ~87–88%. Visual LTM stores detail at scale.
+- Carpenter, S. K., & Olson, K. M. (2012). Are pictures good for learning new vocabulary in a foreign language? Only if you think they are not. *JEP: Learning, Memory, and Cognition*, 38(1), 92–101. [doi:10.1037/a0024828](https://doi.org/10.1037/a0024828)
+  - Local: `carpenter2012-pictures-vocab-learning.pdf` (+ `.txt`) — free copy via web.archive.org (published version, online-first (Carpenter ISU site, via Wayback))
+  - By default, pictures paired with Swahili words were no better than English translations, because learners were overconfident that a picture made the word easy. When retrieval practice or an explicit warning removed the overconfidence, pictures beat translations. A direct caution for image-heavy vocab cards, and an argument for testing rather than passive viewing of picture cards.
+- MacLeod, C. M., Gopie, N., Hourihan, K. L., Neary, K. R., & Ozubko, J. D. (2010). The production effect: Delineation of a phenomenon. *JEP: Learning, Memory, and Cognition*, 36(3), 671–685. [doi:10.1037/a0018785](https://doi.org/10.1037/a0018785)
+  - Local: `macleod2010-production-effect.pdf` (+ `.txt`) — free copy via uwaterloo.ca (published version (MacLeod lab, Waterloo))
+  - Reading words aloud improves memory vs reading silently (distinctiveness). Largest in within-list designs.
+- Fawcett, J. M. (2013). The production effect benefits performance in between-subject designs: A meta-analysis. *Acta Psychologica*, 142(1), 1–5. [doi:10.1016/j.actpsy.2012.10.001](https://doi.org/10.1016/j.actpsy.2012.10.001)
+  - Local: **lead only** (only paywalled (Elsevier Acta Psych); Fawcett lab site has no copy)
+  - Production effect also holds between subjects, though smaller. It's not only a relative-distinctiveness artifact. Supports "say the answer aloud" as a cheap encoding boost.
+- Nairne, J. S., Thompson, S. R., & Pandeirada, J. N. S. (2007). Adaptive memory: Survival processing enhances retention. *JEP: Learning, Memory, and Cognition*, 33(2), 263–273. [doi:10.1037/0278-7393.33.2.263](https://doi.org/10.1037/0278-7393.33.2.263)
+  - Local: `nairne2007-survival-processing.pdf` (+ `.txt`) — free copy via evo.psych.purdue.edu (published version (Nairne lab, Purdue))
+  - Rating words for relevance to a survival scenario beats deep semantic encoding tasks. The effect replicates for free recall/recognition but is weaker/inconsistent for cued tests and bias-corrected meta-analytic estimates are small. Unlikely to be useful for flashcards.
+- Wammes, J. D., Meade, M. E., & Fernandes, M. A. (2016). The drawing effect: Evidence for reliable and robust memory benefits in free recall. *Quarterly Journal of Experimental Psychology*, 69(9), 1752–1776. [doi:10.1080/17470218.2015.1094494](https://doi.org/10.1080/17470218.2015.1094494)
+  - Local: `wammes2016-drawing-effect.pdf` (+ `.txt`) — free copy via dspacemainprd01.lib.uwaterloo.ca (published version (UWSpace repository))
+  - Drawing a word's referent beats writing it, imagining it, or listing attributes. A multimodal encoding effect that might fit an app with a sketch input.
+- Smith, S. M., & Vela, E. (2001). Environmental context-dependent memory: A review and meta-analysis. *Psychonomic Bulletin & Review*, 8(2), 203–220. [doi:10.3758/BF03196157](https://doi.org/10.3758/BF03196157)
+  - Local: `smith2001-context-dependent-memory-meta.pdf` (+ `.txt`) — free copy via web.archive.org (published version (Springer free PDF per OpenAlex/S2, fetched via Wayback))
+  - Context reinstatement effects are real but modest and shrink when learners mentally reinstate context or when other cues dominate. Learning across varied contexts reduces dependence on context.
+- Smith, S. M., Glenberg, A., & Bjork, R. A. (1978). Environmental context and human memory. *Memory & Cognition*, 6(4), 342–353. [doi:10.3758/BF03197465](https://doi.org/10.3758/BF03197465)
+  - Local: `smith1978-environmental-context.pdf` (+ `.txt`) — free copy via bjorklab.psych.ucla.edu (published version (Bjork lab))
+  - Studying the same material in two different rooms improved recall in a new room vs studying twice in one room. Evidence for encoding variability. Hints at varying presentation (fonts, sentences, audio) across reviews.
+
+## 7. Interleaving, discrimination, interference between similar items
+
+- Kornell, N., & Bjork, R. A. (2008). Learning concepts and categories: Is spacing the "enemy of induction"? *Psychological Science*, 19(6), 585–592. [doi:10.1111/j.1467-9280.2008.02127.x](https://doi.org/10.1111/j.1467-9280.2008.02127.x)
+  - Local: `kornell2008-interleaving-induction.pdf` (+ `.txt`) — free copy via bjorklab.psych.ucla.edu (published version (Bjork lab))
+  - Interleaving paintings by different artists improved classifying new paintings vs blocking. 78% of participants did better with interleaved (spaced) presentation, yet 78% judged massing as good as or better.
+- Kang, S. H. K., & Pashler, H. (2012). Learning painting styles: Spacing is advantageous when it promotes discriminative contrast. *Applied Cognitive Psychology*, 26(1), 97–103. [doi:10.1002/acp.1801](https://doi.org/10.1002/acp.1801)
+  - Local: `kang2012-discriminative-contrast.pdf` (+ `.txt`) — free copy via web.archive.org (published version, online-first (Pashler lab page, via Wayback archive))
+  - Interleaving helped because it juxtaposed different categories (discriminative contrast). Temporal spacing alone, with filler, didn't. Suggests confusable items should sometimes be reviewed *adjacently*.
+- Birnbaum, M. S., Kornell, N., Bjork, E. L., & Bjork, R. A. (2013). Why interleaving enhances inductive learning: The roles of discrimination and retrieval. *Memory & Cognition*, 41, 392–402. [doi:10.3758/s13421-012-0272-7](https://doi.org/10.3758/s13421-012-0272-7)
+  - Local: `birnbaum2013-why-interleaving.pdf` (+ `.txt`) — free copy via bjorklab.psych.ucla.edu (published version, online-first (Bjork lab))
+  - Interleaving's benefit comes from discriminating *between* categories. Inserting unrelated material between same-category items removed the benefit.
+- Carvalho, P. F., & Goldstone, R. L. (2014). Putting category learning in order: Category structure and temporal arrangement affect the benefit of interleaved over blocked study. *Memory & Cognition*, 42, 481–495. [doi:10.3758/s13421-013-0371-0](https://doi.org/10.3758/s13421-013-0371-0)
+  - Local: `carvalho2014-interleaving-sequence.pdf` (+ `.txt`) — free copy via drive.google.com (published version (author-hosted Google Drive, linked from Carvalho publications page))
+  - Interleaving helps for highly similar categories (needs between-category contrast). Blocking helps for low-similarity categories (needs within-category commonality). Whether to separate or juxtapose similar cards depends on similarity.
+- Brunmair, M., & Richter, T. (2019). Similarity matters: A meta-analysis of interleaved learning and its moderators. *Psychological Bulletin*, 145(11), 1029–1052. [doi:10.1037/bul0000209](https://doi.org/10.1037/bul0000209)
+  - Local: `brunmair2019-interleaving-meta.pdf` (+ `.txt`) — free copy via www.psychologie.uni-wuerzburg.de (author manuscript (accepted, Univ. Würzburg))
+  - 59 studies, 238 effect sizes: overall g = 0.42. Strongest for paintings (0.67) and other visual material, small for math (0.34), and *reversed* for word materials (blocking better, g = −0.39). Interleaving helps more when categories are similar to each other and dissimilar within themselves. It is not a win for plain verbal flashcards.
+- Firth, J., Rivers, I., & Boyle, J. (2021). A systematic review of interleaving as a concept learning strategy. *Review of Education*, 9(2), 642–684. [doi:10.1002/rev3.3266](https://doi.org/10.1002/rev3.3266)
+  - Local: `firth2021-interleaving-systematic-review.pdf` (+ `.txt`) — free copy via strathprints.strath.ac.uk (published version CC BY (Strathprints))
+  - Systematic review: interleaving robustly helps concept/category learning but evidence for other material types and for classrooms is thinner.
+- Chen, O., Paas, F., & Sweller, J. (2021). Spacing and interleaving effects require distinct theoretical bases: A systematic review testing the cognitive load and discriminative-contrast hypotheses. *Educational Psychology Review*, 33, 1499–1522. [doi:10.1007/s10648-021-09613-w](https://doi.org/10.1007/s10648-021-09613-w)
+  - Local: `chen2021-spacing-interleaving-distinct-bases.pdf` (+ `.txt`) — free copy via nlumaster.nl.edu (published version CC BY (Loughborough repository copy, hosted on National Louis Univ course page))
+  - Argues spacing works via working-memory resource recovery and interleaving via discriminative contrast, and that element interactivity moderates both.
+- Rohrer, D., & Taylor, K. (2007). The shuffling of mathematics problems improves learning. *Instructional Science*, 35, 481–498. [doi:10.1007/s11251-007-9015-8](https://doi.org/10.1007/s11251-007-9015-8)
+  - Local: `rohrer2007-shuffling-math.pdf` (+ `.txt`) — free copy via web.archive.org (published version (Rohrer's USF author page, via Wayback archive; live site down))
+  - Interleaved (shuffled) math practice worse during practice but much better at 1 week (63% vs 20%). Learning to *choose* a strategy needs mixed practice.
+- Rohrer, D., Dedrick, R. F., & Stershic, S. (2015). Interleaved practice improves mathematics learning. *Journal of Educational Psychology*, 107(3), 900–908. [doi:10.1037/edu0000001](https://doi.org/10.1037/edu0000001)
+  - Local: `rohrer2015-interleaved-math-classroom.pdf` (+ `.txt`) — free copy via web.archive.org (published version (Rohrer's USF author page, via Wayback archive; live site down))
+  - Classroom RCT: interleaved homework raised scores on a delayed test (d ≈ 0.8 at 30 days). Relevant to the megaproject's math side.
+- Sana, F., & Yan, V. X. (2022). Interleaving retrieval practice promotes science learning. *Psychological Science*, 33(5), 782–788. [doi:10.1177/09567976211057507](https://doi.org/10.1177/09567976211057507)
+  - Local: `sana2022-interleaving-retrieval-science.pdf` (+ `.txt`) — free copy via osf.io (preprint (PsyArXiv))
+  - Classroom study: interleaving topics in retrieval practice improved science exam performance vs blocked retrieval.
+- Pan, S. C., Tajran, J., Lovelett, J., Osuna, J., & Rickard, T. C. (2019). Does interleaved practice enhance foreign language learning? The effects of training schedule on Spanish verb conjugation skills. *Journal of Educational Psychology*, 111(7), 1172–1188. [doi:10.1037/edu0000336](https://doi.org/10.1037/edu0000336)
+  - Local: `pan2019-interleaving-spanish-verbs.pdf` (+ `.txt`) — free copy via sc-pan.github.io (author manuscript (first author's site))
+  - Interleaving Spanish preterite/imperfect conjugation practice didn't help within a single session, but across two weekly sessions it gave substantially better 1-week performance. Interleaving for L2 grammar needs multi-session practice. Local copy is the accepted manuscript.
+- Tauber, S. K., Dunlosky, J., Rawson, K. A., Wahlheim, C. N., & Jacoby, L. L. (2013). Self-regulated learning of a natural category: Do people interleave or block exemplars during study? *Psychonomic Bulletin & Review*, 20, 356–363. [doi:10.3758/s13423-012-0319-6](https://doi.org/10.3758/s13423-012-0319-6)
+  - Local: `tauber2013-self-regulated-interleaving.pdf` (+ `.txt`) — free copy via link.springer.com (publisher free copy)
+  - Given control, learners mostly block exemplars, so they don't spontaneously interleave.
+- Tinkham, T. (1997). The effects of semantic and thematic clustering on the learning of second language vocabulary. *Second Language Research*, 13(2), 138–163. [doi:10.1191/026765897672376469](https://doi.org/10.1191/026765897672376469)
+  - Local: `tinkham1997-semantic-thematic-clustering.pdf` (+ `.txt`) — supplied by the project owner 2026-11-10 (published version)
+  - Learning semantically clustered words (e.g. all fruits) together *impedes* learning vs thematically clustered ones (e.g. "frog, pond, hop, slippery"). Interference among similar new items argues against introducing near-synonyms / confusable cards at the same time.
+- Nakata, T., & Suzuki, Y. (2019). Effects of massing and spacing on the learning of semantically related and unrelated words. *Studies in Second Language Acquisition*, 41(2), 287–311. [doi:10.1017/S0272263118000219](https://doi.org/10.1017/S0272263118000219)
+  - Local: `nakata2019-semantically-related-words-spacing.pdf` (+ `.txt`) — free copy via www.cambridge.org
+  - 133 learners, 48 English–Japanese pairs. Related and unrelated items did not differ in posttest scores, but related items produced more *interference errors* (confusing one related word for another). Contrary to the authors' hypothesis, spacing helped unrelated items more than related ones. Directly relevant to sibling/similar-card handling, and a sign that the classic semantic-clustering penalty is less consistent than often claimed.
+- Nation, I. S. P. (2000). Learning vocabulary in lexical sets: Dangers and guidelines. *TESOL Journal*, 9(2), 6–10. (no DOI)
+  - Local: `nation2000-lexical-sets.pdf` (+ `.txt`) — free copy via www.wgtn.ac.nz (published version scan, image-only, verified by OCR (Nation's VUW page); fetched per hint for nation2001-learning-vocabulary-book)
+  - Practitioner synthesis of the interference literature: avoid presenting opposites, synonyms and same-category words together at first. Introduce one, consolidate, then the other.
+
+## 8. Mnemonics and expert memory
+
+- Dresler, M., Shirer, W. R., Konrad, B. N., Müller, N. C. J., Wagner, I. C., Fernández, G., Czisch, M., & Greicius, M. D. (2017). Mnemonic training reshapes brain networks to support superior memory. *Neuron*, 93(5), 1227–1235. [doi:10.1016/j.neuron.2017.02.003](https://doi.org/10.1016/j.neuron.2017.02.003)
+  - Local: `dresler2017-mnemonic-training-brain.txt` (text only, no PDF) — free copy via pmc-oa-opendata.s3.amazonaws.com (PMC author manuscript plain text (PMC5439266); PDFs at cell.com/PMC bot-blocked, Radboud repo bitstream 403)
+  - Memory athletes (top-50 ranked) differ from matched controls in brain-network connectivity, not anatomy. Untrained people given 6 weeks of method-of-loci training (30 min/day) improved steadily: words memorized in 5 minutes rose from ≈17 to ≈42 over training. They beat active and passive controls at 20 minutes, 24 hours, and a 4-month retest, and their connectivity shifted toward the athletes' pattern. Local copy is PMC author-manuscript text. The leading "beyond SRS" evidence: mnemonic skill is trainable by ordinary people.
+- Wagner, I. C., Konrad, B. N., Schuster, P., Weisig, S., Repantis, D., Ohla, K., Kühn, S., Fernández, G., Steiger, A., Lamm, C., Czisch, M., & Dresler, M. (2021). Durable memories and efficient neural coding through mnemonic training using the method of loci. *Science Advances*, 7(10), eabc7606. [doi:10.1126/sciadv.abc7606](https://doi.org/10.1126/sciadv.abc7606)
+  - Local: `wagner2021-durable-memories-loci.pdf` (+ `.txt`) — free copy via www.biorxiv.org
+  - Follow-up to Dresler 2017: loci-trained participants showed better 4-month retention of word lists than active (working-memory) and passive controls, with more efficient neural coding. Durability evidence, not just immediate recall. Local copy is the bioRxiv preprint.
+- Twomey, C., & Kroneisen, M. (2021). The effectiveness of the loci method as a mnemonic device: Meta-analysis. *Quarterly Journal of Experimental Psychology*, 74(8), 1317–1326. [doi:10.1177/1747021821993457](https://doi.org/10.1177/1747021821993457)
+  - Local: **lead only** (possible accepted manuscript at MADOC (Mannheim) but site is behind a bot challenge; St Patrick's repository record has no PDF)
+  - Meta-analysis of method-of-loci studies: a reliable, substantial benefit over control strategies, mostly for list recall. Few studies test long delays or non-list material (lead only; effect size not re-checked).
+- Maguire, E. A., Valentine, E. R., Wilding, J. M., & Kapur, N. (2003). Routes to remembering: The brains behind superior memory. *Nature Neuroscience*, 6(1), 90–95. [doi:10.1038/nn988](https://doi.org/10.1038/nn988)
+  - Local: `maguire2003-routes-to-remembering.pdf` (+ `.txt`) — free copy via sites.uni.edu (published version (Univ. Northern Iowa course page))
+  - World Memory Championship competitors had normal IQ and brain structure. Their edge came from strategy (~90% used method of loci), engaging spatial-navigation regions.
+- Legge, E. L. G., Madan, C. R., Ng, E. T., & Caplan, J. B. (2012). Building a memory palace in minutes: Equivalent memory performance using virtual versus conventional environments with the method of loci. *Acta Psychologica*, 141(3), 380–390. [doi:10.1016/j.actpsy.2012.09.002](https://doi.org/10.1016/j.actpsy.2012.09.002)
+  - Local: `legge2012-virtual-memory-palace.pdf` (+ `.txt`) — free copy via web.archive.org (published version (Caplan lab U Alberta, via Wayback; live host times out))
+  - Briefly explored *virtual* environments worked as well as familiar real ones for the method of loci. An app could supply ready-made palaces.
+- Krokos, E., Plaisant, C., & Varshney, A. (2019). Virtual memory palaces: Immersion aids recall. *Virtual Reality*, 23, 1–15. [doi:10.1007/s10055-018-0346-3](https://doi.org/10.1007/s10055-018-0346-3)
+  - Local: `krokos2019-virtual-memory-palaces-immersion.pdf` (+ `.txt`) — free copy via obj.umiacs.umd.edu (published version (UMD UMIACS host))
+  - Head-mounted VR memory palaces gave ~9% better recall than desktop displays.
+- Roediger, H. L. (1980). The effectiveness of four mnemonics in ordering recall. *Journal of Experimental Psychology: Human Learning and Memory*, 6(5), 558–567. [doi:10.1037/0278-7393.6.5.558](https://doi.org/10.1037/0278-7393.6.5.558)
+  - Local: `roediger1980-four-mnemonics.pdf` (+ `.txt`) — free copy via web.archive.org (published version (Roediger Memory Lab, WashU, via Wayback archive))
+  - Compares loci, peg-word, link, and imagery mnemonics with rote rehearsal. Loci and peg excel for *ordered* recall. All imagery methods beat rehearsal.
+- Bellezza, F. S. (1981). Mnemonic devices: Classification, characteristics, and criteria. *Review of Educational Research*, 51(2), 247–275. [doi:10.3102/00346543051002247](https://doi.org/10.3102/00346543051002247)
+  - Local: **lead only** (only paywalled (no repository copy found))
+  - Taxonomy of mnemonics (organizational vs encoding; peg-type vs chain-type) with criteria (constructibility, associability, discriminability, invertibility). Useful design vocabulary for a mnemonic-assist feature.
+- Atkinson, R. C., & Raugh, M. R. (1975). An application of the mnemonic keyword method to the acquisition of a Russian vocabulary. *Journal of Experimental Psychology: Human Learning and Memory*, 104(2), 126–133. [doi:10.1037/0278-7393.1.2.126](https://doi.org/10.1037/0278-7393.1.2.126)
+  - Local: `atkinson1975-keyword-method.pdf` (+ `.txt`) — free copy via escholarship.org
+  - Keyword method (sound-alike L1 keyword + interactive image) produced large gains in Russian vocabulary recall over self-selected strategies, including at a 6-week test. Local copy is the Stanford IMSSS technical-report version (UC eScholarship).
+- Pressley, M., Levin, J. R., & Delaney, H. D. (1982). The mnemonic keyword method. *Review of Educational Research*, 52(1), 61–91. [doi:10.3102/00346543052001061](https://doi.org/10.3102/00346543052001061)
+  - Local: **lead only** (only paywalled (CiteSeerX copy listed but CiteSeerX blocks curl))
+  - Review of ~50 keyword studies: large immediate benefits across ages for receptive (L2→L1) recall. Weaker for productive recall and for abstract words.
+- Wang, A. Y., Thomas, M. H., & Ouellette, J. A. (1992). Keyword mnemonic and retention of second-language vocabulary words. *Journal of Educational Psychology*, 84(4), 520–528. [doi:10.1037/0022-0663.84.4.520](https://doi.org/10.1037/0022-0663.84.4.520)
+  - Local: `wang1992-keyword-mnemonic-retention.pdf` (+ `.txt`) — supplied by the project owner 2026-11-10 (published version)
+  - **Durability critique.** Keyword-learned words were recalled better immediately but *forgotten faster*: at 1 week, rote learners caught up or overtook them unless there was an immediate test.
+- Wang, A. Y., & Thomas, M. H. (1995). Effect of keywords on long-term retention: Help or hindrance? *Journal of Educational Psychology*, 87(3), 468–475. [doi:10.1037/0022-0663.87.3.468](https://doi.org/10.1037/0022-0663.87.3.468)
+  - Local: `wang1995-keywords-long-term-retention.pdf` (+ `.txt`) — supplied by the project owner 2026-11-10 (published version)
+  - Keyword learners beat semantic-context learners on an immediate test but fell behind after 2 days (incidental learning). In Exp 3 the faster keyword forgetting appeared only for items studied once; with three or five study presentations the two groups forgot at similar rates. The manipulation was study repetitions, not testing; that keyword memories "will benefit from repeated testing and rehearsal" is the authors' inference. A mnemonic plus SRS is plausibly better than either alone.
+- Higbee, K. L. (1997). Novices, apprentices, and mnemonists: Acquiring expertise with the phonetic mnemonic. *Applied Cognitive Psychology*, 11(2), 147–161. [doi:10.1002/(SICI)1099-0720(199704)11:2<147::AID-ACP424>3.0.CO;2-X](https://doi.org/10.1002/(SICI)1099-0720(199704)11:2<147::AID-ACP424>3.0.CO;2-X)
+  - Local: **lead only** (only paywalled (no repository copy found))
+  - One of the few studies of the phonetic/major system. It takes substantial practice before it beats rote learning, after which it helps for numbers. Setup cost is the main barrier.
+- Ericsson, K. A., Chase, W. G., & Faloon, S. (1980). Acquisition of a memory skill. *Science*, 208(4448), 1181–1182. [doi:10.1126/science.7375930](https://doi.org/10.1126/science.7375930)
+  - Local: **lead only** (DTIC tech report of the same work (ADA084754) exists but DTIC was 'Under Maintenance'; retry later)
+  - After ~230 h of practice, an average student (SF) raised digit span from 7 to 79 by chunking digits as running times. Span for letters stayed at ~6. Skilled memory is domain-specific, built on retrieval structures in LTM.
+- Ericsson, K. A., & Kintsch, W. (1995). Long-term working memory. *Psychological Review*, 102(2), 211–245. [doi:10.1037/0033-295X.102.2.211](https://doi.org/10.1037/0033-295X.102.2.211)
+  - Local: **lead only** (only paywalled (not on Ericsson FSU or Kintsch LSA archived pages))
+  - Experts use retrieval structures in LTM to extend working memory in their domain. Mass memorization builds the knowledge base that makes later learning faster, which argues for curricula that build schemas, not isolated facts.
+- Chase, W. G., & Simon, H. A. (1973). Perception in chess. *Cognitive Psychology*, 4(1), 55–81. [doi:10.1016/0010-0285(73)90004-2](https://doi.org/10.1016/0010-0285(73)90004-2)
+  - Local: `chase1973-perception-chess.pdf` (+ `.txt`) — free copy via matt.colorado.edu (published version (course page, matt.colorado.edu))
+  - Masters recall real positions far better than novices but not random ones. Expertise is a large store of chunks (estimated 10,000–100,000).
+- Gobet, F., Lane, P. C. R., Croker, S., Cheng, P. C.-H., Jones, G., Oliver, I., & Pine, J. M. (2001). Chunking mechanisms in human learning. *Trends in Cognitive Sciences*, 5(6), 236–243. [doi:10.1016/S1364-6613(00)01662-4](https://doi.org/10.1016/S1364-6613(00)01662-4)
+  - Local: `gobet2001-chunking-mechanisms.pdf` (+ `.txt`) — free copy via web.archive.org (published version (Gobet Brunel author page, via Wayback archive))
+  - Review of chunking/template theory (CHREST) across chess, language, and memory experts.
+- Ericsson, K. A. (2003). Exceptional memorizers: Made, not born. *Trends in Cognitive Sciences*, 7(6), 233–235. [doi:10.1016/S1364-6613(03)00103-7](https://doi.org/10.1016/S1364-6613(03)00103-7)
+  - Local: **lead only** (only paywalled (no repository copy found))
+  - Commentary on Maguire et al.: superior memory reflects acquired skill and strategy, not innate capacity.
+- Miller, G. A. (1956). The magical number seven, plus or minus two: Some limits on our capacity for processing information. *Psychological Review*, 63(2), 81–97. [doi:10.1037/h0043158](https://doi.org/10.1037/h0043158)
+  - Local: `miller1956-magical-number-seven.pdf` (+ `.txt`) — free copy via labs.la.utexas.edu (full-text transcription from York U Classics in the History of Psychology, PDF hosted on UT Austin Gilden lab page (not publisher layout))
+  - Short-term capacity is limited in chunks, not bits, and recoding into larger chunks expands what can be held. The origin of chunking.
+
+## 9. Metamemory: judgments of learning, illusions, learner control
+
+- Koriat, A. (1997). Monitoring one's own knowledge during study: A cue-utilization approach to judgments of learning. *Journal of Experimental Psychology: General*, 126(4), 349–370. [doi:10.1037/0096-3445.126.4.349](https://doi.org/10.1037/0096-3445.126.4.349)
+  - Local: `koriat1997-cue-utilization-jol.pdf` (+ `.txt`) — free copy via web.archive.org (published version (Koriat page at IIPDM Haifa, via Wayback archive))
+  - JOLs are inferences from intrinsic (item), extrinsic (conditions), and mnemonic (fluency) cues. Practice improves resolution but induces *underconfidence with practice*. Self-ratings track fluency, not memory directly.
+- Koriat, A., Bjork, R. A., Sheffer, L., & Bar, K. (2004). Predicting one's own forgetting: The role of experience-based and theory-based processes. *Journal of Experimental Psychology: General*, 133(4), 643–656. [doi:10.1037/0096-3445.133.4.643](https://doi.org/10.1037/0096-3445.133.4.643)
+  - Local: `koriat2004-predicting-forgetting.pdf` (+ `.txt`) — free copy via bjorklab.psych.ucla.edu (published version (Bjork lab))
+  - People's predictions are insensitive to retention interval: they predict nearly the same recall for 10 min vs 1 week unless the interval is made salient. Learners can't intuit forgetting, so the scheduler must.
+- Koriat, A., & Bjork, R. A. (2005). Illusions of competence in monitoring one's knowledge during study. *JEP: Learning, Memory, and Cognition*, 31(2), 187–194. [doi:10.1037/0278-7393.31.2.187](https://doi.org/10.1037/0278-7393.31.2.187)
+  - Local: `koriat2005-illusions-of-competence-foresight.pdf` (+ `.txt`) — free copy via bjorklab.psych.ucla.edu (published version (Bjork lab))
+  - "Foresight bias": when the answer is present at study, learners overestimate how retrievable it will be from the cue alone. Flipping to the back of a card too quickly produces exactly this illusion, which argues for forcing a retrieval attempt before revealing.
+- Kornell, N., & Bjork, R. A. (2009). A stability bias in human memory: Overestimating remembering and underestimating learning. *Journal of Experimental Psychology: General*, 138(4), 449–468. [doi:10.1037/a0017350](https://doi.org/10.1037/a0017350)
+  - Local: `kornell2009-stability-bias.pdf` (+ `.txt`) — free copy via bjorklab.psych.ucla.edu (published version (Bjork lab))
+  - People assume memory stays as it is: they underestimate both future forgetting and the benefit of future study.
+- Kornell, N., Rhodes, M. G., Castel, A. D., & Tauber, S. K. (2011). The ease-of-processing heuristic and the stability bias: Dissociating memory, memory beliefs, and memory judgments. *Psychological Science*, 22(6), 787–794. [doi:10.1177/0956797611407929](https://doi.org/10.1177/0956797611407929)
+  - Local: `kornell2011-ease-of-processing-stability.pdf` (+ `.txt`) — free copy via web.archive.org (published version (Castel lab page, via Wayback archive; live site down))
+  - JOLs are driven by processing ease at study, not by beliefs about memory. Font size affected JOLs, not recall.
+- Rhodes, M. G., & Castel, A. D. (2008). Memory predictions are influenced by perceptual information: Evidence for metacognitive illusions. *Journal of Experimental Psychology: General*, 137(4), 615–625. [doi:10.1037/a0013684](https://doi.org/10.1037/a0013684)
+  - Local: `rhodes2008-font-size-illusion.pdf` (+ `.txt`) — free copy via web.archive.org (published version (Castel lab page, via Wayback archive; live site down))
+  - Large-font words received higher JOLs with no recall benefit. Perceptual fluency fools self-assessment, so card presentation can bias self-grading.
+- Nelson, T. O., & Dunlosky, J. (1991). When people's judgments of learning (JOLs) are extremely accurate at predicting subsequent recall: The "delayed-JOL effect." *Psychological Science*, 2(4), 267–270. [doi:10.1111/j.1467-9280.1991.tb00147.x](https://doi.org/10.1111/j.1467-9280.1991.tb00147.x)
+  - Local: `nelson1991-delayed-jol-effect.pdf` (+ `.txt`) — supplied by the project owner 2026-11-10 (published version; the text layer is the publisher's OCR of a scan, so expect OCR noise in the `.txt`)
+  - JOLs made after a delay, from the cue alone, are far more accurate than immediate JOLs (resolution ≈ 0.90 vs 0.38). Self-grades given during a genuine delayed retrieval attempt (as in SRS) are much more trustworthy than "do I know this?" ratings.
+- Dunlosky, J., & Rawson, K. A. (2012). Overconfidence produces underachievement: Inaccurate self evaluations undermine students' learning and retention. *Learning and Instruction*, 22(4), 271–280. [doi:10.1016/j.learninstruc.2011.08.003](https://doi.org/10.1016/j.learninstruc.2011.08.003)
+  - Local: `dunlosky2012-overconfidence-underachievement.pdf` (+ `.txt`) — supplied by the project owner 2026-11-10 (published version)
+  - **Key for self-graded SRS.** Learners typed definitions from memory and self-scored each attempt, either with no standard (the correct definition appeared only after the judgment) or against a checklist of the answer's idea units. Items were dropped after three self-judged-correct recalls. They often judged partially correct or wrong answers as correct, retired those items prematurely, and retained less on a 2-day test. Self-grading accuracy predicted later retention, and idea-unit standards improved both. Argues for objective checks or calibration of "Good" presses.
+- Rawson, K. A., & Dunlosky, J. (2007). Improving students' self-evaluation of learning for key concepts in textbook materials. *European Journal of Cognitive Psychology*, 19(4–5), 559–579. [doi:10.1080/09541440701326022](https://doi.org/10.1080/09541440701326022)
+  - Local: `rawson2007-self-evaluation-key-concepts.pdf` (+ `.txt`) — supplied by the project owner 2026-11-10 (published version)
+  - Showing the correct answer at self-evaluation time reduced (but did not eliminate) overconfidence in grading one's own recall. Commission errors were frequently judged correct.
+- Dunlosky, J., Hartwig, M. K., Rawson, K. A., & Lipko, A. R. (2011). Improving college students' evaluation of text learning using idea-unit standards. *Quarterly Journal of Experimental Psychology*, 64(3), 467–484. [doi:10.1080/17470218.2010.502239](https://doi.org/10.1080/17470218.2010.502239)
+  - Local: `dunlosky2011-idea-unit-standards.pdf` (+ `.txt`) — supplied by the project owner 2026-11-10 (published version)
+  - Breaking the correct answer into idea units (checklist) made self-scoring markedly more accurate. A cheap UI intervention for long-answer cards.
+- Kornell, N., & Bjork, R. A. (2007). The promise and perils of self-regulated study. *Psychonomic Bulletin & Review*, 14(2), 219–224. [doi:10.3758/BF03194055](https://doi.org/10.3758/BF03194055)
+  - Local: `kornell2007-self-regulated-study.pdf` (+ `.txt`) — free copy via bjorklab.psych.ucla.edu (published version (Bjork lab))
+  - Review plus a survey of 472 UCLA students. Most students self-test to *check* what they know rather than to learn, and study whatever is due next. Few revisit material after it seems learned.
+- Kornell, N., & Bjork, R. A. (2008). Optimising self-regulated study: The benefits—and costs—of dropping flashcards. *Memory*, 16(2), 125–136. [doi:10.1080/09658210701763899](https://doi.org/10.1080/09658210701763899)
+  - Local: `kornell2008-dropping-flashcards.pdf` (+ `.txt`) — free copy via bjorklab.psych.ucla.edu (author manuscript (Bjork lab))
+  - Four experiments: letting learners drop the flashcards they thought they knew had small but consistently *negative* effects on learning, because monitoring was inaccurate and learners undervalued further study of known items. Implication: graduation/suspension decisions should be made by the system, conservatively.
+- Karpicke, J. D. (2009). Metacognitive control and strategy selection: Deciding to practice retrieval during learning. *Journal of Experimental Psychology: General*, 138(4), 469–486. [doi:10.1037/a0017341](https://doi.org/10.1037/a0017341)
+  - Local: `karpicke2009-metacognitive-retrieval-choice.pdf` (+ `.txt`) — free copy via learninglab.psych.purdue.edu (lab-hosted (Karpicke lab))
+  - Given choice, learners drop items from testing after one recall and prefer restudy, showing overconfidence and poor strategy choice.
+- Karpicke, J. D., Butler, A. C., & Roediger, H. L. (2009). Metacognitive strategies in student learning: Do students practise retrieval when they study on their own? *Memory*, 17(4), 471–479. [doi:10.1080/09658210802647009](https://doi.org/10.1080/09658210802647009)
+  - Local: `karpicke2009-students-practice-retrieval.pdf` (+ `.txt`) — free copy via learninglab.psych.purdue.edu (lab-hosted (Karpicke lab))
+  - Survey of 177 students: 84% listed rereading as a strategy, and only 11% reported practising retrieval while studying.
+- Metcalfe, J., & Kornell, N. (2005). A region of proximal learning model of study time allocation. *Journal of Memory and Language*, 52(4), 463–477. [doi:10.1016/j.jml.2004.12.001](https://doi.org/10.1016/j.jml.2004.12.001)
+  - Local: `metcalfe2005-region-proximal-learning.pdf` (+ `.txt`) — free copy via web.archive.org (published version (Metcalfe lab page, via Wayback archive; live site Cloudflare-blocked))
+  - Learners preferentially study items just beyond what they know (not the hardest) and stop when progress stalls. A model of item selection that an app might emulate for new-card introduction.
+- Tullis, J. G., & Benjamin, A. S. (2011). On the effectiveness of self-paced learning. *Journal of Memory and Language*, 64(2), 109–118. [doi:10.1016/j.jml.2010.11.002](https://doi.org/10.1016/j.jml.2010.11.002)
+  - Local: `tullis2011-self-paced-learning.pdf` (+ `.txt`) — free copy via www.ideals.illinois.edu
+  - Self-paced study beat yoked (others') schedules, because learners use item-specific monitoring. Metacognition isn't useless, and it is most useful for *time allocation* within a trial. Local copy is Tullis's dissertation covering this work.
+- Yan, V. X., Bjork, E. L., & Bjork, R. A. (2016). On the difficulty of mending metacognitive illusions: A priori theories, fluency effects, and misattributions of the interleaving benefit. *Journal of Experimental Psychology: General*, 145(7), 918–933. [doi:10.1037/xge0000177](https://doi.org/10.1037/xge0000177)
+  - Local: `yan2016-mending-metacognitive-illusions.pdf` (+ `.txt`) — free copy via sites.lifesci.ucla.edu (published version, online-first (Bjork lab))
+  - Even after experiencing and being told about the interleaving benefit, most learners kept believing blocking was better. Explanations alone don't fix beliefs, so defaults matter more than education.
+- Double, K. S., Birney, D. P., & Walker, S. A. (2018). A meta-analysis and systematic review of reactivity to judgements of learning. *Memory*, 26(6), 741–750. [doi:10.1080/09658211.2017.1404111](https://doi.org/10.1080/09658211.2017.1404111)
+  - Local: `double2018-jol-reactivity-meta.pdf` (+ `.txt`) — free copy via osf.io (uncorrected proofs (authors OSF project rjfk6))
+  - Overall, making JOLs did not significantly change memory (g ≈ .05). But there was moderate *positive* reactivity for related word pairs (g ≈ .32) and word lists (g ≈ .38), and none for unrelated pairs. Asking for confidence ratings is not always a neutral measurement.
+- Rivers, M. L. (2021). Metacognition about practice testing: A review of learners' beliefs, monitoring, and control of test-enhanced learning. *Educational Psychology Review*, 33, 823–862. [doi:10.1007/s10648-020-09578-2](https://doi.org/10.1007/s10648-020-09578-2)
+  - Local: **lead only** (only paywalled (no OA per OpenAlex/S2; no OSF preprint found))
+  - Review of what learners know and do about retrieval practice. They underappreciate it, mainly use it for monitoring, and stop too early.
+
+## 10. Sleep, consolidation, reconsolidation, other state factors
+
+- Diekelmann, S., & Born, J. (2010). The memory function of sleep. *Nature Reviews Neuroscience*, 11(2), 114–126. [doi:10.1038/nrn2762](https://doi.org/10.1038/nrn2762)
+  - Local: **lead only** (only paywalled; nature.com PDF returns HTML; Univ. Bern ILIAS course copy requires login)
+  - Active systems consolidation: during slow-wave sleep, hippocampal replay redistributes new memories to neocortex. Sleep shortly after learning benefits declarative memory.
+- Rasch, B., & Born, J. (2013). About sleep's role in memory. *Physiological Reviews*, 93(2), 681–766. [doi:10.1152/physrev.00032.2012](https://doi.org/10.1152/physrev.00032.2012)
+  - Local: `rasch2013-sleep-role-memory.pdf` (+ `.txt`) — free copy via princetonuniversity.github.io (published version (Princeton NEU-PSY-502 course page; also in PMC3768102))
+  - The comprehensive review of sleep and memory (systems consolidation, synaptic homeostasis, TMR, development).
+- Stickgold, R. (2005). Sleep-dependent memory consolidation. *Nature*, 437(7063), 1272–1278. [doi:10.1038/nature04286](https://doi.org/10.1038/nature04286)
+  - Local: `stickgold2005-sleep-consolidation.pdf` (+ `.txt`) — free copy via zenodo.org (published version (Zenodo record 896686))
+  - Earlier review, with emphasis on procedural/perceptual learning and REM.
+- Gais, S., Lucas, B., & Born, J. (2006). Sleep after learning aids memory recall. *Learning & Memory*, 13(3), 259–262. [doi:10.1101/lm.132106](https://doi.org/10.1101/lm.132106)
+  - Local: `gais2006-sleep-after-learning.pdf` (+ `.txt`) — free copy via ecommons.cornell.edu (published version (Cornell eCommons, CC BY-NC-ND))
+  - High-school students' English vocabulary was retained better when sleep followed learning within a few hours, independent of time of day and interference, and sleep deprivation hurt retention even after recovery sleep. Evening sessions for new cards might help.
+- Mazza, S., Gerbier, E., Gustin, M.-P., Kasikci, Z., Koenig, O., Toppino, T. C., & Magnin, M. (2016). Relearn faster and retain longer: Along with practice, sleep makes perfect. *Psychological Science*, 27(10), 1321–1330. [doi:10.1177/0956797616659930](https://doi.org/10.1177/0956797616659930)
+  - Local: `mazza2016-relearn-faster-sleep.pdf` (+ `.txt`) — supplied by the project owner 2026-11-10 (published version, OnlineFirst pagination 1–10)
+  - Learning in the evening, sleeping, then relearning next morning needed fewer relearning trials and gave better 1-week and 6-month retention than learning/relearning within a day. Combines sleep with successive relearning.
+- Bell, M. C., Kawadri, N., Simone, P. M., & Wiseheart, M. (2014). Long-term memory, sleep, and the spacing effect. *Memory*, 22(3), 276–283. [doi:10.1080/09658211.2013.778294](https://doi.org/10.1080/09658211.2013.778294)
+  - Local: `bell2014-sleep-spacing-effect.pdf` (+ `.txt`) — supplied by the project owner 2026-11-10 (published version)
+  - 141 students learned 20 Swahili–English pairs, restudied after a massed, 12-hour same-day, 12-hour overnight or 24-hour gap, and were tested 10 days later. The 24-hour and 12-hour-overnight gaps beat massed (by 23.3 and 14.3 percentage points); 12 hours within one day did not. The direct overnight vs same-day comparison was not significant (p = .19), so the authors conclude that sleep only partly accounts for the benefit of a one-day gap.
+- Berres, S., & Erdfelder, E. (2021). The sleep benefit in episodic memory: An integrative review and a meta-analysis. *Psychological Bulletin*, 147(12), 1309–1353. [doi:10.1037/bul0000350](https://doi.org/10.1037/bul0000350)
+  - Local: `berres2021-sleep-benefit-meta.pdf` (+ `.txt`) — free copy via osf.io (preprint (PsyArXiv/OSF))
+  - Large meta-analysis: sleep after learning reliably benefits episodic memory, with moderate effects, moderated by retention interval and design. Preprint copy.
+- Cordi, M. J., & Rasch, B. (2021). How robust are sleep-mediated memory benefits? *Current Opinion in Neurobiology*, 67, 1–7. [doi:10.1016/j.conb.2020.06.002](https://doi.org/10.1016/j.conb.2020.06.002)
+  - Local: `cordi2021-robustness-sleep-memory-benefits.pdf` (+ `.txt`) — supplied by the project owner 2026-11-10 (published version)
+  - Sober recent assessment: sleep benefits on declarative memory are smaller and less consistent than early studies suggested. Many null results, and correlations with sleep features (spindles etc.) are unreliable. Read before building anything sleep-based.
+- Hu, X., Cheng, L. Y., Chiu, M. H., & Paller, K. A. (2020). Promoting memory consolidation during sleep: A meta-analysis of targeted memory reactivation. *Psychological Bulletin*, 146(3), 218–244. [doi:10.1037/bul0000223](https://doi.org/10.1037/bul0000223)
+  - Local: `hu2020-tmr-meta.pdf` (+ `.txt`) — free copy via faculty.wcas.northwestern.edu (published version (Paller lab))
+  - 91 experiments, 212 effect sizes, N = 2,004: replaying learning-associated cues (sounds/odors) during NREM sleep improves later memory (g ≈ 0.29). No benefit for cues during REM or wake. A real but small effect that an app with audio could in principle exploit.
+- Rudoy, J. D., Voss, J. L., Westerberg, C. E., & Paller, K. A. (2009). Strengthening individual memories by reactivating them during sleep. *Science*, 326(5956), 1079. [doi:10.1126/science.1179013](https://doi.org/10.1126/science.1179013)
+  - Local: `rudoy2009-strengthening-individual-memories.pdf` (+ `.txt`) — free copy via faculty.wcas.northwestern.edu (published version + supporting online material (Paller lab))
+  - Item-specific TMR: object locations whose sounds were played during slow-wave sleep were remembered better.
+- Schreiner, T., & Rasch, B. (2015). Boosting vocabulary learning by verbal cueing during sleep. *Cerebral Cortex*, 25(11), 4169–4179. [doi:10.1093/cercor/bhu139](https://doi.org/10.1093/cercor/bhu139)
+  - Local: `schreiner2015-vocab-cueing-sleep.pdf` (+ `.txt`) — free copy via folia.unifr.ch (published version (Univ. Fribourg FOLIA repository))
+  - Replaying Dutch words during NREM sleep improved recall of their German translations. TMR applied directly to L2 vocabulary.
+- Nader, K., Schafe, G. E., & LeDoux, J. E. (2000). Fear memories require protein synthesis in the amygdala for reconsolidation after retrieval. *Nature*, 406(6797), 722–726. [doi:10.1038/35021052](https://doi.org/10.1038/35021052)
+  - Local: **lead only** (only paywalled; LeDoux lab publications page links only to nature.com)
+  - Retrieved memories become labile again and must be restabilized (reconsolidation). This is the conceptual basis for retrieval modifying memory.
+- Lee, J. L. C., Nader, K., & Schiller, D. (2017). An update on memory reconsolidation updating. *Trends in Cognitive Sciences*, 21(7), 531–545. [doi:10.1016/j.tics.2017.04.006](https://doi.org/10.1016/j.tics.2017.04.006)
+  - Local: `lee2017-reconsolidation-update.txt` (text only, no PDF) — free copy via pmc-oa-opendata.s3.amazonaws.com (PMC author manuscript text (PMC5605913); Birmingham accepted-manuscript PDF behind Cloudflare: https://research.birmingham.ac.uk/files/40975303/LeeNaderSchiller_TICS_JLedits_ds_jl.pdf)
+  - Reviews reconsolidation-based updating, its boundary conditions (prediction error, memory age/strength), and human evidence.
+- Elsey, J. W. B., Van Ast, V. A., & Kindt, M. (2018). Human memory reconsolidation: A guiding framework and critical review of the evidence. *Psychological Bulletin*, 144(8), 797–848. [doi:10.1037/bul0000152](https://doi.org/10.1037/bul0000152)
+  - Local: `elsey2018-human-reconsolidation-review.pdf` (+ `.txt`) — free copy via pure.uva.nl (thesis-chapter version of the published review (Elsey PhD thesis, UvA-DARE); PDF has xref errors but text extracts fully)
+  - Critical review: human reconsolidation findings are inconsistent and boundary conditions are poorly understood. Not a basis for design yet.
+- Dewar, M., Alber, J., Butler, C., Cowan, N., & Della Sala, S. (2012). Brief wakeful resting boosts new memories over the long term. *Psychological Science*, 23(9), 955–960. [doi:10.1177/0956797612441220](https://doi.org/10.1177/0956797612441220)
+  - Local: **lead only** (published-version PDF reportedly on Postle lab (UW-Madison) old site, but host times out; ORA and Heriot-Watt records have no file)
+  - 10 minutes of quiet rest after learning improved story recall a week later vs doing a spot-the-difference task. Suggests not cramming another deck right after new cards. Small samples, so treat as tentative.
+- Roig, M., Nordbrandt, S., Geertsen, S. S., & Nielsen, J. B. (2013). The effects of cardiovascular exercise on human memory: A review with meta-analysis. *Neuroscience & Biobehavioral Reviews*, 37(8), 1645–1666. [doi:10.1016/j.neubiorev.2013.06.012](https://doi.org/10.1016/j.neubiorev.2013.06.012)
+  - Local: **lead only** (only paywalled; Copenhagen research profile has no file)
+  - Acute exercise around learning gives small-to-moderate benefits for long-term memory. Chronic training effects are smaller. The only exercise item collected; the evidence is moderate and heterogeneous.
+
+## 11. Vocabulary and second-language learning
+
+- Nation, I. S. P. (2006). How large a vocabulary is needed for reading and listening? *Canadian Modern Language Review*, 63(1), 59–82. [doi:10.3138/cmlr.63.1.59](https://doi.org/10.3138/cmlr.63.1.59)
+  - Local: `nation2006-vocabulary-size-reading.pdf` (+ `.txt`) — free copy via www.wgtn.ac.nz (published version (Nation's VUW publications page))
+  - ~8,000–9,000 word families for reading and ~6,000–7,000 for listening, for 98% text coverage. Sizes the target for L2 mass memorization and supports frequency-ordered decks.
+- Nation, I. S. P. (2001/2013/2022). *Learning Vocabulary in Another Language*. Cambridge University Press. (book)
+  - Local: **lead only** (book (CUP), not free; Nation (2000) lexical-sets article fetched instead as nation2000-lexical-sets)
+  - The standard reference on L2 vocabulary: frequency bands, the role of deliberate (word-card) learning alongside meaning-focused input, and what "knowing a word" involves (form/meaning/use, receptive/productive).
+- Laufer, B., & Hulstijn, J. (2001). Incidental vocabulary acquisition in a second language: The construct of task-induced involvement. *Applied Linguistics*, 22(1), 1–26. [doi:10.1093/applin/22.1.1](https://doi.org/10.1093/applin/22.1.1)
+  - Local: **lead only** (only paywalled (OUP); UvA-DARE record has no file. Note: paper is Laufer & Hulstijn (2001); list citation omits Hulstijn)
+  - Involvement Load Hypothesis: retention depends on need, search, and evaluation in the task. Tasks that make learners use words in context beat reading-only tasks.
+- Webb, S., Yanagisawa, A., & Uchihara, T. (2020). How effective are intentional vocabulary-learning activities? A meta-analysis. *The Modern Language Journal*, 104(4), 715–738. [doi:10.1111/modl.12671](https://doi.org/10.1111/modl.12671)
+  - Local: **lead only** (only paywalled (Wiley); no repository copy found in OpenAlex or search)
+  - Meta-analysis comparing intentional vocabulary activities (flashcards, word lists, writing, fill-in, etc.). Deliberate paired-associate methods are among the most effective for form–meaning links (lead only; per-activity figures not re-checked).
+- Uchihara, T., Webb, S., & Yanagisawa, A. (2019). The effects of repetition on incidental vocabulary learning: A meta-analysis of correlational studies. *Language Learning*, 69(3), 559–599. [doi:10.1111/lang.12343](https://doi.org/10.1111/lang.12343)
+  - Local: **lead only** (OSF project has only data/coding sheet, no manuscript; otherwise paywalled)
+  - Encounter frequency correlates moderately with incidental learning (r ≈ .34), with no magic number of exposures. Incidental reading alone is slow, which complements deliberate SRS.
+- Kim, S. K., & Webb, S. (2022). The effects of spaced practice on second language learning: A meta-analysis. *Language Learning*, 72(1), 269–319. [doi:10.1111/lang.12479](https://doi.org/10.1111/lang.12479)
+  - Local: **lead only** (only paywalled (Wiley); Kim's Western Univ. PhD thesis (Ch. 2 = this meta-analysis) listed at ir.lib.uwo.ca/etd/8600 but that repository now redirects to a library landing page)
+  - L2-specific meta-analysis: spacing helps vocabulary and grammar, with larger benefits for longer spacing and delayed posttests.
+- Nakata, T. (2011). Computer-assisted second language vocabulary learning in a paired-associate paradigm: A critical investigation of flashcard software. *Computer Assisted Language Learning*, 24(1), 17–38. [doi:10.1080/09588221.2010.520675](https://doi.org/10.1080/09588221.2010.520675)
+  - Local: **lead only** (only paywalled (T&F); only unofficial Scribd copy seen)
+  - Evaluates nine flashcard programs against research-derived criteria (input/output modes, retrieval, spacing, increasing retrieval effort, set size, word selection, multiple encodings). Essentially a requirements checklist for Ezber's vocab features.
+- Nakata, T. (2015). Effects of expanding and equal spacing on second language vocabulary learning: Does gradually increasing spacing increase vocabulary learning? *Studies in Second Language Acquisition*, 37(4), 677–711. [doi:10.1017/S0272263114000825](https://doi.org/10.1017/S0272263114000825)
+  - Local: **lead only** (only paywalled (CUP); related data may be in Nakata's 2013 VUW PhD thesis (Optimising second language vocabulary learning from flashcards), not checked)
+  - Computer-based L2 vocabulary: expanding vs equal spacing differed little. Absolute spacing mattered more.
+- Nakata, T., & Webb, S. (2016). Does studying vocabulary in smaller sets increase learning? The effects of part and whole learning on second language vocabulary acquisition. *Studies in Second Language Acquisition*, 38(3), 523–552. [doi:10.1017/S0272263115000236](https://doi.org/10.1017/S0272263115000236)
+  - Local: **lead only** (only paywalled (CUP); possibly derived from Nakata 2013 VUW PhD thesis)
+  - Studying in small sets didn't help. What mattered was spacing between repetitions (large sets give it automatically). Implication for how many new cards to interleave per session.
+- Nakata, T. (2017). Does repeated practice make perfect? The effects of within-session repeated retrieval on second language vocabulary learning. *Studies in Second Language Acquisition*, 39(4), 653–679. [doi:10.1017/S0272263116000280](https://doi.org/10.1017/S0272263116000280)
+  - Local: **lead only** (only paywalled (CUP))
+  - More within-session retrievals (1, 3, 5, 7) helped, with diminishing returns beyond ~5. Relevant to the number of learning steps.
+- Webb, S. (2009). The effects of receptive and productive learning of word pairs on vocabulary knowledge. *RELC Journal*, 40(3), 360–376. [doi:10.1177/0033688209343854](https://doi.org/10.1177/0033688209343854)
+  - Local: **lead only** (only paywalled (SAGE); VUW DSpace item 123456789/23701 is withdrawn)
+  - Productive (L1→L2) learning yields more productive knowledge and receptive learning more receptive knowledge (transfer-appropriate). Productive learning transfers somewhat better to receptive than vice versa.
+- Schneider, V. I., Healy, A. F., & Bourne, L. E. (2002). What is learned under difficult conditions is hard to forget: Contextual interference effects in foreign vocabulary acquisition, retention, and transfer. *Journal of Memory and Language*, 46(2), 419–440. [doi:10.1006/jmla.2001.2813](https://doi.org/10.1006/jmla.2001.2813)
+  - Local: **lead only** (only paywalled (Elsevier); no repository copy found)
+  - L1→L2 (harder) training was slower but gave better retention and transfer in both directions, and mixed-direction training adds contextual interference. Supports including the production direction despite its difficulty.
+- Steinel, M. P., Hulstijn, J. H., & Steinel, W. (2007). Second language idiom learning in a paired-associate paradigm: Effects of direction of learning, direction of testing, idiom imageability, and idiom transparency. *Studies in Second Language Acquisition*, 29(3), 449–484. [doi:10.1017/S0272263107070271](https://doi.org/10.1017/S0272263107070271)
+  - Local: `steinel2007-direction-of-learning-idioms.pdf` (+ `.txt`) — free copy via scholarlypublications.universiteitleiden.nl
+  - Performance was best when the learning direction matched the testing direction, which is a direct transfer-appropriate-processing result for card direction. Imageability helped. Local copy is from the Leiden repository.
+- Griffin, G., & Harley, T. A. (1996). List learning of second language vocabulary. *Applied Psycholinguistics*, 17(4), 443–460. [doi:10.1017/S0142716400008195](https://doi.org/10.1017/S0142716400008195)
+  - Local: **lead only**
+  - Classic direction study (11–13-year-olds learning French): L1→L2 presentation order was the more versatile when both production and comprehension are needed. Not free; Griffin's 1992 Warwick PhD thesis covering this work is at https://wrap.warwick.ac.uk/36070/.
+- Kang, S. H. K., Gollan, T. H., & Pashler, H. (2013). Don't just repeat after me: Retrieval practice is better than imitation for foreign vocabulary learning. *Psychonomic Bulletin & Review*, 20, 1259–1265. [doi:10.3758/s13423-013-0450-z](https://doi.org/10.3758/s13423-013-0450-z)
+  - Local: `kang2013-retrieval-vs-imitation-vocab.pdf` (+ `.txt`) — free copy via link.springer.com (publisher free copy)
+  - Retrieval practice of spoken Hebrew words beat listen-and-repeat imitation (the standard language-course method), including for pronunciation.
+- Barcroft, J. (2007). Effects of opportunities for word retrieval during second language vocabulary learning. *Language Learning*, 57(1), 35–56. [doi:10.1111/j.1467-9922.2007.00398.x](https://doi.org/10.1111/j.1467-9922.2007.00398.x)
+  - Local: **lead only** (only paywalled (Wiley); no repository copy found)
+  - More opportunities to retrieve L2 word forms during learning improved productive vocabulary vs additional exposures.
+- de Groot, A. M. B., & Keijzer, R. (2000). What is hard to learn is easy to forget: The roles of word concreteness, cognate status, and word frequency in foreign-language vocabulary learning and forgetting. *Language Learning*, 50(1), 1–40. [doi:10.1111/0023-8333.00110](https://doi.org/10.1111/0023-8333.00110)
+  - Local: `degroot2000-hard-to-learn-easy-to-forget.pdf` (+ `.txt`) — free copy via annettedegroot.com (published version (author site); scanned image PDF, no text layer - verified by OCR of p1)
+  - Concrete words, cognates, and high-frequency words are learned faster *and* forgotten more slowly. Item features (concreteness, cognate status) could seed initial difficulty estimates.
+
+## 12. Replication problems and claims to treat with caution
+
+- Taylor, A., Sanson, M., Burnell, R., Wade, K. A., & Garry, M. (2020). Disfluent difficulties are not desirable difficulties: The (lack of) effect of Sans Forgetica on memory. *Memory*, 28(7), 850–857. [doi:10.1080/09658211.2020.1758726](https://doi.org/10.1080/09658211.2020.1758726)
+  - Local: `taylor2020-sans-forgetica.pdf` (+ `.txt`) — free copy via wrap.warwick.ac.uk
+  - Preregistered studies: the "memory-boosting" disfluent font had no benefit. Perceptual disfluency ≠ desirable difficulty. Difficulty helps only when it engages retrieval/encoding.
+- Pashler et al. (2008) (see §1): Learning styles: no adequate evidence. Mentioned for completeness.
+- Simons et al. (2016) (see §1): No far transfer from brain training.
+- Nairne et al. (2007) (see §6): Survival processing: robust in free recall but shaky in cued tests, with small bias-corrected effects.
+- van Gog & Sweller (2015) (see §4): Testing effect may shrink for complex material; contested.
+- Cordi & Rasch (2021) (see §10): Sleep benefits smaller/less consistent than early work suggested.
+- Elsey et al. (2018) (see §10): Human reconsolidation evidence inconsistent.
+- Dewar et al. (2012) (see §10): Wakeful-rest effects come from small samples.

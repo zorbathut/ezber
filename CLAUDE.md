@@ -20,14 +20,15 @@ The following files are part of these instructions; read and follow them:
 ## Layout
 
 - `DESIGN.md` — what the ideal program would do and why, with evidence labels and open decisions.
+- `corpus/` — our own indexes of the reference material: `README.md`, `projects.md` (survey of open-source Anki alternatives and related projects), `data/README.md` (datasets and how to get them), and `papers/<topic>/README.md` (paper summaries, DOIs and which have local copies). These are our writing and are versioned here. The files they describe are not; see below.
 - `inbox/` — drop directory for files to be filed into the reference tree. Ignored by git.
 
-Reference material is kept outside this repository, in the sibling directory `../ezber-reference/`. It is not checked in anywhere: it is large, third-party, or private. A checkout on another machine will not have it. Paths in this repository that begin `corpus/` or `personal/` are relative to that directory.
+Reference material is kept outside this repository, in the sibling directory `../ezber-reference/`. It is not checked in anywhere: it is large, third-party, or private. A checkout on another machine will not have it.
 
-- `../ezber-reference/corpus/` — reference material gathered for design research. Third-party content; not our code. See its `README.md`.
-  - `corpus/src/` — cloned source of Anki and other SRS projects. Read-only reference: don't build or execute code from here without a specific reason.
-  - `corpus/papers/` — research papers, organized by topic subdirectory, each with a `README.md` index.
-  - `corpus/data/` — datasets (or, for large ones, a record of where to get them).
-  - `corpus/projects.md` — survey of open-source Anki alternatives and related projects, with status.
+A path beginning `corpus/` names the same relative path in both trees. The index files above live in this repository, and `../ezber-reference/corpus/` holds symlinks to them so they sit beside the files they describe. Everything else under `corpus/`, and everything under `personal/`, exists only in the reference tree.
+
+- `../ezber-reference/corpus/src/` — cloned source of Anki and other SRS projects. Read-only reference: don't build or execute code from here without a specific reason.
+- `../ezber-reference/corpus/papers/` — research papers, organized by topic subdirectory.
+- `../ezber-reference/corpus/data/` — datasets (or, for large ones, a record of where to get them).
 - `../ezber-reference/personal/` — the owner's own Anki collection snapshot and browser visit timestamps. Private. See its `README.md`.
 - `../ezber-reference/.venv-hf/` and `.hf-home/` — the Hugging Face CLI used to fetch gated datasets, and its auth token. Never copy the token into this repository.
