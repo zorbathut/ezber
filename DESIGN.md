@@ -41,7 +41,7 @@ Papers are cited by author and year; the indexes in `corpus/papers/*/README.md` 
 
 ## 3. Objective and preferences
 
-The whole design rests on what is being maximised. This is not yet decided.
+The whole design rests on what is being maximised. The owner has chosen total knowledge under a study-time target (below); the horizon is still open.
 
 **The working definition** is recall probability, summed over cards and over time. Two problems are known:
 
@@ -57,7 +57,14 @@ The whole design rests on what is being maximised. This is not yet decided.
 
 The earlier hope was three settings with (4) observed from behaviour. That does not hold. Time spent in a session can be observed, but the future time that a new card commits you to is an intention. Inferring it from behaviour feeds back on itself: a user who keeps up gets ramped up, and one bad week cuts new cards. Reddy 2016 shows that overshooting a sustainable new-item rate collapses throughput instead of degrading gently. **[secondhand]**
 
-**Proposal [guess]:** ask for (1) and (4); give (2) a default of "indefinitely, discounted at a rate we choose"; leave (3) at a default and expose it only if it proves necessary. At least one of (2), (3) and (4) must be explicit.
+**Decided (owner, 2026-11-10).**
+
+- **Breadth over reliability.** When time is short, cover more cards and accept that each is shakier. So the objective is total knowledge, (3) is not a setting, and the retention level falls out of the model.
+- **Intended study time is a setting: one rough target.** Any single session can still be any length. The program notifies the user when actual behaviour has drifted away from the target, in either direction, instead of silently re-pacing.
+
+Total knowledge under a time target is a well-posed problem and avoids the corner described above.
+
+**Still open:** the default for (2), and the granularity of (1).
 
 **Not settings:**
 
@@ -107,6 +114,15 @@ Goal 1 asks how much is lost by postponing the session, not how good the next ca
 - **Many new cards at once. [guess]** If first reviews go worse after more new cards, each further new card in a sitting scores lower.
 - **Similar cards.** Keeping similar new cards apart has prior art (AnnA, `disperse-siblings-simulator`). Whether to contrast similar cards later is unclear: interleaving is reported to reverse for word materials (Brunmair & Richter 2019), and Nakata & Suzuki 2019 found no difference in final scores but more confusion errors. **[secondhand]** Reviewing part of a related set can also suppress the rest (retrieval-induced forgetting; Murayama 2014). **[secondhand]**
 
+### Irregular time
+
+"Rolls with whatever time it is given" has harder cases than choosing the next card. All of this subsection is **[guess]**.
+
+- **Absence.** After days or weeks away there is a backlog larger than any session. The program needs a triage policy for the return: which cards are still worth reviewing, which are probably lost and should be relearned later as if new, and in what order. It should say what the gap cost. Most-overdue-first is the wrong order (above).
+- **Overload.** If intake outran the time that later turned out to be available, something has to be let go on purpose. Decided (owner, 2026-11-10): the program pauses the lowest-priority material entirely so the rest stays solid, without being asked, and tells the user what it paused.
+- **Unknown session length.** A new card needs a follow-up within the session, so it is a poor choice two minutes before the user stops. The program needs an estimate of how long the session will last, from history or from an optional "I have five minutes".
+- **Overrides.** The user must be able to overrule the ranking ("only this deck before Friday") without corrupting the model. Overridden reviews are logged as such and still count as evidence about memory.
+
 ## 5. The review interaction
 
 The principle for this whole section: **record what was observed, and derive labels from it later.** Labels such as "confusion" are interpretations and will change.
@@ -124,7 +140,7 @@ What this yields:
 
 **Giving up is probably cheap, provided an attempt was made.** Kornell 2015 implies that failing after a real attempt, with feedback, costs little. The risk is skipping the attempt, so log the time before the press.
 
-**Grading successes is undecided.** Anki's Hard and Easy feed the model's difficulty estimate, and dropping them loses information. Response time is the obvious substitute and is used by several systems, but one analysis found answer time orders the buttons as expected for only about 40% of users. **[secondhand]** An optional self-grade after the reveal remains possible.
+**Successes are not graded.** Decided (owner, 2026-11-10): right or wrong only, with no Hard or Easy. The model's difficulty signals are response time and the stuck button. This drops information that Anki's grades carry and that FSRS uses for its difficulty estimate, and response time is a weak substitute: one analysis found answer time orders the buttons as expected for only about 40% of users. **[secondhand]** Whether the model predicts worse without grades can be measured in the backtest by discarding them from the imported history.
 
 **High-confidence errors are not a trigger for help.** Butterfield & Metcalfe 2001 found they are the errors most readily fixed by plain feedback, on trivia retested after five minutes. **[secondhand]** The trigger is repetition of the same error.
 
@@ -199,6 +215,7 @@ The last item is what makes it possible to compare scheduling policies after the
 - **Starting point:** FSRS-7, or a model of our own, fitted on exact elapsed time.
 - **Response modes need calibration.** Anki data is self-graded and does not record typing; machine-matched recall is stricter.
 - **Cards are not independent.** Cards from one note interfere, and edits change what a card is. Treating each card as independent is the assumption most likely to be wrong.
+- **Sessions are not independent of state.** A session done while exhausted makes every card in it look weak, and a per-card model punishes each one separately. The model needs a per-session effect so that a bad sitting is recognised as one. For irregular sleep this matters more than usual. **[guess]**
 - **Machine-graded data exists** in the Duolingo set (`corpus/data/duolingo-hlr`), as per-word session fractions over two weeks. **[solid]**
 
 ## 8. Boundaries
@@ -207,9 +224,13 @@ The last item is what makes it possible to compare scheduling policies after the
 - Similarity between cards is data handed to the core from outside. Embeddings, mnemonic proposals, cluster labels and judging near-miss answers live outside it.
 - **Flag for the wider self-directed-learning project.** The objective "recall probability summed over independent cards" cannot express prerequisites, skill transfer, or one exercise practising several things. Several projects surveyed in `corpus/projects.md` are built around exactly those. **[secondhand]** Keep the objective and the item model replaceable.
 
-## 9. Engagement
+## 9. Engagement and trust
 
-Removing "done for today" removes a completion signal. MaiMemo treats task completion as a key metric, and their experiment shows a better predictor can still lose users. Zhai 2026 puts dropout inside the scheduling objective. **[secondhand]** A design whose only stopping rule is the user's choice needs a deliberate answer to this, and does not yet have one.
+A program with almost no settings has to explain itself, or the user will fight it. At minimum it should be able to say why this card is next, what stopping now would cost, and what the coming days look like. **[guess]**
+
+**Stopping.** Decided (owner, 2026-11-10): the cue to stop is the usefulness indicator falling from "worth doing" to "polishing". Nothing says "finished".
+
+Removing "done for today" removes a completion signal. MaiMemo treats task completion as a key metric, and their experiment shows a better predictor can still lose users. Zhai 2026 puts dropout inside the scheduling objective. **[secondhand]** Whether a falling indicator is enough to keep the habit going is unknown, and worth watching once the program is in use.
 
 ## 10. Evidence we can gather
 
@@ -219,26 +240,41 @@ Removing "done for today" removes a completion signal. MaiMemo treats task compl
 | Fatigue | Same, plus owner's log | Confounded as described in section 4; answer times capped at 60 s. |
 | Sleep versus elapsed time | Owner's Anki log plus Firefox visit times as a wake proxy (`personal/`) | Overlap from 2026-04-18. Reconstruction not yet attempted. In the 10k set, `next_day_at` roughly locates each user's local day. |
 | Does value ranking beat a threshold rule? | Simulation | A gate on building section 4. |
+| Is it better than Anki was? | Probe reviews, against the owner's Anki history | See below. |
 | New-card interference | Owner's log, 10k set | Confounded by adding more on good days. |
 | Do hints help? | None exists | Randomised: offer the hint on a random half of low-recall reviews, compare the next unaided review. Slow with one user. |
 | Typed versus self-graded calibration | None exists | Needs our own log. |
+
+**Probe reviews.** With one user, the scheduler's log is biased by the scheduler's own choices: it only ever tests cards when it chose to. A small share of reviews should be timed at random, independent of the ranking, so that true retention can be measured and policies compared. They are marked as such in the log. **[guess]**
 
 Data on hand: `personal/README.md` and `corpus/data/README.md`.
 
 ## 11. Open decisions
 
-1. The objective, including the horizon or discount.
-2. Which preference dimensions are explicit settings.
+1. The default horizon or discount for the objective.
+2. Whether priority is per deck, per tag or per card.
 3. Clock, sleeps, or both.
 4. How within-session repetition is handled.
-5. How successes are graded: self-grade, response time, or neither.
-6. Whether the scoring of section 4 earns its place over a threshold rule.
-7. What replaces "done for today".
-8. FSRS-7 or our own model.
-9. The implementation language of the core (Rust is the leading candidate).
+5. Whether the scoring of section 4 earns its place over a threshold rule.
+6. FSRS-7 or our own model.
+7. The implementation language of the core (Rust is the leading candidate).
+8. What the backtest must demonstrate before the program schedules real reviews.
 
-## 12. Prerequisites not yet designed
+## 12. Content, import and switchover
 
-- **Anki import.** The owner's 51,492 reviews are the training data for everything "fitted from the log", so import comes first and must be lossless.
-- Card and note content model, including how an edit relates to the card's history. One survey entry calls this the hardest problem. **[secondhand]**
-- Sync across devices, platforms, and anything beyond flashcards.
+- **Cards come from Anki for now.** The program imports Anki decks: notes, card templates, media and scheduling state. Authoring, generating and curating cards is deferred, and is a large area in its own right. Until it is designed, Anki remains the authoring tool.
+- **History import is lossless.** The owner's 51,492 reviews are the training data for everything "fitted from the log", so import comes first. Imported reviews are stored verbatim (section 6).
+- **Switchover.** Reviewing the same card in both programs breaks both models, so a card is scheduled by one program at a time. Decided (owner, 2026-11-10): the program does not schedule real reviews until its predictions have been checked against Anki history. Most of that check is an ordinary backtest: fit on the earlier part of the history and score predictions on the later part. Continuing to import while reviewing stays in Anki adds two things only: reviews that did not exist when the model was tuned, which guards against fitting the history by repeated adjustment, and regular exercise of the importer. Neither a backtest nor shadowing tests our own scheduling, the new log fields or the review interaction; those need real use, so this stage should be short. After that, cards move across deck by deck (owner, 2026-11-10), so that only part of the material is exposed if the new scheduler misbehaves. What the backtest must show first is undecided.
+- **Export.** The log and cards must be exportable in a form Anki can import, so that trying this is not a one-way door.
+- **Still undesigned:** how an edit relates to a card's history (one survey entry calls this the hardest problem, **[secondhand]**); sync across devices; platforms; anything beyond flashcards.
+
+## 13. A first version
+
+A proposal, to be argued about when planning. **[guess]** It runs as a desktop app on the owner's Linux machine, beside the Anki data, with no sync (owner, 2026-11-10).
+
+1. Lossless import of an Anki collection and its review history, repeatable so that it can follow a collection still in use.
+2. A backtest of the memory model on that history, then a short period of scoring predictions on newly imported reviews.
+3. Continuous-time scheduling with a simple threshold rule, and no daily quota.
+4. The full review log of section 6, including probe reviews.
+
+This tests the claims with the best support (continuous time, no quota) and starts collecting the data that every other part of the design needs. The scoring of section 4, hints, mnemonics, typed answers and clusters come later, each gated on evidence from that log.
