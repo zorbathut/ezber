@@ -1,1 +1,5 @@
 inbox/
+research/.venv/
+research/fsrs-driver/target/
+__pycache__/
+.pytest_cache/
