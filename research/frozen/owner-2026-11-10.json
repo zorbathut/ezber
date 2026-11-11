@@ -1,0 +1,149 @@
+{
+  "code_version": "ea45b6a83c915fd38388ac0bb764023d2119d4e3",
+  "conditions": {
+    "C1": {
+      "binary_grades": false,
+      "gap_kind": "anki",
+      "model": 6,
+      "parameters": [
+        0.09432561,
+        0.6368974,
+        2.4013739,
+        7.438047,
+        6.786367,
+        0.20188421,
+        3.336694,
+        0.007427566,
+        1.5072377,
+        0.37816012,
+        0.48789388,
+        1.5342609,
+        0.05009502,
+        0.30538625,
+        2.259917,
+        0.53632945,
+        1.1087562,
+        0.9056627,
+        0.011228107,
+        0.14602122,
+        0.17795491
+      ],
+      "train_on": "inter",
+      "training_targets": 26199
+    },
+    "C4": {
+      "binary_grades": false,
+      "gap_kind": "exact",
+      "model": 7,
+      "parameters": [
+        0.0001,
+        2.1714034,
+        3.673867,
+        10.863797,
+        6.315441,
+        0.12399126,
+        3.7814093,
+        1.6395371,
+        0.18726905,
+        1.1061122,
+        0.73153675,
+        0.69532263,
+        0.62311983,
+        0.81391454,
+        1.0000045,
+        1.5154384,
+        0.00026797553,
+        3.8847942,
+        0.65575755,
+        0.43657658,
+        2.1543045,
+        0.6556549,
+        1.5897446,
+        0.056805182,
+        0.184721,
+        0.44539502,
+        0.9417193,
+        0.27714148,
+        0.66687876,
+        0.35965976,
+        0.35212457,
+        0.41668138,
+        0.4401533,
+        0.07820215
+      ],
+      "train_on": "all",
+      "training_targets": 49825
+    }
+  },
+  "created_utc": "2026-11-11T04:29:59Z",
+  "cutoff_ms": 1794317514386,
+  "cutoff_utc": "2026-11-10T13:31:54Z",
+  "driver_sha256": "59dfe24c102cb9b9c63a2e867a8a42206965940a8985102caed92a90d3ddc4af",
+  "format_version": 1,
+  "fsrs_revision": "47b8a16fd7c670ba25c5a06dfd46609d8d212046",
+  "history": {
+    "graded_reviews": 51492,
+    "rows": 51492,
+    "sha256": "de7197d7fc3ffa95908223726e773677fc5c5878e7be73e592295615fc9c76d5"
+  },
+  "next_day_at_s": 1794376800,
+  "reviews_after_cutoff_in_source": 0,
+  "rule_constants": {
+    "clip": 1e-06,
+    "interval_quantiles": [
+      0.025,
+      0.975
+    ],
+    "last_band_closed": true,
+    "min_clusters_for_interval": 2,
+    "moving_average_start": 1.2,
+    "moving_average_step": 0.3,
+    "tolerance_closed": true
+  },
+  "scoring": {
+    "band_edges": [
+      0.0,
+      0.5,
+      0.6,
+      0.7,
+      0.8,
+      0.85,
+      0.9,
+      0.95,
+      1.0
+    ],
+    "band_min_n": 200,
+    "bootstrap_seed": 20261110,
+    "calibrated": "C4",
+    "calibration_info_set": "inter",
+    "calibration_set": "all",
+    "cluster_column": "card_id",
+    "comparisons": [
+      [
+        "C4",
+        "C1",
+        "inter"
+      ],
+      [
+        "C4",
+        "B2i",
+        "inter"
+      ]
+    ],
+    "n_resamples": 2000,
+    "practical_bar": 0.003,
+    "rules": "Scored reviews are those answered after cutoff_ms, up to and including the verdict_min_inter-th of them on a later Anki day than the card's previous review (inter), in time order; later reviews are ignored, so every later snapshot gives the same result. Until a snapshot holds that many, the report is interim and every item's verdict is interim. Each scored review is predicted from its true history with the frozen parameters, on Anki days fixed by the frozen rollover; the moving average runs online over the whole history. Intervals are 95% bootstraps over cluster_column; fewer than 2 clusters give no interval. Item 1: each comparison's per-review log-loss difference (A minus B) on its set is better if its interval's upper end is below zero, worse if its lower end is above zero, and indistinguishable otherwise; the item passes if every comparison is better, fails if any is worse, and is inconclusive otherwise. practical_bar is reported alongside and is not part of the verdict. Item 2 judges the calibrated condition on calibration_set in bands of predicted recall [low, high), the last band closed at 1. A band with at least band_min_n reviews is well populated; it passes if |observed - predicted| <= tolerance and fails otherwise, has no verdict without an interval, and is marked inconclusive when its interval of observed - predicted reaches both inside and outside the tolerance. The item fails if any well-populated band fails, passes if all pass, is inconclusive if some have no verdict, and is insufficient data if no band is well populated. The same table on calibration_info_set is for information only. Sync every device before taking a snapshot: reviews a device has not yet synced appear later with their original times and change the history.",
+    "tolerance": 0.03,
+    "verdict_min_inter": 3600
+  },
+  "seed": 1,
+  "source": {
+    "kind": "collection",
+    "local_offset_minutes_west": 360,
+    "path": "../ezber-reference/personal/anki/collection-2026-11-10.anki2",
+    "rollover_hour": 0,
+    "sha256": "bc5424a1341db290bf6c299c23cc86a1b01075b16f0eeaddf9e3c8e987ffd22a"
+  },
+  "training": "fsrs-rs TrainingConfig::default() with the seed set: each model version uses its own epochs and learning rate, batch size 512, and training items with more than 256 reviews of history are dropped; enable_short_term on; no scheduling penalties",
+  "uv_lock_sha256": "08eb2001a8fcc2ac65083c5e860ce521d72532652e8141a9aae5749d4c684cac"
+}
