@@ -177,8 +177,16 @@ def forward_markdown(report: dict, title: str) -> str:
     def table(headers: list[str], rows: list[list]) -> str:
         return _table(headers, [["" if value is None else value for value in row] for row in rows])
 
-    labels = [label for flag, label in ((report["interim"], "INTERIM"), (report["retrospective"], "RETROSPECTIVE")) if flag]
+    labels = [label for flag, label in ((report["added_after_analysis"], "ADDED AFTER ANALYSIS"), (report["interim"], "INTERIM"), (report["retrospective"], "RETROSPECTIVE")) if flag]
     out = [f"# {title}" + (f" ({', '.join(labels)})" if labels else ""), ""]
+    if report["added_after_analysis"]:
+        out.append(f"ADDED AFTER ANALYSIS: this file was frozen after its snapshot had been analysed, so it is not a pre-registered check, and its verdicts carry less weight than a pre-registered file's. Reason given: {report['added_after_analysis_reason']}")
+    for name, fit in sorted(report["fits"].items()):
+        tried = fit["seeds_tried"]
+        if tried is None:
+            out.append(f"{name}: fitted with seed {fit['seed']}.")
+        else:
+            out.append(f"{name}: fitted with seed {fit['seed']}, the lowest training log loss ({fit['training_loss']:.6f}) of {len(tried)} seed{'s' if len(tried) != 1 else ''} tried.")
     out.append(f"Parameters frozen at cutoff {report['cutoff_utc']} ({report['cutoff_ms']} ms) over {report['history']['graded_reviews']} graded reviews ({report['history']['rows']} revlog rows); this collection's revlog up to the cutoff is identical to the frozen one.")
     if report["interim"]:
         out.append(f"INTERIM: the verdict needs {window['verdict_min_inter']} scored `inter` reviews and this snapshot has {report['targets'][SET_INTER]}. Every item's verdict is interim; the numbers below are provisional.")

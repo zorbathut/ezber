@@ -2,6 +2,7 @@ import copy
 import hashlib
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -11,7 +12,9 @@ from ezber_research.backtest import BASELINE_MOVING_INTER, CONDITIONS, TRAIN_INT
 from ezber_research.cli import DRIVER_BINARY
 from ezber_research.elapsed import next_day_at_after
 from ezber_research.forward import (
+    FORMAT_VERSION,
     FROZEN_CONDITIONS,
+    FROZEN_SELECTED,
     OUTCOME_BETTER,
     OUTCOME_INDISTINGUISHABLE,
     OUTCOME_WORSE,
@@ -28,6 +31,7 @@ from ezber_research.forward import (
     frozen_fit,
     frozen_predictions,
     frozen_score,
+    frozen_seeds,
     frozen_validate,
     history_fingerprint,
     outcome_comparison,
@@ -36,11 +40,13 @@ from ezber_research.forward import (
     verdict_item_1,
     verdict_item_2,
 )
+from ezber_research.metrics import log_loss
 from ezber_research.model_fsrs import FallbackError, FsrsDriver, run_subprocess
+from ezber_research.report_markdown import forward_markdown
 
 from tests.support.histories import NEXT_DAY_AT_S, SPECIAL_CARD, special_log, synthetic_logs
 from tests.support.logs import DAY_MS, MINUTE_MS, learn, rev, set_due
-from tests.support.runners import FakeRunner, SizedRunner
+from tests.support.runners import FakeRunner, SeedQualityRunner, SizedRunner
 
 SESSION_GAP_MS = 30 * MINUTE_MS
 # NEXT_DAY_AT_S falls at 06:00 UTC: local midnight six hours west of UTC.
@@ -91,8 +97,8 @@ def middle_cutoff(logs):
     return int(times.iloc[len(times) // 2])
 
 
-def freeze(logs, cutoff_ms, runner=None, seed=1):
-    return frozen_fit(logs, {}, {}, NEXT_DAY_AT_S, SESSION_GAP_MS, cutoff_ms, seed, runner or SizedRunner(), SOURCE, METADATA, "2026-11-10T12:00:00Z")
+def freeze(logs, cutoff_ms, runner=None, seed=1, fit_seeds=1, added_after_analysis=None):
+    return frozen_fit(logs, {}, {}, NEXT_DAY_AT_S, SESSION_GAP_MS, cutoff_ms, seed, fit_seeds, runner or SizedRunner(), SOURCE, METADATA, "2026-11-10T12:00:00Z", added_after_analysis)
 
 
 def score(frozen, logs, runner=None):
@@ -133,11 +139,144 @@ def test_freeze_fits_each_condition_once_on_its_training_set_up_to_the_cutoff():
     assert cutoff in [time_ms for *_, time_ms in runner.fits[FROZEN_CONDITIONS.index("C4")][2]["prefixes"]]
     assert frozen["conditions"]["C1"]["training_targets"] < frozen["conditions"]["C4"]["training_targets"]
     assert [frozen["conditions"][name]["parameters"][:3] for name in FROZEN_CONDITIONS] == [[float(CONDITIONS[name].model), 4.0, float(n)] for n, name in enumerate(FROZEN_CONDITIONS, start=1)]
-    assert frozen["seed"] == 4 and frozen["cutoff_ms"] == cutoff and frozen["next_day_at_s"] == NEXT_DAY_AT_S
+    assert frozen_seeds(frozen) == {name: 4 for name in FROZEN_CONDITIONS} and frozen["cutoff_ms"] == cutoff and frozen["next_day_at_s"] == NEXT_DAY_AT_S
+    assert all(frozen["conditions"][name]["seeds_tried"] == [4] for name in FROZEN_CONDITIONS)
+    assert frozen["added_after_analysis"] is False and frozen["added_after_analysis_reason"] is None and frozen["format_version"] == FORMAT_VERSION
     assert frozen["history"] == history_fingerprint(logs, cutoff)
     assert frozen["reviews_after_cutoff_in_source"] == sum(review.time_ms > cutoff for log in logs.values() for review in log) > 0
     assert frozen["scoring"] == SCORING and frozen["scoring"] is not SCORING and frozen["rule_constants"] == RULE_CONSTANTS
     assert frozen["source"] == SOURCE and {key: frozen[key] for key in METADATA} == METADATA
+
+
+def training_y(logs, cutoff, name):
+    """The outcomes of a condition's training targets, in their order."""
+    targets = built(logs)[2]
+    before = targets["time_ms"] <= cutoff
+    train = targets[before & targets["inter"]] if CONDITIONS[name].train_on == TRAIN_INTER else targets[before]
+    return train["y"].to_numpy()
+
+
+def test_freeze_with_several_seeds_keeps_the_proposed_models_lowest_training_loss_and_fits_its_rival_once():
+    logs = synthetic_logs()
+    cutoff = middle_cutoff(logs)
+    runner = SeedQualityRunner(logs, {5: 0.4, 6: 0.9, 7: 0.2})
+    frozen = freeze(logs, cutoff, runner, seed=4, fit_seeds=4)
+    assert FROZEN_SELECTED == FROZEN_CONDITIONS[0] == "C4"
+    assert [(model, seed) for model, seed, _ in runner.fits] == [(7, 4), (7, 5), (7, 6), (7, 7), (6, 4)]
+    selected = frozen["conditions"]["C4"]
+    assert selected["seed"] == 6 and selected["seeds_tried"] == [4, 5, 6, 7]
+    assert selected["parameters"][:3] == [7.0, 6.0, 3.0]
+    # The loss recorded is the research package's log loss of the chosen fit on the targets it was trained on.
+    y = training_y(logs, cutoff, "C4")
+    oracle = np.where(y == 1, 0.99, 0.01)
+    assert selected["training_loss"] == pytest.approx(log_loss(y, 0.9 * oracle + 0.1 * 0.5), abs=1e-12)
+    rival = frozen["conditions"]["C1"]
+    assert rival["seed"] == 4 and rival["seeds_tried"] == [4]
+    assert rival["training_loss"] == pytest.approx(log_loss(training_y(logs, cutoff, "C1"), np.full(len(training_y(logs, cutoff, "C1")), 0.5)), abs=1e-12)
+    frozen_validate(json.loads(json.dumps(frozen)))
+
+
+def test_a_tie_in_training_loss_goes_to_the_lowest_seed():
+    logs = synthetic_logs()
+    runner = SeedQualityRunner(logs, {3: 0.5, 2: 0.5, 4: 0.1})
+    assert freeze(logs, middle_cutoff(logs), runner, fit_seeds=4)["conditions"]["C4"]["seed"] == 2
+
+
+def test_a_seed_that_falls_back_is_never_chosen_and_all_falling_back_is_an_error():
+    logs = synthetic_logs()
+    # Seed 2 would be best, but fell back; the rival's seed 1 trains.
+    runner = SeedQualityRunner(logs, {2: 0.9, 3: 0.3}, fallback_seeds={2})
+    frozen = freeze(logs, middle_cutoff(logs), runner, fit_seeds=3)
+    assert frozen["conditions"]["C4"]["seed"] == 3 and frozen["conditions"]["C4"]["seeds_tried"] == [1, 2, 3]
+    with pytest.raises(FallbackError, match="C4"):
+        freeze(logs, middle_cutoff(logs), SeedQualityRunner(logs, {}, fallback_seeds={1, 2}), fit_seeds=2)
+
+
+def test_a_file_added_after_analysis_says_so_with_its_reason_and_the_report_leads_with_it():
+    logs = synthetic_logs()
+    reason = "test-reason: selected after looking at this very snapshot"
+    frozen = freeze(logs, middle_cutoff(logs), added_after_analysis=reason)
+    assert frozen["added_after_analysis"] is True and frozen["added_after_analysis_reason"] == reason
+    frozen_validate(frozen)
+    report = score(frozen, logs)
+    assert report["added_after_analysis"] is True and report["added_after_analysis_reason"] == reason
+    markdown = forward_markdown({**report, "notes": []}, "test-title")
+    assert reason in markdown and markdown.index(reason) < markdown.index("## Verdicts")
+    assert markdown.splitlines()[0] != forward_markdown({**score(freeze(logs, middle_cutoff(logs)), logs), "notes": []}, "test-title").splitlines()[0]
+    plain = score(freeze(logs, middle_cutoff(logs)), logs)
+    assert plain["added_after_analysis"] is False and plain["added_after_analysis_reason"] is None
+
+
+def as_format_1(frozen):
+    """A format-2 file in the shape format 1 had: one top-level seed, no per-condition seeds or losses, no post-hoc marker."""
+    old = copy.deepcopy(frozen)
+    old["format_version"] = 1
+    old["seed"] = frozen["conditions"]["C4"]["seed"]
+    for key in ("added_after_analysis", "added_after_analysis_reason"):
+        del old[key]
+    for condition in old["conditions"].values():
+        for key in ("seed", "seeds_tried", "training_loss"):
+            del condition[key]
+    return old
+
+
+def test_a_file_of_format_1_still_validates_and_scores_as_it_did():
+    logs = synthetic_logs()
+    frozen = freeze(logs, middle_cutoff(logs))
+    old = as_format_1(frozen)
+    frozen_validate(old)
+    assert frozen_seeds(old) == {name: 1 for name in FROZEN_CONDITIONS}
+    new_report, old_report = score(frozen, logs, VaryingRunner()), score(old, logs, VaryingRunner())
+    for key in ("targets", "recall", "metrics", "comparisons", "calibration", "verdicts", "window", "interim"):
+        assert old_report[key] == new_report[key], key
+    assert old_report["added_after_analysis"] is False
+    broken = copy.deepcopy(old)
+    broken["added_after_analysis"] = True
+    with pytest.raises(ForwardError, match="unknown keys"):
+        frozen_validate(broken)
+
+
+DATA = Path(__file__).resolve().parent / "data"
+# The pre-registered file's SHA-256. It is never rewritten: a change here means the file was modified.
+PRE_REGISTERED_SHA256 = "a21a1388982d99488915b1e1ee2b8fdf256de2301204da5624bc83fe647be215"
+
+
+def test_the_pre_registered_file_is_byte_for_byte_the_one_committed():
+    path = Path(__file__).resolve().parents[1] / "frozen" / "owner-2026-11-10.json"
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == PRE_REGISTERED_SHA256
+
+
+def apply_change(frozen, change):
+    *parents, last = change["path"]
+    target = frozen
+    for key in parents:
+        target = target[key]
+    if change.get("delete"):
+        del target[last]
+    else:
+        target[last] = change["value"]
+
+
+def test_the_shared_format_2_sample_validates_and_each_listed_change_is_refused():
+    # The core's frozen-file reader checks the same sample and changes (core/tests/model_source.rs).
+    sample = json.loads((DATA / "frozen-format-2-sample.json").read_text())
+    frozen_validate(sample)
+    assert frozen_seeds(sample) == {"C1": 1, "C4": 1}
+    changes = json.loads((DATA / "frozen-format-2-refused.json").read_text())["refused"]
+    assert changes
+    for change in changes:
+        broken = copy.deepcopy(sample)
+        apply_change(broken, change)
+        with pytest.raises(ForwardError):
+            frozen_validate(broken)
+
+
+def test_the_committed_pre_registered_file_validates():
+    path = Path(__file__).resolve().parents[1] / "frozen" / "owner-2026-11-10.json"
+    frozen = json.loads(path.read_text())
+    assert frozen["format_version"] == 1
+    frozen_validate(frozen)
+    assert frozen_seeds(frozen) == {"C1": 1, "C4": 1}
 
 
 def test_a_fallback_fit_is_an_error():
@@ -384,8 +523,8 @@ DELETE = object()
     ("change", "message"),
     [
         (mutate(["extra"], 1), "unknown keys"),
-        (mutate(["seed"], DELETE), "lacks"),
-        (mutate(["seed"], True), "seed"),
+        (mutate(["conditions", "C4", "seed"], DELETE), "lacks"),
+        (mutate(["conditions", "C4", "seed"], True), "seed"),
         (mutate(["history", "sha256"], "xyz"), "sha256"),
         (mutate(["next_day_at_s"], NEXT_DAY_AT_S + 3600), "rollover"),
         (mutate(["conditions", "C3"], {}), "conditions"),
@@ -407,6 +546,14 @@ DELETE = object()
         (mutate(["scoring", "verdict_min_inter"], 0), "verdict_min_inter"),
         (mutate(["scoring", "n_resamples"], 1.5), "n_resamples"),
         (mutate(["rule_constants", "clip"], 1e-7), "rule constants"),
+        (mutate(["seed"], 1), "unknown keys"),
+        (mutate(["conditions", "C4", "seeds_tried"], [2, 3]), "seeds_tried"),
+        (mutate(["conditions", "C4", "seeds_tried"], [1, 1]), "seeds_tried"),
+        (mutate(["conditions", "C1", "training_loss"], -0.5), "training_loss"),
+        (mutate(["conditions", "C1", "training_loss"], float("nan")), "training_loss"),
+        (mutate(["added_after_analysis"], True), "reason"),
+        (mutate(["added_after_analysis_reason"], "why"), "reason"),
+        (mutate(["added_after_analysis"], "yes"), "added_after_analysis"),
     ],
 )
 def test_a_malformed_frozen_file_is_refused(change, message):
@@ -420,8 +567,8 @@ def test_a_malformed_frozen_file_is_refused(change, message):
 
 
 def test_the_format_version_is_checked_before_anything_else():
-    with pytest.raises(ForwardError, match="format version 2"):
-        frozen_validate({"format_version": 2})
+    with pytest.raises(ForwardError, match="format version 3"):
+        frozen_validate({"format_version": 3})
     with pytest.raises(ForwardError, match="format version None"):
         frozen_validate({"cutoff_ms": "soon"})
 

@@ -18,15 +18,19 @@ from ezber_research.backtest import BASELINE_MOVING_INTER, BASELINES, CONDITIONS
 from ezber_research.baseline import MOVING_AVERAGE_START, MOVING_AVERAGE_STEP
 from ezber_research.elapsed import DAY_S
 from ezber_research.history import Review, fsrs_era_start_ms
-from ezber_research.metrics import CLIP
+from ezber_research.metrics import CLIP, log_loss
 from ezber_research.model_fsrs import FallbackError
 from ezber_research.report import SET_ALL, SET_INTER, target_sets
 
 log = logging.getLogger(__name__)
 
-FORMAT_VERSION = 1
+# The format `frozen_fit` writes. Format 1 had one top-level `seed` for every condition and no post-hoc marker; it is still read (the pre-registered owner-2026-11-10.json is format 1 and is never rewritten).
+FORMAT_VERSION = 2
+FORMAT_VERSIONS_READ = (1, 2)
 # The proposed model, then the fitted model it must beat.
 FROZEN_CONDITIONS = ("C4", "C1")
+# The condition fitted with several seeds, keeping the lowest training loss; the rival is fitted once. On the owner's history the proposed model's fit is seed-dependent, and the lowest training loss of 40 seeds did best out of sample (DESIGN.md section 15).
+FROZEN_SELECTED = FROZEN_CONDITIONS[0]
 PARAMETER_COUNTS = {6: 21, 7: 34}
 KNOWN_SETS = tuple(target_sets(pd.DataFrame({"exact_days": pd.Series(dtype=float), "inter": pd.Series(dtype=bool)})))
 CLUSTER_COLUMNS = ("card_id", "note_id", "deck_id")
@@ -77,9 +81,14 @@ SCORING = {
 
 SOURCE_KEYS = ("kind", "path", "sha256", "rollover_hour", "local_offset_minutes_west")
 METADATA_KEYS = ("code_version", "driver_sha256", "fsrs_revision", "training", "uv_lock_sha256")
-CONDITION_KEYS = ("model", "gap_kind", "binary_grades", "train_on", "training_targets", "parameters")
+CONDITION_KEYS_V1 = ("model", "gap_kind", "binary_grades", "train_on", "training_targets", "parameters")
+# How a condition was fitted, recorded per condition from format 2 on.
+FIT_KEYS = ("seed", "seeds_tried", "training_loss")
+CONDITION_KEYS = (*CONDITION_KEYS_V1, *FIT_KEYS)
 HISTORY_KEYS = ("graded_reviews", "rows", "sha256")
-FROZEN_KEYS = ("format_version", "cutoff_ms", "cutoff_utc", "next_day_at_s", "history", "reviews_after_cutoff_in_source", "seed", "conditions", "scoring", "rule_constants", "source", "created_utc", *METADATA_KEYS)
+FROZEN_KEYS_COMMON = ("format_version", "cutoff_ms", "cutoff_utc", "next_day_at_s", "history", "reviews_after_cutoff_in_source", "conditions", "scoring", "rule_constants", "source", "created_utc", *METADATA_KEYS)
+FROZEN_KEYS_V1 = (*FROZEN_KEYS_COMMON, "seed")
+FROZEN_KEYS = (*FROZEN_KEYS_COMMON, "added_after_analysis", "added_after_analysis_reason")
 
 
 class ForwardError(Exception):
@@ -112,6 +121,11 @@ def forward_targets(logs: Mapping[int, Sequence[Review]], note_of_card: Mapping[
     return instances, gaps, targets
 
 
+def training_loss(runner: FsrsRunner, parameters: list[float], items: dict, y: np.ndarray) -> float:
+    """The mean log loss of fitted parameters over the targets they were trained on, each predicted from its true history: the in-sample loss a fit is chosen by. The core's `model_loss` is the same mean, and a slow test holds the two together on the owner's snapshot."""
+    return log_loss(y, predictions_checked("training", runner.predict(parameters, items), len(y)))
+
+
 def frozen_fit(
     logs: Mapping[int, Sequence[Review]],
     note_of_card: Mapping[int, int],
@@ -120,12 +134,20 @@ def frozen_fit(
     session_gap_ms: int,
     cutoff_ms: int,
     seed: int,
+    fit_seeds: int,
     runner: FsrsRunner,
     source: Mapping,
     metadata: Mapping,
     created_utc: str,
+    added_after_analysis: str | None,
 ) -> dict:
-    """Fit each frozen condition once on its own training set among the targets answered at or before the cutoff, and return the frozen file, validated as it will be read back."""
+    """Fit each frozen condition on its own training set among the targets answered at or before the cutoff, and return the frozen file, validated as it will be read back.
+
+    The proposed model (`FROZEN_SELECTED`) is fitted with seeds `seed` to `seed + fit_seeds - 1` and the fit with the lowest training loss kept, a tie going to the lowest seed and fits that fell back left out; the rival is fitted once, with `seed`. `added_after_analysis` is the reason, for a file made after its snapshot had been analysed, that it is not a pre-registered check; None for one that is."""
+    if fit_seeds < 1:
+        raise ForwardError(f"fit_seeds is {fit_seeds}; at least one seed is fitted")
+    if added_after_analysis is not None and not added_after_analysis.strip():
+        raise ForwardError("a file added after analysis states the reason")
     instances, gaps, targets = forward_targets(logs, note_of_card, deck_of_card, next_day_at_s, session_gap_ms)
     before = targets["time_ms"] <= cutoff_ms
     conditions = {}
@@ -134,11 +156,34 @@ def frozen_fit(
         train = targets[before & targets["inter"]] if condition.train_on == TRAIN_INTER else targets[before]
         if train.empty:
             raise ForwardError(f"{name} has no training target answered at or before the cutoff {cutoff_ms}")
-        fit = runner.fit(condition.model, seed, items_build(instances, gaps, train, condition.gap_kind, condition.binary_grades))
-        log.info("%s seed %d: fitted on %d targets up to %d, fallback %s", name, seed, len(train), cutoff_ms, fit.fallback)
-        if fit.fallback != "none":
-            raise FallbackError(f"{name} fell back to {fit.fallback} parameters when fitted on {len(train)} targets; nothing was frozen")
-        conditions[name] = {"model": condition.model, "gap_kind": condition.gap_kind, "binary_grades": condition.binary_grades, "train_on": condition.train_on, "training_targets": len(train), "parameters": fit.parameters}
+        items = items_build(instances, gaps, train, condition.gap_kind, condition.binary_grades)
+        y = train["y"].to_numpy()
+        seeds = list(range(seed, seed + fit_seeds)) if name == FROZEN_SELECTED else [seed]
+        trained = []
+        fallbacks = []
+        for tried in seeds:
+            fit = runner.fit(condition.model, tried, items)
+            if fit.fallback != "none":
+                log.info("%s seed %d: fell back to %s parameters on %d targets; left out", name, tried, fit.fallback, len(train))
+                fallbacks.append(f"seed {tried}: {fit.fallback}")
+                continue
+            loss = training_loss(runner, fit.parameters, items, y)
+            log.info("%s seed %d: fitted on %d targets up to %d, training loss %.6f", name, tried, len(train), cutoff_ms, loss)
+            trained.append((loss, tried, fit.parameters))
+        if not trained:
+            raise FallbackError(f"{name} fell back to untrained parameters for every seed ({', '.join(fallbacks)}) when fitted on {len(train)} targets; nothing was frozen")
+        loss, chosen, parameters = min(trained, key=lambda fitted: (fitted[0], fitted[1]))
+        conditions[name] = {
+            "model": condition.model,
+            "gap_kind": condition.gap_kind,
+            "binary_grades": condition.binary_grades,
+            "train_on": condition.train_on,
+            "training_targets": len(train),
+            "parameters": parameters,
+            "seed": chosen,
+            "seeds_tried": seeds,
+            "training_loss": loss,
+        }
     frozen = {
         "format_version": FORMAT_VERSION,
         "cutoff_ms": cutoff_ms,
@@ -146,8 +191,9 @@ def frozen_fit(
         "next_day_at_s": next_day_at_s,
         "history": history_fingerprint(logs, cutoff_ms),
         "reviews_after_cutoff_in_source": sum(1 for reviews in logs.values() for review in reviews if review.time_ms > cutoff_ms),
-        "seed": seed,
         "conditions": conditions,
+        "added_after_analysis": added_after_analysis is not None,
+        "added_after_analysis_reason": added_after_analysis,
         "scoring": copy.deepcopy(SCORING),
         "rule_constants": copy.deepcopy(RULE_CONSTANTS),
         "source": dict(source),
@@ -156,6 +202,25 @@ def frozen_fit(
     }
     frozen_validate(json.loads(json.dumps(frozen)))
     return frozen
+
+
+def frozen_fits(frozen: Mapping) -> dict[str, dict]:
+    """How each condition was fitted: its seed, the seeds tried and its training loss. Format 1 recorded only one seed for every condition, so the other two are None there."""
+    if frozen["format_version"] == 1:
+        return {name: {"seed": frozen["seed"], "seeds_tried": None, "training_loss": None} for name in frozen["conditions"]}
+    return {name: {key: condition[key] for key in FIT_KEYS} for name, condition in frozen["conditions"].items()}
+
+
+def frozen_seeds(frozen: Mapping) -> dict[str, int]:
+    """The seed each condition's parameters were fitted with."""
+    return {name: fit["seed"] for name, fit in frozen_fits(frozen).items()}
+
+
+def frozen_added_after_analysis(frozen: Mapping) -> str | None:
+    """Why the file is not a pre-registered check, if it was made after its snapshot had been analysed; format 1 had no such files."""
+    if frozen["format_version"] == 1:
+        return None
+    return frozen["added_after_analysis_reason"]
 
 
 def _check(ok: bool, message: str) -> None:
@@ -179,11 +244,18 @@ def _check_keys(mapping, expected: Sequence[str], where: str) -> None:
 def frozen_validate(frozen) -> None:
     """Refuse a frozen file unless it is exactly what `frozen_fit` writes and the code's rule constants are still the ones it was frozen with. The format version is checked before anything else is read."""
     version = frozen.get("format_version") if isinstance(frozen, Mapping) else None
-    if version != FORMAT_VERSION:
-        raise ForwardError(f"frozen file has format version {version!r}; this code reads only version {FORMAT_VERSION}")
-    _check_keys(frozen, FROZEN_KEYS, "the file")
-    for key in ("cutoff_ms", "next_day_at_s", "seed", "reviews_after_cutoff_in_source"):
+    if version not in FORMAT_VERSIONS_READ or type(version) is not int:
+        raise ForwardError(f"frozen file has format version {version!r}; this code reads only versions {list(FORMAT_VERSIONS_READ)}")
+    _check_keys(frozen, FROZEN_KEYS_V1 if version == 1 else FROZEN_KEYS, "the file")
+    for key in ("cutoff_ms", "next_day_at_s", "reviews_after_cutoff_in_source", *(("seed",) if version == 1 else ())):
         _check(_is_int(frozen[key]) and frozen[key] >= 0, f"{key} is not a non-negative integer")
+    if version > 1:
+        _check(type(frozen["added_after_analysis"]) is bool, "added_after_analysis is not true or false")
+        reason = frozen["added_after_analysis_reason"]
+        if frozen["added_after_analysis"]:
+            _check(isinstance(reason, str) and reason.strip() != "", "a file added after analysis has no reason")
+        else:
+            _check(reason is None, "a file not added after analysis has a reason")
     for key in ("cutoff_utc", "created_utc", *METADATA_KEYS):
         _check(isinstance(frozen[key], str), f"{key} is not text")
 
@@ -200,7 +272,12 @@ def frozen_validate(frozen) -> None:
     conditions = frozen["conditions"]
     _check_keys(conditions, FROZEN_CONDITIONS, "conditions")
     for name, condition in conditions.items():
-        _check_keys(condition, CONDITION_KEYS, f"condition {name}")
+        _check_keys(condition, CONDITION_KEYS_V1 if version == 1 else CONDITION_KEYS, f"condition {name}")
+        if version > 1:
+            _check(_is_int(condition["seed"]) and condition["seed"] >= 0, f"condition {name} seed is not a non-negative integer")
+            seeds = condition["seeds_tried"]
+            _check(isinstance(seeds, list) and all(_is_int(tried) and tried >= 0 for tried in seeds) and len(set(seeds)) == len(seeds) and condition["seed"] in seeds, f"condition {name} seeds_tried are not distinct seeds including its seed")
+            _check(_is_number(condition["training_loss"]) and condition["training_loss"] >= 0, f"condition {name} training_loss is not a non-negative number")
         definition = CONDITIONS[name]
         stated = (condition["model"], condition["gap_kind"], condition["binary_grades"], condition["train_on"])
         _check(stated == (definition.model, definition.gap_kind, definition.binary_grades, definition.train_on), f"condition {name} is stated as {stated}, which is not what {name} means")
@@ -305,7 +382,7 @@ def frozen_predictions(frozen: Mapping, logs: Mapping[int, Sequence[Review]], no
         p = runner.predict(condition["parameters"], items_build(instances, gaps, scored, condition["gap_kind"], condition["binary_grades"]))
         p = predictions_checked(name, p, len(scored))
         log.info("%s: predicted %d targets after %d with frozen parameters", name, len(scored), cutoff_ms)
-        frames.append(pd.DataFrame({"condition": name, "seed": frozen["seed"], "target_id": scored["target_id"].to_numpy(), "fold": 0, "p": p, "fallback": "none"}))
+        frames.append(pd.DataFrame({"condition": name, "seed": frozen_seeds(frozen)[name], "target_id": scored["target_id"].to_numpy(), "fold": 0, "p": p, "fallback": "none"}))
     predictions = pd.concat(frames, ignore_index=True)
     predictions_checked("all conditions", predictions["p"].to_numpy(), len(predictions))
     return Scored(targets=targets, predictions=predictions, next_day_at_s=next_day_at_s, interim=window_end_ms is None, window_end_ms=window_end_ms, ignored_after_window=int((after & ~window).sum()))
@@ -426,9 +503,13 @@ def frozen_score(frozen: Mapping, logs: Mapping[int, Sequence[Review]], note_of_
     sets = target_sets(targets)
     calibrated = scoring["calibrated"]
     compared = sorted({calibrated} | {name for a, b, _ in scoring["comparisons"] for name in (a, b)})
+    added_after_analysis = frozen_added_after_analysis(frozen)
     report: dict = {
         "interim": result.interim,
         "retrospective": frozen["reviews_after_cutoff_in_source"] > 0,
+        "added_after_analysis": added_after_analysis is not None,
+        "added_after_analysis_reason": added_after_analysis,
+        "fits": frozen_fits(frozen),
         "cutoff_ms": frozen["cutoff_ms"],
         "cutoff_utc": frozen["cutoff_utc"],
         "window": {"verdict_min_inter": scoring["verdict_min_inter"], "end_ms": result.window_end_ms, "end_utc": None if result.window_end_ms is None else utc_text_ms(result.window_end_ms), "ignored_after_window": result.ignored_after_window},

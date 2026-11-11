@@ -49,6 +49,19 @@ def absolute_path(text: str) -> Path:
     return path
 
 
+def positive_int(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a positive count")
+    return value
+
+
+def reason_text(text: str) -> str:
+    if not text.strip():
+        raise argparse.ArgumentTypeError("the reason is empty")
+    return text
+
+
 def comma_list(text: str) -> list[str]:
     return [part for part in text.split(",") if part]
 
@@ -319,8 +332,8 @@ def frozen_committed_blob(frozen_path: Path, run_process: ProcessRunner) -> str:
     return committed.strip()
 
 
-def freeze_write(collection, source: dict, out_path: Path, cutoff_ms: int | None, seed: int, runner, metadata: dict, run_process: ProcessRunner, now: datetime) -> dict:
-    """Fit the frozen conditions on a collection's history up to the cutoff (by default its last review) and write them, with the rules they will be judged by, to a new file. Refused unless the research code is committed."""
+def freeze_write(collection, source: dict, out_path: Path, cutoff_ms: int | None, seed: int, fit_seeds: int, added_after_analysis: str | None, runner, metadata: dict, run_process: ProcessRunner, now: datetime) -> dict:
+    """Fit the frozen conditions on a collection's history up to the cutoff (by default its last review) and write them, with the rules they will be judged by, to a new file. The proposed model is fitted with `fit_seeds` seeds from `seed` on, keeping the lowest training loss; `added_after_analysis` marks a file made after its snapshot was analysed, with the reason (see `forward.frozen_fit`). Refused unless the research code is committed."""
     from ezber_research.forward import frozen_fit, utc_text
     from ezber_research.split import TooLittleData
 
@@ -330,7 +343,7 @@ def freeze_write(collection, source: dict, out_path: Path, cutoff_ms: int | None
     if cutoff_ms is None:
         cutoff_ms = collection_last_review_ms(collection)
     try:
-        frozen = frozen_fit(collection.logs, collection.note_of_card, collection.deck_of_card, collection_next_day_at_s(collection), SESSION_GAP_MS, cutoff_ms, seed, runner, source, {**metadata, "code_version": version}, utc_text(now))
+        frozen = frozen_fit(collection.logs, collection.note_of_card, collection.deck_of_card, collection_next_day_at_s(collection), SESSION_GAP_MS, cutoff_ms, seed, fit_seeds, runner, source, {**metadata, "code_version": version}, utc_text(now), added_after_analysis)
     except TooLittleData as error:
         raise UserError(f"{source['path']} has nothing to fit on: {error}") from error
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -344,7 +357,7 @@ def freeze_write(collection, source: dict, out_path: Path, cutoff_ms: int | None
 
 def score_write(frozen_path: Path, collection, source: dict, out_dir: Path, runner, metadata: dict, run_process: ProcessRunner, now: datetime) -> Path:
     """Score a committed frozen file on a later collection into a new directory under `out_dir`, holding `report.json` and `report.md`."""
-    from ezber_research.forward import frozen_score, frozen_validate, utc_text, utc_text_ms
+    from ezber_research.forward import frozen_added_after_analysis, frozen_fits, frozen_score, frozen_validate, utc_text, utc_text_ms
     from ezber_research.report_markdown import forward_markdown
     from ezber_research.split import TooLittleData
 
@@ -370,7 +383,7 @@ def score_write(frozen_path: Path, collection, source: dict, out_dir: Path, runn
         raise UserError(f"{source['path']} has nothing to score: {error}") from error
     report = {
         **report,
-        "frozen": {"path": str(frozen_path), "git_blob": blob, "sha256": sha256_of(frozen_path), "source": frozen["source"], "created_utc": frozen["created_utc"], "seed": frozen["seed"], "code_version": frozen["code_version"]},
+        "frozen": {"path": str(frozen_path), "git_blob": blob, "sha256": sha256_of(frozen_path), "source": frozen["source"], "created_utc": frozen["created_utc"], "fits": frozen_fits(frozen), "added_after_analysis_reason": frozen_added_after_analysis(frozen), "code_version": frozen["code_version"]},
         "source": source,
         "scored_utc": utc_text(now),
         "last_review_utc": utc_text_ms(collection_last_review_ms(collection)),
@@ -492,7 +505,12 @@ def main(argv: list[str] | None = None) -> int:
     freeze.add_argument("--collection", type=absolute_path, required=True)
     freeze.add_argument("--out", type=absolute_path, required=True, help="the frozen file to create; never overwritten")
     freeze.add_argument("--cutoff-ms", type=int, help="fit on reviews answered at or before this time (Unix ms); default the collection's last review")
-    freeze.add_argument("--seed", type=int, default=FREEZE_SEED, help=f"training seed (default {FREEZE_SEED}, the owner backtest's first)")
+    freeze.add_argument("--seed", type=int, default=FREEZE_SEED, help=f"training seed of the rival, and the first of the proposed model's (default {FREEZE_SEED}, the owner backtest's first)")
+    freeze.add_argument("--fit-seeds", type=positive_int, default=1, help="fit the proposed model with this many seeds from --seed on and keep the lowest training loss (default 1)")
+    # One of the two is required, so that a file made after looking at its snapshot cannot be written without saying so.
+    registration = freeze.add_mutually_exclusive_group(required=True)
+    registration.add_argument("--pre-registered", action="store_true", help="the file is frozen before its snapshot's history was analysed: a pre-registered check")
+    registration.add_argument("--added-after-analysis", type=reason_text, metavar="REASON", help="the file is made after its snapshot had been analysed, so it is not a pre-registered check; the reason is recorded and leads every report")
     scored = commands.add_parser("score-frozen", help="score a committed frozen file on the reviews a later collection has after its cutoff; sync every device before taking the snapshot")
     scored.add_argument("--frozen", type=absolute_path, required=True)
     scored.add_argument("--collection", type=absolute_path, required=True)
@@ -535,7 +553,7 @@ def main(argv: list[str] | None = None) -> int:
             runner = FsrsDriver(binary, run_subprocess)
             try:
                 if args.command == "freeze":
-                    freeze_write(collection, source, args.out, args.cutoff_ms, args.seed, runner, tool_metadata(binary), run_subprocess, datetime.now(UTC))
+                    freeze_write(collection, source, args.out, args.cutoff_ms, args.seed, args.fit_seeds, args.added_after_analysis, runner, tool_metadata(binary), run_subprocess, datetime.now(UTC))
                     print(args.out)
                 else:
                     print(score_write(args.frozen, collection, source, args.out_dir, runner, tool_metadata(binary), run_subprocess, datetime.now(UTC)) / "report.md")

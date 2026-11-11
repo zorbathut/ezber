@@ -14,7 +14,7 @@ from ezber_research.split import TooLittleData
 
 from tests.support.histories import special_log, synthetic_logs
 from tests.support.logs import rev
-from tests.support.runners import SizedRunner
+from tests.support.runners import SeedQualityRunner, SizedRunner
 
 
 def test_fsrs_revision_is_read_from_the_driver_lock_file():
@@ -176,7 +176,7 @@ def committed_frozen(tmp_path, cutoff_ms=None):
     git("init", "-q", str(repo))
     collection = synthetic_collection()
     path = repo / "frozen.json"
-    cli.freeze_write(collection, SOURCE, path, middle_review_ms(collection) if cutoff_ms is None else cutoff_ms, 1, SizedRunner(), TOOL, git_clean, FROZEN_NOW)
+    cli.freeze_write(collection, SOURCE, path, middle_review_ms(collection) if cutoff_ms is None else cutoff_ms, 1, 1, None, SizedRunner(), TOOL, git_clean, FROZEN_NOW)
     git("-C", str(repo), "add", "frozen.json")
     git("-C", str(repo), "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "freeze")
     return path, collection
@@ -193,32 +193,63 @@ def test_freeze_refuses_an_existing_output_before_fitting(tmp_path):
     out.write_text("{}")
     runner = SizedRunner()
     with pytest.raises(cli.UserError, match="exists"):
-        cli.freeze_write(synthetic_collection(), SOURCE, out, None, 1, runner, TOOL, git_clean, FROZEN_NOW)
+        cli.freeze_write(synthetic_collection(), SOURCE, out, None, 1, 1, None, runner, TOOL, git_clean, FROZEN_NOW)
     assert runner.fits == [] and out.read_text() == "{}"
 
 
 def test_freeze_refuses_uncommitted_research_code_before_fitting(tmp_path):
     runner = SizedRunner()
     with pytest.raises(cli.UserError, match="not committed"):
-        cli.freeze_write(synthetic_collection(), SOURCE, tmp_path / "frozen.json", None, 1, runner, TOOL, git_dirty, FROZEN_NOW)
+        cli.freeze_write(synthetic_collection(), SOURCE, tmp_path / "frozen.json", None, 1, 1, None, runner, TOOL, git_dirty, FROZEN_NOW)
     assert runner.fits == [] and not (tmp_path / "frozen.json").exists()
 
 
 def test_freeze_of_a_history_with_nothing_to_fit_is_a_user_error(tmp_path):
     empty = replace(synthetic_collection(), logs={1: [rev(1000), rev(90_000_000)]})
     with pytest.raises(cli.UserError, match="nothing to fit"):
-        cli.freeze_write(empty, SOURCE, tmp_path / "frozen.json", None, 1, SizedRunner(), TOOL, git_clean, FROZEN_NOW)
+        cli.freeze_write(empty, SOURCE, tmp_path / "frozen.json", None, 1, 1, None, SizedRunner(), TOOL, git_clean, FROZEN_NOW)
 
 
 def test_freeze_defaults_the_cutoff_to_the_last_review_and_records_its_provenance(tmp_path):
     collection = synthetic_collection()
     out = tmp_path / "nested" / "frozen.json"
-    cli.freeze_write(collection, SOURCE, out, None, 1, SizedRunner(), TOOL, git_clean, FROZEN_NOW)
+    cli.freeze_write(collection, SOURCE, out, None, 1, 1, None, SizedRunner(), TOOL, git_clean, FROZEN_NOW)
     frozen = json.loads(out.read_text())
     frozen_validate(frozen)
     assert frozen["cutoff_ms"] == max(review.time_ms for log in collection.logs.values() for review in log) and frozen["reviews_after_cutoff_in_source"] == 0
     assert frozen["source"] == SOURCE and frozen["created_utc"] == "2026-11-10T12:00:00Z" and frozen["code_version"] == "abc123"
     assert {key: frozen[key] for key in TOOL} == TOOL
+
+
+def test_freeze_with_several_seeds_and_a_post_hoc_reason_records_both(tmp_path):
+    collection = synthetic_collection()
+    out = tmp_path / "frozen.json"
+    runner = SeedQualityRunner(collection.logs, {3: 0.8})
+    cli.freeze_write(collection, SOURCE, out, None, 1, 4, "test-reason", runner, TOOL, git_clean, FROZEN_NOW)
+    frozen = json.loads(out.read_text())
+    frozen_validate(frozen)
+    assert frozen["conditions"]["C4"]["seed"] == 3 and frozen["conditions"]["C4"]["seeds_tried"] == [1, 2, 3, 4]
+    assert frozen["added_after_analysis"] is True and frozen["added_after_analysis_reason"] == "test-reason"
+
+
+def test_freeze_arguments_are_checked_before_anything_runs():
+    base = ["freeze", "--collection", "/c.anki2", "--out", "/o.json"]
+    for extra in (
+        ["--pre-registered", "--fit-seeds", "0"],
+        ["--added-after-analysis", " "],
+        # Exactly one of the two: a post-hoc file cannot be written unmarked.
+        [],
+        ["--pre-registered", "--added-after-analysis", "why"],
+    ):
+        with pytest.raises(SystemExit):
+            cli.main([*base, *extra])
+
+
+def test_score_reports_how_each_condition_was_fitted(tmp_path):
+    path, collection = committed_frozen(tmp_path)
+    report = json.loads((cli.score_write(path, collection, SOURCE, tmp_path / "scores", SizedRunner(), TOOL, run_subprocess, FROZEN_NOW) / "report.json").read_text())
+    assert report["frozen"]["fits"] == {name: {"seed": 1, "seeds_tried": [1], "training_loss": report["frozen"]["fits"][name]["training_loss"]} for name in ("C1", "C4")}
+    assert report["frozen"]["added_after_analysis_reason"] is None
 
 
 def test_score_refuses_a_frozen_file_that_is_not_committed_as_it_is(tmp_path):
@@ -227,11 +258,11 @@ def test_score_refuses_a_frozen_file_that_is_not_committed_as_it_is(tmp_path):
     repo.mkdir()
     git("init", "-q", str(repo))
     untracked = repo / "frozen.json"
-    cli.freeze_write(collection, SOURCE, untracked, middle_review_ms(collection), 1, SizedRunner(), TOOL, git_clean, FROZEN_NOW)
+    cli.freeze_write(collection, SOURCE, untracked, middle_review_ms(collection), 1, 1, None, SizedRunner(), TOOL, git_clean, FROZEN_NOW)
     with pytest.raises(cli.UserError, match="not committed"):
         cli.score_write(untracked, collection, SOURCE, tmp_path / "scores", SizedRunner(), TOOL, run_subprocess, FROZEN_NOW)
     path, collection = committed_frozen(tmp_path / "second")
-    path.write_text(path.read_text().replace('"seed": 1', '"seed": 2'))
+    path.write_text(path.read_text().replace('"seed": 1,', '"seed": 2,'))
     with pytest.raises(cli.UserError, match="differs from its committed version"):
         cli.score_write(path, collection, SOURCE, tmp_path / "scores", SizedRunner(), TOOL, run_subprocess, FROZEN_NOW)
     outside = tmp_path / "outside" / "frozen.json"
