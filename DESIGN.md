@@ -37,6 +37,7 @@ Papers are cited by author and year; the indexes in `corpus/papers/*/README.md` 
 
 - **The starting model is FSRS-7** (owner, 2026-11-10). It does not round (`fsrs-rs/src/model_v7.rs:186`) and is the first version designed for fractional intervals (`corpus/src/open-spaced-repetition/srs-benchmark/README.md:46`). **[solid]** On exact time it predicts better than FSRS-6 on Anki's day counts, for the owner and for most sampled users. **[measured]** The population defaults that ship with FSRS-6 were fitted on day-bucketed gaps and cannot be reused.
 - **Exact time helps, modestly.** With the model and training data held fixed, feeding exact elapsed time instead of Anki's day count improves prediction for the owner and for about half of sampled users by a meaningful amount; for the typical user the gain is small. The gain is sub-day resolution, not the rollover: rounding exact time to whole days does no better than Anki's count. For the owner it was large in the SM-2 era and absent in the most recent fifth of the history. **[measured]**
+- **Prediction is not the main reason for it.** Exact time is what lets a review happen at any moment, with no rollover and no daily batch. That is worth having for the experience alone, even where predictions come out no better (owner, 2026-11-10).
 - **Within-session repetition still has to exist.** New and just-failed cards need to come back within the session; successive relearning is one of the best-supported techniques in the corpus. **[secondhand]** Anki's configured learning steps go away, but something must replace them: either the model covers minutes to hours, or a separate short-term rule does. Rapid within-session repetitions are reported to bias decay estimates, so they should be modelled separately (Liu 2026, **[secondhand]**). A fallback of "never schedule below about a day" can therefore apply only to established cards.
 
 **Scheduling below a day.** Open until there is a working implementation to test it with. The owner expects sub-day behaviour to matter more once reviewing is continuous instead of once-a-day, and existing data cannot show that, because Anki chose every gap in it. What the data does show is that the fitted model is poorly calibrated between ten minutes and a day (off by 7 to 9 points for the owner). **[measured]** So the design keeps sub-day scheduling possible, and whether to turn it on for established cards is decided on evidence from real use.
@@ -277,11 +278,11 @@ Data on hand: `personal/README.md` and `corpus/data/README.md`.
 3. Clock, sleeps, or both.
 4. How within-session repetition is handled.
 5. Whether the scoring of section 4 earns its place over a threshold rule.
-6. The implementation language of the core (Rust is the leading candidate).
-7. Whether to schedule established cards below a day; to be settled with a working implementation.
+6. ~~The implementation language of the core.~~ Decided (owner, 2026-11-10): the core is Rust; the desktop shell is Tauri with a TypeScript front end.
+7. Whether to schedule established cards below a day, and how to handle repetition within a sitting. The first version follows the model and logs enough to judge (section 14).
 8. Whether to add an online recalibration layer, and a per-session term for users it helps.
 
-**Decided: the bar before the program schedules real reviews** (owner, 2026-11-10). Judged on reviews made after the 2026-11-10 snapshot, which no choice in the backtest has seen:
+**The forward check: a monitor, not a gate.** The owner first set this as the bar before the program schedules real reviews (2026-11-10), then lifted the gate the same day. A dry run showed why: at the owner's pace of about 370 reviews a week, three weeks of new reviews cannot separate the models (the fitted model led FSRS-6 by 0.005 in log loss, interval −0.013 to +0.003 **[measured]**), so the check would take months, and continuous-time reviewing is wanted for convenience whatever it shows. The parameters and scoring rules are still frozen in `research/frozen/owner-2026-11-10.json`, and the check is run whenever a later snapshot is taken. Once a deck is handed over its reviews stop being Anki's, so the check then draws only on decks still in Anki. Judged on reviews made after the 2026-11-10 snapshot, which no choice in the backtest has seen:
 
 1. The fitted model beats both FSRS-6 on Anki day counts and a moving average on next-day reviews, with an interval excluding zero.
 2. Observed recall is within 3 points of predicted in every well-populated band of predicted recall.
@@ -292,7 +293,7 @@ On the history up to the snapshot it would pass the first and fail the second.
 
 - **Cards come from Anki for now.** The program imports Anki decks: notes, card templates, media and scheduling state. Authoring, generating and curating cards is deferred, and is a large area in its own right. Until it is designed, Anki remains the authoring tool.
 - **History import is lossless.** The owner's 51,492 reviews are the training data for everything "fitted from the log", so import comes first. Imported reviews are stored verbatim (section 6).
-- **Switchover.** Reviewing the same card in both programs breaks both models, so a card is scheduled by one program at a time. Decided (owner, 2026-11-10): the program does not schedule real reviews until its predictions have been checked against Anki history. Most of that check is an ordinary backtest: fit on the earlier part of the history and score predictions on the later part. Continuing to import while reviewing stays in Anki adds two things only: reviews that did not exist when the model was tuned, which guards against fitting the history by repeated adjustment, and regular exercise of the importer. Neither a backtest nor shadowing tests our own scheduling, the new log fields or the review interaction; those need real use, so this stage should be short. After that, cards move across deck by deck (owner, 2026-11-10), so that only part of the material is exposed if the new scheduler misbehaves. What the backtest must show first is undecided.
+- **Switchover.** Reviewing the same card in both programs breaks both models, so a card is scheduled by one program at a time. The owner first decided (2026-11-10) that the program would not schedule real reviews until its predictions had been checked against Anki history, and later that day dropped the forward part of that check as a gate (section 11); the backtest is done. Most of that check is an ordinary backtest: fit on the earlier part of the history and score predictions on the later part. Continuing to import while reviewing stays in Anki adds two things only: reviews that did not exist when the model was tuned, which guards against fitting the history by repeated adjustment, and regular exercise of the importer. Neither a backtest nor shadowing tests our own scheduling, the new log fields or the review interaction; those need real use, so this stage should be short. After that, cards move across deck by deck (owner, 2026-11-10), so that only part of the material is exposed if the new scheduler misbehaves. What still limits handing over real decks is export: until the program can write its reviews back in a form Anki imports, a handover is one-way.
 - **Export.** The log and cards must be exportable in a form Anki can import, so that trying this is not a one-way door.
 - **Still undesigned:** how an edit relates to a card's history (one survey entry calls this the hardest problem, **[secondhand]**); sync across devices; platforms; anything beyond flashcards.
 
@@ -301,8 +302,42 @@ On the history up to the snapshot it would pass the first and fail the second.
 A proposal, to be argued about when planning. **[guess]** It runs as a desktop app on the owner's Linux machine, beside the Anki data, with no sync (owner, 2026-11-10).
 
 1. Lossless import of an Anki collection and its review history, repeatable so that it can follow a collection still in use.
-2. A backtest of the memory model on that history (done; section 10), then a short period of scoring predictions on newly imported reviews against the bar in section 11.
+2. A backtest of the memory model on that history (done; section 10), with predictions scored against the frozen rules of section 11 whenever a later snapshot is taken; this does not hold up real use.
 3. Continuous-time scheduling with a simple threshold rule, and no daily quota.
 4. The full review log of section 6, including probe reviews.
 
 This tests the claims with the best support (continuous time, no quota) and starts collecting the data that every other part of the design needs. The scoring of section 4, hints, mnemonics, typed answers and clusters come later, each gated on evidence from that log.
+
+## 14. What exists (2026-11-11)
+
+The first version of section 13 is built, apart from probe reviews. It lives in `core/` (Rust library), `cli/` (command-line tool) and `app/` (desktop app). It has been run against the owner's collection on scratch copies of the data; it has not yet been used for real reviews.
+
+**What it does.**
+
+- **Import.** Reads a closed Anki collection without modifying it and keeps the whole file as a snapshot, so nothing Anki stores is lost. All media files are copied. A repeat import stores only what changed, and classifies review-log rows as new, changed or vanished.
+- **Log.** An append-only event log with the fields of section 6 that apply so far: both the front end's and the core's timestamps, focus losses, the reveal button, the grade, the content shown, and the scheduler's full record (settings, model, prediction, every candidate). Corrections and abandoned cards are separate events. Each event names the program and version that wrote it.
+- **Model.** FSRS-7 on exact elapsed time. On the owner's history the core reproduces the research pipeline exactly: the same learning runs and gaps for all 49,825 predicted reviews, bit-identical predictions, and a bit-identical fit. **[measured]**
+- **Scheduler.** A threshold rule behind a replaceable interface: cards whose predicted recall is below the threshold (default 0.85) are offered nearest-the-threshold first; a card is not shown again within the re-show gap (default 60 seconds); new cards are offered when nothing is due or on request. Both defaults are **[guess]**.
+- **Review.** The two reveal buttons and four grades of section 5, undo, and sounds played by the app.
+- **Handover.** Per deck, one-way for now. Anki reviews of a handed-over card are kept as history and reported; Anki's own rescheduling of such cards is ignored.
+
+**Card rendering is a deliberately small subset.** Plain fields, conditionals, the front side on the back, the `text:` filter, images, sounds, and an allowlist of harmless HTML. Everything else (cloze, typed answers, LaTeX, scripts, remote images) makes a card unsupported: it is listed at import and never shown approximately. All 775 of the owner's cards render.
+
+**What the fitted model implies below a day. [measured]** With the owner's parameters and the 0.85 threshold:
+
+- A new card failed on first sight falls below the threshold within a second, and after each of the next three passes within a minute; after the fourth pass it stays above for about seven hours. So the re-show gap acts as the learning step, and a failed new card returns about once a minute for four passes.
+- A new card passed on first sight (Good) stays above for four days.
+- A failed mature card typically does not return the same day: the median wait is 3.3 days, and one in ten returns within an hour.
+- In a simulated half-hour sitting on the owner's collection (71 cards due, 85% passed), the backlog cleared in about ten minutes in every run and no card was starved.
+
+Whether these are right is what real use of this version is meant to show (open decision 7).
+
+**The forgetting curve has a very long tail.** With default parameters, a card passed twice three days apart is still predicted at 51% recall after a century. **[measured]** The model therefore never regards a neglected card as lost, which the triage idea of section 4 ("probably lost, relearn as new") would need.
+
+**Not built yet.**
+
+- **Export back to Anki.** Until it exists a handover is one-way, so only material the owner can afford to strand should be handed over.
+- Probe reviews, the usefulness indicator, the study-time target, hints, mnemonics, typed answers, mistake clusters, the recalibration layer, sync.
+- Importing while Anki is open.
+
+**Not yet verified.** Real key presses and focus tracking (checked only by a scripted run and unit tests), audible sound, behaviour across sleep, and a release build.

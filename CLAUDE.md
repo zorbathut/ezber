@@ -20,6 +20,10 @@ The following files are part of these instructions; read and follow them:
 ## Layout
 
 - `DESIGN.md` — what the ideal program would do and why, with evidence labels and open decisions.
+- `core/` — the Rust library (`ezber-core`): store and event log, Anki import, card rendering, memory model, scheduler, review session. No UI, no wall clock, no fixed paths.
+- `cli/` — `ezber-cli`, a command-line front end to the core; always takes `--data-dir`.
+- `app/` — the desktop app: `src-tauri/` (Tauri shell over the core) and `src/` (Svelte and TypeScript front end). A development build refuses to start without `EZBER_DATA_DIR`, so it cannot touch real data.
+- `research/` — the Python backtest package, its Rust FSRS driver, and the frozen model parameters used by the forward check.
 - `corpus/` — our own indexes of the reference material: `README.md`, `projects.md` (survey of open-source Anki alternatives and related projects), `data/README.md` (datasets and how to get them), and `papers/<topic>/README.md` (paper summaries, DOIs and which have local copies). These are our writing and are versioned here. The files they describe are not; see below.
 - `inbox/` — drop directory for files to be filed into the reference tree. Ignored by git.
 
