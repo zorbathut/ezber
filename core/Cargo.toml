@@ -1,0 +1,32 @@
+[package]
+name = "ezber-core"
+version = "0.1.0"
+edition = "2024"
+description = "Ezber's storage, Anki import and (later) memory model; no UI, no wall clock, no fixed paths."
+publish = false
+
+[features]
+# Exposes the shared test support (`tests/support`: the synthetic Anki collection builder, fake clock and random source) as `ezber_core::test_support`, for other crates' tests.
+test-support = []
+
+[dependencies]
+chrono = { version = "0.4.45", default-features = false, features = ["alloc"] }
+# Pinned to the commit the research driver used, so the model the backtest validated and the frozen parameters were fitted with is the one that runs here.
+fsrs = { git = "https://github.com/open-spaced-repetition/fsrs-rs", rev = "47b8a16fd7c670ba25c5a06dfd46609d8d212046" }
+hex = "0.4.3"
+html5gum = "0.9.1"
+htmlescape = "0.3.1"
+percent-encoding = "2.3.2"
+prost = "0.14.5"
+rusqlite = { version = "0.41.1", features = ["bundled", "backup", "collation"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["raw_value"] }
+sha2 = "0.11.1"
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+# Pinned to the exact version Anki pins (its Cargo.toml: "any changes could invalidate sqlite indexes"): case folding differs between versions, and with any other our `unicase` collation could order names differently from the index Anki built, so the integrity check would refuse a healthy collection.
+unicase = "=2.6.0"
+unicode-normalization = "0.1.26"
+uuid = "1.29.2"
+zstd = "0.14.3"
+

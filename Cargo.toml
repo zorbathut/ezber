@@ -1,0 +1,5 @@
+[workspace]
+resolver = "3"
+members = ["core"]
+# The research driver is built on its own, pinned to the fsrs-rs revision the backtest used.
+exclude = ["research/fsrs-driver"]

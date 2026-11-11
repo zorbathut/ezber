@@ -1,0 +1,973 @@
+//! The review session: what each path through a review appends, which steps are refused, how the session's state follows what it appended, and that no sequence of steps can leave the log unschedulable.
+
+mod support;
+
+use ezber_core::event::{
+    EventBody, EventFocusLapse, EventResponseMode, EventRevealButton, EventReview,
+    EventReviewAbandoned, EventSchedulerAnomalyKind, EventSchedulerPick, card_id_anki,
+};
+use ezber_core::history::Grade;
+use ezber_core::model_source::ModelInUse;
+use ezber_core::session::{Session, SessionNext, SessionPhase, SessionPresented};
+use ezber_core::settings::{SETTINGS_RECALL_THRESHOLD_DEFAULT, SETTINGS_RESHOW_GAP_MS_DEFAULT};
+use ezber_core::store_event::EventRecord;
+use ezber_core::{Error, ErrorUser};
+use support::{
+    FIXTURE_DECK_DEFAULT, FIXTURE_DECK_TURKISH, REVIEW_CARD_LEARNED, REVIEW_CARD_NEW_EARLY,
+    REVIEW_CARD_NEW_LATE, SESSION_MEDIA_BASE, SessionScene, error_user,
+};
+
+fn presented(next: SessionNext) -> SessionPresented {
+    match next {
+        SessionNext::Presented(presented) => *presented,
+        SessionNext::Nothing(nothing) => panic!("expected a card, got {nothing:?}"),
+    }
+}
+
+fn review_of(event: &EventRecord) -> EventReview {
+    match event.body().unwrap() {
+        EventBody::Review(review) => review,
+        other => panic!("expected a review, got {other:?}"),
+    }
+}
+
+fn lapse(lost_ms: i64, regained_ms: Option<i64>) -> EventFocusLapse {
+    EventFocusLapse {
+        lost_ms,
+        regained_ms,
+        extra: Default::default(),
+    }
+}
+
+fn events_count(session: &mut Session) -> usize {
+    session.store().events().unwrap().len()
+}
+
+fn transition<T: std::fmt::Debug>(result: Result<T, Error>) {
+    match result {
+        Err(Error::SessionTransition { .. }) => {}
+        other => panic!("expected a refused transition, got {other:?}"),
+    }
+}
+
+/// The model-fit event the session uses and the latest import's id.
+fn ids(session: &mut Session) -> (String, String) {
+    let ledger = session.store().ledger().unwrap();
+    (
+        ModelInUse::latest(&ledger).unwrap().entry.event_id,
+        ledger.imports.last().unwrap().event_id.clone(),
+    )
+}
+
+/// A fresh session over the same store schedules, and agrees with the live one.
+fn assert_schedulable(session: &mut Session) {
+    assert_eq!(session.live_verify().unwrap(), Vec::<String>::new());
+    session.peek().expect("the log can be scheduled");
+}
+
+#[test]
+fn session_without_an_import_or_a_model_refuses_clearly() {
+    let scene = SessionScene::new();
+    let mut session = scene.session_bare();
+    assert!(matches!(
+        error_user(session.review_next()),
+        ErrorUser::ImportNone
+    ));
+    session.anki_import(&scene.scene.collection).unwrap();
+    session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
+    for result in [
+        session.review_next().map(|_| ()),
+        session.review_new().map(|_| ()),
+        session.peek().map(|_| ()),
+    ] {
+        assert!(matches!(error_user(result), ErrorUser::ModelNone));
+    }
+    assert_eq!(session.phase(), SessionPhase::Idle);
+}
+
+/// The outlook counts the new cards that could be shown now, whatever it would pick; a new card just shown is not among them until its re-show gap has passed.
+#[test]
+fn peek_counts_the_new_cards_available_now() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    let outlook = session.peek().unwrap();
+    assert!(matches!(
+        outlook.decision.choice,
+        ezber_core::scheduler::SchedulerChoice::Card(_)
+    ));
+    assert_eq!(outlook.new_available, 2);
+    let card = presented(session.review_new().unwrap());
+    assert_eq!(card.card_id, card_id_anki(REVIEW_CARD_NEW_EARLY));
+    session.review_shown(5_000).unwrap();
+    session.review_abandon(None, Vec::new()).unwrap();
+    assert_eq!(session.peek().unwrap().new_available, 1);
+}
+
+#[test]
+fn show_then_grade_appends_one_complete_review() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    let (model_id, import_id) = ids(&mut session);
+    let before = events_count(&mut session);
+    let decided_ms = scene.clock.peek();
+    let card = presented(session.review_next().unwrap());
+    assert_eq!(card.card_id, card_id_anki(REVIEW_CARD_LEARNED));
+    assert!(card.question_document.contains("kitap"));
+    assert!(card.question_document.starts_with("<!doctype html>"));
+    assert_eq!(session.phase(), SessionPhase::Presented);
+    let shown_received_ms = scene.clock.peek();
+    session.review_shown(5_000).unwrap();
+    let reveal_received_ms = scene.clock.peek();
+    let answer = session
+        .review_reveal(
+            EventRevealButton::Show,
+            6_000,
+            vec![lapse(5_100, Some(5_200))],
+        )
+        .unwrap();
+    assert!(answer.answer_document.contains("book"));
+    assert_eq!(
+        events_count(&mut session),
+        before,
+        "revealing writes nothing"
+    );
+    assert_eq!(session.phase(), SessionPhase::Revealed);
+    let answered_received_ms = scene.clock.peek();
+    let written = session
+        .review_grade(Grade::Good, 6_500, 7_000, vec![lapse(6_600, None)])
+        .unwrap();
+    assert_eq!(written.refresh_problem, None);
+    let event = written.event;
+    assert_eq!(session.phase(), SessionPhase::Idle);
+    assert_eq!(events_count(&mut session), before + 1);
+    assert_eq!(session.review_last(), Some(event.event_id.as_str()));
+    assert!(event.time_ms > answered_received_ms);
+
+    let review = review_of(&event);
+    assert_eq!(review.card_id, card_id_anki(REVIEW_CARD_LEARNED));
+    assert_eq!(review.content.import_event_id, import_id);
+    assert_eq!(review.content.note_id, 1_705_000_000_001);
+    assert_eq!(review.content.note_mod_secs, 1_705_000_001);
+    assert_eq!(review.content.notetype_id, support::FIXTURE_NOTETYPE_BASIC);
+    assert_eq!(review.content.notetype_mtime_secs, 1_600_000_100);
+    assert_eq!(review.content.card_ord, 0);
+    assert_eq!(review.response_mode, EventResponseMode::SelfGraded);
+    assert_eq!(
+        (review.shown_ms, review.shown_received_ms),
+        (5_000, shown_received_ms)
+    );
+    assert_eq!(review.reveal_button, EventRevealButton::Show);
+    assert_eq!(
+        (review.reveal_ms, review.reveal_received_ms),
+        (6_000, reveal_received_ms)
+    );
+    assert_eq!(review.answer_shown_ms, Some(6_500));
+    assert_eq!(review.answered_ms, Some(7_000));
+    assert_eq!(review.answered_received_ms, Some(answered_received_ms));
+    assert_eq!(review.grade, Some(3));
+    assert_eq!(
+        (review.continued_ms, review.continued_received_ms),
+        (None, None)
+    );
+    assert_eq!(review.scripted, None);
+    assert_eq!(review.client.as_ref().unwrap().name, "ezber-test");
+    assert_eq!(
+        review.focus_lapses,
+        vec![lapse(5_100, Some(5_200)), lapse(6_600, None)]
+    );
+    let scheduler = &review.scheduler;
+    assert_eq!(scheduler, &card.scheduler);
+    assert_eq!(scheduler.name, "threshold");
+    assert_eq!(
+        scheduler.recall_threshold,
+        SETTINGS_RECALL_THRESHOLD_DEFAULT
+    );
+    assert_eq!(scheduler.reshow_gap_ms, SETTINGS_RESHOW_GAP_MS_DEFAULT);
+    assert_eq!(scheduler.model_fit_event_id, model_id);
+    assert_eq!(scheduler.decided_ms, decided_ms);
+    assert_eq!(scheduler.pick, EventSchedulerPick::Review);
+    assert_eq!(scheduler.rank, Some(0));
+    assert_eq!(scheduler.candidates.len(), 1);
+    assert_eq!(
+        scheduler.candidates[0].card_id,
+        card_id_anki(REVIEW_CARD_LEARNED)
+    );
+    assert_eq!(
+        scheduler.predicted_recall,
+        Some(scheduler.candidates[0].predicted_recall)
+    );
+    assert!(!scheduler.randomised);
+    assert_eq!(scheduler.randomisation_probability, None);
+    assert!(!scheduler.user_override);
+    assert!(scheduler.anomalies.is_empty());
+    assert!(scheduler.cards_excluded.is_empty());
+    assert_eq!(
+        (scheduler.new_available, scheduler.new_next.len()),
+        (None, 0)
+    );
+
+    // Just reviewed Good, the card is no longer a candidate: the first new card in Anki's order comes next.
+    let next = presented(session.review_next().unwrap());
+    assert_eq!(next.card_id, card_id_anki(REVIEW_CARD_NEW_EARLY));
+    assert_eq!(next.scheduler.pick, EventSchedulerPick::New);
+    assert!(next.scheduler.candidates.is_empty());
+    assert_eq!(next.scheduler.predicted_recall, None);
+    assert_schedulable(&mut session);
+}
+
+#[test]
+fn every_event_names_the_program_that_wrote_it() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    up(&mut session);
+    session
+        .review_reveal(EventRevealButton::Show, 2, vec![])
+        .unwrap();
+    session.review_grade(Grade::Good, 3, 4, vec![]).unwrap();
+    for event in session.store().events().unwrap() {
+        let client: serde_json::Value =
+            serde_json::from_str::<serde_json::Value>(&event.payload).unwrap()["client"].clone();
+        assert_eq!(client["name"], "ezber-test", "{}", event.kind);
+        assert_eq!(client["version"], "0.0.0-test", "{}", event.kind);
+    }
+}
+
+#[test]
+fn a_new_card_pick_records_the_new_cards_it_chose_among() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    let card = presented(session.review_new().unwrap());
+    let scheduler = &card.scheduler;
+    assert_eq!(scheduler.new_available, Some(2));
+    let next: Vec<(String, i64)> = scheduler
+        .new_next
+        .iter()
+        .map(|new| (new.card_id.clone(), new.order))
+        .collect();
+    assert_eq!(
+        next,
+        vec![
+            (card_id_anki(REVIEW_CARD_NEW_EARLY), 3),
+            (card_id_anki(REVIEW_CARD_NEW_LATE), 5)
+        ]
+    );
+}
+
+/// Puts the scheduler's next card up and reports it shown.
+fn up(session: &mut Session) -> SessionPresented {
+    let card = presented(session.review_next().unwrap());
+    session.review_shown(1).unwrap();
+    card
+}
+
+#[test]
+fn stuck_is_recorded_when_the_user_moves_on_with_everything_that_happened() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    up(&mut session);
+    let count = events_count(&mut session);
+    let reveal_received_ms = scene.clock.peek();
+    let answer = session
+        .review_reveal(EventRevealButton::Stuck, 2, vec![lapse(1, Some(2))])
+        .unwrap();
+    assert!(answer.answer_document.contains("book"));
+    assert_eq!(session.phase(), SessionPhase::Stuck);
+    assert_eq!(
+        events_count(&mut session),
+        count,
+        "nothing is written at the press"
+    );
+    transition(session.review_next());
+    transition(session.review_grade(Grade::Good, 3, 4, vec![]));
+    let continued_received_ms = scene.clock.peek();
+    let written = session.review_continue(3, 9, vec![lapse(5, None)]).unwrap();
+    assert_eq!(session.phase(), SessionPhase::Idle);
+    let review = review_of(&written.event);
+    assert_eq!(review.reveal_button, EventRevealButton::Stuck);
+    assert_eq!(
+        (review.reveal_ms, review.reveal_received_ms),
+        (2, reveal_received_ms)
+    );
+    assert_eq!(review.answer_shown_ms, Some(3));
+    assert_eq!(
+        (review.continued_ms, review.continued_received_ms),
+        (Some(9), Some(continued_received_ms))
+    );
+    assert_eq!(
+        (
+            review.grade,
+            review.answered_ms,
+            review.answered_received_ms
+        ),
+        (None, None, None)
+    );
+    assert_eq!(review.focus_lapses, vec![lapse(1, Some(2)), lapse(5, None)]);
+    assert_eq!(session.review_last(), Some(written.event.event_id.as_str()));
+    assert_eq!(events_count(&mut session), count + 1);
+}
+
+#[test]
+fn abandoning_after_a_stuck_press_records_the_review_without_a_continue() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    up(&mut session);
+    session
+        .review_reveal(EventRevealButton::Stuck, 2, vec![lapse(1, Some(2))])
+        .unwrap();
+    let written = session
+        .review_abandon(Some(3), vec![lapse(4, None)])
+        .unwrap()
+        .expect("the stuck press is recorded");
+    let review = review_of(&written.event);
+    assert_eq!(review.reveal_button, EventRevealButton::Stuck);
+    assert_eq!(review.answer_shown_ms, Some(3));
+    assert_eq!(
+        (review.continued_ms, review.continued_received_ms),
+        (None, None)
+    );
+    assert_eq!(
+        review.focus_lapses,
+        vec![lapse(1, Some(2)), lapse(4, None)],
+        "nothing passed to a step is dropped"
+    );
+    assert_eq!(session.phase(), SessionPhase::Idle);
+}
+
+#[test]
+fn a_failed_new_card_returns_after_the_reshow_gap() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    up(&mut session);
+    session
+        .review_reveal(EventRevealButton::Show, 2, vec![])
+        .unwrap();
+    session.review_grade(Grade::Good, 3, 4, vec![]).unwrap();
+    let new = up(&mut session);
+    assert_eq!(new.card_id, card_id_anki(REVIEW_CARD_NEW_EARLY));
+    let failed_at_ms = scene.clock.peek();
+    session
+        .review_reveal(EventRevealButton::Stuck, 5, vec![])
+        .unwrap();
+    session.review_continue(6, 7, vec![]).unwrap();
+    let other = presented(session.review_next().unwrap());
+    assert_eq!(other.card_id, card_id_anki(REVIEW_CARD_NEW_LATE));
+    session.review_abandon(None, vec![]).unwrap();
+    // FSRS-7's defaults predict about 0.78 a minute after a first-sight failure: below the threshold once the gap has passed.
+    scene
+        .clock
+        .set(failed_at_ms + SETTINGS_RESHOW_GAP_MS_DEFAULT + 1_000);
+    let back = presented(session.review_next().unwrap());
+    assert_eq!(back.card_id, card_id_anki(REVIEW_CARD_NEW_EARLY));
+    assert_eq!(back.scheduler.pick, EventSchedulerPick::Review);
+    assert_schedulable(&mut session);
+}
+
+fn abandoned_of(event: &EventRecord) -> EventReviewAbandoned {
+    match event.body().unwrap() {
+        EventBody::ReviewAbandoned(abandoned) => abandoned,
+        other => panic!("expected an abandonment, got {other:?}"),
+    }
+}
+
+#[test]
+fn abandoning_before_the_reveal_records_a_showing() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    let card = presented(session.review_next().unwrap());
+    let shown_received_ms = scene.clock.peek();
+    session.review_shown(10).unwrap();
+    let written = session
+        .review_abandon(None, vec![lapse(11, Some(12))])
+        .unwrap()
+        .unwrap();
+    let abandoned = abandoned_of(&written.event);
+    assert_eq!(abandoned.card_id, card.card_id);
+    assert_eq!(abandoned.shown_ms, Some(10));
+    assert_eq!(abandoned.shown_received_ms, Some(shown_received_ms));
+    assert!(!abandoned.answer_shown);
+    assert_eq!(
+        (abandoned.reveal_ms, abandoned.reveal_received_ms),
+        (None, None)
+    );
+    assert_eq!(abandoned.focus_lapses, vec![lapse(11, Some(12))]);
+    assert_eq!(abandoned.scheduler, card.scheduler);
+    let next = presented(session.review_next().unwrap());
+    assert_eq!(next.card_id, card_id_anki(REVIEW_CARD_NEW_EARLY));
+}
+
+#[test]
+fn abandoning_after_show_answer_records_the_reveal() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    up(&mut session);
+    let reveal_received_ms = scene.clock.peek();
+    session
+        .review_reveal(EventRevealButton::Show, 20, vec![])
+        .unwrap();
+    let written = session.review_abandon(Some(25), vec![]).unwrap().unwrap();
+    let abandoned = abandoned_of(&written.event);
+    assert!(abandoned.answer_shown);
+    assert_eq!(abandoned.reveal_ms, Some(20));
+    assert_eq!(abandoned.reveal_received_ms, Some(reveal_received_ms));
+    assert_eq!(abandoned.answer_shown_ms, Some(25));
+}
+
+#[test]
+fn abandoning_before_shown_is_no_showing() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    let card = presented(session.review_next().unwrap());
+    let written = session.review_abandon(None, vec![]).unwrap().unwrap();
+    let abandoned = abandoned_of(&written.event);
+    assert_eq!(
+        (abandoned.shown_ms, abandoned.shown_received_ms),
+        (None, None)
+    );
+    assert_eq!(
+        presented(session.review_next().unwrap()).card_id,
+        card.card_id
+    );
+}
+
+#[test]
+fn abandoning_with_nothing_up_writes_nothing_and_refuses_lapses_it_would_drop() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    let count = events_count(&mut session);
+    assert!(session.review_abandon(None, vec![]).unwrap().is_none());
+    transition(session.review_abandon(None, vec![lapse(1, None)]));
+    transition(session.review_abandon(Some(1), vec![]));
+    assert_eq!(events_count(&mut session), count);
+}
+
+#[test]
+fn a_correction_replaces_the_grade_the_card_is_scheduled_by() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    up(&mut session);
+    session
+        .review_reveal(EventRevealButton::Show, 2, vec![])
+        .unwrap();
+    let review = session
+        .review_grade(Grade::Again, 3, 4, vec![])
+        .unwrap()
+        .event;
+    let after_again = session.predict(REVIEW_CARD_LEARNED).unwrap();
+    let correction_event = session
+        .review_correct(&review.event_id, Grade::Easy)
+        .unwrap()
+        .event;
+    let EventBody::ReviewCorrection(correction) = correction_event.body().unwrap() else {
+        panic!("expected a correction")
+    };
+    assert_eq!(correction.review_event_id, review.event_id);
+    assert_eq!(correction.grade, 4);
+    let after_easy = session.predict(REVIEW_CARD_LEARNED).unwrap();
+    assert!(
+        after_easy.memory.as_ref().unwrap().stability
+            > after_again.memory.as_ref().unwrap().stability
+    );
+    assert_schedulable(&mut session);
+    assert!(matches!(
+        error_user(session.review_correct("no-such-review", Grade::Good)),
+        ErrorUser::ReviewUnknown { .. }
+    ));
+}
+
+#[test]
+fn corrections_at_one_clock_reading_or_after_a_step_back_never_stop_scheduling() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    up(&mut session);
+    session
+        .review_reveal(EventRevealButton::Show, 2, vec![])
+        .unwrap();
+    let review = session
+        .review_grade(Grade::Again, 3, 4, vec![])
+        .unwrap()
+        .event;
+    scene.clock.step_set(0);
+    session
+        .review_correct(&review.event_id, Grade::Hard)
+        .unwrap();
+    session
+        .review_correct(&review.event_id, Grade::Easy)
+        .unwrap();
+    scene.clock.advance(-3_600_000);
+    session
+        .review_correct(&review.event_id, Grade::Good)
+        .unwrap();
+    scene.clock.step_set(1_000);
+    assert_schedulable(&mut session);
+    let mut fresh = Session::new(
+        session.into_store(),
+        ezber_core::template::MediaBase::new(SESSION_MEDIA_BASE).unwrap(),
+    );
+    fresh.peek().unwrap();
+    // The last correction in the log counts, though the clock said it came first.
+    let review_good = fresh.predict(REVIEW_CARD_LEARNED).unwrap();
+    let scene_good = SessionScene::new();
+    let mut graded_good = scene_good.session();
+    up(&mut graded_good);
+    graded_good
+        .review_reveal(EventRevealButton::Show, 2, vec![])
+        .unwrap();
+    graded_good.review_grade(Grade::Good, 3, 4, vec![]).unwrap();
+    assert_eq!(
+        review_good.memory.unwrap().stability,
+        graded_good
+            .predict(REVIEW_CARD_LEARNED)
+            .unwrap()
+            .memory
+            .unwrap()
+            .stability
+    );
+}
+
+#[test]
+fn a_clock_stepping_back_between_reviews_of_one_card_keeps_it_schedulable() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    session.settings_set(Some(0.99), Some(0)).unwrap();
+    let start = scene.clock.peek();
+    for step in 0..4 {
+        let card = up(&mut session);
+        assert_eq!(
+            card.card_id,
+            card_id_anki(REVIEW_CARD_LEARNED),
+            "step {step}"
+        );
+        session
+            .review_reveal(EventRevealButton::Show, 2, vec![])
+            .unwrap();
+        session.review_grade(Grade::Again, 3, 4, vec![]).unwrap();
+        // Back before the previous review, then far enough on for the card to be due again at 0.99.
+        scene.clock.set(start - 86_400_000 * (step + 1));
+        session.peek().unwrap();
+        scene.clock.set(start + 86_400_000 * (step + 1));
+    }
+    assert_schedulable(&mut session);
+}
+
+#[test]
+fn review_previous_shows_the_last_reviewed_card_again_until_a_restart() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    assert!(session.review_previous().is_none());
+    let card = up(&mut session);
+    let answer = session
+        .review_reveal(EventRevealButton::Show, 2, vec![])
+        .unwrap();
+    let written = session.review_grade(Grade::Hard, 3, 4, vec![]).unwrap();
+    up(&mut session);
+    let previous = session.review_previous().expect("a review was made");
+    assert_eq!(previous.card_id, card.card_id);
+    assert_eq!(previous.question_document, card.question_document);
+    assert_eq!(previous.answer_document, answer.answer_document);
+    assert_eq!(previous.review_event_id, written.event.event_id);
+    drop(session);
+    assert!(scene.session_bare().review_previous().is_none());
+}
+
+/// The previous review says what was recorded for it: the reveal button, and the grade in force, a correction's included; correcting another review leaves it alone.
+#[test]
+fn review_previous_says_what_was_recorded_and_follows_corrections() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    up(&mut session);
+    session
+        .review_reveal(EventRevealButton::Show, 2, vec![])
+        .unwrap();
+    let graded = session.review_grade(Grade::Hard, 3, 4, vec![]).unwrap();
+    up(&mut session);
+    session
+        .review_reveal(EventRevealButton::Stuck, 6, vec![])
+        .unwrap();
+    let stuck = session.review_continue(7, 8, vec![]).unwrap();
+    let previous = session.review_previous().unwrap();
+    assert_eq!(previous.review_event_id, stuck.event.event_id);
+    assert_eq!(previous.reveal_button, EventRevealButton::Stuck);
+    assert_eq!(previous.grade, None);
+    session
+        .review_correct(&stuck.event.event_id, Grade::Good)
+        .unwrap();
+    assert_eq!(session.review_previous().unwrap().grade, Some(Grade::Good));
+    session
+        .review_correct(&graded.event.event_id, Grade::Easy)
+        .unwrap();
+    let previous = session.review_previous().unwrap();
+    assert_eq!(
+        (previous.reveal_button.clone(), previous.grade),
+        (EventRevealButton::Stuck, Some(Grade::Good))
+    );
+}
+
+#[test]
+fn a_new_card_on_request_overrides_the_candidates() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    let card = presented(session.review_new().unwrap());
+    assert_eq!(card.card_id, card_id_anki(REVIEW_CARD_NEW_EARLY));
+    let scheduler = &card.scheduler;
+    assert_eq!(scheduler.pick, EventSchedulerPick::New);
+    assert!(scheduler.user_override);
+    assert_eq!((scheduler.predicted_recall, scheduler.rank), (None, None));
+    assert_eq!(
+        scheduler.candidates.len(),
+        1,
+        "the learned card it overrode"
+    );
+    session.review_shown(1).unwrap();
+    session
+        .review_reveal(EventRevealButton::Show, 2, vec![])
+        .unwrap();
+    let review = review_of(
+        &session
+            .review_grade(Grade::Again, 3, 4, vec![])
+            .unwrap()
+            .event,
+    );
+    assert!(review.scheduler.user_override);
+}
+
+#[test]
+fn steps_out_of_order_are_refused_and_write_nothing() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    let count = events_count(&mut session);
+    transition(session.review_shown(1));
+    transition(session.review_reveal(EventRevealButton::Show, 1, vec![]));
+    transition(session.review_grade(Grade::Good, 1, 1, vec![]));
+    transition(session.review_continue(1, 1, vec![]));
+    presented(session.review_next().unwrap());
+    transition(session.review_next());
+    transition(session.review_new());
+    transition(session.review_reveal(EventRevealButton::Stuck, 1, vec![]));
+    transition(session.review_grade(Grade::Good, 1, 1, vec![]));
+    session.review_shown(1).unwrap();
+    transition(session.review_shown(1));
+    transition(session.review_grade(Grade::Good, 1, 1, vec![]));
+    transition(session.review_continue(1, 1, vec![]));
+    session
+        .review_reveal(EventRevealButton::Show, 2, vec![])
+        .unwrap();
+    transition(session.review_reveal(EventRevealButton::Show, 2, vec![]));
+    transition(session.review_continue(1, 1, vec![]));
+    assert_eq!(events_count(&mut session), count);
+    assert_eq!(session.phase(), SessionPhase::Revealed);
+}
+
+#[test]
+fn a_settings_event_changes_the_next_decision_and_is_recorded_in_the_review() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    let recall = session
+        .predict(REVIEW_CARD_LEARNED)
+        .unwrap()
+        .memory
+        .unwrap()
+        .recall_now;
+    let threshold = recall / 2.0;
+    session.settings_set(Some(threshold), None).unwrap();
+    let settings = session.settings().unwrap();
+    assert_eq!(settings.recall_threshold, threshold);
+    assert_eq!(settings.reshow_gap_ms, SETTINGS_RESHOW_GAP_MS_DEFAULT);
+    let card = up(&mut session);
+    assert_eq!(card.card_id, card_id_anki(REVIEW_CARD_NEW_EARLY));
+    session
+        .review_reveal(EventRevealButton::Show, 2, vec![])
+        .unwrap();
+    let review = review_of(
+        &session
+            .review_grade(Grade::Good, 3, 4, vec![])
+            .unwrap()
+            .event,
+    );
+    assert_eq!(review.scheduler.recall_threshold, threshold);
+    for (threshold, gap) in [(Some(1.0), None), (None, Some(-1)), (None, None)] {
+        assert!(matches!(
+            error_user(session.settings_set(threshold, gap)),
+            ErrorUser::SettingsInvalid { .. }
+        ));
+    }
+}
+
+#[test]
+fn anomalies_of_the_decision_are_recorded() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    let reviewed_at = scene.clock.peek();
+    up(&mut session);
+    session
+        .review_reveal(EventRevealButton::Show, 2, vec![])
+        .unwrap();
+    session.review_grade(Grade::Good, 3, 4, vec![]).unwrap();
+    scene.clock.set(reviewed_at - 60_000);
+    let card = presented(session.review_next().unwrap());
+    let kinds: Vec<(String, EventSchedulerAnomalyKind)> = card
+        .scheduler
+        .anomalies
+        .iter()
+        .map(|anomaly| (anomaly.card_id.clone(), anomaly.kind.clone()))
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            (
+                card_id_anki(REVIEW_CARD_LEARNED),
+                EventSchedulerAnomalyKind::ReviewAfterNow
+            ),
+            (
+                card_id_anki(REVIEW_CARD_LEARNED),
+                EventSchedulerAnomalyKind::ShownAfterNow
+            ),
+        ]
+    );
+    session.review_shown(1).unwrap();
+    session
+        .review_reveal(EventRevealButton::Show, 2, vec![])
+        .unwrap();
+    let review = review_of(
+        &session
+            .review_grade(Grade::Good, 3, 4, vec![])
+            .unwrap()
+            .event,
+    );
+    assert_eq!(review.scheduler.anomalies, card.scheduler.anomalies);
+}
+
+#[test]
+fn nothing_to_show_names_when_there_will_be() {
+    let scene = SessionScene::with_fixture(&{
+        let mut fixture = support::AnkiFixture::review_deck();
+        fixture
+            .cards
+            .retain(|card| card.id == REVIEW_CARD_LEARNED || card.did != FIXTURE_DECK_TURKISH);
+        fixture
+    });
+    let mut session = scene.session();
+    up(&mut session);
+    session
+        .review_reveal(EventRevealButton::Show, 2, vec![])
+        .unwrap();
+    session.review_grade(Grade::Good, 3, 4, vec![]).unwrap();
+    let count = events_count(&mut session);
+    match session.review_next().unwrap() {
+        SessionNext::Nothing(nothing) => {
+            let at = nothing.next_at_ms.expect("the card will cross again");
+            assert!(at > scene.clock.peek());
+            assert_eq!(nothing.next_review_at_ms, Some(at));
+        }
+        SessionNext::Presented(card) => panic!("nothing should be due, got {}", card.card_id),
+    }
+    assert_eq!(session.phase(), SessionPhase::Idle);
+    assert_eq!(events_count(&mut session), count);
+}
+
+#[test]
+fn a_restart_with_a_card_up_writes_nothing() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    let count = events_count(&mut session);
+    up(&mut session);
+    session
+        .review_reveal(EventRevealButton::Stuck, 2, vec![])
+        .unwrap();
+    drop(session);
+    let mut session = scene.session_bare();
+    assert_eq!(events_count(&mut session), count);
+    assert_eq!(session.phase(), SessionPhase::Idle);
+    assert_eq!(
+        presented(session.review_next().unwrap()).card_id,
+        card_id_anki(REVIEW_CARD_LEARNED)
+    );
+}
+
+/// Changes to what the session is built from while a card is up: the card stays up and can be finished; its review records the decision as it was made and the content as it was shown; the next decision uses the change.
+#[test]
+fn changes_while_a_card_is_up_leave_the_card_finishable() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    let (model_before, import_before) = ids(&mut session);
+    let card = up(&mut session);
+    session.settings_set(Some(0.5), Some(1_000)).unwrap();
+    session.deck_handover(FIXTURE_DECK_DEFAULT).unwrap();
+    session.anki_import(&scene.scene.collection).unwrap();
+    session.model_load_frozen(&scene.frozen).unwrap();
+    assert_eq!(session.phase(), SessionPhase::Shown);
+    session
+        .review_reveal(EventRevealButton::Show, 2, vec![])
+        .unwrap();
+    let review = review_of(
+        &session
+            .review_grade(Grade::Good, 3, 4, vec![])
+            .unwrap()
+            .event,
+    );
+    assert_eq!(review.scheduler, card.scheduler);
+    assert_eq!(
+        review.scheduler.recall_threshold,
+        SETTINGS_RECALL_THRESHOLD_DEFAULT
+    );
+    assert_eq!(review.scheduler.model_fit_event_id, model_before);
+    assert_eq!(review.content.import_event_id, import_before);
+    let next = presented(session.review_next().unwrap());
+    assert_eq!(next.scheduler.recall_threshold, 0.5);
+    assert_ne!(next.scheduler.model_fit_event_id, model_before);
+    assert_schedulable(&mut session);
+}
+
+#[test]
+fn a_failed_append_changes_nothing_and_the_step_can_be_retried() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    up(&mut session);
+    session
+        .review_reveal(EventRevealButton::Show, 2, vec![lapse(1, None)])
+        .unwrap();
+    let count = events_count(&mut session);
+    support::log_append_fail(&scene.scene.data, true);
+    assert!(
+        session
+            .review_grade(Grade::Good, 3, 4, vec![lapse(2, None)])
+            .is_err()
+    );
+    assert_eq!(session.phase(), SessionPhase::Revealed);
+    support::log_append_fail(&scene.scene.data, false);
+    let written = session
+        .review_grade(Grade::Good, 3, 4, vec![lapse(2, None)])
+        .unwrap();
+    assert_eq!(events_count(&mut session), count + 1);
+    assert_eq!(
+        review_of(&written.event).focus_lapses,
+        vec![lapse(1, None), lapse(2, None)],
+        "the failed attempt left nothing behind"
+    );
+    assert_schedulable(&mut session);
+}
+
+#[test]
+fn a_failed_refresh_after_a_written_review_is_reported_not_an_error() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    up(&mut session);
+    session
+        .review_reveal(EventRevealButton::Show, 2, vec![])
+        .unwrap();
+    session.fault_refresh_next();
+    let written = session.review_grade(Grade::Good, 3, 4, vec![]).unwrap();
+    assert!(written.refresh_problem.is_some());
+    assert_eq!(session.phase(), SessionPhase::Idle);
+    assert_eq!(session.review_last(), Some(written.event.event_id.as_str()));
+    // The session rebuilt from the log: the reviewed card is not offered again.
+    assert_eq!(
+        presented(session.review_next().unwrap()).card_id,
+        card_id_anki(REVIEW_CARD_NEW_EARLY)
+    );
+    assert_schedulable(&mut session);
+}
+
+#[test]
+fn scripted_reviews_are_marked_and_counted_apart() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    session.scripted_set(true);
+    up(&mut session);
+    session
+        .review_reveal(EventRevealButton::Show, 2, vec![])
+        .unwrap();
+    let review = review_of(
+        &session
+            .review_grade(Grade::Good, 3, 4, vec![])
+            .unwrap()
+            .event,
+    );
+    assert_eq!(review.scripted, Some(true));
+    session.scripted_set(false);
+    up(&mut session);
+    session
+        .review_reveal(EventRevealButton::Show, 2, vec![])
+        .unwrap();
+    session.review_grade(Grade::Good, 3, 4, vec![]).unwrap();
+    let status = session.status().unwrap();
+    assert_eq!((status.reviews, status.reviews_scripted), (2, 1));
+}
+
+#[test]
+fn session_errors_have_stable_codes_and_serialise() {
+    let scene = SessionScene::new();
+    let mut session = scene.session_bare();
+    let report = session.review_next().unwrap_err().report();
+    assert_eq!(
+        (report.kind.as_str(), report.code.as_str()),
+        ("user", "import-none")
+    );
+    assert!(!report.message.is_empty());
+    session.anki_import(&scene.scene.collection).unwrap();
+    let report = session.review_shown(1).unwrap_err().report();
+    assert_eq!(
+        (report.kind.as_str(), report.code.as_str()),
+        ("transition", "session-transition")
+    );
+    let json = serde_json::to_value(&report).unwrap();
+    assert_eq!(json["code"], "session-transition");
+}
+
+#[test]
+fn the_media_resolver_is_shared_across_threads_and_follows_imports() {
+    let scene = SessionScene::new();
+    scene.scene.media_put("house.jpg", b"one");
+    let mut session = scene.session();
+    let resolver = session.media_resolver().unwrap();
+    let base = ezber_core::template::MediaBase::new(SESSION_MEDIA_BASE).unwrap();
+    let on_another_thread = {
+        let resolver = resolver.clone();
+        std::thread::spawn(move || resolver.resolve("house.jpg").map(|path| path.to_path_buf()))
+    };
+    let path = on_another_thread
+        .join()
+        .unwrap()
+        .expect("house.jpg is stored");
+    assert_eq!(std::fs::read(&path).unwrap(), b"one");
+    assert_eq!(
+        resolver.resolve_url(&base, &base.url("house.jpg")),
+        Some(path.as_path())
+    );
+    assert_eq!(
+        resolver.resolve_url(&base, "https://example.com/house.jpg"),
+        None
+    );
+    assert_eq!(resolver.resolve("gone.png"), None);
+    scene.scene.media_put("house.jpg", b"two");
+    session.anki_import(&scene.scene.collection).unwrap();
+    let after = session.media_resolver().unwrap();
+    assert_eq!(
+        std::fs::read(after.resolve("house.jpg").unwrap()).unwrap(),
+        b"two"
+    );
+    assert_eq!(
+        resolver.resolve("house.jpg"),
+        Some(path.as_path()),
+        "a resolver is a snapshot"
+    );
+}
+
+#[test]
+fn an_import_prepared_on_another_thread_commits_while_reviews_go_on() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    let paths = session.store().paths().clone();
+    let collection = scene.scene.collection.clone();
+    std::thread::scope(|scope| {
+        let preparing = scope.spawn(|| ezber_core::store::anki_import_prepare(&paths, &collection));
+        up(&mut session);
+        session
+            .review_reveal(EventRevealButton::Show, 2, vec![])
+            .unwrap();
+        session.review_grade(Grade::Good, 3, 4, vec![]).unwrap();
+        let prepared = preparing.join().unwrap().unwrap();
+        session.anki_import_commit(prepared).unwrap();
+    });
+    assert_eq!(session.store().ledger().unwrap().imports.len(), 2);
+    assert_schedulable(&mut session);
+}

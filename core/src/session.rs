@@ -1,0 +1,1213 @@
+//! The review session: an in-memory state machine over a `Store` that picks cards with the scheduler, takes the front end's steps through a review, and appends the review events.
+//!
+//! **Live state.** Built on first use from the log and the index: the model in use, the settings, and for every eligible card (see `deck_handover`) its history inputs, its memory state with the threshold crossing for the current threshold (cached, so a decision only evaluates each card's recall now), when it was last shown and its new-card order. A card whose history cannot be used is left out of decisions and reported (in each decision's `cards_excluded` and in `status`); it never stops the others. A review, correction or abandonment this session appends updates just that card; anything else this session appends (an import, a handover, settings, a model) drops the live state, which is rebuilt from the log on next use. The live state is only ever a cache of the log: `live_verify` compares it with a fresh build.
+//!
+//! **Steps.** `review_next` or `review_new` puts a card up (its question); then `review_shown` (the question frame has loaded), `review_reveal` (which gives the answer) and either `review_grade`, or, after a stuck press, `review_continue`. `review_abandon` takes a card down. A step out of order is `Error::SessionTransition`, and nothing is written for it. Each step that can carry focus lapses carries those since the previous step; nothing a step is given is dropped (a step that would have to drop something is refused).
+//!
+//! **Writing.** A review is written when it ends: at the grade, at the continue after a stuck press, or, for a stuck press, at abandoning the card; an abandonment otherwise writes a `review-abandoned`. Each writing step builds its event from copies, changes the session only after the append succeeded (a failed append leaves the step to be retried), and once the append has succeeded never fails: if bringing the live state up to date fails, the live state is dropped and rebuilt from the log on next use, and the outcome (`SessionWritten`) says so.
+//!
+//! **Times.** The front end passes its own stamps (`shown_ms` and so on); the core adds its clock's reading when each step arrives. The scheduler and the model use the core's clock only (see `card_history` for how a clock stepping back is handled).
+//!
+//! **Corrections.** Any review can be corrected, by its event id, graded or stuck, at any time and in any state; the latest correction in the log wins. `review_last` gives the latest review this session wrote, and `review_previous` what is needed to show that card again for an undo; both are in memory only, so after a restart there is none.
+//!
+//! **Changes while a card is up** (an import, a handover, settings, a model): allowed. The card stays up and can be finished; its review records the decision as it was made and the content as it was shown; the next decision uses the change.
+//!
+//! Nothing is written until a review ends or a card is abandoned: a process that ends with a card up writes nothing for it.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+
+use crate::anki_index::IndexMedia;
+use crate::anki_read::{ANKI_CARD_KIND_NEW, AnkiCard};
+use crate::anki_render::anki_card_render;
+use crate::card_history::{
+    CardInputs, CardNotice, CardProblem, collection_inputs, fit_instances, reviews_card,
+};
+use crate::deck_handover::{
+    CardEligibility, CardLeft, Conflict, DeckSummary, cards_eligibility, cards_left_find,
+    deck_handover_event, decks_missing_find, decks_summary,
+};
+use crate::event::{
+    EVENT_NEW_NEXT_MAX, EventCardContent, EventFocusLapse, EventImport, EventModelFit,
+    EventPayload, EventResponseMode, EventRevealButton, EventReview, EventReviewAbandoned,
+    EventReviewCorrection, EventSchedulerAnomaly, EventSchedulerAnomalyKind,
+    EventSchedulerCandidate, EventSchedulerExcluded, EventSchedulerNewCard, EventSchedulerPick,
+    EventSchedulerRecord, card_id_anki, card_id_anki_parse,
+};
+use crate::event_ledger::{LedgerEntry, LedgerUnreadable};
+use crate::history::Grade;
+use crate::media::MediaResolver;
+use crate::model::{Model, ModelCrossing, ModelState};
+use crate::model_source::{
+    ModelInUse, model_default_event, model_fit_event, model_frozen_event, reviews_after,
+};
+use crate::scheduler::{
+    SCHEDULER_THRESHOLD_NAME, Scheduler, SchedulerAnomaly, SchedulerAnomalyKind, SchedulerCard,
+    SchedulerChoice, SchedulerDecision, SchedulerMemory, SchedulerPickKind, SchedulerRecall,
+    SchedulerThreshold,
+};
+use crate::settings::{EventUnusable, Settings};
+use crate::store::{AnkiImportPrepared, AnkiImported, Store};
+use crate::store_event::EventRecord;
+use crate::template::{CardSide, MediaBase};
+use crate::{Error, ErrorUser};
+
+/// A card's memory with its threshold crossing for the live threshold worked out once.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MemoryCached {
+    pub state: ModelState,
+    pub crossing: ModelCrossing,
+}
+
+/// The model as the scheduler reads it, answering crossings from the cache. Sound because the live state schedules only with the threshold its crossings were worked out for: both come from `Live::settings`, and a settings change rebuilds the live state.
+struct RecallCached<'a> {
+    model: &'a Model,
+}
+
+impl SchedulerRecall for RecallCached<'_> {
+    type State = MemoryCached;
+
+    fn recall(&self, state: &MemoryCached, elapsed_ms: u64) -> f32 {
+        self.model.recall(&state.state, elapsed_ms)
+    }
+
+    fn crossing(&self, state: &MemoryCached, _threshold: f32) -> ModelCrossing {
+        state.crossing
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct LiveCard {
+    inputs: CardInputs,
+    /// The memory the scheduler uses (None for a card without an open learning run), or why the card's history cannot be used.
+    memory: Result<Option<SchedulerMemory<MemoryCached>>, String>,
+    new_order: i64,
+}
+
+struct Live {
+    model: ModelInUse,
+    settings: Settings,
+    scheduler: SchedulerThreshold,
+    /// Eligible cards by Anki id.
+    cards: BTreeMap<i64, LiveCard>,
+    /// The card of every review event of an Anki card in the log, by review event id.
+    review_cards: HashMap<String, i64>,
+}
+
+/// New cards are offered in Anki's new-card order (`due` of a card Anki has as new); a card without a learning run that Anki does not have as new comes after them, by id.
+fn new_order(card: &AnkiCard) -> i64 {
+    if card.kind == ANKI_CARD_KIND_NEW {
+        card.due
+    } else {
+        i64::MAX
+    }
+}
+
+fn memory_of(
+    model: &Model,
+    threshold: f32,
+    card_id: i64,
+    inputs: &CardInputs,
+) -> Result<Option<SchedulerMemory<MemoryCached>>, String> {
+    let history = inputs.history(card_id).map_err(|problem| problem.reason)?;
+    let Some(instance) = history.current() else {
+        return Ok(None);
+    };
+    let state = model
+        .state(instance.run())
+        .map_err(|error| error.to_string())?;
+    Ok(Some(SchedulerMemory {
+        state: MemoryCached {
+            state,
+            crossing: model.crossing_time(&state, threshold),
+        },
+        last_review_ms: instance.last_review_ms(),
+    }))
+}
+
+impl Live {
+    fn build(store: &mut Store) -> Result<Live, Error> {
+        if store.index()?.import_latest()?.is_none() {
+            return Err(ErrorUser::ImportNone.into());
+        }
+        let mut collected = collection_inputs(store)?;
+        let model = ModelInUse::required(&collected.ledger)?;
+        let settings = Settings::current(&collected.ledger);
+        let scheduler = settings.scheduler();
+        let eligibility = cards_eligibility(store.index()?, &collected.ledger)?;
+        let mut cards = BTreeMap::new();
+        for card in &collected.cards {
+            if eligibility.get(&card.id) != Some(&CardEligibility::Eligible) {
+                continue;
+            }
+            let inputs = collected.inputs.cards.remove(&card.id).unwrap_or_default();
+            let memory = memory_of(&model.model, settings.recall_threshold, card.id, &inputs);
+            cards.insert(
+                card.id,
+                LiveCard {
+                    inputs,
+                    memory,
+                    new_order: new_order(card),
+                },
+            );
+        }
+        Ok(Live {
+            review_cards: reviews_card(&collected.ledger),
+            model,
+            settings,
+            scheduler,
+            cards,
+        })
+    }
+
+    fn scheduler_cards(&self) -> Vec<SchedulerCard<MemoryCached>> {
+        self.cards
+            .iter()
+            .filter_map(|(card_id, card)| {
+                Some(SchedulerCard {
+                    card_id: card_id_anki(*card_id),
+                    memory: card.memory.as_ref().ok()?.clone(),
+                    last_shown_ms: card.inputs.last_shown_ms,
+                    new_order: card.new_order,
+                })
+            })
+            .collect()
+    }
+
+    fn excluded(&self) -> Vec<CardProblem> {
+        self.cards
+            .iter()
+            .filter_map(|(card_id, card)| {
+                card.memory.as_ref().err().map(|reason| CardProblem {
+                    card_id: *card_id,
+                    reason: reason.clone(),
+                })
+            })
+            .collect()
+    }
+
+    fn decide(
+        &self,
+        now_ms: i64,
+        new: bool,
+    ) -> Result<(SchedulerDecision, Vec<SchedulerCard<MemoryCached>>), Error> {
+        let recall = RecallCached {
+            model: &self.model.model,
+        };
+        let cards = self.scheduler_cards();
+        let decision = if new {
+            self.scheduler.choose_new(&recall, now_ms, &cards)
+        } else {
+            self.scheduler.choose(&recall, now_ms, &cards)
+        };
+        let decision = decision.map_err(|error| Error::Internal(format!("scheduling: {error}")))?;
+        Ok((decision, cards))
+    }
+}
+
+fn anomaly_record(anomaly: &SchedulerAnomaly) -> EventSchedulerAnomaly {
+    EventSchedulerAnomaly {
+        card_id: anomaly.card_id.clone(),
+        kind: match anomaly.kind {
+            SchedulerAnomalyKind::ReviewAfterNow => EventSchedulerAnomalyKind::ReviewAfterNow,
+            SchedulerAnomalyKind::ShownAfterNow => EventSchedulerAnomalyKind::ShownAfterNow,
+        },
+        time_ms: anomaly.time_ms,
+        now_ms: anomaly.now_ms,
+        extra: Default::default(),
+    }
+}
+
+/// Where a session is in a review.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionPhase {
+    /// No card is up.
+    Idle,
+    /// A card is up; its question has not been reported shown.
+    Presented,
+    /// The question is shown.
+    Shown,
+    /// "Show answer" was pressed; a grade is due.
+    Revealed,
+    /// "I'm stuck" was pressed; `review_continue` is due.
+    Stuck,
+}
+
+impl SessionPhase {
+    fn describe(self) -> &'static str {
+        match self {
+            SessionPhase::Idle => "no card is up",
+            SessionPhase::Presented => "the card's question has not been reported shown",
+            SessionPhase::Shown => "the card's answer has not been revealed",
+            SessionPhase::Revealed => "the revealed card awaits a grade",
+            SessionPhase::Stuck => "the stuck card awaits continue",
+        }
+    }
+}
+
+/// A card up for review.
+#[derive(Clone)]
+struct Showing {
+    card_id: i64,
+    content: EventCardContent,
+    scheduler: EventSchedulerRecord,
+    phase: SessionPhase,
+    question_document: String,
+    question_sounds: Vec<String>,
+    answer_document: String,
+    answer_sounds: Vec<String>,
+    /// Front-end stamp and core receipt.
+    shown: Option<(i64, i64)>,
+    reveal: Option<(i64, i64)>,
+    focus_lapses: Vec<EventFocusLapse>,
+}
+
+/// An event a step wrote. Once it is written, a step does not fail: a problem bringing the session's in-memory state up to date is reported here, and the session rebuilds that state from the log on next use.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionWritten {
+    pub event: EventRecord,
+    pub refresh_problem: Option<String>,
+}
+
+/// A fit written, with the cards whose history could not be used and were left out of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionFitted {
+    pub written: SessionWritten,
+    pub cards_excluded: Vec<CardProblem>,
+}
+
+/// A card put up by `review_next` or `review_new`: its question side.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionPresented {
+    pub card_id: String,
+    /// A complete document for a sandboxed frame (see `CardRendered::frame_document`).
+    pub question_document: String,
+    /// Media names of the question's sounds, in order.
+    pub question_sounds: Vec<String>,
+    /// The decision, as the review will record it.
+    pub scheduler: EventSchedulerRecord,
+    /// The earliest moment a card with history is a candidate (see `SchedulerDecision`).
+    pub next_review_at_ms: Option<i64>,
+}
+
+/// The answer side, given by `review_reveal`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionAnswer {
+    pub answer_document: String,
+    /// Media names of the answer's sounds, in order, leaving out the question's.
+    pub answer_sounds: Vec<String>,
+}
+
+/// The last card this session reviewed, to show again for an undo.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionPrevious {
+    pub card_id: String,
+    pub question_document: String,
+    pub question_sounds: Vec<String>,
+    pub answer_document: String,
+    pub answer_sounds: Vec<String>,
+    /// The review event to correct.
+    pub review_event_id: String,
+    /// Which reveal button it recorded.
+    pub reveal_button: EventRevealButton,
+    /// The grade in force for it: its own, or that of the latest correction of it this session; None for a stuck press not corrected.
+    pub grade: Option<Grade>,
+}
+
+/// Nothing to show now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionNothing {
+    /// The earliest moment there will be something to show; None if never.
+    pub next_at_ms: Option<i64>,
+    pub next_review_at_ms: Option<i64>,
+    pub anomalies: Vec<SchedulerAnomaly>,
+    /// Eligible cards left out because their history cannot be used.
+    pub cards_excluded: Vec<CardProblem>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SessionNext {
+    Presented(Box<SessionPresented>),
+    Nothing(SessionNothing),
+}
+
+/// A decision as `review_next` would make it now, without putting a card up.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionOutlook {
+    pub now_ms: i64,
+    pub settings: Settings,
+    pub model_fit_event_id: String,
+    /// Eligible cards, those left out included.
+    pub eligible: usize,
+    pub decision: SchedulerDecision,
+    pub cards_excluded: Vec<CardProblem>,
+    /// New cards that could be shown now (`review_new` would offer the first), whatever the decision picked.
+    pub new_available: usize,
+}
+
+/// What the model says about one card now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionPrediction {
+    pub card_id: String,
+    pub eligibility: CardEligibility,
+    pub now_ms: i64,
+    pub recall_threshold: f32,
+    /// Learning runs in the card's history; 0 when it cannot be used.
+    pub instances: usize,
+    pub last_shown_ms: Option<i64>,
+    /// None for a card with no open learning run, or whose history cannot be used.
+    pub memory: Option<SessionPredictionMemory>,
+    /// Why the card's history cannot be used, if it cannot.
+    pub problem: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionPredictionMemory {
+    /// Reviews in the open run.
+    pub reviews: usize,
+    pub last_review_ms: i64,
+    pub stability: f32,
+    pub difficulty: f32,
+    pub stability_fast: f32,
+    pub recall_now: f32,
+    pub crossing: ModelCrossing,
+    /// The moment recall falls below the threshold: the last review if it already is; None if not within the horizon.
+    pub crossing_at_ms: Option<i64>,
+}
+
+/// The model in use and how much it has not seen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionModelStatus {
+    pub entry: LedgerEntry<EventModelFit>,
+    /// Graded reviews answered after its data cutoff (all of them for the defaults).
+    pub reviews_after_cutoff: u64,
+}
+
+/// Everything the home screen and `status` show beyond the log's own counts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionStatus {
+    pub import_latest: Option<LedgerEntry<EventImport>>,
+    /// None when the latest import recorded no media (made before media was imported) or there is none.
+    pub media: Option<IndexMedia>,
+    /// Cards of the latest import Ezber cannot render, by id, with why.
+    pub unsupported: Vec<(i64, String)>,
+    pub conflicts: Vec<Conflict>,
+    pub decks: Vec<DeckSummary>,
+    /// Cards that left a handed-over deck, by card id.
+    pub cards_left: Vec<CardLeft>,
+    /// Handed-over decks no longer in the collection.
+    pub decks_missing: Vec<i64>,
+    pub model: Option<SessionModelStatus>,
+    /// Model-fit events this build cannot run.
+    pub models_unusable: Vec<EventUnusable>,
+    pub settings: Settings,
+    /// Settings events with values this version's scheduler refuses.
+    pub settings_unusable: Vec<EventUnusable>,
+    /// Review events, and of them those a script drove.
+    pub reviews: u64,
+    pub reviews_scripted: u64,
+    /// Eligible cards whose history cannot be used, left out of scheduling and fitting.
+    pub cards_excluded: Vec<CardProblem>,
+    /// Review events left out of the histories.
+    pub notices: Vec<CardNotice>,
+    /// Events of kinds this version does not know.
+    pub events_unknown: u64,
+    /// Events of known kinds this version cannot read.
+    pub events_unreadable: Vec<LedgerUnreadable>,
+}
+
+pub struct Session {
+    store: Store,
+    media_base: MediaBase,
+    live: Option<Live>,
+    media_resolver: Option<MediaResolver>,
+    showing: Option<Showing>,
+    previous: Option<SessionPrevious>,
+    scripted: bool,
+    fault_refresh: bool,
+}
+
+impl Session {
+    /// A session over `store`, rendering media references under `media_base`.
+    pub fn new(store: Store, media_base: MediaBase) -> Session {
+        Session {
+            store,
+            media_base,
+            live: None,
+            media_resolver: None,
+            showing: None,
+            previous: None,
+            scripted: false,
+            fault_refresh: false,
+        }
+    }
+
+    pub fn store(&mut self) -> &mut Store {
+        &mut self.store
+    }
+
+    pub fn into_store(self) -> Store {
+        self.store
+    }
+
+    pub fn phase(&self) -> SessionPhase {
+        self.showing
+            .as_ref()
+            .map_or(SessionPhase::Idle, |showing| showing.phase)
+    }
+
+    /// Marks the reviews and abandonments this session writes from now on as driven by a script, not a person.
+    pub fn scripted_set(&mut self, scripted: bool) {
+        self.scripted = scripted;
+    }
+
+    /// The latest review this session wrote.
+    pub fn review_last(&self) -> Option<&str> {
+        self.previous
+            .as_ref()
+            .map(|previous| previous.review_event_id.as_str())
+    }
+
+    /// What is needed to show the latest card this session reviewed again, for an undo. None before the first review of the session (in particular after a restart).
+    pub fn review_previous(&self) -> Option<&SessionPrevious> {
+        self.previous.as_ref()
+    }
+
+    /// Makes the next update of the live state after a write fail, as a test seam for that path.
+    #[doc(hidden)]
+    pub fn fault_refresh_next(&mut self) {
+        self.fault_refresh = true;
+    }
+
+    fn live(&mut self) -> Result<&mut Live, Error> {
+        if self.live.is_none() {
+            self.live = Some(Live::build(&mut self.store)?);
+        }
+        self.live
+            .as_mut()
+            .ok_or_else(|| Error::Internal("the live state was not built".to_string()))
+    }
+
+    /// Compares the live state with one built afresh from the log; returns a description of each difference. Empty when the cache is faithful (or not built).
+    #[doc(hidden)]
+    pub fn live_verify(&mut self) -> Result<Vec<String>, Error> {
+        let Some(live) = &self.live else {
+            return Ok(Vec::new());
+        };
+        let fresh = Live::build(&mut self.store)?;
+        let mut differences = Vec::new();
+        if live.model.entry.event_id != fresh.model.entry.event_id {
+            differences.push("model in use".to_string());
+        }
+        if live.settings != fresh.settings {
+            differences.push("settings".to_string());
+        }
+        if live.review_cards != fresh.review_cards {
+            differences.push("review cards".to_string());
+        }
+        let ids = |cards: &BTreeMap<i64, LiveCard>| cards.keys().copied().collect::<Vec<i64>>();
+        if ids(&live.cards) != ids(&fresh.cards) {
+            differences.push("eligible cards".to_string());
+        }
+        for (card_id, card) in &live.cards {
+            if let Some(other) = fresh.cards.get(card_id)
+                && card != other
+            {
+                differences.push(format!(
+                    "card {card_id}: live {card:?}, from the log {other:?}"
+                ));
+            }
+        }
+        Ok(differences)
+    }
+
+    /// Appends an event that changes what the live state is built from, and drops the live state.
+    fn append_rebuilding<P: EventPayload>(&mut self, payload: &P) -> Result<SessionWritten, Error> {
+        let (event, _) = self.store.event_append(payload)?;
+        self.live = None;
+        Ok(SessionWritten {
+            event,
+            refresh_problem: None,
+        })
+    }
+
+    // Collection operations.
+
+    /// Imports the collection at `source` in one call: `store::anki_import_prepare` then `anki_import_commit`.
+    pub fn anki_import(&mut self, source: &Path) -> Result<AnkiImported, Error> {
+        let imported = self.store.anki_import(source)?;
+        self.live = None;
+        self.media_resolver = None;
+        Ok(imported)
+    }
+
+    /// Records an import prepared (possibly on another thread) by `store::anki_import_prepare`.
+    pub fn anki_import_commit(
+        &mut self,
+        prepared: AnkiImportPrepared,
+    ) -> Result<AnkiImported, Error> {
+        let imported = self.store.anki_import_commit(prepared)?;
+        self.live = None;
+        self.media_resolver = None;
+        Ok(imported)
+    }
+
+    /// The media of the latest import, for use on any thread.
+    pub fn media_resolver(&mut self) -> Result<MediaResolver, Error> {
+        if self.media_resolver.is_none() {
+            let entries = self.store.index()?.media_entries()?;
+            self.media_resolver = Some(MediaResolver::new(self.store.paths(), entries));
+        }
+        self.media_resolver
+            .clone()
+            .ok_or_else(|| Error::Internal("the media resolver was not built".to_string()))
+    }
+
+    /// Hands a deck of the latest import over to Ezber, or, for a deck already handed over, refreshes which of its cards Anki has suspended.
+    pub fn deck_handover(&mut self, deck_id: i64) -> Result<SessionWritten, Error> {
+        let event = deck_handover_event(self.store.index()?, deck_id)?;
+        self.append_rebuilding(&event)
+    }
+
+    pub fn settings(&mut self) -> Result<Settings, Error> {
+        Ok(Settings::current(&self.store.ledger()?))
+    }
+
+    /// Records new settings; a value not given keeps its current one.
+    pub fn settings_set(
+        &mut self,
+        recall_threshold: Option<f32>,
+        reshow_gap_ms: Option<i64>,
+    ) -> Result<SessionWritten, Error> {
+        if recall_threshold.is_none() && reshow_gap_ms.is_none() {
+            return Err(ErrorUser::SettingsInvalid {
+                detail: "give a recall threshold, a re-show gap or both".to_string(),
+            }
+            .into());
+        }
+        let mut settings = self.settings()?;
+        settings.recall_threshold = recall_threshold.unwrap_or(settings.recall_threshold);
+        settings.reshow_gap_ms = reshow_gap_ms.unwrap_or(settings.reshow_gap_ms);
+        SchedulerThreshold::new(settings.recall_threshold, settings.reshow_gap_ms).map_err(
+            |error| ErrorUser::SettingsInvalid {
+                detail: error.to_string(),
+            },
+        )?;
+        self.append_rebuilding(&settings.event())
+    }
+
+    /// Makes condition C4 of a research frozen file the model in use.
+    pub fn model_load_frozen(&mut self, path: &Path) -> Result<SessionWritten, Error> {
+        let event = model_frozen_event(path)?;
+        self.append_rebuilding(&event)
+    }
+
+    /// Fits the model to every usable card history (Anki's and Ezber's) and makes it the model in use. A fit the library would abandon for its default parameters is refused (`ErrorUser::FitFallback`) and nothing is written.
+    pub fn model_fit(&mut self, seed: u64) -> Result<SessionFitted, Error> {
+        let collected = collection_inputs(&mut self.store)?;
+        let (instances, cards_excluded) = fit_instances(&collected.inputs.cards);
+        let event = model_fit_event(&instances, seed)?;
+        Ok(SessionFitted {
+            written: self.append_rebuilding(&event)?,
+            cards_excluded,
+        })
+    }
+
+    /// Makes the library's default FSRS-7 parameters the model in use, for a collection with too little data to fit.
+    pub fn model_default(&mut self) -> Result<SessionWritten, Error> {
+        self.append_rebuilding(&model_default_event())
+    }
+
+    // Queries.
+
+    /// The decision `review_next` would make now; changes nothing.
+    pub fn peek(&mut self) -> Result<SessionOutlook, Error> {
+        let now_ms = self.store.now().time_ms;
+        let live = self.live()?;
+        let (decision, cards) = live.decide(now_ms, false)?;
+        Ok(SessionOutlook {
+            now_ms,
+            settings: live.settings.clone(),
+            model_fit_event_id: live.model.entry.event_id.clone(),
+            eligible: live.cards.len(),
+            new_available: live.scheduler.new_queue(now_ms, &cards).len(),
+            decision,
+            cards_excluded: live.excluded(),
+        })
+    }
+
+    /// The model's view of one card of the latest import, eligible or not.
+    pub fn predict(&mut self, card_id: i64) -> Result<SessionPrediction, Error> {
+        let now_ms = self.store.now().time_ms;
+        let mut collected = collection_inputs(&mut self.store)?;
+        let eligibility = cards_eligibility(self.store.index()?, &collected.ledger)?
+            .remove(&card_id)
+            .ok_or_else(|| ErrorUser::CardUnknown {
+                card_id: card_id_anki(card_id),
+            })?;
+        let model = ModelInUse::required(&collected.ledger)?;
+        let threshold = Settings::current(&collected.ledger).recall_threshold;
+        let card = collected.inputs.cards.remove(&card_id).unwrap_or_default();
+        let mut prediction = SessionPrediction {
+            card_id: card_id_anki(card_id),
+            eligibility,
+            now_ms,
+            recall_threshold: threshold,
+            instances: 0,
+            last_shown_ms: card.last_shown_ms,
+            memory: None,
+            problem: None,
+        };
+        let history = match card.history(card_id) {
+            Ok(history) => history,
+            Err(problem) => {
+                prediction.problem = Some(problem.reason);
+                return Ok(prediction);
+            }
+        };
+        prediction.instances = history.instances().len();
+        match memory_of(&model.model, threshold, card_id, &card) {
+            Err(reason) => prediction.problem = Some(reason),
+            Ok(None) => {}
+            Ok(Some(memory)) => {
+                let state = memory.state.state;
+                // A review after now (a clock stepped back) counts as just made, as the scheduler counts it.
+                let elapsed_ms =
+                    u64::try_from(now_ms.saturating_sub(memory.last_review_ms)).unwrap_or(0);
+                let crossing = memory.state.crossing;
+                prediction.memory = Some(SessionPredictionMemory {
+                    reviews: history.current().map_or(0, |run| run.reviews().len()),
+                    last_review_ms: memory.last_review_ms,
+                    stability: state.stability(),
+                    difficulty: state.difficulty(),
+                    stability_fast: state.stability_fast(),
+                    recall_now: model.model.recall(&state, elapsed_ms),
+                    crossing,
+                    crossing_at_ms: match crossing {
+                        ModelCrossing::AlreadyBelow => Some(memory.last_review_ms),
+                        ModelCrossing::At { elapsed_ms } => {
+                            Some(memory.last_review_ms.saturating_add_unsigned(elapsed_ms))
+                        }
+                        ModelCrossing::NotWithin { .. } => None,
+                    },
+                });
+            }
+        }
+        Ok(prediction)
+    }
+
+    /// The latest import's media, renderability and conflicts, the decks, the model and the settings, and everything in the log this version left out.
+    pub fn status(&mut self) -> Result<SessionStatus, Error> {
+        let collected = collection_inputs(&mut self.store)?;
+        let ledger = &collected.ledger;
+        let index = self.store.index()?;
+        let model = ModelInUse::latest(ledger);
+        let settings = Settings::current(ledger);
+        let eligibility = cards_eligibility(index, ledger)?;
+        let mut cards_excluded = Vec::new();
+        for (card_id, state) in &eligibility {
+            if *state != CardEligibility::Eligible {
+                continue;
+            }
+            let inputs = collected
+                .inputs
+                .cards
+                .get(card_id)
+                .cloned()
+                .unwrap_or_default();
+            let reason = match &model {
+                Some(model) => {
+                    memory_of(&model.model, settings.recall_threshold, *card_id, &inputs).err()
+                }
+                None => inputs.history(*card_id).err().map(|problem| problem.reason),
+            };
+            if let Some(reason) = reason {
+                cards_excluded.push(CardProblem {
+                    card_id: *card_id,
+                    reason,
+                });
+            }
+        }
+        Ok(SessionStatus {
+            import_latest: ledger.import_latest().cloned(),
+            media: index.media()?,
+            unsupported: index.cards_unsupported()?,
+            decks: decks_summary(index, ledger)?,
+            cards_left: cards_left_find(&collected.cards, ledger, &collected.seen),
+            decks_missing: decks_missing_find(&index.decks()?, ledger),
+            model: model.map(|model| SessionModelStatus {
+                reviews_after_cutoff: reviews_after(
+                    &collected.inputs.cards,
+                    model.entry.payload.data_cutoff_ms,
+                ),
+                entry: model.entry,
+            }),
+            models_unusable: ModelInUse::unusable(ledger),
+            settings,
+            settings_unusable: Settings::unusable(ledger),
+            reviews: ledger.reviews.len() as u64,
+            reviews_scripted: ledger
+                .reviews
+                .iter()
+                .filter(|review| review.payload.scripted == Some(true))
+                .count() as u64,
+            cards_excluded,
+            notices: collected.inputs.notices.clone(),
+            events_unknown: ledger.unknown,
+            events_unreadable: ledger.unreadable.clone(),
+            conflicts: collected.conflicts,
+        })
+    }
+
+    // Review steps.
+
+    fn transition_error(&self, action: &'static str) -> Error {
+        Error::SessionTransition {
+            action,
+            state: self.phase().describe(),
+        }
+    }
+
+    /// The card the scheduler picks now, put up; or when there will be one.
+    pub fn review_next(&mut self) -> Result<SessionNext, Error> {
+        self.present("review_next", false)
+    }
+
+    /// A new card on the user's request, whatever the candidates; recorded as a user override.
+    pub fn review_new(&mut self) -> Result<SessionNext, Error> {
+        self.present("review_new", true)
+    }
+
+    fn present(&mut self, action: &'static str, new: bool) -> Result<SessionNext, Error> {
+        if self.showing.is_some() {
+            return Err(self.transition_error(action));
+        }
+        let now_ms = self.store.now().time_ms;
+        let live = self.live()?;
+        let (decision, cards) = live.decide(now_ms, new)?;
+        let excluded = live.excluded();
+        let pick = match decision.choice {
+            SchedulerChoice::Nothing { next_at_ms } => {
+                return Ok(SessionNext::Nothing(SessionNothing {
+                    next_at_ms,
+                    next_review_at_ms: decision.next_review_at_ms,
+                    anomalies: decision.anomalies,
+                    cards_excluded: excluded,
+                }));
+            }
+            SchedulerChoice::Card(pick) => pick,
+        };
+        let (pick_kind, predicted_recall, rank, new_available, new_next) = match pick.kind {
+            SchedulerPickKind::Review {
+                predicted_recall,
+                rank,
+            } => (
+                EventSchedulerPick::Review,
+                Some(predicted_recall),
+                Some(rank as u64),
+                None,
+                Vec::new(),
+            ),
+            SchedulerPickKind::New => {
+                let queue = live.scheduler.new_queue(now_ms, &cards);
+                (
+                    EventSchedulerPick::New,
+                    None,
+                    None,
+                    Some(queue.len() as u64),
+                    queue
+                        .iter()
+                        .take(EVENT_NEW_NEXT_MAX)
+                        .map(|card| EventSchedulerNewCard {
+                            card_id: card.card_id.clone(),
+                            order: card.new_order,
+                            extra: Default::default(),
+                        })
+                        .collect(),
+                )
+            }
+        };
+        let scheduler = EventSchedulerRecord {
+            name: SCHEDULER_THRESHOLD_NAME.to_string(),
+            recall_threshold: live.settings.recall_threshold,
+            reshow_gap_ms: live.settings.reshow_gap_ms,
+            model_fit_event_id: live.model.entry.event_id.clone(),
+            decided_ms: now_ms,
+            pick: pick_kind,
+            predicted_recall,
+            rank,
+            candidates: pick
+                .candidates
+                .iter()
+                .map(|candidate| EventSchedulerCandidate {
+                    card_id: candidate.card_id.clone(),
+                    predicted_recall: candidate.predicted_recall,
+                    extra: Default::default(),
+                })
+                .collect(),
+            randomised: false,
+            randomisation_probability: None,
+            user_override: new,
+            new_available,
+            new_next,
+            anomalies: decision.anomalies.iter().map(anomaly_record).collect(),
+            cards_excluded: excluded
+                .iter()
+                .map(|problem| EventSchedulerExcluded {
+                    card_id: card_id_anki(problem.card_id),
+                    reason: problem.reason.clone(),
+                    extra: Default::default(),
+                })
+                .collect(),
+            extra: Default::default(),
+        };
+        let card_id = card_id_anki_parse(&pick.card_id).map_err(Error::Internal)?;
+        let index = self.store.index()?;
+        let import = index
+            .import_latest()?
+            .ok_or_else(|| Error::Internal("a card was picked with no import".to_string()))?;
+        let card = index
+            .card(card_id)?
+            .ok_or_else(|| Error::Internal(format!("picked card {card_id} is not in the index")))?;
+        let note = index.note(card.nid)?;
+        let notetype = match &note {
+            Some(note) => index.notetype(note.mid)?,
+            None => None,
+        };
+        let rendered = anki_card_render(&card, note.as_ref(), notetype.as_ref(), &self.media_base)
+            .map_err(|reason| {
+                Error::Internal(format!("eligible card {card_id} does not render: {reason}"))
+            })?;
+        let (note, notetype) = note.zip(notetype).ok_or_else(|| {
+            Error::Internal(format!("rendered card {card_id} has no note or note type"))
+        })?;
+        let showing = Showing {
+            card_id,
+            content: EventCardContent {
+                import_event_id: import.event_id,
+                note_id: note.id,
+                note_mod_secs: note.mod_secs,
+                notetype_id: notetype.id,
+                notetype_mtime_secs: notetype.mtime_secs,
+                card_ord: card.ord,
+                extra: Default::default(),
+            },
+            scheduler: scheduler.clone(),
+            phase: SessionPhase::Presented,
+            question_document: rendered.frame_document(CardSide::Question),
+            question_sounds: rendered.question().sounds().to_vec(),
+            answer_document: rendered.frame_document(CardSide::Answer),
+            answer_sounds: rendered.answer().sounds().to_vec(),
+            shown: None,
+            reveal: None,
+            focus_lapses: Vec::new(),
+        };
+        let presented = SessionPresented {
+            card_id: pick.card_id.clone(),
+            question_document: showing.question_document.clone(),
+            question_sounds: showing.question_sounds.clone(),
+            scheduler,
+            next_review_at_ms: decision.next_review_at_ms,
+        };
+        self.showing = Some(showing);
+        Ok(SessionNext::Presented(Box::new(presented)))
+    }
+
+    /// The question frame has loaded, at `shown_ms` on the front end's clock.
+    pub fn review_shown(&mut self, shown_ms: i64) -> Result<(), Error> {
+        if self.phase() != SessionPhase::Presented {
+            return Err(self.transition_error("review_shown"));
+        }
+        let received_ms = self.store.now().time_ms;
+        let showing = self.showing_mut()?;
+        showing.shown = Some((shown_ms, received_ms));
+        showing.phase = SessionPhase::Shown;
+        Ok(())
+    }
+
+    fn showing_mut(&mut self) -> Result<&mut Showing, Error> {
+        self.showing
+            .as_mut()
+            .ok_or_else(|| Error::Internal("no card is up".to_string()))
+    }
+
+    /// A reveal button was pressed at `reveal_ms`; gives the answer. Writes nothing: a graded review is written at the grade, a stuck one when the user moves on.
+    pub fn review_reveal(
+        &mut self,
+        button: EventRevealButton,
+        reveal_ms: i64,
+        focus_lapses: Vec<EventFocusLapse>,
+    ) -> Result<SessionAnswer, Error> {
+        if self.phase() != SessionPhase::Shown {
+            return Err(self.transition_error("review_reveal"));
+        }
+        let phase = match button {
+            EventRevealButton::Show => SessionPhase::Revealed,
+            EventRevealButton::Stuck => SessionPhase::Stuck,
+            EventRevealButton::Other(_) => {
+                return Err(Error::Internal(format!(
+                    "reveal button {:?} is not one this version offers",
+                    button.as_str()
+                )));
+            }
+        };
+        let received_ms = self.store.now().time_ms;
+        let showing = self.showing_mut()?;
+        showing.reveal = Some((reveal_ms, received_ms));
+        showing.focus_lapses.extend(focus_lapses);
+        showing.phase = phase;
+        Ok(SessionAnswer {
+            answer_document: showing.answer_document.clone(),
+            answer_sounds: showing.answer_sounds.clone(),
+        })
+    }
+
+    /// The revealed card was graded at `answered_ms`; its answer frame had loaded at `answer_shown_ms`.
+    pub fn review_grade(
+        &mut self,
+        grade: Grade,
+        answer_shown_ms: i64,
+        answered_ms: i64,
+        focus_lapses: Vec<EventFocusLapse>,
+    ) -> Result<SessionWritten, Error> {
+        if self.phase() != SessionPhase::Revealed {
+            return Err(self.transition_error("review_grade"));
+        }
+        let received_ms = self.store.now().time_ms;
+        self.review_write(
+            EventRevealButton::Show,
+            focus_lapses,
+            ReviewEnd {
+                answer_shown_ms: Some(answer_shown_ms),
+                answered: Some((grade, answered_ms, received_ms)),
+                continued: None,
+            },
+        )
+    }
+
+    /// Moves on from a stuck card at `continued_ms`; its answer frame had loaded at `answer_shown_ms`. Writes the review.
+    pub fn review_continue(
+        &mut self,
+        answer_shown_ms: i64,
+        continued_ms: i64,
+        focus_lapses: Vec<EventFocusLapse>,
+    ) -> Result<SessionWritten, Error> {
+        if self.phase() != SessionPhase::Stuck {
+            return Err(self.transition_error("review_continue"));
+        }
+        let received_ms = self.store.now().time_ms;
+        self.review_write(
+            EventRevealButton::Stuck,
+            focus_lapses,
+            ReviewEnd {
+                answer_shown_ms: Some(answer_shown_ms),
+                answered: None,
+                continued: Some((continued_ms, received_ms)),
+            },
+        )
+    }
+
+    /// Writes the review of the card up, then (only once written) takes the card down and updates the live state.
+    fn review_write(
+        &mut self,
+        button: EventRevealButton,
+        focus_lapses: Vec<EventFocusLapse>,
+        end: ReviewEnd,
+    ) -> Result<SessionWritten, Error> {
+        let showing = self
+            .showing
+            .clone()
+            .ok_or_else(|| Error::Internal("no card is up".to_string()))?;
+        let (Some((shown_ms, shown_received_ms)), Some((reveal_ms, reveal_received_ms))) =
+            (showing.shown, showing.reveal)
+        else {
+            return Err(Error::Internal(
+                "a review is written only after shown and reveal".to_string(),
+            ));
+        };
+        let mut lapses = showing.focus_lapses.clone();
+        lapses.extend(focus_lapses);
+        let review = EventReview {
+            card_id: card_id_anki(showing.card_id),
+            content: showing.content.clone(),
+            response_mode: EventResponseMode::SelfGraded,
+            shown_ms,
+            shown_received_ms,
+            reveal_button: button.clone(),
+            reveal_ms,
+            reveal_received_ms,
+            answer_shown_ms: end.answer_shown_ms,
+            answered_ms: end.answered.map(|(_, answered_ms, _)| answered_ms),
+            answered_received_ms: end.answered.map(|(_, _, received_ms)| received_ms),
+            grade: end.answered.map(|(grade, _, _)| grade.rating() as u8),
+            continued_ms: end.continued.map(|(continued_ms, _)| continued_ms),
+            continued_received_ms: end.continued.map(|(_, received_ms)| received_ms),
+            focus_lapses: lapses,
+            scheduler: showing.scheduler.clone(),
+            scripted: self.scripted.then_some(true),
+            client: None,
+            extra: Default::default(),
+        };
+        let (event, review) = self.store.event_append(&review)?;
+        // Written: from here on nothing fails.
+        self.showing = None;
+        self.previous = Some(SessionPrevious {
+            card_id: card_id_anki(showing.card_id),
+            question_document: showing.question_document,
+            question_sounds: showing.question_sounds,
+            answer_document: showing.answer_document,
+            answer_sounds: showing.answer_sounds,
+            review_event_id: event.event_id.clone(),
+            reveal_button: button,
+            grade: end.answered.map(|(grade, _, _)| grade),
+        });
+        let entry = LedgerEntry::from_record(&event, review);
+        let refresh_problem = self.live_update(showing.card_id, Some(&event.event_id), |inputs| {
+            inputs.review_add(&entry)
+        });
+        Ok(SessionWritten {
+            event,
+            refresh_problem,
+        })
+    }
+
+    /// Brings one card of the live state up to date after an event about it was written. Never fails: a problem drops the live state (rebuilt from the log on next use) and is returned.
+    fn live_update(
+        &mut self,
+        card_id: i64,
+        review_event_id: Option<&str>,
+        update: impl FnOnce(&mut CardInputs) -> Result<(), String>,
+    ) -> Option<String> {
+        if std::mem::take(&mut self.fault_refresh) {
+            self.live = None;
+            return Some("the live state was not updated (injected for a test)".to_string());
+        }
+        let live = self.live.as_mut()?;
+        if let Some(review_event_id) = review_event_id {
+            live.review_cards
+                .insert(review_event_id.to_string(), card_id);
+        }
+        let threshold = live.settings.recall_threshold;
+        let card = live.cards.get_mut(&card_id)?;
+        if let Err(reason) = update(&mut card.inputs) {
+            self.live = None;
+            return Some(format!(
+                "card {card_id}'s event was written but not understood: {reason}"
+            ));
+        }
+        card.memory = memory_of(&live.model.model, threshold, card_id, &card.inputs);
+        None
+    }
+
+    /// Takes down the card that is up. After a stuck press, writes its review (with no continue); otherwise writes a `review-abandoned`. `answer_shown_ms` is when the answer frame had loaded, if the answer is up and the front end knows. With no card up and nothing given, writes nothing (a front end may abandon on closing without knowing); given something with no card up, or an answer time with no answer up, it refuses, rather than drop what it was given.
+    pub fn review_abandon(
+        &mut self,
+        answer_shown_ms: Option<i64>,
+        focus_lapses: Vec<EventFocusLapse>,
+    ) -> Result<Option<SessionWritten>, Error> {
+        let phase = self.phase();
+        match phase {
+            SessionPhase::Idle if answer_shown_ms.is_none() && focus_lapses.is_empty() => {
+                return Ok(None);
+            }
+            SessionPhase::Idle => return Err(self.transition_error("review_abandon")),
+            SessionPhase::Presented | SessionPhase::Shown if answer_shown_ms.is_some() => {
+                return Err(self.transition_error("review_abandon"));
+            }
+            SessionPhase::Stuck => {
+                return self
+                    .review_write(
+                        EventRevealButton::Stuck,
+                        focus_lapses,
+                        ReviewEnd {
+                            answer_shown_ms,
+                            answered: None,
+                            continued: None,
+                        },
+                    )
+                    .map(Some);
+            }
+            _ => {}
+        }
+        let showing = self
+            .showing
+            .clone()
+            .ok_or_else(|| Error::Internal("no card is up".to_string()))?;
+        let abandoned_received_ms = self.store.now().time_ms;
+        let mut lapses = showing.focus_lapses.clone();
+        lapses.extend(focus_lapses);
+        let abandoned = EventReviewAbandoned {
+            card_id: card_id_anki(showing.card_id),
+            content: showing.content.clone(),
+            shown_ms: showing.shown.map(|(front, _)| front),
+            shown_received_ms: showing.shown.map(|(_, received)| received),
+            answer_shown: phase == SessionPhase::Revealed,
+            reveal_ms: showing.reveal.map(|(front, _)| front),
+            reveal_received_ms: showing.reveal.map(|(_, received)| received),
+            answer_shown_ms,
+            abandoned_received_ms,
+            focus_lapses: lapses,
+            scheduler: showing.scheduler.clone(),
+            scripted: self.scripted.then_some(true),
+            client: None,
+            extra: Default::default(),
+        };
+        let (event, abandoned) = self.store.event_append(&abandoned)?;
+        self.showing = None;
+        let refresh_problem = self.live_update(showing.card_id, None, |inputs| {
+            inputs.abandoned_add(abandoned.shown_received_ms);
+            Ok(())
+        });
+        Ok(Some(SessionWritten {
+            event,
+            refresh_problem,
+        }))
+    }
+
+    /// Replaces the grade of a review, by its event id.
+    pub fn review_correct(
+        &mut self,
+        review_event_id: &str,
+        grade: Grade,
+    ) -> Result<SessionWritten, Error> {
+        let card_id = match self.live.as_ref() {
+            Some(live) => live.review_cards.get(review_event_id).copied(),
+            None => reviews_card(&self.store.ledger()?)
+                .get(review_event_id)
+                .copied(),
+        }
+        .ok_or_else(|| ErrorUser::ReviewUnknown {
+            event_id: review_event_id.to_string(),
+        })?;
+        let correction = EventReviewCorrection {
+            review_event_id: review_event_id.to_string(),
+            grade: grade.rating() as u8,
+            client: None,
+            extra: Default::default(),
+        };
+        let (event, correction) = self.store.event_append(&correction)?;
+        if let Some(previous) = self
+            .previous
+            .as_mut()
+            .filter(|previous| previous.review_event_id == review_event_id)
+        {
+            previous.grade = Some(grade);
+        }
+        let seq = event.seq;
+        let refresh_problem = self.live_update(card_id, None, |inputs| {
+            inputs.correction_add(seq, &correction.review_event_id, correction.grade)
+        });
+        Ok(SessionWritten {
+            event,
+            refresh_problem,
+        })
+    }
+}
+
+/// How a review ended: the answer's display time, the grade with its front-end and core times, or the continue after a stuck press with its two times.
+#[derive(Clone, Copy)]
+struct ReviewEnd {
+    answer_shown_ms: Option<i64>,
+    answered: Option<(Grade, i64, i64)>,
+    continued: Option<(i64, i64)>,
+}

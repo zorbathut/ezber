@@ -1,0 +1,722 @@
+//! The history rule. The Anki-only cases are ported one for one from `research/tests/test_history.py` (the `instances_from_log` tests; its builders are `research/tests/support/logs.py`), so a divergence from the rule the model was validated under fails here.
+
+use ezber_core::history::{
+    ANKI_KIND_FILTERED, ANKI_KIND_LEARNING, ANKI_KIND_MANUAL, ANKI_KIND_RELEARNING,
+    ANKI_KIND_RESCHEDULED, ANKI_KIND_REVIEW, Grade, HistoryAnkiRow, HistoryCard, HistoryCorrection,
+    HistoryError, HistoryEzberReview, HistoryResponse, HistoryReview,
+};
+
+const MINUTE_MS: i64 = 60_000;
+const HOUR_MS: i64 = 60 * MINUTE_MS;
+const DAY_MS: i64 = 24 * HOUR_MS;
+
+fn row(time_ms: i64, kind: i64, ease: i64, factor: i64) -> HistoryAnkiRow {
+    HistoryAnkiRow {
+        time_ms,
+        kind,
+        ease,
+        factor,
+    }
+}
+
+fn learn(time_ms: i64) -> HistoryAnkiRow {
+    row(time_ms, ANKI_KIND_LEARNING, 3, 0)
+}
+
+fn rev(time_ms: i64) -> HistoryAnkiRow {
+    rev_rated(time_ms, 3)
+}
+
+fn rev_rated(time_ms: i64, ease: i64) -> HistoryAnkiRow {
+    row(time_ms, ANKI_KIND_REVIEW, ease, 2500)
+}
+
+fn relearn(time_ms: i64) -> HistoryAnkiRow {
+    row(time_ms, ANKI_KIND_RELEARNING, 3, 2500)
+}
+
+fn cram(time_ms: i64) -> HistoryAnkiRow {
+    row(time_ms, ANKI_KIND_FILTERED, 3, 0)
+}
+
+fn early(time_ms: i64) -> HistoryAnkiRow {
+    row(time_ms, ANKI_KIND_FILTERED, 3, 2500)
+}
+
+fn reset(time_ms: i64) -> HistoryAnkiRow {
+    row(time_ms, ANKI_KIND_MANUAL, 0, 0)
+}
+
+fn set_due(time_ms: i64) -> HistoryAnkiRow {
+    row(time_ms, ANKI_KIND_MANUAL, 0, 2500)
+}
+
+/// An Ezber review whose place in the log follows its time.
+fn ezber(review_id: &str, time_ms: i64, grade: Grade) -> HistoryEzberReview {
+    ezber_at(review_id, time_ms, time_ms, grade)
+}
+
+fn ezber_at(review_id: &str, seq: i64, time_ms: i64, grade: Grade) -> HistoryEzberReview {
+    HistoryEzberReview {
+        review_id: review_id.to_string(),
+        seq,
+        time_ms,
+        response: HistoryResponse::Graded(grade),
+    }
+}
+
+fn anki_only(rows: &[HistoryAnkiRow]) -> HistoryCard {
+    HistoryCard::from_reviews(rows, &[], &[]).unwrap()
+}
+
+fn times(card: &HistoryCard) -> Vec<Vec<i64>> {
+    card.instances()
+        .iter()
+        .map(|instance| {
+            instance
+                .reviews()
+                .iter()
+                .map(|review| review.time_ms)
+                .collect()
+        })
+        .collect()
+}
+
+fn row_times(rows: &[HistoryAnkiRow]) -> Vec<i64> {
+    rows.iter().map(|row| row.time_ms).collect()
+}
+
+fn current_times(card: &HistoryCard) -> Option<Vec<i64>> {
+    card.current().map(|instance| {
+        instance
+            .reviews()
+            .iter()
+            .map(|review| review.time_ms)
+            .collect()
+    })
+}
+
+// Ported from research/tests/test_history.py.
+
+#[test]
+fn single_learning_run_is_one_instance() {
+    let log = [
+        learn(0),
+        learn(10 * MINUTE_MS),
+        rev(DAY_MS),
+        rev_rated(4 * DAY_MS, 1),
+        relearn(4 * DAY_MS + MINUTE_MS),
+    ];
+    assert_eq!(times(&anki_only(&log)), vec![row_times(&log)]);
+}
+
+#[test]
+fn rows_before_the_first_learning_run_are_dropped() {
+    let log = [rev(0), rev(DAY_MS), learn(2 * DAY_MS), rev(3 * DAY_MS)];
+    assert_eq!(times(&anki_only(&log)), vec![vec![2 * DAY_MS, 3 * DAY_MS]]);
+}
+
+#[test]
+fn card_with_no_learning_row_yields_nothing() {
+    let card = anki_only(&[rev(0), rev(DAY_MS)]);
+    assert!(card.instances().is_empty());
+    assert_eq!(card.current(), None);
+}
+
+#[test]
+fn relearned_card_yields_two_instances_and_the_first_is_unaffected() {
+    let first = [learn(0), rev(DAY_MS), rev(3 * DAY_MS)];
+    let second = [learn(10 * DAY_MS), rev(11 * DAY_MS)];
+    let both: Vec<HistoryAnkiRow> = first.iter().chain(&second).copied().collect();
+    assert_eq!(
+        times(&anki_only(&both)),
+        vec![row_times(&first), row_times(&second)]
+    );
+    assert_eq!(times(&anki_only(&first)), vec![row_times(&first)]);
+}
+
+#[test]
+fn reset_ends_the_instance_and_later_rows_wait_for_a_learning_run() {
+    let log = [
+        learn(0),
+        rev(DAY_MS),
+        reset(2 * DAY_MS),
+        rev(3 * DAY_MS),
+        learn(4 * DAY_MS),
+        rev(5 * DAY_MS),
+    ];
+    assert_eq!(
+        times(&anki_only(&log)),
+        vec![vec![0, DAY_MS], vec![4 * DAY_MS, 5 * DAY_MS]]
+    );
+}
+
+#[test]
+fn cram_rows_are_dropped_and_do_not_break_a_learning_run() {
+    let log = [
+        learn(0),
+        cram(MINUTE_MS),
+        learn(2 * MINUTE_MS),
+        rev(DAY_MS),
+        cram(DAY_MS + MINUTE_MS),
+        rev(2 * DAY_MS),
+    ];
+    assert_eq!(
+        times(&anki_only(&log)),
+        vec![vec![0, 2 * MINUTE_MS, DAY_MS, 2 * DAY_MS]]
+    );
+}
+
+#[test]
+fn early_filtered_deck_review_is_kept() {
+    let log = [learn(0), rev(DAY_MS), early(2 * DAY_MS), rev(5 * DAY_MS)];
+    assert_eq!(times(&anki_only(&log)), vec![row_times(&log)]);
+}
+
+#[test]
+fn ungraded_rows_are_dropped_without_ending_the_instance() {
+    let log = [learn(0), rev(DAY_MS), set_due(2 * DAY_MS), rev(3 * DAY_MS)];
+    assert_eq!(times(&anki_only(&log)), vec![vec![0, DAY_MS, 3 * DAY_MS]]);
+}
+
+#[test]
+fn ungraded_row_between_learning_rows_starts_a_new_run() {
+    let log = [
+        learn(0),
+        set_due(MINUTE_MS),
+        learn(2 * MINUTE_MS),
+        rev(DAY_MS),
+    ];
+    assert_eq!(
+        times(&anki_only(&log)),
+        vec![vec![0], vec![2 * MINUTE_MS, DAY_MS]]
+    );
+}
+
+// Further Anki cases the Python rule implies.
+
+#[test]
+fn a_rescheduled_row_is_ungraded_and_kept_out() {
+    let log = [
+        learn(0),
+        rev(DAY_MS),
+        row(2 * DAY_MS, ANKI_KIND_RESCHEDULED, 0, 2500),
+        rev(3 * DAY_MS),
+    ];
+    assert_eq!(times(&anki_only(&log)), vec![vec![0, DAY_MS, 3 * DAY_MS]]);
+}
+
+#[test]
+fn an_ungraded_cram_row_and_a_graded_reset_row_are_still_cram_and_reset() {
+    // Cram and reset are decided by kind and a zero factor alone, whatever the ease.
+    let log = [
+        learn(0),
+        row(MINUTE_MS, ANKI_KIND_FILTERED, 0, 0),
+        learn(2 * MINUTE_MS),
+        row(DAY_MS, ANKI_KIND_MANUAL, 3, 0),
+        rev(2 * DAY_MS),
+    ];
+    let card = anki_only(&log);
+    assert_eq!(times(&card), vec![vec![0, 2 * MINUTE_MS]]);
+    assert_eq!(card.current(), None);
+}
+
+#[test]
+fn ratings_carry_through() {
+    let log = [
+        learn(0),
+        rev_rated(DAY_MS, 1),
+        rev_rated(2 * DAY_MS, 2),
+        rev_rated(3 * DAY_MS, 4),
+    ];
+    let grades: Vec<Grade> = anki_only(&log).instances()[0]
+        .reviews()
+        .iter()
+        .map(|review| review.grade)
+        .collect();
+    assert_eq!(
+        grades,
+        vec![Grade::Good, Grade::Again, Grade::Hard, Grade::Easy]
+    );
+}
+
+#[test]
+fn anki_rows_are_ordered_by_time_whatever_the_input_order() {
+    let log = [rev(DAY_MS), learn(0), rev(3 * DAY_MS)];
+    assert_eq!(times(&anki_only(&log)), vec![vec![0, DAY_MS, 3 * DAY_MS]]);
+}
+
+#[test]
+fn an_ease_anki_never_writes_is_refused() {
+    assert_eq!(
+        HistoryCard::from_reviews(&[learn(0), rev_rated(DAY_MS, 5)], &[], &[]),
+        Err(HistoryError::AnkiEase {
+            time_ms: DAY_MS,
+            ease: 5
+        })
+    );
+    assert!(matches!(
+        HistoryCard::from_reviews(&[learn(0), rev_rated(DAY_MS, -1)], &[], &[]),
+        Err(HistoryError::AnkiEase { .. })
+    ));
+}
+
+#[test]
+fn duplicate_anki_rows_are_refused() {
+    assert_eq!(
+        HistoryCard::from_reviews(&[learn(0), rev(DAY_MS), rev(DAY_MS)], &[], &[]),
+        Err(HistoryError::AnkiDuplicate { time_ms: DAY_MS })
+    );
+}
+
+// The current history.
+
+#[test]
+fn current_history_is_the_latest_open_instance() {
+    let log = [learn(0), rev(DAY_MS), learn(10 * DAY_MS), rev(11 * DAY_MS)];
+    assert_eq!(
+        current_times(&anki_only(&log)),
+        Some(vec![10 * DAY_MS, 11 * DAY_MS])
+    );
+}
+
+#[test]
+fn a_reset_after_the_last_instance_leaves_no_current_history() {
+    let card = anki_only(&[learn(0), rev(DAY_MS), reset(2 * DAY_MS)]);
+    assert_eq!(times(&card), vec![vec![0, DAY_MS]]);
+    assert_eq!(card.current(), None);
+}
+
+#[test]
+fn rows_after_a_reset_without_a_learning_row_leave_no_current_history() {
+    let card = anki_only(&[learn(0), rev(DAY_MS), reset(2 * DAY_MS), rev(3 * DAY_MS)]);
+    assert_eq!(card.current(), None);
+}
+
+// Ezber reviews.
+
+#[test]
+fn the_first_ezber_review_of_a_card_with_no_history_starts_an_instance() {
+    let card = HistoryCard::from_reviews(
+        &[],
+        &[
+            ezber("a", 0, Grade::Again),
+            ezber("b", MINUTE_MS, Grade::Good),
+            ezber("c", DAY_MS, Grade::Good),
+        ],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(times(&card), vec![vec![0, MINUTE_MS, DAY_MS]]);
+    assert_eq!(current_times(&card), Some(vec![0, MINUTE_MS, DAY_MS]));
+}
+
+#[test]
+fn ezber_reviews_continue_the_anki_instance() {
+    let card = HistoryCard::from_reviews(
+        &[learn(0), rev(DAY_MS)],
+        &[ezber("a", 3 * DAY_MS, Grade::Good)],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(times(&card), vec![vec![0, DAY_MS, 3 * DAY_MS]]);
+}
+
+#[test]
+fn anki_and_ezber_reviews_merge_by_time() {
+    let card = HistoryCard::from_reviews(
+        &[rev(4 * DAY_MS), learn(0), rev(2 * DAY_MS)],
+        &[
+            ezber("b", 3 * DAY_MS, Grade::Hard),
+            ezber("a", DAY_MS, Grade::Easy),
+        ],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        card.instances()[0].reviews(),
+        &[
+            HistoryReview {
+                time_ms: 0,
+                grade: Grade::Good
+            },
+            HistoryReview {
+                time_ms: DAY_MS,
+                grade: Grade::Easy
+            },
+            HistoryReview {
+                time_ms: 2 * DAY_MS,
+                grade: Grade::Good
+            },
+            HistoryReview {
+                time_ms: 3 * DAY_MS,
+                grade: Grade::Hard
+            },
+            HistoryReview {
+                time_ms: 4 * DAY_MS,
+                grade: Grade::Good
+            },
+        ]
+    );
+}
+
+#[test]
+fn an_anki_row_and_an_ezber_review_at_the_same_moment_take_anki_first() {
+    let card = HistoryCard::from_reviews(
+        &[learn(0), rev_rated(DAY_MS, 4)],
+        &[ezber("a", DAY_MS, Grade::Hard)],
+        &[],
+    )
+    .unwrap();
+    let grades: Vec<Grade> = card.instances()[0]
+        .reviews()
+        .iter()
+        .map(|review| review.grade)
+        .collect();
+    assert_eq!(grades, vec![Grade::Good, Grade::Easy, Grade::Hard]);
+}
+
+#[test]
+fn an_ezber_review_with_only_pre_learning_anki_rows_starts_an_instance() {
+    let card = HistoryCard::from_reviews(
+        &[rev(0), rev(DAY_MS)],
+        &[ezber("a", 3 * DAY_MS, Grade::Good)],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(times(&card), vec![vec![3 * DAY_MS]]);
+}
+
+#[test]
+fn an_ezber_review_after_a_reset_starts_a_new_instance() {
+    let card = HistoryCard::from_reviews(
+        &[learn(0), rev(DAY_MS), reset(2 * DAY_MS)],
+        &[
+            ezber("a", 3 * DAY_MS, Grade::Again),
+            ezber("b", 3 * DAY_MS + MINUTE_MS, Grade::Good),
+        ],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        times(&card),
+        vec![vec![0, DAY_MS], vec![3 * DAY_MS, 3 * DAY_MS + MINUTE_MS]]
+    );
+    assert_eq!(
+        current_times(&card),
+        Some(vec![3 * DAY_MS, 3 * DAY_MS + MINUTE_MS])
+    );
+}
+
+#[test]
+fn an_anki_learning_row_after_an_ezber_review_continues_the_run() {
+    // Anki logs Learning rows for a card it still thinks is new; the card was learned in Ezber, so this is not a reset.
+    let card = HistoryCard::from_reviews(
+        &[learn(DAY_MS), learn(DAY_MS + MINUTE_MS), rev(3 * DAY_MS)],
+        &[ezber("a", 0, Grade::Good)],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        times(&card),
+        vec![vec![0, DAY_MS, DAY_MS + MINUTE_MS, 3 * DAY_MS]]
+    );
+}
+
+#[test]
+fn an_anki_reset_after_ezber_reviews_ends_their_instance() {
+    let card = HistoryCard::from_reviews(
+        &[reset(2 * DAY_MS), learn(3 * DAY_MS)],
+        &[ezber("a", 0, Grade::Good), ezber("b", DAY_MS, Grade::Good)],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(times(&card), vec![vec![0, DAY_MS], vec![3 * DAY_MS]]);
+}
+
+#[test]
+fn a_stuck_press_counts_as_again() {
+    let card = HistoryCard::from_reviews(
+        &[learn(0)],
+        &[HistoryEzberReview {
+            review_id: "a".to_string(),
+            seq: 0,
+            time_ms: DAY_MS,
+            response: HistoryResponse::Stuck,
+        }],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(card.instances()[0].reviews()[1].grade, Grade::Again);
+}
+
+fn correction(review_id: &str, seq: i64, grade: Grade) -> HistoryCorrection {
+    HistoryCorrection {
+        review_id: review_id.to_string(),
+        seq,
+        grade,
+    }
+}
+
+fn grades(card: &HistoryCard) -> Vec<Vec<Grade>> {
+    card.instances()
+        .iter()
+        .map(|instance| {
+            instance
+                .reviews()
+                .iter()
+                .map(|review| review.grade)
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn a_correction_replaces_the_grade_and_the_latest_correction_wins() {
+    let reviews = [ezber("a", 0, Grade::Good), ezber("b", DAY_MS, Grade::Again)];
+    let corrected = |corrections: &[HistoryCorrection]| {
+        grades(&HistoryCard::from_reviews(&[], &reviews, corrections).unwrap())
+    };
+    assert_eq!(
+        corrected(&[correction("b", DAY_MS + 5, Grade::Hard)]),
+        vec![vec![Grade::Good, Grade::Hard]]
+    );
+    // The latest in the log, in whichever order the corrections are given.
+    let both = [
+        correction("b", DAY_MS + 9, Grade::Easy),
+        correction("b", DAY_MS + 5, Grade::Hard),
+    ];
+    assert_eq!(corrected(&both), vec![vec![Grade::Good, Grade::Easy]]);
+    let reversed: Vec<HistoryCorrection> = both.iter().rev().cloned().collect();
+    assert_eq!(corrected(&reversed), vec![vec![Grade::Good, Grade::Easy]]);
+}
+
+#[test]
+fn the_latest_correction_in_the_log_wins_whatever_the_clock_said() {
+    // Corrections carry no time: a clock that stood still or stepped back between them cannot tie or reorder them.
+    let reviews = [ezber("a", 0, Grade::Good)];
+    let corrections = [
+        correction("a", 9, Grade::Easy),
+        correction("a", 7, Grade::Hard),
+    ];
+    assert_eq!(
+        grades(&HistoryCard::from_reviews(&[], &reviews, &corrections).unwrap()),
+        vec![vec![Grade::Easy]]
+    );
+}
+
+#[test]
+fn ezber_entries_sharing_a_place_in_the_log_are_refused() {
+    // Our writer cannot produce this (`seq` is the log's primary key); a caller passing it has a bug.
+    assert!(matches!(
+        HistoryCard::from_reviews(
+            &[],
+            &[ezber_at("a", 4, 0, Grade::Good)],
+            &[correction("a", 4, Grade::Hard)]
+        ),
+        Err(HistoryError::EzberSeqDuplicate { seq: 4 })
+    ));
+}
+
+#[test]
+fn a_correction_can_grade_a_stuck_press() {
+    let card = HistoryCard::from_reviews(
+        &[],
+        &[HistoryEzberReview {
+            review_id: "a".to_string(),
+            seq: 0,
+            time_ms: 0,
+            response: HistoryResponse::Stuck,
+        }],
+        &[correction("a", 5, Grade::Good)],
+    )
+    .unwrap();
+    assert_eq!(card.instances()[0].reviews()[0].grade, Grade::Good);
+}
+
+#[test]
+fn a_correction_of_an_unknown_review_is_refused() {
+    assert_eq!(
+        HistoryCard::from_reviews(
+            &[],
+            &[ezber("a", 0, Grade::Good)],
+            &[correction("z", 5, Grade::Good)]
+        ),
+        Err(HistoryError::CorrectionUnknown {
+            review_id: "z".to_string()
+        })
+    );
+}
+
+#[test]
+fn duplicate_ezber_reviews_are_refused() {
+    assert_eq!(
+        HistoryCard::from_reviews(
+            &[],
+            &[ezber("a", 0, Grade::Good), ezber("a", DAY_MS, Grade::Good)],
+            &[]
+        ),
+        Err(HistoryError::EzberDuplicate {
+            review_id: "a".to_string()
+        })
+    );
+}
+
+#[test]
+fn ezber_reviews_at_one_moment_are_ordered_by_their_place_in_the_log() {
+    // "b" was written first, though its id sorts after "a"'s.
+    let forward = [
+        ezber_at("b", 1, 0, Grade::Hard),
+        ezber_at("a", 2, 0, Grade::Easy),
+    ];
+    let backward = [
+        ezber_at("a", 2, 0, Grade::Easy),
+        ezber_at("b", 1, 0, Grade::Hard),
+    ];
+    for reviews in [forward, backward] {
+        assert_eq!(
+            grades(&HistoryCard::from_reviews(&[], &reviews, &[]).unwrap()),
+            vec![vec![Grade::Hard, Grade::Easy]]
+        );
+    }
+}
+
+#[test]
+fn reset_then_ezber_review_then_anki_learning_row_is_one_new_run() {
+    let card = HistoryCard::from_reviews(
+        &[
+            learn(0),
+            rev(DAY_MS),
+            reset(2 * DAY_MS),
+            learn(4 * DAY_MS),
+            rev(5 * DAY_MS),
+        ],
+        &[ezber("a", 3 * DAY_MS, Grade::Again)],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        times(&card),
+        vec![vec![0, DAY_MS], vec![3 * DAY_MS, 4 * DAY_MS, 5 * DAY_MS]]
+    );
+}
+
+#[test]
+fn an_anki_forget_after_ezber_reviews_leaves_the_card_new() {
+    let card = HistoryCard::from_reviews(
+        &[learn(0), reset(3 * DAY_MS)],
+        &[
+            ezber("a", DAY_MS, Grade::Good),
+            ezber("b", 2 * DAY_MS, Grade::Good),
+        ],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(times(&card), vec![vec![0, DAY_MS, 2 * DAY_MS]]);
+    assert_eq!(card.current(), None);
+}
+
+// Runs and gaps.
+
+#[test]
+fn gaps_are_differences_of_whole_milliseconds() {
+    // Late-2026 timestamps: as days in f64 they carry only about 3.6e-12 days (0.3 µs) of resolution, so subtracting them as floats would not give a 1 ms gap exactly.
+    let start = 1_794_317_514_386;
+    let card = HistoryCard::from_reviews(
+        &[
+            learn(start),
+            rev(start + 1),
+            rev(start + 1 + 3 * DAY_MS + 7),
+        ],
+        &[],
+        &[],
+    )
+    .unwrap();
+    let gaps = card.instances()[0].run().gaps_ms();
+    assert_eq!(gaps, vec![0, 1, 3 * DAY_MS as u64 + 7]);
+    let float_subtraction = (start + 1) as f64 / DAY_MS as f64 - start as f64 / DAY_MS as f64;
+    assert_ne!(float_subtraction, 1.0 / DAY_MS as f64);
+}
+
+#[test]
+fn gaps_span_the_whole_time_range_without_overflow() {
+    let card = anki_only(&[learn(i64::MIN), rev(0), rev(i64::MAX)]);
+    assert_eq!(
+        card.instances()[0].run().gaps_ms(),
+        vec![0, 1 << 63, (1 << 63) - 1]
+    );
+    let card = anki_only(&[learn(i64::MIN), rev(i64::MAX)]);
+    assert_eq!(card.instances()[0].run().gaps_ms(), vec![0, u64::MAX]);
+}
+
+#[test]
+fn prefixes_are_runs_of_one_review_or_more() {
+    let card = anki_only(&[learn(0), rev(DAY_MS), rev(3 * DAY_MS)]);
+    let instance = &card.instances()[0];
+    assert!(instance.prefix(0).is_none());
+    assert!(instance.prefix(4).is_none());
+    assert_eq!(
+        instance.prefix(1).unwrap().reviews(),
+        &instance.reviews()[..1]
+    );
+    assert_eq!(instance.prefix(3).unwrap().reviews(), instance.reviews());
+    assert_eq!(instance.prefix(2).unwrap().last_review_ms(), DAY_MS);
+    assert_eq!(instance.run().last_review_ms(), 3 * DAY_MS);
+}
+
+#[test]
+fn an_instance_extends_only_forward_in_time() {
+    let card = anki_only(&[learn(0), rev(DAY_MS)]);
+    let instance = &card.instances()[0];
+    let next = HistoryReview {
+        time_ms: DAY_MS,
+        grade: Grade::Again,
+    };
+    let extended = instance.extended(next).unwrap();
+    assert_eq!(extended.reviews().len(), 3);
+    assert_eq!(extended.reviews()[2], next);
+    assert_eq!(instance.reviews().len(), 2);
+    assert_eq!(
+        instance.extended(HistoryReview {
+            time_ms: DAY_MS - 1,
+            grade: Grade::Good
+        }),
+        Err(HistoryError::ReviewBeforeLast {
+            time_ms: DAY_MS - 1,
+            last_review_ms: DAY_MS
+        })
+    );
+}
+
+#[test]
+fn last_review_time_is_the_instance_end() {
+    let card = anki_only(&[learn(0), rev(DAY_MS), rev(3 * DAY_MS)]);
+    assert_eq!(card.instances()[0].last_review_ms(), 3 * DAY_MS);
+}
+
+#[test]
+fn grades_map_to_fsrs_ratings_and_back() {
+    for (grade, rating) in [
+        (Grade::Again, 1),
+        (Grade::Hard, 2),
+        (Grade::Good, 3),
+        (Grade::Easy, 4),
+    ] {
+        assert_eq!(grade.rating(), rating);
+        assert_eq!(Grade::from_rating(i64::from(rating)), Some(grade));
+    }
+    assert_eq!(Grade::from_rating(0), None);
+    assert_eq!(Grade::from_rating(5), None);
+}
+
+#[test]
+fn every_row_has_one_role_and_the_rule_follows_it() {
+    use ezber_core::history::{HistoryRowRole, history_row_role};
+    assert_eq!(history_row_role(&learn(0)), HistoryRowRole::Review);
+    assert_eq!(history_row_role(&rev(0)), HistoryRowRole::Review);
+    assert_eq!(history_row_role(&relearn(0)), HistoryRowRole::Review);
+    assert_eq!(history_row_role(&early(0)), HistoryRowRole::Review);
+    assert_eq!(history_row_role(&cram(0)), HistoryRowRole::Cram);
+    assert_eq!(history_row_role(&reset(0)), HistoryRowRole::Reset);
+    assert_eq!(history_row_role(&set_due(0)), HistoryRowRole::Ungraded);
+}

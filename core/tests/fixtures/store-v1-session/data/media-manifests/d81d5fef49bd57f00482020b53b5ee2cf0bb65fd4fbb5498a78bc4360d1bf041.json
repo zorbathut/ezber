@@ -1,0 +1,13 @@
+{
+  "format_version": 1,
+  "media": [
+    {
+      "name": "house.jpg",
+      "sha256": "1097f4e23ca4fc9f99d7358e91cdc058c2012395bacca46a216c98319a721a27",
+      "size": 17
+    }
+  ],
+  "missing": [
+    "gone.png"
+  ]
+}

@@ -1,0 +1,986 @@
+//! Shared test support: a synthetic Anki collection builder, a fake clock and a fake random source, and file-state helpers.
+//!
+//! The builder declares its own protobuf messages and Anki's table layout (the schema-18 statements an Anki collection file holds in its `sqlite_master`, one per line), independently of the core's reader, so a wrong field number or column in either shows up as a test failure rather than cancelling out.
+
+#![allow(dead_code)]
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use ezber_core::anki_read::{
+    AnkiCard, AnkiDeck, AnkiDeckKind, AnkiField, AnkiNote, AnkiNotetype, AnkiNotetypeKind,
+    AnkiRevlog, AnkiTemplate,
+};
+use ezber_core::env::{Clock, Moment, Random};
+use ezber_core::event::EventClient;
+use ezber_core::store::{Store, StoreOpenMode};
+use prost::Message;
+use rusqlite::Connection;
+use sha2::{Digest, Sha256};
+
+pub const FAKE_CLOCK_START_MS: i64 = 1_800_000_000_000;
+pub const FAKE_CLOCK_STEP_MS: i64 = 1_000;
+pub const FAKE_CLOCK_OFFSET_MINUTES: i32 = 180;
+
+/// A clock that starts at a fixed moment and advances by a fixed step on every reading.
+pub struct ClockFake {
+    next_ms: i64,
+}
+
+impl ClockFake {
+    pub fn new() -> ClockFake {
+        ClockFake {
+            next_ms: FAKE_CLOCK_START_MS,
+        }
+    }
+
+    pub fn starting_at(time_ms: i64) -> ClockFake {
+        ClockFake { next_ms: time_ms }
+    }
+}
+
+impl Clock for ClockFake {
+    fn now(&mut self) -> Moment {
+        let moment = Moment {
+            time_ms: self.next_ms,
+            utc_offset_minutes: FAKE_CLOCK_OFFSET_MINUTES,
+        };
+        self.next_ms += FAKE_CLOCK_STEP_MS;
+        moment
+    }
+}
+
+/// A clock whose time the test sets; every reading also advances it by a fixed step, so successive readings differ. Clones share one time.
+#[derive(Clone)]
+pub struct ClockManual {
+    state: std::sync::Arc<std::sync::Mutex<(i64, i64)>>,
+}
+
+impl ClockManual {
+    pub fn new(time_ms: i64, step_ms: i64) -> ClockManual {
+        ClockManual {
+            state: std::sync::Arc::new(std::sync::Mutex::new((time_ms, step_ms))),
+        }
+    }
+
+    pub fn set(&self, time_ms: i64) {
+        self.state.lock().unwrap().0 = time_ms;
+    }
+
+    pub fn advance(&self, by_ms: i64) {
+        self.state.lock().unwrap().0 += by_ms;
+    }
+
+    /// How far each later reading advances the clock.
+    pub fn step_set(&self, step_ms: i64) {
+        self.state.lock().unwrap().1 = step_ms;
+    }
+
+    /// The time the next reading will give.
+    pub fn peek(&self) -> i64 {
+        self.state.lock().unwrap().0
+    }
+}
+
+impl Clock for ClockManual {
+    fn now(&mut self) -> Moment {
+        let mut state = self.state.lock().unwrap();
+        let time_ms = state.0;
+        state.0 += state.1;
+        Moment {
+            time_ms,
+            utc_offset_minutes: FAKE_CLOCK_OFFSET_MINUTES,
+        }
+    }
+}
+
+/// Deterministic "random" bytes: a seed in the first eight bytes and a counter in the last eight.
+pub struct RandomFake {
+    seed: u64,
+    counter: u64,
+}
+
+impl RandomFake {
+    pub fn new(seed: u64) -> RandomFake {
+        RandomFake { seed, counter: 0 }
+    }
+}
+
+impl Random for RandomFake {
+    fn bytes_16(&mut self) -> [u8; 16] {
+        self.counter += 1;
+        let mut bytes = [0u8; 16];
+        bytes[..8].copy_from_slice(&self.seed.to_be_bytes());
+        bytes[8..].copy_from_slice(&self.counter.to_be_bytes());
+        bytes
+    }
+}
+
+/// The client test stores write as.
+pub fn client_test() -> EventClient {
+    EventClient {
+        name: "ezber-test".to_string(),
+        version: "0.0.0-test".to_string(),
+        build: None,
+        extra: Default::default(),
+    }
+}
+
+/// Opens (creating if needed) a store with a fake clock starting at `time_ms` and a fake random source.
+pub fn store_open_at(dir: &Path, time_ms: i64, seed: u64) -> Store {
+    Store::open(
+        dir,
+        StoreOpenMode::CreateIfMissing,
+        Box::new(ClockFake::starting_at(time_ms)),
+        Box::new(RandomFake::new(seed)),
+        client_test(),
+    )
+    .expect("store opens")
+}
+
+/// Makes every append to the store's log fail (as a full disk would), or stops doing so, by a trigger added from outside.
+pub fn log_append_fail(data: &Path, fail: bool) {
+    let connection = Connection::open(data.join("ezber.db")).expect("log opens");
+    let sql = if fail {
+        "CREATE TRIGGER test_append_fail BEFORE INSERT ON event BEGIN SELECT RAISE(ABORT, 'test: appending fails'); END;"
+    } else {
+        "DROP TRIGGER test_append_fail;"
+    };
+    connection.execute_batch(sql).expect("trigger changed");
+}
+
+/// Opens (creating if needed) a store driven by `clock`.
+pub fn store_open_clock(dir: &Path, clock: &ClockManual, seed: u64) -> Store {
+    Store::open(
+        dir,
+        StoreOpenMode::CreateIfMissing,
+        Box::new(clock.clone()),
+        Box::new(RandomFake::new(seed)),
+        client_test(),
+    )
+    .expect("store opens")
+}
+
+/// Writes a research frozen file (the fields `model-load` reads) whose condition C4 has `parameters`.
+pub fn frozen_write(path: &Path, parameters: &[f32]) {
+    let frozen = serde_json::json!({
+        "format_version": 1,
+        "fsrs_revision": ezber_core::model::MODEL_FSRS_REVISION,
+        "seed": 1,
+        "cutoff_ms": 1_720_000_000_000_i64,
+        "conditions": {
+            "C1": {"model": 6, "gap_kind": "anki", "parameters": [0.5], "training_targets": 3},
+            "C4": {"model": 7, "gap_kind": "exact", "parameters": parameters, "training_targets": 5}
+        },
+        "other": "ignored"
+    });
+    std::fs::write(path, serde_json::to_vec_pretty(&frozen).unwrap()).expect("frozen file written");
+}
+
+pub fn store_open(dir: &Path) -> Store {
+    store_open_at(dir, FAKE_CLOCK_START_MS, 1)
+}
+
+pub fn store_open_mode(dir: &Path, mode: StoreOpenMode) -> Result<Store, ezber_core::Error> {
+    Store::open(
+        dir,
+        mode,
+        Box::new(ClockFake::new()),
+        Box::new(RandomFake::new(2)),
+        client_test(),
+    )
+}
+
+/// A user error's variant, or a panic naming what came back instead.
+pub fn error_user<T>(result: Result<T, ezber_core::Error>) -> ezber_core::ErrorUser {
+    match result {
+        Err(ezber_core::Error::User(error)) => error,
+        Err(other) => panic!("expected a user error, got {other:?}"),
+        Ok(_) => panic!("expected a user error, got success"),
+    }
+}
+
+// Protobuf messages for the blobs Anki stores, written here from `proto/anki/notetypes.proto` and `decks.proto`. They carry a few fields the core does not read, so the reader is shown to skip them.
+mod proto {
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct NotetypeConfig {
+        #[prost(int32, tag = "1")]
+        pub kind: i32,
+        #[prost(uint32, tag = "2")]
+        pub sort_field_idx: u32,
+        #[prost(string, tag = "3")]
+        pub css: String,
+        #[prost(string, tag = "5")]
+        pub latex_pre: String,
+        #[prost(string, tag = "6")]
+        pub latex_post: String,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct FieldConfig {
+        #[prost(bool, tag = "1")]
+        pub sticky: bool,
+        #[prost(string, tag = "3")]
+        pub font_name: String,
+        #[prost(uint32, tag = "4")]
+        pub font_size: u32,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct TemplateConfig {
+        #[prost(string, tag = "1")]
+        pub q_format: String,
+        #[prost(string, tag = "2")]
+        pub a_format: String,
+        #[prost(string, tag = "3")]
+        pub q_format_browser: String,
+        #[prost(int64, tag = "5")]
+        pub target_deck_id: i64,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct DeckCommon {
+        #[prost(bool, tag = "1")]
+        pub study_collapsed: bool,
+        #[prost(uint32, tag = "3")]
+        pub last_day_studied: u32,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct DeckNormal {
+        #[prost(int64, tag = "1")]
+        pub config_id: i64,
+        #[prost(string, tag = "4")]
+        pub description: String,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct DeckFiltered {
+        #[prost(bool, tag = "1")]
+        pub reschedule: bool,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct DeckKindContainer {
+        #[prost(oneof = "DeckKind", tags = "1, 2")]
+        pub kind: Option<DeckKind>,
+    }
+
+    #[derive(Clone, PartialEq, prost::Oneof)]
+    pub enum DeckKind {
+        #[prost(message, tag = "1")]
+        Normal(DeckNormal),
+        #[prost(message, tag = "2")]
+        Filtered(DeckFiltered),
+    }
+}
+
+const ANKI_SCHEMA_18: &str = "
+CREATE TABLE col (id integer PRIMARY KEY, crt integer NOT NULL, mod integer NOT NULL, scm integer NOT NULL, ver integer NOT NULL, dty integer NOT NULL, usn integer NOT NULL, ls integer NOT NULL, conf text NOT NULL, models text NOT NULL, decks text NOT NULL, dconf text NOT NULL, tags text NOT NULL);
+CREATE TABLE notes (id integer PRIMARY KEY, guid text NOT NULL, mid integer NOT NULL, mod integer NOT NULL, usn integer NOT NULL, tags text NOT NULL, flds text NOT NULL, sfld integer NOT NULL, csum integer NOT NULL, flags integer NOT NULL, data text NOT NULL);
+CREATE TABLE cards (id integer PRIMARY KEY, nid integer NOT NULL, did integer NOT NULL, ord integer NOT NULL, mod integer NOT NULL, usn integer NOT NULL, type integer NOT NULL, queue integer NOT NULL, due integer NOT NULL, ivl integer NOT NULL, factor integer NOT NULL, reps integer NOT NULL, lapses integer NOT NULL, left integer NOT NULL, odue integer NOT NULL, odid integer NOT NULL, flags integer NOT NULL, data text NOT NULL);
+CREATE TABLE revlog (id integer PRIMARY KEY, cid integer NOT NULL, usn integer NOT NULL, ease integer NOT NULL, ivl integer NOT NULL, lastIvl integer NOT NULL, factor integer NOT NULL, time integer NOT NULL, type integer NOT NULL);
+CREATE INDEX ix_notes_usn ON notes (usn);
+CREATE INDEX ix_cards_usn ON cards (usn);
+CREATE INDEX ix_revlog_usn ON revlog (usn);
+CREATE INDEX ix_cards_nid ON cards (nid);
+CREATE INDEX ix_cards_sched ON cards (did, queue, due);
+CREATE INDEX ix_revlog_cid ON revlog (cid);
+CREATE INDEX ix_notes_csum ON notes (csum);
+CREATE TABLE deck_config (id integer PRIMARY KEY NOT NULL, name text NOT NULL COLLATE unicase, mtime_secs integer NOT NULL, usn integer NOT NULL, config blob NOT NULL);
+CREATE TABLE config (KEY text NOT NULL PRIMARY KEY, usn integer NOT NULL, mtime_secs integer NOT NULL, val blob NOT NULL) without rowid;
+CREATE TABLE fields (ntid integer NOT NULL, ord integer NOT NULL, name text NOT NULL COLLATE unicase, config blob NOT NULL, PRIMARY KEY (ntid, ord)) without rowid;
+CREATE UNIQUE INDEX idx_fields_name_ntid ON fields (name, ntid);
+CREATE TABLE templates (ntid integer NOT NULL, ord integer NOT NULL, name text NOT NULL COLLATE unicase, mtime_secs integer NOT NULL, usn integer NOT NULL, config blob NOT NULL, PRIMARY KEY (ntid, ord)) without rowid;
+CREATE UNIQUE INDEX idx_templates_name_ntid ON templates (name, ntid);
+CREATE INDEX idx_templates_usn ON templates (usn);
+CREATE TABLE notetypes (id integer NOT NULL PRIMARY KEY, name text NOT NULL COLLATE unicase, mtime_secs integer NOT NULL, usn integer NOT NULL, config blob NOT NULL);
+CREATE UNIQUE INDEX idx_notetypes_name ON notetypes (name);
+CREATE INDEX idx_notetypes_usn ON notetypes (usn);
+CREATE TABLE decks (id integer PRIMARY KEY NOT NULL, name text NOT NULL COLLATE unicase, mtime_secs integer NOT NULL, usn integer NOT NULL, common blob NOT NULL, kind blob NOT NULL);
+CREATE UNIQUE INDEX idx_decks_name ON decks (name);
+CREATE INDEX idx_notes_mid ON notes (mid);
+CREATE INDEX idx_cards_odid ON cards (odid) WHERE odid != 0;
+CREATE TABLE tags (tag text NOT NULL PRIMARY KEY COLLATE unicase, usn integer NOT NULL, collapsed boolean NOT NULL, config blob NULL) without rowid;
+CREATE TABLE graves (oid integer NOT NULL, type integer NOT NULL, usn integer NOT NULL, PRIMARY KEY (oid, type)) WITHOUT ROWID;
+CREATE INDEX idx_graves_pending ON graves (usn);
+";
+
+#[derive(Clone, Debug)]
+pub struct AnkiGrave {
+    pub oid: i64,
+    pub kind: i64,
+    pub usn: i64,
+}
+
+/// The content of a synthetic collection; `write` lays it out as a schema-18 file.
+#[derive(Clone, Debug)]
+pub struct AnkiFixture {
+    pub schema_version: i64,
+    pub revlog: Vec<AnkiRevlog>,
+    pub cards: Vec<AnkiCard>,
+    pub notes: Vec<AnkiNote>,
+    pub decks: Vec<AnkiDeck>,
+    pub notetypes: Vec<AnkiNotetype>,
+    pub graves: Vec<AnkiGrave>,
+}
+
+pub const FIXTURE_DECK_DEFAULT: i64 = 1;
+pub const FIXTURE_DECK_TURKISH: i64 = 1_700_000_000_001;
+pub const FIXTURE_DECK_FILTERED: i64 = 1_700_000_000_002;
+pub const FIXTURE_NOTETYPE_BASIC: i64 = 1_600_000_000_001;
+pub const FIXTURE_NOTETYPE_CLOZE: i64 = 1_600_000_000_002;
+/// The card that sits in the filtered deck, with the Turkish deck as its home.
+pub const FIXTURE_CARD_FILTERED: i64 = 1_710_000_000_003;
+
+pub fn revlog_row(id: i64, cid: i64, ease: i64) -> AnkiRevlog {
+    AnkiRevlog {
+        id,
+        cid,
+        usn: 5,
+        ease,
+        ivl: 3,
+        last_ivl: 1,
+        factor: 2500,
+        time: 4_321,
+        kind: 1,
+    }
+}
+
+impl AnkiFixture {
+    /// Three notes and cards over two note types and three decks (one filtered), seven revlog rows and two graves.
+    pub fn standard() -> AnkiFixture {
+        let basic = AnkiNotetype {
+            id: FIXTURE_NOTETYPE_BASIC,
+            name: "Basic".to_string(),
+            mtime_secs: 1_600_000_100,
+            usn: -1,
+            kind: AnkiNotetypeKind::Normal,
+            css: ".card {\n font-family: arial;\n}\n".to_string(),
+            fields: vec![
+                AnkiField {
+                    ord: 0,
+                    name: "Front".to_string(),
+                },
+                AnkiField {
+                    ord: 1,
+                    name: "Back".to_string(),
+                },
+            ],
+            templates: vec![AnkiTemplate {
+                ord: 0,
+                name: "Card 1".to_string(),
+                q_format: "{{Front}}".to_string(),
+                a_format: "{{FrontSide}}\n\n<hr id=answer>\n\n{{Back}}".to_string(),
+            }],
+        };
+        let cloze = AnkiNotetype {
+            id: FIXTURE_NOTETYPE_CLOZE,
+            name: "cloze".to_string(),
+            mtime_secs: 1_600_000_200,
+            usn: 3,
+            kind: AnkiNotetypeKind::Cloze,
+            css: ".card { color: black; }".to_string(),
+            fields: vec![
+                AnkiField {
+                    ord: 0,
+                    name: "Text".to_string(),
+                },
+                AnkiField {
+                    ord: 1,
+                    name: "Back Extra".to_string(),
+                },
+            ],
+            templates: vec![AnkiTemplate {
+                ord: 0,
+                name: "Cloze".to_string(),
+                q_format: "{{cloze:Text}}".to_string(),
+                a_format: "{{cloze:Text}}<br>{{Back Extra}}".to_string(),
+            }],
+        };
+        // Names chosen so that binary and case-insensitive order differ ("a…" < "B…" only case-insensitively), which makes `PRAGMA integrity_check` depend on the `unicase` collation being right.
+        let decks = vec![
+            AnkiDeck {
+                id: FIXTURE_DECK_DEFAULT,
+                name: "Default".to_string(),
+                mtime_secs: 1_600_000_000,
+                usn: 0,
+                kind: AnkiDeckKind::Normal,
+            },
+            AnkiDeck {
+                id: FIXTURE_DECK_TURKISH,
+                name: "a languages\u{1f}Türkçe".to_string(),
+                mtime_secs: 1_700_000_000,
+                usn: 2,
+                kind: AnkiDeckKind::Normal,
+            },
+            AnkiDeck {
+                id: FIXTURE_DECK_FILTERED,
+                name: "Bfiltered".to_string(),
+                mtime_secs: 1_700_000_100,
+                usn: -1,
+                kind: AnkiDeckKind::Filtered,
+            },
+        ];
+        let notes = vec![
+            AnkiNote {
+                id: 1_705_000_000_001,
+                guid: "gUiD1".to_string(),
+                mid: FIXTURE_NOTETYPE_BASIC,
+                mod_secs: 1_705_000_001,
+                usn: 4,
+                tags: " turkish vocab ".to_string(),
+                fields: vec!["kitap".to_string(), "book".to_string()],
+                csum: 11,
+                flags: 0,
+                data: String::new(),
+            },
+            AnkiNote {
+                id: 1_705_000_000_002,
+                guid: "gUiD2".to_string(),
+                mid: FIXTURE_NOTETYPE_BASIC,
+                mod_secs: 1_705_000_002,
+                usn: 4,
+                tags: String::new(),
+                fields: vec!["ev".to_string(), "<img src=\"house.jpg\">".to_string()],
+                csum: 12,
+                flags: 0,
+                data: String::new(),
+            },
+            AnkiNote {
+                id: 1_705_000_000_003,
+                guid: "gUiD3".to_string(),
+                mid: FIXTURE_NOTETYPE_CLOZE,
+                mod_secs: 1_705_000_003,
+                usn: -1,
+                tags: " cloze ".to_string(),
+                fields: vec!["{{c1::Ankara}} is the capital".to_string(), String::new()],
+                csum: 13,
+                flags: 0,
+                data: String::new(),
+            },
+        ];
+        let card = |id: i64, nid: i64, did: i64, odid: i64| AnkiCard {
+            id,
+            nid,
+            did,
+            ord: 0,
+            mod_secs: 1_710_000_000,
+            usn: 6,
+            kind: 2,
+            queue: 2,
+            due: 950,
+            ivl: 30,
+            factor: 2500,
+            reps: 7,
+            lapses: 1,
+            left: 0,
+            odue: if odid != 0 { 940 } else { 0 },
+            odid,
+            flags: 0,
+            data: "{\"s\":12.5,\"d\":5.1}".to_string(),
+        };
+        let cards = vec![
+            card(
+                1_710_000_000_001,
+                1_705_000_000_001,
+                FIXTURE_DECK_TURKISH,
+                0,
+            ),
+            card(
+                1_710_000_000_002,
+                1_705_000_000_002,
+                FIXTURE_DECK_DEFAULT,
+                0,
+            ),
+            card(
+                FIXTURE_CARD_FILTERED,
+                1_705_000_000_003,
+                FIXTURE_DECK_FILTERED,
+                FIXTURE_DECK_TURKISH,
+            ),
+        ];
+        let revlog = vec![
+            revlog_row(1_720_000_000_001, 1_710_000_000_001, 3),
+            revlog_row(1_720_000_000_002, 1_710_000_000_001, 1),
+            revlog_row(1_720_000_000_003, 1_710_000_000_002, 3),
+            revlog_row(1_720_000_000_004, 1_710_000_000_002, 4),
+            revlog_row(1_720_000_000_005, FIXTURE_CARD_FILTERED, 2),
+            revlog_row(1_720_000_000_006, FIXTURE_CARD_FILTERED, 3),
+            // A review of a card since deleted: its row stays in the revlog.
+            revlog_row(1_720_000_000_007, 1_710_000_000_099, 3),
+        ];
+        let graves = vec![
+            AnkiGrave {
+                oid: 1_710_000_000_099,
+                kind: 0,
+                usn: 9,
+            },
+            AnkiGrave {
+                oid: 1_705_000_000_099,
+                kind: 1,
+                usn: 9,
+            },
+        ];
+        AnkiFixture {
+            schema_version: 18,
+            revlog,
+            cards,
+            notes,
+            decks,
+            notetypes: vec![basic, cloze],
+            graves,
+        }
+    }
+
+    pub fn revlog_mut(&mut self, id: i64) -> &mut AnkiRevlog {
+        self.revlog
+            .iter_mut()
+            .find(|row| row.id == id)
+            .expect("fixture has that revlog row")
+    }
+
+    /// Writes the collection to `path`, replacing any file there, and leaves it closed and marked WAL as Anki does.
+    pub fn write(&self, path: &Path) {
+        self.write_with_collation(path, unicase_compare);
+    }
+
+    /// `write`, with the indexes on `COLLATE unicase` columns built by `compare` instead of the real comparison: a different `compare` yields a collection whose indexes fail the integrity check.
+    pub fn write_with_collation(&self, path: &Path, compare: fn(&str, &str) -> std::cmp::Ordering) {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let file = path_with_suffix(path, suffix);
+            if file.exists() {
+                std::fs::remove_file(&file).expect("old fixture file removed");
+            }
+        }
+        let connection = Connection::open(path).expect("fixture database created");
+        connection
+            .create_collation("unicase", compare)
+            .expect("collation registered");
+        let mode: String = connection
+            .query_row("PRAGMA journal_mode = wal", [], |row| row.get(0))
+            .expect("journal mode set");
+        assert_eq!(mode, "wal");
+        connection
+            .execute_batch(ANKI_SCHEMA_18)
+            .expect("schema created");
+        connection
+            .execute(
+                "INSERT INTO col VALUES (1, 1600000000, 1700000000000, 1700000000000, ?1, 0, 0, 0, '', '', '', '', '')",
+                [self.schema_version],
+            )
+            .expect("col row");
+        connection
+            .execute(
+                "INSERT INTO config VALUES ('rollover', 0, 0, CAST('4' AS BLOB))",
+                [],
+            )
+            .expect("config row");
+        connection
+            .execute(
+                "INSERT INTO deck_config VALUES (1, 'Default', 0, 0, x'')",
+                [],
+            )
+            .expect("deck_config row");
+        connection
+            .execute("INSERT INTO tags VALUES ('turkish', 0, 0, NULL)", [])
+            .expect("tag row");
+        for row in &self.revlog {
+            connection
+                .execute(
+                    "INSERT INTO revlog (id, cid, usn, ease, ivl, lastIvl, factor, time, type) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    rusqlite::params![row.id, row.cid, row.usn, row.ease, row.ivl, row.last_ivl, row.factor, row.time, row.kind],
+                )
+                .expect("revlog row");
+        }
+        for card in &self.cards {
+            connection
+                .execute(
+                    "INSERT INTO cards (id, nid, did, ord, mod, usn, type, queue, due, ivl, factor, reps, lapses, left, odue, odid, flags, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                    rusqlite::params![card.id, card.nid, card.did, card.ord, card.mod_secs, card.usn, card.kind, card.queue, card.due, card.ivl, card.factor, card.reps, card.lapses, card.left, card.odue, card.odid, card.flags, card.data],
+                )
+                .expect("card row");
+        }
+        for note in &self.notes {
+            connection
+                .execute(
+                    "INSERT INTO notes (id, guid, mid, mod, usn, tags, flds, sfld, csum, flags, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    rusqlite::params![note.id, note.guid, note.mid, note.mod_secs, note.usn, note.tags, note.fields.join("\u{1f}"), note.fields[0], note.csum, note.flags, note.data],
+                )
+                .expect("note row");
+        }
+        for deck in &self.decks {
+            let kind = match deck.kind {
+                AnkiDeckKind::Normal => proto::DeckKind::Normal(proto::DeckNormal {
+                    config_id: 1,
+                    description: "a description".to_string(),
+                }),
+                AnkiDeckKind::Filtered => {
+                    proto::DeckKind::Filtered(proto::DeckFiltered { reschedule: true })
+                }
+            };
+            let kind = proto::DeckKindContainer { kind: Some(kind) }.encode_to_vec();
+            let common = proto::DeckCommon {
+                study_collapsed: true,
+                last_day_studied: 1_000,
+            }
+            .encode_to_vec();
+            connection
+                .execute("INSERT INTO decks (id, name, mtime_secs, usn, common, kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", rusqlite::params![deck.id, deck.name, deck.mtime_secs, deck.usn, common, kind])
+                .expect("deck row");
+        }
+        for notetype in &self.notetypes {
+            let kind = match notetype.kind {
+                AnkiNotetypeKind::Normal => 0,
+                AnkiNotetypeKind::Cloze => 1,
+            };
+            let config = proto::NotetypeConfig {
+                kind,
+                sort_field_idx: 0,
+                css: notetype.css.clone(),
+                latex_pre: "\\documentclass{article}".to_string(),
+                latex_post: "\\end{document}".to_string(),
+            }
+            .encode_to_vec();
+            connection
+                .execute("INSERT INTO notetypes (id, name, mtime_secs, usn, config) VALUES (?1, ?2, ?3, ?4, ?5)", rusqlite::params![notetype.id, notetype.name, notetype.mtime_secs, notetype.usn, config])
+                .expect("notetype row");
+            for field in &notetype.fields {
+                let config = proto::FieldConfig {
+                    sticky: false,
+                    font_name: "Arial".to_string(),
+                    font_size: 20,
+                }
+                .encode_to_vec();
+                connection
+                    .execute(
+                        "INSERT INTO fields (ntid, ord, name, config) VALUES (?1, ?2, ?3, ?4)",
+                        rusqlite::params![notetype.id, field.ord, field.name, config],
+                    )
+                    .expect("field row");
+            }
+            for template in &notetype.templates {
+                let config = proto::TemplateConfig {
+                    q_format: template.q_format.clone(),
+                    a_format: template.a_format.clone(),
+                    q_format_browser: String::new(),
+                    target_deck_id: 0,
+                }
+                .encode_to_vec();
+                connection
+                    .execute("INSERT INTO templates (ntid, ord, name, mtime_secs, usn, config) VALUES (?1, ?2, ?3, 0, 0, ?4)", rusqlite::params![notetype.id, template.ord, template.name, config])
+                    .expect("template row");
+            }
+        }
+        for grave in &self.graves {
+            connection
+                .execute(
+                    "INSERT INTO graves (oid, type, usn) VALUES (?1, ?2, ?3)",
+                    rusqlite::params![grave.oid, grave.kind, grave.usn],
+                )
+                .expect("grave row");
+        }
+        connection.close().expect("fixture closed");
+        for suffix in ["-wal", "-shm"] {
+            assert!(
+                !path_with_suffix(path, suffix).exists(),
+                "a clean close of a WAL database leaves no {suffix}"
+            );
+        }
+    }
+}
+
+pub fn unicase_compare(a: &str, b: &str) -> std::cmp::Ordering {
+    unicase::UniCase::new(a).cmp(&unicase::UniCase::new(b))
+}
+
+/// Runs SQL against a collection file, as a third-party tool might, and closes it again.
+pub fn collection_execute(path: &Path, sql: &str) {
+    let connection = Connection::open(path).expect("collection opens");
+    connection
+        .create_collation("unicase", unicase_compare)
+        .expect("collation registered");
+    connection.execute_batch(sql).expect("SQL runs");
+    connection.close().expect("collection closes");
+}
+
+pub fn path_with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct FileState {
+    pub len: u64,
+    pub modified: std::time::SystemTime,
+    pub sha256: String,
+}
+
+/// Name → size, modification time and content hash of every file directly in `dir`.
+pub fn dir_state(dir: &Path) -> BTreeMap<String, FileState> {
+    let mut state = BTreeMap::new();
+    for entry in std::fs::read_dir(dir).expect("dir readable") {
+        let entry = entry.expect("dir entry");
+        let metadata = entry.metadata().expect("metadata");
+        let sha256 = if metadata.is_file() {
+            sha256_hex(&std::fs::read(entry.path()).expect("file readable"))
+        } else {
+            String::new()
+        };
+        state.insert(
+            entry.file_name().to_string_lossy().into_owned(),
+            FileState {
+                len: metadata.len(),
+                modified: metadata.modified().expect("mtime"),
+                sha256,
+            },
+        );
+    }
+    state
+}
+
+/// Every path under `dir` (relative, sorted) with its content hash, or `dir/` for a directory: to show a tree was left exactly as it was.
+pub fn tree_state(dir: &Path) -> Vec<(String, String)> {
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
+        for entry in std::fs::read_dir(dir).expect("dir readable") {
+            let path = entry.expect("dir entry").path();
+            let relative = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            if path.is_dir() {
+                out.push((format!("{relative}/"), String::new()));
+                walk(root, &path, out);
+            } else {
+                out.push((
+                    relative,
+                    sha256_hex(&std::fs::read(&path).expect("file readable")),
+                ));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+/// Sorted names of the files in `dir`; empty when it does not exist.
+pub fn dir_names(dir: &Path) -> Vec<String> {
+    if !dir.exists() {
+        return Vec::new();
+    }
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .expect("dir readable")
+        .map(|entry| {
+            entry
+                .expect("dir entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// A temporary directory holding a `User 1` profile directory (with a space, like the real one) with the standard collection in it, and an empty data directory beside it.
+pub struct Scene {
+    pub root: tempfile::TempDir,
+    pub collection: PathBuf,
+    pub data: PathBuf,
+}
+
+impl Scene {
+    /// Anki's media folder for the scene's collection; not created until a file is put there.
+    pub fn media_dir(&self) -> PathBuf {
+        self.collection.with_extension("media")
+    }
+
+    /// Writes one file into the media folder, creating the folder if needed.
+    pub fn media_put(&self, name: &str, bytes: &[u8]) {
+        std::fs::create_dir_all(self.media_dir()).expect("media folder");
+        std::fs::write(self.media_dir().join(name), bytes).expect("media file written");
+    }
+
+    pub fn new() -> Scene {
+        Scene::with_fixture(&AnkiFixture::standard())
+    }
+
+    pub fn with_fixture(fixture: &AnkiFixture) -> Scene {
+        let root = tempfile::tempdir().expect("temp dir");
+        let profile = root.path().join("User 1");
+        std::fs::create_dir(&profile).expect("profile dir");
+        let collection = profile.join("collection.anki2");
+        fixture.write(&collection);
+        let data = root.path().join("ezber data");
+        Scene {
+            root,
+            collection,
+            data,
+        }
+    }
+}
+
+/// Cards of `AnkiFixture::review_deck`, all with the Turkish deck as home.
+pub const REVIEW_CARD_LEARNED: i64 = 1_710_000_000_001;
+/// A new card, second in Anki's new-card order.
+pub const REVIEW_CARD_NEW_LATE: i64 = 1_710_000_000_004;
+/// A new card, first in Anki's new-card order.
+pub const REVIEW_CARD_NEW_EARLY: i64 = 1_710_000_000_005;
+/// Learned, and suspended in Anki.
+pub const REVIEW_CARD_SUSPENDED: i64 = 1_710_000_000_006;
+pub const REVIEW_LEARNED_FIRST_MS: i64 = 1_720_000_000_001;
+pub const REVIEW_LEARNED_SECOND_MS: i64 = 1_720_259_200_001;
+pub const DAY_MS: i64 = 86_400_000;
+
+pub fn note_basic(id: i64, front: &str, back: &str) -> AnkiNote {
+    AnkiNote {
+        id,
+        guid: format!("guid{id}"),
+        mid: FIXTURE_NOTETYPE_BASIC,
+        mod_secs: 1_705_000_100,
+        usn: 4,
+        tags: String::new(),
+        fields: vec![front.to_string(), back.to_string()],
+        csum: 0,
+        flags: 0,
+        data: String::new(),
+    }
+}
+
+/// A card of the Turkish deck on note `nid`: new (Anki's type 0, queue 0) at position `due`, or learned (type 2, queue 2).
+pub fn card_turkish(id: i64, nid: i64, new_due: Option<i64>) -> AnkiCard {
+    AnkiCard {
+        id,
+        nid,
+        did: FIXTURE_DECK_TURKISH,
+        ord: 0,
+        mod_secs: 1_710_000_000,
+        usn: 6,
+        kind: if new_due.is_some() { 0 } else { 2 },
+        queue: if new_due.is_some() { 0 } else { 2 },
+        due: new_due.unwrap_or(950),
+        ivl: if new_due.is_some() { 0 } else { 30 },
+        factor: if new_due.is_some() { 0 } else { 2500 },
+        reps: 0,
+        lapses: 0,
+        left: 0,
+        odue: 0,
+        odid: 0,
+        flags: 0,
+        data: String::new(),
+    }
+}
+
+pub fn revlog_kind(id: i64, cid: i64, ease: i64, kind: i64) -> AnkiRevlog {
+    AnkiRevlog {
+        kind,
+        ..revlog_row(id, cid, ease)
+    }
+}
+
+impl AnkiFixture {
+    /// The standard fixture made into a deck worth reviewing: in the Turkish deck, one learned card (a Learning and a Review row, both Good, three days apart), two new cards, one learned card suspended in Anki, and the unsupported cloze card sitting in the filtered deck. The Default deck keeps its one card.
+    pub fn review_deck() -> AnkiFixture {
+        let mut fixture = AnkiFixture::standard();
+        fixture.revlog.retain(|row| row.cid != REVIEW_CARD_LEARNED);
+        fixture.revlog.extend([
+            revlog_kind(REVIEW_LEARNED_FIRST_MS, REVIEW_CARD_LEARNED, 3, 0),
+            revlog_kind(REVIEW_LEARNED_SECOND_MS, REVIEW_CARD_LEARNED, 3, 1),
+            revlog_kind(1_720_000_001_000, REVIEW_CARD_SUSPENDED, 3, 0),
+        ]);
+        fixture.revlog.sort_by_key(|row| row.id);
+        fixture.notes.extend([
+            note_basic(1_705_000_000_004, "su", "water"),
+            note_basic(1_705_000_000_005, "ekmek", "bread"),
+            note_basic(1_705_000_000_006, "elma", "apple"),
+        ]);
+        let mut suspended = card_turkish(REVIEW_CARD_SUSPENDED, 1_705_000_000_006, None);
+        suspended.queue = -1;
+        fixture.cards.extend([
+            card_turkish(REVIEW_CARD_NEW_LATE, 1_705_000_000_004, Some(5)),
+            card_turkish(REVIEW_CARD_NEW_EARLY, 1_705_000_000_005, Some(3)),
+            suspended,
+        ]);
+        fixture
+    }
+}
+
+/// A scene with the review deck, a store driven by a manual clock, and a frozen file holding FSRS-7's default parameters.
+pub struct SessionScene {
+    pub scene: Scene,
+    pub clock: ClockManual,
+    pub frozen: PathBuf,
+}
+
+pub const SESSION_START_MS: i64 = 1_800_000_000_000;
+pub const SESSION_MEDIA_BASE: &str = "ezbermedia://localhost/";
+
+impl SessionScene {
+    pub fn new() -> SessionScene {
+        SessionScene::with_fixture(&AnkiFixture::review_deck())
+    }
+
+    pub fn with_fixture(fixture: &AnkiFixture) -> SessionScene {
+        let scene = Scene::with_fixture(fixture);
+        let frozen = scene.root.path().join("frozen.json");
+        frozen_write(&frozen, &ezber_core::model::MODEL_DEFAULT_PARAMETERS);
+        SessionScene {
+            scene,
+            clock: ClockManual::new(SESSION_START_MS, 1_000),
+            frozen,
+        }
+    }
+
+    /// A session on the scene's store (created if needed), nothing else done.
+    pub fn session_bare(&self) -> ezber_core::session::Session {
+        ezber_core::session::Session::new(
+            store_open_clock(&self.scene.data, &self.clock, 7),
+            ezber_core::template::MediaBase::new(SESSION_MEDIA_BASE).unwrap(),
+        )
+    }
+
+    /// A session after importing the collection, handing over the Turkish deck and loading the frozen file.
+    pub fn session(&self) -> ezber_core::session::Session {
+        let mut session = self.session_bare();
+        session.anki_import(&self.scene.collection).expect("import");
+        session
+            .deck_handover(FIXTURE_DECK_TURKISH)
+            .expect("handover");
+        session.model_load_frozen(&self.frozen).expect("model load");
+        session
+    }
+}
+
+impl AnkiFixture {
+    /// The review deck plus the revlog of 60 deleted cards with 12 reviews each (failing on a fixed pattern, whole-day gaps): enough for a fit that trains rather than falls back.
+    pub fn trainable() -> AnkiFixture {
+        let mut fixture = AnkiFixture::review_deck();
+        for card in 0..60_i64 {
+            let mut time_ms = 1_700_000_000_000 + card * 1_000;
+            for review in 0..12_i64 {
+                if review > 0 {
+                    time_ms += (1 + (card + review) % 6) * DAY_MS;
+                }
+                let ease = if (card * 7 + review * 13) % 5 == 0 {
+                    1
+                } else {
+                    3
+                };
+                let kind = if review == 0 { 0 } else { 1 };
+                fixture
+                    .revlog
+                    .push(revlog_kind(time_ms, 1_650_000_000_000 + card, ease, kind));
+            }
+        }
+        fixture.revlog.sort_by_key(|row| row.id);
+        fixture
+    }
+}

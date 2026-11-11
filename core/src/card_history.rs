@@ -1,0 +1,307 @@
+//! The adapter from stored data to model histories: per card, its Anki revlog rows as the index has them now and its Ezber review events, as `history` takes them.
+//!
+//! Anki rows are the latest import's revlog (`AnkiIndex::revlog_current`), so rows that vanished from Anki (undone or deleted) are left out, without the dropped conflicts (see `deck_handover`).
+//!
+//! **Order and time of Ezber's own events.** Ezber's events are ordered by their place in the log (`seq`), never by their times: a clock can stand still or step back. Corrections carry no time at all (the latest in the log wins). A review is timed by the core's clock when its answer reached it (the grade, or the stuck press), the clock the scheduler runs on; and so that a clock stepping back can neither reorder a card's reviews nor make its history invalid, the time used is the running maximum, over the card's reviews in log order, of those receipt times. The raw times stay in the log, untouched; the front end's own stamps are kept there for analysis.
+//!
+//! **Events this version cannot interpret** never fail anything: each is left out and reported as a `CardNotice`. A review with a grade of 1 to 4 is a graded review whatever its response mode or reveal button says (a later version's typed answer is still a self-assessed grade here); a stuck press without a grade is a failure; any other review without a usable grade, a review of a card that is not an Anki card's, and a correction of a review not used or with an unusable grade are reported and left out, the rest of the card's history standing. A review that is left out still counts as a showing, since the card was in front of the user.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use crate::Error;
+use crate::anki_read::{AnkiCard, AnkiRevlog};
+use crate::deck_handover::{Conflict, ConflictKind, DeckSeen, conflicts_find, deck_seen_read};
+use crate::event::{EventRevealButton, EventReview, card_id_anki_parse};
+use crate::event_ledger::{EventLedger, LedgerEntry};
+use crate::history::{
+    Grade, HistoryAnkiRow, HistoryCard, HistoryCorrection, HistoryEzberReview, HistoryInstance,
+    HistoryResponse,
+};
+use crate::store::Store;
+
+/// Everything one card's history is built from.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CardInputs {
+    pub anki_rows: Vec<HistoryAnkiRow>,
+    pub reviews: Vec<HistoryEzberReview>,
+    pub corrections: Vec<HistoryCorrection>,
+    /// The latest time (core clock) the card was reported shown in Ezber, reviewed or abandoned.
+    pub last_shown_ms: Option<i64>,
+}
+
+/// An event left out of the histories, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardNotice {
+    /// The card it is about, when that is known.
+    pub card_id: Option<i64>,
+    pub event_id: String,
+    pub reason: String,
+}
+
+/// A card whose history cannot be used at all: it is left out of scheduling and fitting, and reported.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardProblem {
+    pub card_id: i64,
+    pub reason: String,
+}
+
+/// Every card's inputs, by numeric Anki id, with the events left out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CardsInputs {
+    pub cards: BTreeMap<i64, CardInputs>,
+    pub notices: Vec<CardNotice>,
+}
+
+/// What a review contributes to its card's history, or why it contributes nothing.
+fn review_interpret(review: &EventReview) -> Result<(i64, HistoryResponse), String> {
+    match (review.grade, &review.reveal_button) {
+        (Some(grade), _) => {
+            let grade = Grade::from_rating(i64::from(grade))
+                .ok_or_else(|| format!("its grade {grade} is not 1 to 4"))?;
+            Ok((
+                review
+                    .answered_received_ms
+                    .unwrap_or(review.reveal_received_ms),
+                HistoryResponse::Graded(grade),
+            ))
+        }
+        (None, EventRevealButton::Stuck) => Ok((review.reveal_received_ms, HistoryResponse::Stuck)),
+        (None, button) => Err(format!(
+            "it has no grade and its reveal button {:?} is not a stuck press",
+            button.as_str()
+        )),
+    }
+}
+
+impl CardInputs {
+    pub fn history(&self, card_id: i64) -> Result<HistoryCard, CardProblem> {
+        HistoryCard::from_reviews(&self.anki_rows, &self.reviews, &self.corrections).map_err(
+            |error| CardProblem {
+                card_id,
+                reason: error.to_string(),
+            },
+        )
+    }
+
+    fn shown_at(&mut self, time_ms: i64) {
+        self.last_shown_ms = self.last_shown_ms.max(Some(time_ms));
+    }
+
+    /// Adds a review, which must come after every review already added in the log. Returns why it is left out of the history, if it is.
+    pub(crate) fn review_add(&mut self, entry: &LedgerEntry<EventReview>) -> Result<(), String> {
+        self.shown_at(entry.payload.shown_received_ms);
+        let (received_ms, response) = review_interpret(&entry.payload)?;
+        let time_ms = self
+            .reviews
+            .last()
+            .map_or(received_ms, |previous| previous.time_ms.max(received_ms));
+        self.reviews.push(HistoryEzberReview {
+            review_id: entry.event_id.clone(),
+            seq: entry.seq,
+            time_ms,
+            response,
+        });
+        Ok(())
+    }
+
+    /// Adds a correction of one of this card's reviews. Returns why it is left out, if it is.
+    pub(crate) fn correction_add(
+        &mut self,
+        seq: i64,
+        review_event_id: &str,
+        grade: u8,
+    ) -> Result<(), String> {
+        let grade = Grade::from_rating(i64::from(grade))
+            .ok_or_else(|| format!("its grade {grade} is not 1 to 4"))?;
+        if self
+            .reviews
+            .iter()
+            .all(|review| review.review_id != review_event_id)
+        {
+            return Err(format!(
+                "review {review_event_id} is not used, so neither is its correction"
+            ));
+        }
+        self.corrections.push(HistoryCorrection {
+            review_id: review_event_id.to_string(),
+            seq,
+            grade,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn abandoned_add(&mut self, shown_received_ms: Option<i64>) {
+        if let Some(shown_ms) = shown_received_ms {
+            self.shown_at(shown_ms);
+        }
+    }
+}
+
+/// The card of every review event whose card id is an Anki card's, by review event id.
+pub fn reviews_card(ledger: &EventLedger) -> HashMap<String, i64> {
+    ledger
+        .reviews
+        .iter()
+        .filter_map(|entry| {
+            card_id_anki_parse(&entry.payload.card_id)
+                .ok()
+                .map(|card_id| (entry.event_id.clone(), card_id))
+        })
+        .collect()
+}
+
+/// Every card's inputs: each card with a current revlog row or an Ezber event, whether or not it is still in the collection. Never fails; what it cannot use is in `notices`.
+pub fn cards_inputs(
+    revlog_current: &[AnkiRevlog],
+    conflicts: &[Conflict],
+    ledger: &EventLedger,
+) -> CardsInputs {
+    let dropped: HashSet<i64> = conflicts
+        .iter()
+        .filter(|conflict| conflict.kind == ConflictKind::Dropped)
+        .map(|conflict| conflict.row.id)
+        .collect();
+    let mut inputs = CardsInputs::default();
+    for row in revlog_current {
+        if dropped.contains(&row.id) {
+            continue;
+        }
+        inputs
+            .cards
+            .entry(row.cid)
+            .or_default()
+            .anki_rows
+            .push(HistoryAnkiRow {
+                time_ms: row.id,
+                kind: row.kind,
+                ease: row.ease,
+                factor: row.factor,
+            });
+    }
+    let review_cards = reviews_card(ledger);
+    // Reviews, corrections and abandonments, merged in log order.
+    enum Step<'a> {
+        Review(&'a LedgerEntry<EventReview>),
+        Correction(&'a LedgerEntry<crate::event::EventReviewCorrection>),
+        Abandoned(&'a LedgerEntry<crate::event::EventReviewAbandoned>),
+    }
+    let mut steps: Vec<(i64, Step)> = Vec::new();
+    steps.extend(
+        ledger
+            .reviews
+            .iter()
+            .map(|entry| (entry.seq, Step::Review(entry))),
+    );
+    steps.extend(
+        ledger
+            .corrections
+            .iter()
+            .map(|entry| (entry.seq, Step::Correction(entry))),
+    );
+    steps.extend(
+        ledger
+            .abandoned
+            .iter()
+            .map(|entry| (entry.seq, Step::Abandoned(entry))),
+    );
+    steps.sort_by_key(|(seq, _)| *seq);
+    for (_, step) in steps {
+        let (card_id, event_id, outcome) = match step {
+            Step::Review(entry) => match card_id_anki_parse(&entry.payload.card_id) {
+                Ok(card_id) => (
+                    Some(card_id),
+                    &entry.event_id,
+                    inputs.cards.entry(card_id).or_default().review_add(entry),
+                ),
+                Err(reason) => (None, &entry.event_id, Err(reason)),
+            },
+            Step::Correction(entry) => {
+                let review_id = &entry.payload.review_event_id;
+                match review_cards.get(review_id) {
+                    Some(&card_id) => (
+                        Some(card_id),
+                        &entry.event_id,
+                        inputs.cards.entry(card_id).or_default().correction_add(
+                            entry.seq,
+                            review_id,
+                            entry.payload.grade,
+                        ),
+                    ),
+                    None => (
+                        None,
+                        &entry.event_id,
+                        Err(format!(
+                            "it corrects {review_id}, which is no review of an Anki card"
+                        )),
+                    ),
+                }
+            }
+            Step::Abandoned(entry) => match card_id_anki_parse(&entry.payload.card_id) {
+                Ok(card_id) => {
+                    inputs
+                        .cards
+                        .entry(card_id)
+                        .or_default()
+                        .abandoned_add(entry.payload.shown_received_ms);
+                    (Some(card_id), &entry.event_id, Ok(()))
+                }
+                Err(reason) => (None, &entry.event_id, Err(reason)),
+            },
+        };
+        if let Err(reason) = outcome {
+            inputs.notices.push(CardNotice {
+                card_id,
+                event_id: event_id.clone(),
+                reason,
+            });
+        }
+    }
+    inputs
+}
+
+/// Every learning run of every card whose history can be used, ordered by numeric Anki card id and then by time: the order the research package numbers instances in, which the fit's batches depend on (see `model::ModelItems::from_instances`). Cards whose history cannot be used are left out and returned.
+pub fn fit_instances(
+    inputs: &BTreeMap<i64, CardInputs>,
+) -> (Vec<(i64, HistoryInstance)>, Vec<CardProblem>) {
+    let mut instances = Vec::new();
+    let mut problems = Vec::new();
+    for (card_id, card) in inputs {
+        match card.history(*card_id) {
+            Ok(history) => {
+                for instance in history.instances() {
+                    instances.push((*card_id, instance.clone()));
+                }
+            }
+            Err(problem) => problems.push(problem),
+        }
+    }
+    (instances, problems)
+}
+
+/// The latest import and the log, read into what histories, scheduling and reports are built from.
+#[derive(Clone, Debug)]
+pub struct CollectionInputs {
+    pub ledger: EventLedger,
+    /// Cards of the latest import, by id.
+    pub cards: Vec<AnkiCard>,
+    pub seen: HashMap<(i64, i64), DeckSeen>,
+    pub conflicts: Vec<Conflict>,
+    pub inputs: CardsInputs,
+}
+
+pub fn collection_inputs(store: &mut Store) -> Result<CollectionInputs, Error> {
+    let ledger = store.ledger()?;
+    let index = store.index()?;
+    let revlog = index.revlog_current()?;
+    let cards = index.cards()?;
+    let seen = deck_seen_read(index, &ledger)?;
+    let conflicts = conflicts_find(&revlog, &cards, &ledger, &seen);
+    let inputs = cards_inputs(&revlog, &conflicts, &ledger);
+    Ok(CollectionInputs {
+        ledger,
+        cards,
+        seen,
+        conflicts,
+        inputs,
+    })
+}

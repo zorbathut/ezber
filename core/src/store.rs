@@ -1,0 +1,948 @@
+//! The store: a data directory holding the event log, the Anki snapshots, the index cache and backups of the log.
+//!
+//! - `ezber.db` — the event log (`event`, see `store_event`) and `meta` (format version, device id). Persisted format.
+//! - `snapshots/<sha256>.anki2.zst` — every imported collection, whole (see `anki_snapshot`). Persisted.
+//! - `media/<sha256>` and `media-manifests/<sha256>.json` — the media of every import, and which name stood for which file (see `media`). Persisted.
+//! - `index.db` — a cache derived from the snapshots and the import events (see `anki_index`). Deletable at any time, opened only when something needs it, so the log stays readable whatever state the cache or the snapshots are in.
+//! - `backups/` — online backups of `ezber.db`, written when the log has grown since the last; never deleted automatically.
+//! - `tmp/` — scratch files, every one named with `TMP_PREFIX`; such a file left there by a crash is removed at open. Nothing else in `tmp/` is touched.
+//! - `lock` — held with an exclusive advisory lock for as long as a `Store` is open, so only one process uses the directory at a time.
+//!
+//! A store is created only in a missing or completely empty directory, and removing one that a failed first import created (`discard_new`) removes only files whose names show they are ours, and directories only once empty: nothing a user put there is ever deleted.
+//!
+//! The directory is always given by the caller; nothing here knows a default location. Every file is written to `tmp/` first and renamed into place, and the directory is synced after the rename, so a crash leaves either the old file or the new one.
+
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::backup::{Backup, StepResult};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use sha2::{Digest, Sha256};
+
+use crate::anki_index::{
+    AnkiIndex, IndexDerived, IndexImport, IndexRebuildReason, RevlogClassification,
+};
+use crate::anki_read::{ANKI_QUEUE_SUSPENDED, AnkiCollection, AnkiContent};
+use crate::anki_render::{AnkiCardsRendered, anki_cards_render};
+use crate::anki_snapshot::{SnapshotStored, snapshot_copy, snapshot_store};
+use crate::deck_handover::{
+    ConflictKind, DeckSeen, cards_left_find, conflicts_find, deck_seen_read, decks_missing_find,
+};
+use crate::env::{Clock, Moment, Random, random_id};
+use crate::error::io_error;
+use crate::event::{EventBody, EventClient, EventExtra, EventImport, EventPayload};
+use crate::event_ledger::EventLedger;
+use crate::media::{MediaImported, media_blob_path, media_dir_of, media_import};
+use crate::store_event::{EVENT_SCHEMA, EventRecord, event_append, event_read_all, event_seq_max};
+use crate::{Error, ErrorUser};
+
+/// The format version of `ezber.db` this program writes and the newest it reads. A database with a newer version is refused.
+pub const STORE_FORMAT_VERSION: i64 = 1;
+
+/// Part of the persisted format. The device id is fixed when the database is created; the triggers keep it so.
+const META_SCHEMA: &str = "
+CREATE TABLE meta (key TEXT PRIMARY KEY NOT NULL, value ANY NOT NULL) STRICT;
+CREATE TRIGGER meta_device_id_update BEFORE UPDATE ON meta WHEN OLD.key = 'device_id' OR NEW.key = 'device_id' BEGIN SELECT RAISE(ABORT, 'the device id never changes'); END;
+CREATE TRIGGER meta_device_id_delete BEFORE DELETE ON meta WHEN OLD.key = 'device_id' BEGIN SELECT RAISE(ABORT, 'the device id never changes'); END;
+CREATE TRIGGER meta_device_id_replace BEFORE INSERT ON meta WHEN NEW.key = 'device_id' AND EXISTS (SELECT 1 FROM meta WHERE key = 'device_id') BEGIN SELECT RAISE(ABORT, 'the device id never changes'); END;
+";
+
+/// How long a connection waits for a database another program holds before reporting it busy.
+const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Where each part of a store lives within its directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StorePaths {
+    pub dir: PathBuf,
+    pub log: PathBuf,
+    pub index: PathBuf,
+    pub snapshots: PathBuf,
+    pub media: PathBuf,
+    pub media_manifests: PathBuf,
+    pub backups: PathBuf,
+    pub tmp: PathBuf,
+    pub lock: PathBuf,
+}
+
+impl StorePaths {
+    pub fn new(dir: &Path) -> StorePaths {
+        StorePaths {
+            dir: dir.to_path_buf(),
+            log: dir.join("ezber.db"),
+            index: dir.join("index.db"),
+            snapshots: dir.join("snapshots"),
+            media: dir.join("media"),
+            media_manifests: dir.join("media-manifests"),
+            backups: dir.join("backups"),
+            tmp: dir.join("tmp"),
+            lock: dir.join("lock"),
+        }
+    }
+}
+
+pub(crate) fn sqlite_busy_timeout_set(connection: &Connection) -> Result<(), Error> {
+    Ok(connection.busy_timeout(SQLITE_BUSY_TIMEOUT)?)
+}
+
+/// Every scratch file's name starts with this, so that sweeping `tmp/` removes only our own files.
+pub const TMP_PREFIX: &str = "ezber-tmp-";
+
+/// A scratch file in the store's `tmp/`, on the same filesystem as its final place, named `TMP_PREFIX`, `prefix`, random characters and `suffix`.
+pub(crate) fn file_temp(
+    paths: &StorePaths,
+    prefix: &str,
+    suffix: &str,
+) -> Result<tempfile::NamedTempFile, Error> {
+    std::fs::create_dir_all(&paths.tmp).map_err(io_error(&paths.tmp))?;
+    tempfile::Builder::new()
+        .prefix(&format!("{TMP_PREFIX}{prefix}"))
+        .suffix(suffix)
+        .tempfile_in(&paths.tmp)
+        .map_err(io_error(&paths.tmp))
+}
+
+/// Makes a rename into `dir` durable.
+pub(crate) fn dir_sync(dir: &Path) -> Result<(), Error> {
+    #[cfg(unix)]
+    File::open(dir)
+        .and_then(|handle| handle.sync_all())
+        .map_err(io_error(dir))?;
+    // Other platforms offer no portable way to sync a directory; there the rename is as durable as the filesystem makes it.
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+/// Renames a finished scratch file into place (replacing what is there when `replace` is set, refusing otherwise) and syncs the directory.
+pub(crate) fn file_persist(
+    temp: tempfile::TempPath,
+    target: &Path,
+    replace: bool,
+) -> Result<(), Error> {
+    file_persist_unsynced(temp, target, replace)?;
+    dir_sync(
+        target.parent().ok_or_else(|| {
+            Error::Internal(format!("{} has no parent directory", target.display()))
+        })?,
+    )
+}
+
+/// `file_persist` without syncing the directory, for many renames into one directory followed by one `dir_sync`.
+pub(crate) fn file_persist_unsynced(
+    temp: tempfile::TempPath,
+    target: &Path,
+    replace: bool,
+) -> Result<(), Error> {
+    let result = if replace {
+        temp.persist(target)
+    } else {
+        temp.persist_noclobber(target)
+    };
+    result.map_err(|error| io_error(target)(error.error))?;
+    Ok(())
+}
+
+pub(crate) fn file_sha256(path: &Path) -> Result<String, Error> {
+    let mut file = File::open(path).map_err(io_error(path))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1 << 16];
+    loop {
+        let read = file.read(&mut buffer).map_err(io_error(path))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoreOpenMode {
+    /// Create a store in a missing or empty directory; open the one there otherwise.
+    CreateIfMissing,
+    /// Open an existing store for reading and writing.
+    Existing,
+    /// Open an existing store without writing to the log or its backups. The index cache may still be rebuilt.
+    ReadOnly,
+}
+
+/// Whether opening the store backed up the log.
+#[derive(Debug)]
+pub enum StoreBackup {
+    /// Not attempted: the store was opened read-only.
+    Skipped,
+    /// The log had not grown since the last backup.
+    NotNeeded,
+    Written(PathBuf),
+    /// The backup failed; the store opened anyway.
+    Failed(Error),
+}
+
+/// What opening the store did.
+#[derive(Debug)]
+pub struct StoreOpened {
+    pub created: bool,
+    pub backup: StoreBackup,
+    /// Leftover scratch files removed.
+    pub tmp_swept: u64,
+}
+
+/// The outcome of an import.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnkiImported {
+    pub event: EventRecord,
+    pub summary: EventImport,
+    pub snapshot: SnapshotStored,
+    pub media: MediaImported,
+}
+
+/// An import whose event records a different revlog classification from the one recomputed from its snapshot when the index was built.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IndexInconsistency {
+    pub seq: i64,
+    pub event_id: String,
+    pub recorded: RevlogClassification,
+    pub recomputed: RevlogClassification,
+}
+
+pub struct Store {
+    paths: StorePaths,
+    mode: StoreOpenMode,
+    log: Connection,
+    index: Option<AnkiIndex>,
+    index_rebuilt: Option<IndexRebuildReason>,
+    device_id: String,
+    opened: StoreOpened,
+    clock: Box<dyn Clock>,
+    random: Box<dyn Random>,
+    client: EventClient,
+    dir_created: bool,
+    // Last, so the lock is released only after everything else is closed.
+    lock: File,
+}
+
+/// Takes the directory's exclusive lock, held until the returned file is dropped.
+fn store_lock(paths: &StorePaths) -> Result<File, Error> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&paths.lock)
+        .map_err(io_error(&paths.lock))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(ErrorUser::StoreLocked {
+            dir: paths.dir.clone(),
+        }
+        .into()),
+        Err(TryLockError::Error(error)) => Err(io_error(&paths.lock)(error)),
+    }
+}
+
+/// Whether a directory holds nothing at all. A directory without a log receives a new store only then: even a `lock` or `tmp` there may be someone else's.
+fn dir_is_empty(dir: &Path) -> Result<bool, Error> {
+    Ok(std::fs::read_dir(dir)
+        .map_err(io_error(dir))?
+        .next()
+        .is_none())
+}
+
+/// Whether `name` is one this program gives the files of the store's directory `dir_name` (`snapshots`, `media`, …).
+fn file_name_ours(dir_name: &str, name: &str) -> bool {
+    let hash = |text: &str| {
+        text.len() == 64
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    match dir_name {
+        "snapshots" => name.strip_suffix(".anki2.zst").is_some_and(hash),
+        "media" => hash(name),
+        "media-manifests" => name.strip_suffix(".json").is_some_and(hash),
+        "backups" => backup_seq(name).is_some(),
+        "tmp" => name.starts_with(TMP_PREFIX),
+        _ => false,
+    }
+}
+
+fn log_open(path: &Path, mode: StoreOpenMode) -> Result<Connection, Error> {
+    let access = if mode == StoreOpenMode::ReadOnly {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    };
+    let connection = Connection::open_with_flags(path, access | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    sqlite_busy_timeout_set(&connection)?;
+    Ok(connection)
+}
+
+/// Creates `ezber.db` complete in a scratch file and moves it into place, so a crash never leaves a half-made store.
+fn log_create(paths: &StorePaths, random: &mut dyn Random) -> Result<(), Error> {
+    let temp = file_temp(paths, "ezber-", ".db")?.into_temp_path();
+    {
+        let mut connection = Connection::open(&temp)?;
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(META_SCHEMA)?;
+        transaction.execute_batch(EVENT_SCHEMA)?;
+        transaction.execute(
+            "INSERT INTO meta (key, value) VALUES ('format_version', ?1)",
+            [STORE_FORMAT_VERSION],
+        )?;
+        transaction.execute(
+            "INSERT INTO meta (key, value) VALUES ('device_id', ?1)",
+            [random_id(random)],
+        )?;
+        transaction.commit()?;
+        connection.close().map_err(|(_, error)| error)?;
+    }
+    file_persist(temp, &paths.log, false)
+}
+
+/// Reads and checks `meta`; returns the device id.
+fn meta_read(log: &Connection, paths: &StorePaths) -> Result<String, Error> {
+    let invalid = |detail: String| -> Error {
+        ErrorUser::StoreInvalid {
+            path: paths.log.clone(),
+            detail,
+        }
+        .into()
+    };
+    let has_meta = log.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'meta'",
+        [],
+        |row| row.get::<_, i64>(0),
+    );
+    match has_meta {
+        Ok(1) => {}
+        Ok(_) => return Err(invalid("it has no meta table".to_string())),
+        Err(error) if error.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase) => {
+            return Err(invalid(error.to_string()));
+        }
+        Err(error) => return Err(error.into()),
+    }
+    let value = |key: &str| {
+        log.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+            row.get::<_, rusqlite::types::Value>(0)
+        })
+        .optional()
+    };
+    let format_version = match value("format_version")? {
+        Some(rusqlite::types::Value::Integer(version)) => version,
+        other => return Err(invalid(format!("its format_version is {other:?}"))),
+    };
+    if format_version > STORE_FORMAT_VERSION {
+        return Err(ErrorUser::StoreFormatNewer {
+            dir: paths.dir.clone(),
+            found: format_version,
+            supported: STORE_FORMAT_VERSION,
+        }
+        .into());
+    }
+    if format_version < 1 {
+        return Err(invalid(format!("its format_version is {format_version}")));
+    }
+    match value("device_id")? {
+        Some(rusqlite::types::Value::Text(device_id)) => Ok(device_id),
+        other => Err(invalid(format!("its device_id is {other:?}"))),
+    }
+}
+
+/// Removes our scratch files left in `tmp/` (regular files named with `TMP_PREFIX`); only ever called under the lock, when no scratch file of ours is in use. Anything else there is left alone.
+fn tmp_sweep(paths: &StorePaths) -> Result<u64, Error> {
+    if !paths.tmp.try_exists().map_err(io_error(&paths.tmp))? {
+        return Ok(0);
+    }
+    let mut swept = 0;
+    for entry in std::fs::read_dir(&paths.tmp).map_err(io_error(&paths.tmp))? {
+        let entry = entry.map_err(io_error(&paths.tmp))?;
+        let path = entry.path();
+        let ours = entry.file_type().map_err(io_error(&path))?.is_file()
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| file_name_ours("tmp", name));
+        if ours {
+            std::fs::remove_file(&path).map_err(io_error(&path))?;
+            swept += 1;
+        }
+    }
+    Ok(swept)
+}
+
+const BACKUP_PREFIX: &str = "ezber-";
+const BACKUP_SEQ_MARK: &str = "-seq";
+const BACKUP_SUFFIX: &str = ".db";
+
+/// The highest event `seq` a backup file holds, from its name; None for a name not of our backups.
+fn backup_seq(name: &str) -> Option<i64> {
+    name.strip_prefix(BACKUP_PREFIX)?
+        .strip_suffix(BACKUP_SUFFIX)?
+        .rsplit_once(BACKUP_SEQ_MARK)?
+        .1
+        .parse::<i64>()
+        .ok()
+}
+
+/// The highest event `seq` covered by a backup, read from the backup file names; 0 when there are none.
+fn backup_seq_latest(backups: &Path) -> Result<i64, Error> {
+    if !backups.try_exists().map_err(io_error(backups))? {
+        return Ok(0);
+    }
+    let mut latest = 0;
+    for entry in std::fs::read_dir(backups).map_err(io_error(backups))? {
+        let name = entry.map_err(io_error(backups))?.file_name();
+        // Files not named like our backups are someone else's and are left out of the reckoning.
+        let seq = name.to_str().and_then(backup_seq);
+        if let Some(seq) = seq {
+            latest = latest.max(seq);
+        }
+    }
+    Ok(latest)
+}
+
+/// Writes an online backup of the log if it has grown since the last backup, named by the UTC time and the highest `seq` it holds.
+fn backup_if_grown(
+    log: &Connection,
+    paths: &StorePaths,
+    moment: Moment,
+) -> Result<Option<PathBuf>, Error> {
+    let seq = event_seq_max(log)?;
+    if seq <= backup_seq_latest(&paths.backups)? {
+        return Ok(None);
+    }
+    let time = chrono::DateTime::from_timestamp_millis(moment.time_ms).ok_or_else(|| {
+        Error::Internal(format!(
+            "clock reading {} ms is out of range",
+            moment.time_ms
+        ))
+    })?;
+    let target = paths.backups.join(format!(
+        "{BACKUP_PREFIX}{}{BACKUP_SEQ_MARK}{seq}{BACKUP_SUFFIX}",
+        time.format("%Y%m%dT%H%M%S%.3fZ")
+    ));
+    std::fs::create_dir_all(&paths.backups).map_err(io_error(&paths.backups))?;
+    let temp = file_temp(paths, "backup-", ".db")?;
+    {
+        let mut to = Connection::open(temp.path())?;
+        let step = Backup::new(log, &mut to)?.step(-1)?;
+        if step != StepResult::Done {
+            return Err(ErrorUser::Storage {
+                detail: format!(
+                    "backing up the event log stopped at {step:?}; another program may be using {}",
+                    paths.log.display()
+                ),
+            }
+            .into());
+        }
+        to.close().map_err(|(_, error)| error)?;
+    }
+    temp.as_file().sync_all().map_err(io_error(temp.path()))?;
+    file_persist(temp.into_temp_path(), &target, false)?;
+    Ok(Some(target))
+}
+
+impl Store {
+    /// Opens the store in `dir`; events appended through it name `client` as their writer.
+    pub fn open(
+        dir: &Path,
+        mode: StoreOpenMode,
+        mut clock: Box<dyn Clock>,
+        mut random: Box<dyn Random>,
+        client: EventClient,
+    ) -> Result<Store, Error> {
+        let paths = StorePaths::new(dir);
+        let mut dir_created = false;
+        if !paths.log.try_exists().map_err(io_error(&paths.log))? {
+            if mode != StoreOpenMode::CreateIfMissing {
+                return Err(ErrorUser::StoreMissing {
+                    dir: dir.to_path_buf(),
+                }
+                .into());
+            }
+            if !dir.try_exists().map_err(io_error(dir))? {
+                std::fs::create_dir_all(dir).map_err(io_error(dir))?;
+                dir_created = true;
+            } else if !dir_is_empty(dir)? {
+                return Err(ErrorUser::StoreDirNotEmpty {
+                    dir: dir.to_path_buf(),
+                }
+                .into());
+            }
+        }
+        let lock = store_lock(&paths)?;
+        // Looked at again under the lock: another process may have created the store meanwhile.
+        let created = if paths.log.try_exists().map_err(io_error(&paths.log))? {
+            false
+        } else if mode == StoreOpenMode::CreateIfMissing {
+            log_create(&paths, &mut *random)?;
+            true
+        } else {
+            return Err(ErrorUser::StoreMissing {
+                dir: dir.to_path_buf(),
+            }
+            .into());
+        };
+        let log = log_open(&paths.log, mode)?;
+        let device_id = meta_read(&log, &paths)?;
+        let tmp_swept = tmp_sweep(&paths)?;
+        let backup = if mode == StoreOpenMode::ReadOnly {
+            StoreBackup::Skipped
+        } else {
+            match backup_if_grown(&log, &paths, clock.now()) {
+                Ok(Some(path)) => StoreBackup::Written(path),
+                Ok(None) => StoreBackup::NotNeeded,
+                Err(error) => StoreBackup::Failed(error),
+            }
+        };
+        Ok(Store {
+            paths,
+            mode,
+            log,
+            index: None,
+            index_rebuilt: None,
+            device_id,
+            opened: StoreOpened {
+                created,
+                backup,
+                tmp_swept,
+            },
+            clock,
+            random,
+            client,
+            dir_created,
+            lock,
+        })
+    }
+
+    /// Opens (creating if needed) the store in `dir` and imports `source` into it. If the import is refused and the store was created for it, the store is removed again, so a mistyped path leaves nothing behind.
+    pub fn open_and_import(
+        dir: &Path,
+        source: &Path,
+        clock: Box<dyn Clock>,
+        random: Box<dyn Random>,
+        client: EventClient,
+    ) -> Result<(Store, AnkiImported), Error> {
+        let mut store = Store::open(dir, StoreOpenMode::CreateIfMissing, clock, random, client)?;
+        match store.anki_import(source) {
+            Ok(imported) => Ok((store, imported)),
+            Err(error) if store.opened.created => match store.discard_new() {
+                Ok(()) => Err(error),
+                Err(discard) => Err(Error::Internal(format!(
+                    "{error}; removing the store created for this import then failed: {discard}"
+                ))),
+            },
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Removes a store this `Store` created and that has no events yet: the files it wrote, which only it could have written into a directory that was missing or empty, identified by name; then each directory once it is empty. A file someone else put there meanwhile is left, with the directories that hold it.
+    fn discard_new(self) -> Result<(), Error> {
+        if !self.opened.created || event_seq_max(&self.log)? != 0 {
+            return Err(Error::Internal(
+                "refusing to remove a store that was not just created or has events".to_string(),
+            ));
+        }
+        let Store {
+            paths,
+            log,
+            index,
+            dir_created,
+            lock,
+            ..
+        } = self;
+        drop(index);
+        log.close().map_err(|(_, error)| error)?;
+        for file in [&paths.log, &paths.index] {
+            if file.try_exists().map_err(io_error(file))? {
+                std::fs::remove_file(file).map_err(io_error(file))?;
+            }
+        }
+        for dir in [
+            &paths.snapshots,
+            &paths.media,
+            &paths.media_manifests,
+            &paths.backups,
+            &paths.tmp,
+        ] {
+            if !dir.try_exists().map_err(io_error(dir))? {
+                continue;
+            }
+            let dir_name = dir
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| Error::Internal(format!("{} has no name", dir.display())))?;
+            for entry in std::fs::read_dir(dir).map_err(io_error(dir))? {
+                let entry = entry.map_err(io_error(dir))?;
+                let path = entry.path();
+                let ours = entry.file_type().map_err(io_error(&path))?.is_file()
+                    && entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| file_name_ours(dir_name, name));
+                if ours {
+                    std::fs::remove_file(&path).map_err(io_error(&path))?;
+                }
+            }
+            if dir_is_empty(dir)? {
+                std::fs::remove_dir(dir).map_err(io_error(dir))?;
+            }
+        }
+        drop(lock);
+        std::fs::remove_file(&paths.lock).map_err(io_error(&paths.lock))?;
+        if dir_created && dir_is_empty(&paths.dir)? {
+            std::fs::remove_dir(&paths.dir).map_err(io_error(&paths.dir))?;
+        }
+        Ok(())
+    }
+
+    pub fn opened(&self) -> &StoreOpened {
+        &self.opened
+    }
+
+    pub fn device_id(&self) -> &str {
+        &self.device_id
+    }
+
+    pub fn paths(&self) -> &StorePaths {
+        &self.paths
+    }
+
+    /// A reading of the injected clock.
+    pub fn now(&mut self) -> Moment {
+        self.clock.now()
+    }
+
+    /// Appends an event stamped with the clock now and a new random id, naming this store's client as its writer unless the payload names one; returns the row and the payload as written.
+    pub(crate) fn event_append<P: EventPayload>(
+        &mut self,
+        payload: &P,
+    ) -> Result<(EventRecord, P), Error> {
+        self.writable()?;
+        let mut payload = payload.clone();
+        payload
+            .client_mut()
+            .get_or_insert_with(|| self.client.clone());
+        let event_id = random_id(&mut *self.random);
+        let moment = self.clock.now();
+        let record = event_append(&self.log, &self.device_id, moment, event_id, &payload)?;
+        Ok((record, payload))
+    }
+
+    /// The whole log, typed; an event this version cannot read is listed in the ledger, not an error.
+    pub fn ledger(&self) -> Result<EventLedger, Error> {
+        Ok(EventLedger::read(&self.events()?))
+    }
+
+    /// The stored file a media name stands for in the latest import; None for a name it holds no file for.
+    pub fn media_path(&mut self, name: &str) -> Result<Option<PathBuf>, Error> {
+        let entry = self.index()?.media_lookup(name)?;
+        Ok(entry.map(|entry| media_blob_path(&self.paths, &entry.sha256)))
+    }
+
+    fn writable(&self) -> Result<(), Error> {
+        if self.mode == StoreOpenMode::ReadOnly {
+            return Err(Error::Internal(
+                "the store was opened read-only".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Backs up the log if it has grown since the last backup, as opening does; for a long-lived process to call from time to time.
+    pub fn backup_if_grown(&mut self) -> Result<Option<PathBuf>, Error> {
+        self.writable()?;
+        backup_if_grown(&self.log, &self.paths, self.clock.now())
+    }
+
+    /// Every event, in `seq` order. Never touches the index or the snapshots.
+    pub fn events(&self) -> Result<Vec<EventRecord>, Error> {
+        event_read_all(&self.log)
+    }
+
+    /// The import events this version can read, in log order. Only import events are parsed, so no other event can stop the index; an unreadable import is left out here (its snapshot cannot be known) and reported by the ledger.
+    fn imports(&self) -> Result<Vec<(EventRecord, EventImport)>, Error> {
+        let mut imports = Vec::new();
+        for event in self.events()? {
+            if event.kind != EventImport::KIND {
+                continue;
+            }
+            if let Ok(EventBody::Import(import)) = event.body() {
+                imports.push((event, import));
+            }
+        }
+        Ok(imports)
+    }
+
+    fn index_ensure(&mut self) -> Result<(), Error> {
+        if self.index.is_none() {
+            let imports: Vec<IndexImport> = self
+                .imports()?
+                .into_iter()
+                .map(|(event, import)| IndexImport {
+                    event_id: event.event_id,
+                    snapshot_sha256: import.snapshot_sha256,
+                    media_manifest_sha256: import.media_manifest_sha256,
+                })
+                .collect();
+            let (index, rebuilt) = AnkiIndex::open(&self.paths, &imports)?;
+            self.index = Some(index);
+            self.index_rebuilt = rebuilt;
+        }
+        Ok(())
+    }
+
+    /// The index, opened (and rebuilt if needed) on first use. Failing to build it fails only what needs it.
+    pub fn index(&mut self) -> Result<&AnkiIndex, Error> {
+        self.index_ensure()?;
+        self.index
+            .as_ref()
+            .ok_or_else(|| Error::Internal("the index was not opened".to_string()))
+    }
+
+    /// Why the index was rebuilt when it was opened, if it was.
+    pub fn index_rebuilt(&self) -> Option<&IndexRebuildReason> {
+        self.index_rebuilt.as_ref()
+    }
+
+    /// Imports whose recorded revlog classification differs from the one the index recomputed from the snapshots.
+    pub fn index_inconsistencies(&mut self) -> Result<Vec<IndexInconsistency>, Error> {
+        let imports = self.imports()?;
+        let recomputed = self.index()?.revlog_classifications()?;
+        let mut inconsistencies = Vec::new();
+        for ((event, import), (event_id, recomputed)) in imports.into_iter().zip(recomputed) {
+            if event.event_id != event_id {
+                return Err(Error::Internal(format!(
+                    "the index lists import {event_id} where the log has {}",
+                    event.event_id
+                )));
+            }
+            let recorded = RevlogClassification {
+                new: import.revlog_new,
+                changed: import.revlog_changed,
+                vanished: import.revlog_vanished,
+                reappeared: import.revlog_reappeared,
+            };
+            if recorded != recomputed {
+                inconsistencies.push(IndexInconsistency {
+                    seq: event.seq,
+                    event_id,
+                    recorded,
+                    recomputed,
+                });
+            }
+        }
+        Ok(inconsistencies)
+    }
+
+    /// Imports the Anki collection at `source`: `anki_import_prepare` then `anki_import_commit`.
+    pub fn anki_import(&mut self, source: &Path) -> Result<AnkiImported, Error> {
+        self.writable()?;
+        let paths = self.paths.clone();
+        let prepared = anki_import_prepare(&paths, source)?;
+        self.anki_import_commit(prepared)
+    }
+
+    /// Records a prepared import: applies it to the index and appends its `import` event inside the index transaction. Short; the slow part is the preparation.
+    pub fn anki_import_commit(
+        &mut self,
+        prepared: AnkiImportPrepared,
+    ) -> Result<AnkiImported, Error> {
+        self.writable()?;
+        let ledger = self.ledger()?;
+        let AnkiImportPrepared {
+            source_path,
+            source_path_canonical,
+            snapshot_sha256,
+            content,
+            snapshot,
+            rendered,
+            media,
+            media_dir,
+        } = prepared;
+        self.index_ensure()?;
+        let event_id = random_id(&mut *self.random);
+        let moment = self.clock.now();
+        let index = self
+            .index
+            .as_mut()
+            .ok_or_else(|| Error::Internal("the index was not opened".to_string()))?;
+        // Cards first seen in their deck at this import count from its moment.
+        let mut seen = deck_seen_read(index, &ledger)?;
+        for card in &content.cards {
+            seen.entry((card.id, card.deck_home())).or_insert(DeckSeen {
+                time_ms: moment.time_ms,
+                suspended: card.queue == ANKI_QUEUE_SUSPENDED,
+            });
+        }
+        let conflicts = conflicts_find(&content.revlog, &content.cards, &ledger, &seen);
+        let conflicts_count = |kind: ConflictKind| {
+            conflicts
+                .iter()
+                .filter(|conflict| conflict.kind == kind)
+                .count() as u64
+        };
+        let cards_left = cards_left_find(&content.cards, &ledger, &seen).len() as u64;
+        let decks_missing = decks_missing_find(&content.decks, &ledger).len() as u64;
+        let import = IndexImport {
+            event_id: event_id.clone(),
+            snapshot_sha256: snapshot_sha256.clone(),
+            media_manifest_sha256: Some(media.manifest_sha256.clone()),
+        };
+        let derived = IndexDerived::new(&rendered, Some(media.manifest.clone()));
+        let (log, device_id, client) = (&self.log, &self.device_id, &self.client);
+        // The event is appended inside the index transaction, which commits only after it: if the append fails the index is unchanged, and if the commit fails the index lags the log, which the next open detects and repairs by rebuilding.
+        let (event, summary) = index.apply(&import, &content, &derived, |classification| {
+            let summary = EventImport {
+                source_path: source_path.clone(),
+                source_path_canonical: source_path_canonical.clone(),
+                snapshot_sha256: snapshot_sha256.clone(),
+                anki_schema_version: content.schema_version,
+                rows_revlog: content.revlog.len() as u64,
+                rows_cards: content.cards.len() as u64,
+                rows_notes: content.notes.len() as u64,
+                rows_decks: content.decks.len() as u64,
+                rows_notetypes: content.notetypes.len() as u64,
+                rows_graves: content.graves,
+                revlog_new: classification.new,
+                revlog_changed: classification.changed,
+                revlog_vanished: classification.vanished,
+                revlog_reappeared: classification.reappeared,
+                media_dir: Some(media_dir.clone()),
+                media_dir_present: Some(media.dir_present),
+                media_manifest_sha256: Some(media.manifest_sha256.clone()),
+                media_files: Some(media.manifest.media.len() as u64),
+                media_skipped: Some(media.manifest.skipped.len() as u64),
+                media_referenced: Some(rendered.media.len() as u64),
+                media_stored_new: Some(media.stored_new),
+                media_missing: Some(media.manifest.missing.len() as u64),
+                cards_unsupported: Some(rendered.unsupported.len() as u64),
+                conflicts_kept: Some(conflicts_count(ConflictKind::Kept)),
+                conflicts_dropped: Some(conflicts_count(ConflictKind::Dropped)),
+                handover_cards_left: Some(cards_left),
+                handover_decks_missing: Some(decks_missing),
+                client: Some(client.clone()),
+                extra: EventExtra::default(),
+            };
+            let event = event_append(log, device_id, moment, event_id, &summary)?;
+            Ok((event, summary))
+        })?;
+        Ok(AnkiImported {
+            event,
+            summary,
+            snapshot,
+            media,
+        })
+    }
+}
+
+/// An import's slow part done: the collection copied, checked, read and stored as a snapshot, every card rendered, and the media folder's files stored with their manifest. Nothing in the log or index has changed yet; `Store::anki_import_commit` records it. Dropping it records nothing; what it stored is content-addressed, so an unrecorded snapshot or blob is merely unused.
+pub struct AnkiImportPrepared {
+    source_path: String,
+    source_path_canonical: String,
+    snapshot_sha256: String,
+    content: AnkiContent,
+    snapshot: SnapshotStored,
+    rendered: AnkiCardsRendered,
+    media: MediaImported,
+    media_dir: String,
+}
+
+/// Prepares an import of the collection at `source` into the store at `paths`, without touching its log or index, so it can run on another thread while the store is in use. The source and its media folder are only read.
+pub fn anki_import_prepare(paths: &StorePaths, source: &Path) -> Result<AnkiImportPrepared, Error> {
+    let copy = snapshot_copy(source, paths)?;
+    // Read before storing, so a collection we cannot read leaves no snapshot behind.
+    let content = AnkiCollection::open(copy.path())?.content()?;
+    let snapshot = snapshot_store(paths, &copy)?;
+    let rendered = anki_cards_render(&content);
+    let media_dir = media_dir_of(Path::new(&copy.source_path_canonical));
+    let media = media_import(paths, &media_dir, &rendered.media)?;
+    let media_dir_text = media_dir
+        .to_str()
+        .ok_or_else(|| ErrorUser::PathNotUtf8 {
+            path: media_dir.clone(),
+        })?
+        .to_string();
+    Ok(AnkiImportPrepared {
+        source_path: copy.source_path.clone(),
+        source_path_canonical: copy.source_path_canonical.clone(),
+        snapshot_sha256: copy.sha256.clone(),
+        content,
+        snapshot,
+        rendered,
+        media,
+        media_dir: media_dir_text,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct ClockStill;
+
+    impl Clock for ClockStill {
+        fn now(&mut self) -> Moment {
+            Moment {
+                time_ms: 1_800_000_000_000,
+                utc_offset_minutes: 0,
+            }
+        }
+    }
+
+    struct RandomCount(u8);
+
+    impl Random for RandomCount {
+        fn bytes_16(&mut self) -> [u8; 16] {
+            self.0 += 1;
+            [self.0; 16]
+        }
+    }
+
+    /// Discarding a store this process created removes what it can identify as its own and nothing else: a file someone put there meanwhile keeps itself and the directories it is in.
+    #[test]
+    fn discarding_a_new_store_removes_only_its_own_files() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("data");
+        let store = Store::open(
+            &dir,
+            StoreOpenMode::CreateIfMissing,
+            Box::new(ClockStill),
+            Box::new(RandomCount(0)),
+            EventClient::core(),
+        )
+        .unwrap();
+        let paths = store.paths.clone();
+        let hash = "ab".repeat(32);
+        let ours = [
+            paths.snapshots.join(format!("{hash}.anki2.zst")),
+            paths.media.join(&hash),
+            paths.media_manifests.join(format!("{hash}.json")),
+            paths.tmp.join("ezber-tmp-left.db"),
+        ];
+        let foreign = [
+            paths.snapshots.join("notes.txt"),
+            paths.media.join("thesis/chapter1.tex"),
+            paths.tmp.join("thesis/chapter1.tex"),
+        ];
+        for file in ours.iter().chain(&foreign) {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"x").unwrap();
+        }
+        store.discard_new().unwrap();
+        for file in &ours {
+            assert!(!file.exists(), "{} is ours and goes", file.display());
+        }
+        for file in &foreign {
+            assert!(file.exists(), "{} is not ours and stays", file.display());
+        }
+        assert!(!paths.log.exists() && !paths.lock.exists());
+        assert!(
+            !paths.media_manifests.exists(),
+            "a directory left empty goes"
+        );
+        assert!(dir.exists(), "the directory still holds someone's files");
+    }
+}

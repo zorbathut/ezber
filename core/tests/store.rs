@@ -1,0 +1,524 @@
+mod support;
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use ezber_core::ErrorUser;
+use ezber_core::event::EventBody;
+use ezber_core::store::{STORE_FORMAT_VERSION, Store, StoreBackup, StoreOpenMode, StorePaths};
+use ezber_core::store_event::event_export_jsonl;
+use rusqlite::Connection;
+use support::{
+    ClockFake, RandomFake, Scene, dir_names, error_user, store_open, store_open_at, store_open_mode,
+};
+
+#[test]
+fn store_existing_mode_refuses_a_missing_store() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("nothing here");
+    for mode in [StoreOpenMode::Existing, StoreOpenMode::ReadOnly] {
+        assert!(matches!(
+            error_user(store_open_mode(&dir, mode)),
+            ErrorUser::StoreMissing { .. }
+        ));
+    }
+    assert!(!dir.exists(), "refusing must not create the directory");
+}
+
+#[test]
+fn store_create_refuses_a_non_empty_directory_without_touching_it() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("someone else's");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("notes.txt"), b"mine").unwrap();
+    assert!(matches!(
+        error_user(store_open_mode(&dir, StoreOpenMode::CreateIfMissing)),
+        ErrorUser::StoreDirNotEmpty { .. }
+    ));
+    assert_eq!(dir_names(&dir), ["notes.txt"]);
+}
+
+#[test]
+fn store_create_refuses_a_directory_holding_only_names_a_store_uses() {
+    // A `lock` or `tmp` that is not ours must survive: only a missing or completely empty directory receives a store.
+    let root = tempfile::tempdir().unwrap();
+    let only_lock = root.path().join("only lock");
+    std::fs::create_dir(&only_lock).unwrap();
+    std::fs::write(only_lock.join("lock"), b"someone's").unwrap();
+    let only_tmp = root.path().join("only tmp");
+    std::fs::create_dir_all(only_tmp.join("tmp/thesis")).unwrap();
+    std::fs::write(only_tmp.join("tmp/thesis/chapter1.tex"), b"\\chapter{One}").unwrap();
+    for dir in [&only_lock, &only_tmp] {
+        let before = support::tree_state(dir);
+        assert!(matches!(
+            error_user(store_open_mode(dir, StoreOpenMode::CreateIfMissing)),
+            ErrorUser::StoreDirNotEmpty { .. }
+        ));
+        assert_eq!(support::tree_state(dir), before, "{}", dir.display());
+    }
+}
+
+#[test]
+fn store_create_accepts_an_empty_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("empty");
+    std::fs::create_dir(&dir).unwrap();
+    assert!(store_open(&dir).opened().created);
+}
+
+#[test]
+fn store_create_writes_format_version_and_device_id() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("data");
+    let store = store_open(&dir);
+    assert!(store.opened().created);
+    let connection = Connection::open(StorePaths::new(&dir).log).unwrap();
+    let version: i64 = connection
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'format_version'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(version, STORE_FORMAT_VERSION);
+    let device: String = connection
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'device_id'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(device, store.device_id());
+}
+
+#[test]
+fn store_device_id_is_stable_across_reopen() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("data");
+    let first = store_open_at(&dir, support::FAKE_CLOCK_START_MS, 10)
+        .device_id()
+        .to_string();
+    // A different random source on reopen must not change the device id.
+    let second = store_open_at(&dir, support::FAKE_CLOCK_START_MS, 20);
+    assert!(!second.opened().created);
+    assert_eq!(second.device_id(), first);
+}
+
+#[test]
+fn store_device_id_cannot_be_changed_at_sql_level() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("data");
+    let device = store_open(&dir).device_id().to_string();
+    let connection = Connection::open(StorePaths::new(&dir).log).unwrap();
+    assert!(
+        connection
+            .execute(
+                "UPDATE meta SET value = 'other' WHERE key = 'device_id'",
+                []
+            )
+            .is_err()
+    );
+    assert!(
+        connection
+            .execute(
+                "UPDATE meta SET key = 'device_id' WHERE key = 'format_version'",
+                []
+            )
+            .is_err()
+    );
+    assert!(
+        connection
+            .execute("DELETE FROM meta WHERE key = 'device_id'", [])
+            .is_err()
+    );
+    assert!(
+        connection
+            .execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('device_id', 'other')",
+                []
+            )
+            .is_err()
+    );
+    let stored: String = connection
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'device_id'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, device);
+}
+
+#[test]
+fn store_newer_format_version_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("data");
+    drop(store_open(&dir));
+    Connection::open(StorePaths::new(&dir).log)
+        .unwrap()
+        .execute(
+            "UPDATE meta SET value = ?1 WHERE key = 'format_version'",
+            [STORE_FORMAT_VERSION + 1],
+        )
+        .unwrap();
+    for mode in [StoreOpenMode::Existing, StoreOpenMode::ReadOnly] {
+        match error_user(store_open_mode(&dir, mode)) {
+            ErrorUser::StoreFormatNewer {
+                found, supported, ..
+            } => assert_eq!(
+                (found, supported),
+                (STORE_FORMAT_VERSION + 1, STORE_FORMAT_VERSION)
+            ),
+            other => panic!("expected StoreFormatNewer, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn store_second_open_is_refused_while_the_first_is_open() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("data");
+    let first = store_open(&dir);
+    for mode in [
+        StoreOpenMode::CreateIfMissing,
+        StoreOpenMode::Existing,
+        StoreOpenMode::ReadOnly,
+    ] {
+        assert!(
+            matches!(
+                error_user(store_open_mode(&dir, mode)),
+                ErrorUser::StoreLocked { .. }
+            ),
+            "{mode:?}"
+        );
+    }
+    drop(first);
+    assert!(store_open_mode(&dir, StoreOpenMode::Existing).is_ok());
+}
+
+#[test]
+fn store_backup_written_only_when_log_grew() {
+    let scene = Scene::new();
+    let backups = StorePaths::new(&scene.data).backups;
+
+    let mut store = store_open_at(&scene.data, 1_800_000_000_000, 1);
+    assert!(
+        matches!(store.opened().backup, StoreBackup::NotNeeded),
+        "an empty log needs no backup"
+    );
+    store.anki_import(&scene.collection).unwrap();
+    drop(store);
+    assert!(dir_names(&backups).is_empty());
+
+    let store = store_open_at(&scene.data, 1_800_000_100_000, 1);
+    let StoreBackup::Written(first) = &store.opened().backup else {
+        panic!(
+            "the log grew, so a backup is written: {:?}",
+            store.opened().backup
+        )
+    };
+    let first = first.clone();
+    drop(store);
+    assert_eq!(dir_names(&backups).len(), 1);
+    assert!(first.starts_with(&backups));
+    let backed_up: i64 = Connection::open(&first)
+        .unwrap()
+        .query_row("SELECT count(*) FROM event", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(backed_up, 1);
+
+    let store = store_open_at(&scene.data, 1_800_000_200_000, 1);
+    assert!(
+        matches!(store.opened().backup, StoreBackup::NotNeeded),
+        "nothing new since the last backup"
+    );
+    drop(store);
+
+    let mut store = store_open_at(&scene.data, 1_800_000_300_000, 1);
+    store.anki_import(&scene.collection).unwrap();
+    // A long-lived process backs up without reopening.
+    let second = store
+        .backup_if_grown()
+        .unwrap()
+        .expect("the log grew again");
+    assert_eq!(store.backup_if_grown().unwrap(), None);
+    drop(store);
+    assert_ne!(first, second);
+    let names = dir_names(&backups);
+    assert_eq!(names.len(), 2, "old backups are kept: {names:?}");
+    let backed_up: i64 = Connection::open(&second)
+        .unwrap()
+        .query_row("SELECT count(*) FROM event", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(backed_up, 2);
+}
+
+#[test]
+fn store_read_only_open_writes_no_backup() {
+    let scene = Scene::new();
+    let mut store = store_open(&scene.data);
+    store.anki_import(&scene.collection).unwrap();
+    drop(store);
+    let store = store_open_mode(&scene.data, StoreOpenMode::ReadOnly).unwrap();
+    assert!(matches!(store.opened().backup, StoreBackup::Skipped));
+    assert_eq!(store.events().unwrap().len(), 1);
+    drop(store);
+    assert!(dir_names(&StorePaths::new(&scene.data).backups).is_empty());
+}
+
+#[test]
+fn store_failed_backup_does_not_block_opening() {
+    let scene = Scene::new();
+    let mut store = store_open(&scene.data);
+    store.anki_import(&scene.collection).unwrap();
+    drop(store);
+    // A file where the backups directory should be makes every backup fail.
+    std::fs::write(StorePaths::new(&scene.data).backups, b"in the way").unwrap();
+    let store = store_open_mode(&scene.data, StoreOpenMode::Existing).unwrap();
+    assert!(
+        matches!(store.opened().backup, StoreBackup::Failed(_)),
+        "{:?}",
+        store.opened().backup
+    );
+    assert_eq!(store.events().unwrap().len(), 1);
+}
+
+#[test]
+fn store_open_sweeps_only_its_own_scratch_files() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("data");
+    drop(store_open(&dir));
+    let tmp = StorePaths::new(&dir).tmp;
+    std::fs::create_dir_all(tmp.join("thesis")).unwrap();
+    std::fs::write(tmp.join("thesis/chapter1.tex"), b"mine").unwrap();
+    std::fs::write(tmp.join("notes.txt"), b"mine").unwrap();
+    // A directory with our prefix is still not ours: we never create directories there.
+    std::fs::create_dir_all(tmp.join("ezber-tmp-not-a-file")).unwrap();
+    std::fs::write(tmp.join("ezber-tmp-not-a-file/inside"), b"mine").unwrap();
+    std::fs::write(tmp.join("ezber-tmp-crashed.anki2"), b"half a copy").unwrap();
+    let store = store_open_mode(&dir, StoreOpenMode::ReadOnly).unwrap();
+    assert_eq!(store.opened().tmp_swept, 1);
+    assert_eq!(
+        dir_names(&tmp),
+        ["ezber-tmp-not-a-file", "notes.txt", "thesis"]
+    );
+    assert!(tmp.join("thesis/chapter1.tex").exists());
+    assert!(tmp.join("ezber-tmp-not-a-file/inside").exists());
+}
+
+#[test]
+fn store_refused_import_into_a_new_directory_leaves_nothing_behind() {
+    let scene = Scene::new();
+    let missing = scene.collection.with_file_name("typo.anki2");
+    let result = Store::open_and_import(
+        &scene.data,
+        &missing,
+        Box::new(ClockFake::new()),
+        Box::new(RandomFake::new(1)),
+        support::client_test(),
+    );
+    assert!(matches!(error_user(result), ErrorUser::AnkiMissing { .. }));
+    assert!(
+        !scene.data.exists(),
+        "the directory created for the import is removed again"
+    );
+
+    std::fs::create_dir(&scene.data).unwrap();
+    let mut fixture = support::AnkiFixture::standard();
+    fixture.schema_version = 17;
+    fixture.write(&scene.collection);
+    let result = Store::open_and_import(
+        &scene.data,
+        &scene.collection,
+        Box::new(ClockFake::new()),
+        Box::new(RandomFake::new(1)),
+        support::client_test(),
+    );
+    assert!(matches!(
+        error_user(result),
+        ErrorUser::AnkiSchemaUnsupported { .. }
+    ));
+    assert!(
+        dir_names(&scene.data).is_empty(),
+        "an empty directory given for the import is left empty: {:?}",
+        dir_names(&scene.data)
+    );
+}
+
+#[test]
+fn store_refused_import_into_an_existing_store_keeps_it() {
+    let scene = Scene::new();
+    let (store, _) = Store::open_and_import(
+        &scene.data,
+        &scene.collection,
+        Box::new(ClockFake::new()),
+        Box::new(RandomFake::new(1)),
+        support::client_test(),
+    )
+    .unwrap();
+    drop(store);
+    let result = Store::open_and_import(
+        &scene.data,
+        &scene.collection.with_file_name("typo.anki2"),
+        Box::new(ClockFake::new()),
+        Box::new(RandomFake::new(1)),
+        support::client_test(),
+    );
+    assert!(matches!(error_user(result), ErrorUser::AnkiMissing { .. }));
+    assert_eq!(
+        store_open_mode(&scene.data, StoreOpenMode::ReadOnly)
+            .unwrap()
+            .events()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn store_unwritable_places_are_user_errors() {
+    let root = tempfile::tempdir().unwrap();
+    let locked = root.path().join("read-only parent");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let result = store_open_mode(&locked.join("data"), StoreOpenMode::CreateIfMissing);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(error_user(result), ErrorUser::Filesystem { .. }));
+
+    let scene = Scene::new();
+    drop(store_open(&scene.data));
+    let log = StorePaths::new(&scene.data).log;
+    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let mut store = store_open_mode(&scene.data, StoreOpenMode::Existing).unwrap();
+    let result = store.anki_import(&scene.collection);
+    drop(store);
+    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(matches!(error_user(result), ErrorUser::Storage { .. }));
+}
+
+fn fixture_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/store-v1")
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+// The fixture under `tests/fixtures/store-v1/` was written by format version 1 of the store. It must load in every future version: never regenerate or edit it, and never weaken this test. A later format gets its own fixture beside it.
+#[test]
+fn store_fixture_v1_loads() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    // The store writes backups and the index on open, so work on a copy.
+    copy_dir(&fixture_dir().join("data"), &data);
+    let mut store = store_open_mode(&data, StoreOpenMode::Existing).expect("the v1 fixture loads");
+    let events = store.events().unwrap();
+    assert_eq!(events.len(), 2);
+    for event in &events {
+        let EventBody::Import(import) = event.body().unwrap() else {
+            panic!("the fixture holds only imports")
+        };
+        assert_eq!(import.anki_schema_version, 18);
+        assert_eq!(
+            (
+                import.rows_revlog,
+                import.rows_cards,
+                import.rows_notes,
+                import.rows_decks,
+                import.rows_notetypes,
+                import.rows_graves
+            ),
+            (7, 3, 3, 3, 2, 2)
+        );
+        assert!(import.source_path.ends_with("/User 1/collection.anki2"));
+        assert_eq!(import.source_path, import.source_path_canonical);
+        assert!(import.extra.is_empty());
+    }
+    let EventBody::Import(first) = events[0].body().unwrap() else {
+        unreachable!()
+    };
+    let EventBody::Import(second) = events[1].body().unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(
+        (
+            first.revlog_new,
+            first.revlog_changed,
+            first.revlog_vanished,
+            first.revlog_reappeared
+        ),
+        (7, 0, 0, 0)
+    );
+    assert_eq!(
+        (
+            second.revlog_new,
+            second.revlog_changed,
+            second.revlog_vanished,
+            second.revlog_reappeared
+        ),
+        (0, 0, 0, 0)
+    );
+    assert_eq!(first.snapshot_sha256, second.snapshot_sha256);
+
+    let mut exported = Vec::new();
+    event_export_jsonl(&events, &mut exported).unwrap();
+    let expected = std::fs::read_to_string(fixture_dir().join("events.jsonl")).unwrap();
+    assert_eq!(String::from_utf8(exported).unwrap(), expected);
+
+    // The index is not part of the fixture; it is rebuilt from the snapshot.
+    let counts = store.index().unwrap().counts().unwrap();
+    assert!(store.index_rebuilt().is_some());
+    assert_eq!(
+        (
+            counts.cards,
+            counts.notes,
+            counts.decks,
+            counts.notetypes,
+            counts.revlog_current,
+            counts.revlog_vanished
+        ),
+        (3, 3, 3, 2, 7, 0)
+    );
+    assert!(store.index_inconsistencies().unwrap().is_empty());
+}
+
+/// Writes the v1 fixture. Run once, by hand, when the fixture was first made: `EZBER_FIXTURE_OUT=<dir> cargo test -p ezber-core --test store -- --ignored store_fixture_v1_write`. Never rerun it to "update" the checked-in fixture.
+#[test]
+#[ignore]
+fn store_fixture_v1_write() {
+    let out = PathBuf::from(
+        std::env::var("EZBER_FIXTURE_OUT").expect("set EZBER_FIXTURE_OUT to an empty directory"),
+    );
+    assert!(
+        dir_names(&out).is_empty(),
+        "EZBER_FIXTURE_OUT must be empty or absent"
+    );
+    let scene = Scene::new();
+    let mut store = store_open(&scene.data);
+    store.anki_import(&scene.collection).unwrap();
+    store.anki_import(&scene.collection).unwrap();
+    let mut exported = Vec::new();
+    event_export_jsonl(&store.events().unwrap(), &mut exported).unwrap();
+    drop(store);
+    let paths = StorePaths::new(&scene.data);
+    let data_out = out.join("data");
+    std::fs::create_dir_all(data_out.join("snapshots")).unwrap();
+    std::fs::copy(&paths.log, data_out.join("ezber.db")).unwrap();
+    for name in dir_names(&paths.snapshots) {
+        std::fs::copy(
+            paths.snapshots.join(&name),
+            data_out.join("snapshots").join(&name),
+        )
+        .unwrap();
+    }
+    std::fs::write(out.join("events.jsonl"), exported).unwrap();
+}
