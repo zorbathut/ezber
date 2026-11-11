@@ -16,9 +16,20 @@ use ezber_core::event::{
     card_id_anki_parse,
 };
 use ezber_core::history::Grade;
-use ezber_core::model::ModelCrossing;
+use ezber_core::model::{
+    MODEL_DAY_MS, MODEL_FIT_SEEDS_DEFAULT, MODEL_FIT_SEEDS_MAX, ModelCrossing, ModelSeedOutcome,
+    model_fit_seeds, model_fit_threads,
+};
+use ezber_core::model_fingerprint::{
+    MODEL_FINGERPRINT_LAPSE_THRESHOLD, MODEL_FINGERPRINT_RECALL_AFTER_MS,
+    MODEL_FINGERPRINT_TWO_PASSES_GAP_MS, MODEL_WORKLOAD_DAYS, ModelChange, ModelFingerprint,
+    ModelFitKind, ModelWorkload,
+};
+use ezber_core::model_source::{MODEL_FIT_MARGIN_OTHER_KIND, MODEL_FIT_MARGIN_SAME_KIND};
 use ezber_core::scheduler::{SchedulerChoice, SchedulerPickKind};
-use ezber_core::session::{Session, SessionNext, SessionStatus, SessionWritten};
+use ezber_core::session::{
+    Session, SessionFitted, SessionModelStatus, SessionNext, SessionStatus, SessionWritten,
+};
 use ezber_core::settings::Settings;
 use ezber_core::store::{Store, StoreBackup, StoreOpenMode};
 use ezber_core::store_event::{EventRecord, event_export_jsonl};
@@ -105,12 +116,13 @@ enum Command {
         #[command(flatten)]
         data: DataDir,
     },
-    /// Fit the model to every review in the store and make it the model in use. Refused, writing nothing, when there is too little data (see model-default).
+    /// Fit the model to every review in the store with seeds 1 to --seeds, and make the fit with the lowest loss the model in use unless the model in use is as good on the same reviews (within the margin); either way the attempt is recorded. Refused, writing nothing, when there is too little data (see model-default).
     Fit {
         #[command(flatten)]
         data: DataDir,
-        #[arg(long, default_value_t = 1)]
-        seed: u64,
+        /// How many training seeds to try.
+        #[arg(long, default_value_t = MODEL_FIT_SEEDS_DEFAULT, value_parser = clap::value_parser!(u64).range(1..=MODEL_FIT_SEEDS_MAX))]
+        seeds: u64,
     },
     /// Show what the scheduler would pick now and why. Writes nothing.
     Next {
@@ -548,38 +560,7 @@ fn status_detail_text(out: &mut String, status: &SessionStatus) {
     }
     match &status.model {
         None => out_line!(out, "model: none (run fit or model-load)"),
-        Some(model) => {
-            let fit = &model.entry.payload;
-            out_line!(
-                out,
-                "model: {} (event {}, {}), fsrs-rs {}, seed {}{}",
-                match &fit.source {
-                    EventModelSource::Fit => "fitted".to_string(),
-                    EventModelSource::FrozenFile => format!(
-                        "frozen file {} condition {}",
-                        fit.frozen_path.as_deref().unwrap_or("?"),
-                        fit.frozen_condition.as_deref().unwrap_or("?")
-                    ),
-                    EventModelSource::Default => "the library's default parameters".to_string(),
-                    EventModelSource::Other(source) => format!("from {source:?}"),
-                },
-                model.entry.event_id,
-                time_text(model.entry.time_ms),
-                fit.fsrs_revision,
-                fit.seed.map_or("none".to_string(), |seed| seed.to_string()),
-                if fit.fallback {
-                    "; FALLBACK: the library's default parameters"
-                } else {
-                    ""
-                }
-            );
-            out_line!(
-                out,
-                "  data cutoff {}; {} graded reviews since",
-                fit.data_cutoff_ms.map_or("none".to_string(), time_text),
-                model.reviews_after_cutoff
-            );
-        }
+        Some(model) => model_status_text(out, model, status.settings.recall_threshold),
     }
     for unusable in &status.models_unusable {
         out_line!(
@@ -613,6 +594,226 @@ fn status_detail_text(out: &mut String, status: &SessionStatus) {
             unreadable.kind,
             unreadable.reason
         );
+    }
+}
+
+/// A duration in the largest unit that keeps it readable.
+fn duration_text(ms: u64) -> String {
+    let minutes = ms as f64 / 60_000.0;
+    if minutes < 60.0 {
+        format!("{minutes:.0} minutes")
+    } else if minutes < 24.0 * 60.0 {
+        format!("{:.1} hours", minutes / 60.0)
+    } else {
+        format!("{:.1} days", ms as f64 / MODEL_DAY_MS as f64)
+    }
+}
+
+/// When a made-up card falls below a threshold, in words.
+fn crossing_text(crossing: ModelCrossing) -> String {
+    match crossing {
+        ModelCrossing::AlreadyBelow => "at once".to_string(),
+        ModelCrossing::At { elapsed_ms } => format!("after {}", duration_text(elapsed_ms)),
+        ModelCrossing::NotWithin { horizon_ms } => {
+            format!("not within {}", duration_text(horizon_ms))
+        }
+    }
+}
+
+/// The two kinds of fit, by what they predict.
+fn kind_text(kind: ModelFitKind) -> &'static str {
+    match kind {
+        ModelFitKind::RecallKeepsFalling => "long-range recall keeps falling",
+        ModelFitKind::RecallLevelsOff => "long-range recall levels off",
+    }
+}
+
+/// A loss and its difference from another, with enough digits that two close losses never read as one.
+fn loss_against_text(loss: f64, other: f64) -> String {
+    format!("{loss:.6} ({:+.2e} against {other:.6})", loss - other)
+}
+
+fn workload_text(workload: &ModelWorkload) -> String {
+    format!(
+        "{:.1} reviews a day over the next {MODEL_WORKLOAD_DAYS} days ({} cards with a history{}{}), assuming every review is passed: a figure for comparing models, not a forecast",
+        workload.reviews_per_day,
+        workload.cards,
+        if workload.cards_unusable > 0 {
+            format!(
+                "; {} left out, as this model gives them no memory state",
+                workload.cards_unusable
+            )
+        } else {
+            String::new()
+        },
+        if workload.cards_capped > 0 {
+            format!(
+                "; {} counted only up to the cap, as they come due again at once",
+                workload.cards_capped
+            )
+        } else {
+            String::new()
+        }
+    )
+}
+
+fn fingerprint_text(out: &mut String, fingerprint: &ModelFingerprint, threshold: f32) {
+    out_line!(
+        out,
+        "  kind of fit: {}; recall {} after two passes {} apart {:.0}%",
+        kind_text(fingerprint.kind),
+        duration_text(MODEL_FINGERPRINT_RECALL_AFTER_MS as u64),
+        duration_text(MODEL_FINGERPRINT_TWO_PASSES_GAP_MS as u64),
+        100.0 * fingerprint.recall_after_two_passes
+    );
+    out_line!(
+        out,
+        "  a card passed on first sight comes due {} (recall threshold {threshold}); a mature card that lapses falls below {:.0}% {}",
+        crossing_text(fingerprint.first_good_due),
+        100.0 * MODEL_FINGERPRINT_LAPSE_THRESHOLD,
+        crossing_text(fingerprint.lapse_due)
+    );
+    out_line!(
+        out,
+        "  projected workload: {}",
+        workload_text(&fingerprint.workload)
+    );
+    out_line!(
+        out,
+        "  predictions months or years ahead cannot be confirmed by the review history: fits that match it about equally well disagree about them"
+    );
+}
+
+/// What changes between two models, in words; empty for nothing worth pointing out.
+fn change_text(change: &ModelChange) -> Vec<&'static str> {
+    [
+        (change.kind_changed, "it is the other kind of fit"),
+        (
+            change.workload_change_large,
+            "the projected workload changes by more than a quarter",
+        ),
+        (
+            change.first_good_due_change_large,
+            "a card passed on first sight comes due more than twice as soon or as late",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(changed, text)| changed.then_some(text))
+    .collect()
+}
+
+/// One comparison of another model with the model in use, as status shows it.
+fn comparison_text(
+    out: &mut String,
+    what: &str,
+    comparison: &Result<ezber_core::session::SessionModelComparison, String>,
+) {
+    match comparison {
+        Err(reason) => out_line!(out, "  {what}: cannot be compared: {reason}"),
+        Ok(comparison) => {
+            let changes = change_text(&comparison.change);
+            out_line!(
+                out,
+                "  {what}: {}; its projected workload {:.1} reviews a day, a first-sight Good due {}{}",
+                kind_text(comparison.fingerprint.kind),
+                comparison.fingerprint.workload.reviews_per_day,
+                crossing_text(comparison.fingerprint.first_good_due),
+                if changes.is_empty() {
+                    String::new()
+                } else {
+                    format!(". NOTE: {}", changes.join("; "))
+                }
+            );
+        }
+    }
+}
+
+/// The model in use: where it comes from, how it was chosen, what it has not seen, what it says, and how it compares with the model it replaced and the latest refit that kept it.
+fn model_status_text(out: &mut String, model: &SessionModelStatus, threshold: f32) {
+    let fit = &model.entry.payload;
+    out_line!(
+        out,
+        "model: {} (event {}, {}), fsrs-rs {}, seed {}{}",
+        match &fit.source {
+            EventModelSource::Fit => "fitted".to_string(),
+            EventModelSource::FrozenFile => format!(
+                "frozen file {} condition {}",
+                fit.frozen_path.as_deref().unwrap_or("?"),
+                fit.frozen_condition.as_deref().unwrap_or("?")
+            ),
+            EventModelSource::Default => "the library's default parameters".to_string(),
+            EventModelSource::Other(source) => format!("from {source:?}"),
+        },
+        model.entry.event_id,
+        time_text(model.entry.time_ms),
+        fit.fsrs_revision,
+        fit.seed.map_or("none".to_string(), |seed| seed.to_string()),
+        if fit.fallback {
+            "; FALLBACK: the library's default parameters"
+        } else {
+            ""
+        }
+    );
+    if let Some(reason) = &fit.frozen_added_after_analysis {
+        out_line!(
+            out,
+            "  ADDED AFTER ANALYSIS: the frozen file was made after its snapshot had been analysed, so it is not a pre-registered check: {reason}"
+        );
+    }
+    match (&fit.source, &fit.seeds_tried, fit.loss) {
+        (EventModelSource::Default, _, _) => out_line!(
+            out,
+            "  nothing was trained: these are the library's parameters, not a fit to the reviews"
+        ),
+        (_, Some(seeds), Some(loss)) => out_line!(
+            out,
+            "  chosen from {} seeds tried: log loss {loss:.6} over {} training reviews",
+            seeds.len(),
+            fit.training_targets
+                .map_or("an unrecorded number of".to_string(), |count| count
+                    .to_string())
+        ),
+        _ => out_line!(
+            out,
+            "  how many seeds were tried, and the fit's loss, are not recorded"
+        ),
+    }
+    out_line!(
+        out,
+        "  data cutoff {}; {} graded reviews since",
+        fit.data_cutoff_ms.map_or("none".to_string(), time_text),
+        model.reviews_after_cutoff
+    );
+    match &model.fingerprint {
+        Ok(fingerprint) => fingerprint_text(out, fingerprint, threshold),
+        Err(reason) => out_line!(out, "  no fingerprint: {reason}"),
+    }
+    if let Some(replaced) = &model.replaced {
+        comparison_text(
+            out,
+            &format!(
+                "it replaced event {} ({})",
+                replaced.entry.event_id,
+                time_text(replaced.entry.time_ms)
+            ),
+            &replaced.comparison,
+        );
+    }
+    if let Some(kept) = &model.kept {
+        let payload = &kept.entry.payload;
+        out_line!(
+            out,
+            "  refit {} (event {}) kept it: the best of {} seeds (seed {}) scored {} on the same {} reviews, not lower by more than {} for its kind or {} for the other",
+            time_text(kept.entry.time_ms),
+            kept.entry.event_id,
+            payload.seeds_tried.len(),
+            payload.best_seed,
+            loss_against_text(payload.best_loss, payload.incumbent_loss),
+            payload.training_targets,
+            payload.margin_same_kind,
+            payload.margin_other_kind
+        );
+        comparison_text(out, "that refit's best fit", &kept.comparison);
     }
 }
 
@@ -845,11 +1046,18 @@ fn model_default_run(data: &DataDir) -> Result<(), Failure> {
     model_print(&written.event)
 }
 
-fn fit_run(data: &DataDir, seed: u64) -> Result<(), Failure> {
+fn fit_run(data: &DataDir, seeds: u64) -> Result<(), Failure> {
     let mut session = session_open(data, StoreOpenMode::Existing)?;
+    let available = std::thread::available_parallelism()
+        .map_err(|error| Failure::Bug(Error::Internal(format!("counting processors: {error}"))))?;
+    let threads = model_fit_threads(available);
+    let seeds = model_fit_seeds(seeds).map_err(|error| Failure::User(error.to_string()))?;
     let started = std::time::Instant::now();
-    let fitted = session.model_fit(seed)?;
-    eprintln!("fit took {:.2} s", started.elapsed().as_secs_f64());
+    let fitted = session.model_fit(&seeds, threads)?;
+    eprintln!(
+        "fit took {:.2} s on up to {threads} threads",
+        started.elapsed().as_secs_f64()
+    );
     for problem in &fitted.cards_excluded {
         eprintln!(
             "left out of the fit: {}: {}",
@@ -857,7 +1065,162 @@ fn fit_run(data: &DataDir, seed: u64) -> Result<(), Failure> {
             problem.reason
         );
     }
-    model_print(&fitted.written.event)
+    let mut out = String::new();
+    fit_outcome_text(&mut out, &fitted)?;
+    stdout_write(&out)?;
+    if fitted.adopted {
+        model_print(&fitted.written.event)?;
+    }
+    let status = session.status()?;
+    let mut out = String::new();
+    match &status.model {
+        Some(model) => model_status_text(&mut out, model, status.settings.recall_threshold),
+        None => {
+            return Err(Failure::Bug(Error::Internal(
+                "a fit left no model in use".to_string(),
+            )));
+        }
+    }
+    stdout_write(&out)
+}
+
+/// Every seed's outcome, the best fit, what it was weighed against and by which margin, and what changes.
+fn fit_outcome_text(out: &mut String, fitted: &SessionFitted) -> Result<(), Failure> {
+    let tried = fitted.best.tried();
+    let mut ranked: Vec<_> = tried
+        .iter()
+        .filter_map(|seed| seed.trained().map(|trained| (trained, seed.seed)))
+        .collect();
+    ranked.sort_by(|(a, x), (b, y)| a.loss.total_cmp(&b.loss).then(x.cmp(y)));
+    let fell_back: Vec<String> = tried
+        .iter()
+        .filter(|seed| seed.outcome == ModelSeedOutcome::FellBack)
+        .map(|seed| seed.seed.to_string())
+        .collect();
+    let failed: Vec<String> = tried
+        .iter()
+        .filter_map(|seed| match &seed.outcome {
+            ModelSeedOutcome::Failed { reason } => Some(format!("seed {}: {reason}", seed.seed)),
+            _ => None,
+        })
+        .collect();
+    out_line!(
+        out,
+        "seeds: {} tried, {} trained, {} fell back to the library's defaults{}, {} failed",
+        tried.len(),
+        ranked.len(),
+        fell_back.len(),
+        if fell_back.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", fell_back.join(", "))
+        },
+        failed.len()
+    );
+    for failure in &failed {
+        out_line!(out, "  failed, left out: {failure}");
+    }
+    out_line!(
+        out,
+        "losses, best first: {}",
+        ranked
+            .iter()
+            .map(|(trained, seed)| format!(
+                "seed {seed} {:.6} ({})",
+                trained.loss,
+                match trained.kind {
+                    ModelFitKind::RecallKeepsFalling => "falling",
+                    ModelFitKind::RecallLevelsOff => "levels off",
+                }
+            ))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    match &fitted.incumbent {
+        None => out_line!(out, "no model was in use: the lowest loss is adopted"),
+        Some(incumbent) => match &incumbent.score {
+            Ok(score) => out_line!(
+                out,
+                "model in use before: event {}, log loss {:.6} on the same reviews, {}; a fit replaces it only if lower by more than {MODEL_FIT_MARGIN_SAME_KIND} (same kind) or {MODEL_FIT_MARGIN_OTHER_KIND} (the other kind)",
+                incumbent.event_id,
+                score.loss,
+                kind_text(score.kind)
+            ),
+            Err(reason) => out_line!(
+                out,
+                "model in use before: event {}, which cannot be scored on these reviews, so it was no candidate and the lowest loss is adopted: {reason}",
+                incumbent.event_id
+            ),
+        },
+    }
+    let fit = &fitted.fingerprint_fit;
+    let score = fitted
+        .incumbent
+        .as_ref()
+        .and_then(|incumbent| incumbent.score.as_ref().ok());
+    let (seed, loss) = match fitted.written.event.body()? {
+        EventBody::ModelFit(event) => (event.seed, event.loss),
+        EventBody::ModelFitKept(event) => (Some(event.best_seed), Some(event.best_loss)),
+        _ => {
+            return Err(Failure::Bug(Error::Internal(
+                "a fit wrote neither a model nor a kept refit".to_string(),
+            )));
+        }
+    };
+    let loss_shown = match (loss, score) {
+        (Some(loss), Some(score)) => loss_against_text(loss, score.loss),
+        (Some(loss), None) => format!("{loss:.6}"),
+        _ => "unknown".to_string(),
+    };
+    if fitted.adopted {
+        out_line!(
+            out,
+            "adopted seed {} as the model in use (event {}): log loss {loss_shown}, {}",
+            seed.map_or("?".to_string(), |seed| seed.to_string()),
+            fitted.written.event.event_id,
+            kind_text(fit.kind)
+        );
+    } else {
+        out_line!(
+            out,
+            "kept the model in use: the best fit, seed {} with log loss {loss_shown}, {}, is not lower by the margin for its kind; the attempt is recorded as event {}",
+            seed.map_or("?".to_string(), |seed| seed.to_string()),
+            kind_text(fit.kind),
+            fitted.written.event.event_id
+        );
+    }
+    let label = if fitted.adopted {
+        "the new model"
+    } else {
+        "the best fit"
+    };
+    match &fitted.fingerprint_in_use {
+        Some(Ok(before)) => out_line!(
+            out,
+            "projected reviews a day over the next {MODEL_WORKLOAD_DAYS} days, assuming every review is passed (for comparing models, not a forecast): {:.1} under the model in use before, {:.1} under {label}; a first-sight Good due {} before, {} under {label}",
+            before.workload.reviews_per_day,
+            fit.workload.reviews_per_day,
+            crossing_text(before.first_good_due),
+            crossing_text(fit.first_good_due)
+        ),
+        Some(Err(reason)) => out_line!(out, "the model in use before has no fingerprint: {reason}"),
+        None => out_line!(
+            out,
+            "projected workload under {label}: {}",
+            workload_text(&fit.workload)
+        ),
+    }
+    if let Some(change) = &fitted.change {
+        let changes = change_text(change);
+        if !changes.is_empty() {
+            out_line!(
+                out,
+                "NOTE: compared with the model in use before, {label}: {}",
+                changes.join("; ")
+            );
+        }
+    }
+    Ok(())
 }
 
 fn next_run(data: &DataDir) -> Result<(), Failure> {
@@ -1077,7 +1440,7 @@ fn run(command: &Command) -> Result<(), Failure> {
             reshow_gap_ms,
         } => settings_run(data, *recall_threshold, *reshow_gap_ms),
         Command::ModelLoad { data, frozen } => model_load_run(data, frozen),
-        Command::Fit { data, seed } => fit_run(data, *seed),
+        Command::Fit { data, seeds } => fit_run(data, *seeds),
         Command::ModelDefault { data } => model_default_run(data),
         Command::Next { data } => next_run(data),
         Command::Predict { data, card } => predict_run(data, card),
@@ -1177,7 +1540,10 @@ mod tests {
             &["review-once", "--reveal", "peek"],
             &["correct", "--review", "r", "--grade", "7"],
             &["handover", "--deck", "x"],
-            &["fit", "--seed", "-1"],
+            &["fit", "--seeds", "0"],
+            &["fit", "--seeds", "-1"],
+            &["fit", "--seeds", "1001"],
+            &["fit", "--seed", "1"],
             &["settings", "--recall-threshold", "high"],
         ] {
             assert!(parse(args).is_err(), "{args:?}");
@@ -1203,6 +1569,34 @@ mod tests {
             review_once_grade(RevealArg::Stuck, None),
             Ok(None)
         ));
+    }
+
+    #[test]
+    fn durations_are_shown_in_the_largest_readable_unit() {
+        assert_eq!(duration_text(12 * 60_000), "12 minutes");
+        assert_eq!(duration_text(90 * 60_000), "1.5 hours");
+        assert_eq!(duration_text(36 * 3_600_000), "1.5 days");
+        assert_eq!(
+            crossing_text(ModelCrossing::At {
+                elapsed_ms: 30 * 60_000
+            }),
+            "after 30 minutes"
+        );
+        assert_ne!(
+            crossing_text(ModelCrossing::AlreadyBelow),
+            crossing_text(ModelCrossing::NotWithin { horizon_ms: 1 })
+        );
+    }
+
+    #[test]
+    fn close_losses_never_read_as_one_number() {
+        let a = loss_against_text(0.524_332_1, 0.524_332_4);
+        assert!(a.contains("e-7"), "{a}");
+        assert_ne!(a, loss_against_text(0.524_332_4, 0.524_332_1));
+        assert_ne!(
+            kind_text(ModelFitKind::RecallKeepsFalling),
+            kind_text(ModelFitKind::RecallLevelsOff)
+        );
     }
 
     #[test]

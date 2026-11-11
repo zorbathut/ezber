@@ -65,7 +65,7 @@ fn still_works(scene: &SessionScene, check: impl FnOnce(&ezber_core::session::Se
     let mut session = scene.session_bare();
     session.peek().expect("peek");
     session.predict(REVIEW_CARD_LEARNED).expect("predict");
-    match session.model_fit(1) {
+    match session.model_fit(&[1], std::num::NonZeroUsize::new(1).unwrap()) {
         Ok(_) => {}
         Err(ezber_core::Error::User(ErrorUser::FitFallback)) => {}
         Err(other) => panic!("fitting failed for another card's event: {other:?}"),

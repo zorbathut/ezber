@@ -4,9 +4,9 @@ use ezber_app::app_state::{AppState, BACKUP_EVERY_WRITES};
 use ezber_app::commands;
 use ezber_app::dto::{
     DeckHandoverRequest, ErrorKind, ErrorReport, FocusLapse, ImportRunRequest, ImportSnapshot,
-    RevealButton, ReviewAbandonRequest, ReviewAbandoned, ReviewCard, ReviewContinueRequest,
-    ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPick, ReviewPrevious,
-    ReviewRevealRequest, ReviewShownRequest, SettingsSetRequest, StatusOutlook,
+    ModelDue, ModelKind, RevealButton, ReviewAbandonRequest, ReviewAbandoned, ReviewCard,
+    ReviewContinueRequest, ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPick,
+    ReviewPrevious, ReviewRevealRequest, ReviewShownRequest, SettingsSetRequest, StatusOutlook,
 };
 use ezber_app::media_scheme::{MEDIA_BASE_URL, media_respond};
 use ezber_core::event::{EventBody, EventReview};
@@ -190,6 +190,105 @@ fn status_describes_the_import_the_decks_the_model_and_the_outlook() {
         turkish.refreshed_ms.is_some(),
         "a second handover refreshes the suspensions"
     );
+}
+
+#[test]
+fn status_describes_how_the_model_was_chosen_and_its_fingerprint() {
+    let scene = SessionScene::with_fixture(&AnkiFixture::trainable());
+    let state = state_ready(&scene);
+    let model = commands::status(&state).unwrap().model.expect("a model");
+    // The scene's frozen file states no seeds tried and no loss, and was not added after analysis.
+    assert_eq!((model.seed_count, model.loss), (None, None));
+    assert_eq!(model.added_after_analysis, None);
+    assert_eq!((&model.kept, &model.replaced), (&None, &None));
+    let fingerprint = model.fingerprint.expect("a fingerprint");
+    assert_eq!(model.fingerprint_problem, None);
+    assert!(fingerprint.recall_after_two_passes > 0.0);
+    assert_eq!(fingerprint.recall_after_ms, 365 * 86_400_000);
+    assert_eq!(fingerprint.two_passes_gap_ms, 3 * 86_400_000);
+    // The scene's frozen parameters are the library's defaults, of the kind whose recall levels off.
+    assert_eq!(fingerprint.kind, ModelKind::RecallLevelsOff);
+    assert!(matches!(fingerprint.first_good_due, ModelDue::After { .. }));
+    assert_eq!(fingerprint.lapse_threshold, 0.9);
+    assert_eq!(fingerprint.workload_days, 14);
+    assert_eq!(
+        (
+            fingerprint.workload_cards,
+            fingerprint.workload_cards_unusable,
+            fingerprint.workload_cards_capped
+        ),
+        (1, 0, 0)
+    );
+
+    let threads = std::num::NonZeroUsize::new(2).unwrap();
+    let fitted = state
+        .with_session(|session| session.model_fit(&[1, 2], threads))
+        .unwrap()
+        .expect("a fit");
+    assert!(fitted.adopted);
+    let model = commands::status(&state).unwrap().model.expect("a model");
+    assert_eq!(model.source, ezber_app::dto::ModelSource::Fit);
+    assert_eq!(model.seed_count, Some(2));
+    let chosen = fitted.best.chosen().unwrap();
+    assert_eq!(model.seed, Some(chosen.seed));
+    assert_eq!(model.loss, chosen.trained().map(|trained| trained.loss));
+    assert_eq!(model.training_targets, Some(1 + 60 * 11));
+    // It replaced the frozen model; the comparison is the fit's own.
+    let replaced = model.replaced.expect("what it replaced");
+    let comparison = replaced.comparison.expect("a comparison");
+    let change = fitted.change.unwrap();
+    assert_eq!(
+        (
+            comparison.kind_changed,
+            comparison.workload_change_large,
+            comparison.first_good_due_change_large,
+            comparison.flagged
+        ),
+        (
+            change.kind_changed,
+            change.workload_change_large,
+            change.first_good_due_change_large,
+            change.flagged()
+        )
+    );
+    assert_eq!(comparison.fingerprint.kind, ModelKind::RecallLevelsOff);
+
+    let again = state
+        .with_session(|session| session.model_fit(&[2, 1], threads))
+        .unwrap()
+        .expect("a refit");
+    assert!(!again.adopted);
+    let kept = commands::status(&state)
+        .unwrap()
+        .model
+        .expect("a model")
+        .kept
+        .expect("the refit that kept it");
+    assert_eq!(kept.event_id, again.written.event.event_id);
+    assert_eq!(kept.seed_count, 2);
+    assert_eq!(kept.best_loss, kept.incumbent_loss);
+    assert_eq!(kept.best_kind, kept.incumbent_kind);
+    assert_eq!(
+        (kept.margin_same_kind, kept.margin_other_kind),
+        (0.001, 0.003)
+    );
+    assert!(!kept.comparison.expect("a comparison").flagged);
+}
+
+#[test]
+fn status_carries_the_mark_of_a_frozen_file_added_after_analysis() {
+    let scene = SessionScene::new();
+    let sample = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../research/tests/data/frozen-format-2-sample.json");
+    std::fs::copy(sample, &scene.frozen).unwrap();
+    let state = state_ready(&scene);
+    let model = commands::status(&state).unwrap().model.expect("a model");
+    assert!(
+        model
+            .added_after_analysis
+            .is_some_and(|reason| !reason.is_empty())
+    );
+    assert_eq!(model.seed_count, Some(1));
 }
 
 #[test]

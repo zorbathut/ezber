@@ -1,9 +1,9 @@
 //! The persisted event kinds: each round trips through its typed view, keeps fields and vocabulary values it does not know (at the top and in nested objects) as their exact text, and treats only the fields added later as optional. Rules across fields and ranges of values are the writer's to enforce (`event_write_check`); the reader takes whatever has the right types, so a later writer's data always loads.
 
 use ezber_core::event::{
-    EventBody, EventDeckHandover, EventModelFit, EventPayload, EventRevealButton, EventReview,
-    EventReviewAbandoned, EventReviewCorrection, EventSettings, card_id_anki, card_id_anki_parse,
-    event_payload_parse, event_payload_write, event_write_check,
+    EventBody, EventDeckHandover, EventModelFit, EventModelFitKept, EventPayload,
+    EventRevealButton, EventReview, EventReviewAbandoned, EventReviewCorrection, EventSettings,
+    card_id_anki, card_id_anki_parse, event_payload_parse, event_payload_write, event_write_check,
 };
 use serde_json::{Value, json};
 
@@ -134,6 +134,64 @@ fn model_fit_json() -> Value {
     })
 }
 
+/// A fit by this version: the best of several seeds, with its loss.
+fn model_fit_fitted_json() -> Value {
+    json!({
+        "source": "fit",
+        "model": "fsrs-7",
+        "gaps": "exact-days",
+        "fsrs_revision": "47b8a16fd7c670ba25c5a06dfd46609d8d212046",
+        "parameters": [0.0001, 2.1714034, 3.673867],
+        "seed": 3,
+        "seeds_tried": [1, 2, 3, 4],
+        "loss": 0.524_330_123_456_789,
+        "kind": "recall-keeps-falling",
+        "replaced": {
+            "model_fit_event_id": "m0",
+            "loss": 0.5281,
+            "kind": "recall-levels-off",
+            "margin_same_kind": 0.001,
+            "margin_other_kind": 0.003
+        },
+        "training_targets": 49825,
+        "training_instances": 1667,
+        "data_cutoff_ms": 1_794_317_514_386_i64,
+        "fallback": false
+    })
+}
+
+/// A refit that kept the model in use.
+fn model_fit_kept_json() -> Value {
+    json!({
+        "model_fit_event_id": "m1",
+        "incumbent_loss": 0.5243,
+        "incumbent_kind": "recall-levels-off",
+        "margin_same_kind": 0.001,
+        "margin_other_kind": 0.003,
+        "model": "fsrs-7",
+        "gaps": "exact-days",
+        "fsrs_revision": "47b8a16fd7c670ba25c5a06dfd46609d8d212046",
+        "seeds_tried": [1, 2, 3],
+        "best_seed": 2,
+        "best_loss": 0.5221,
+        "best_kind": "recall-keeps-falling",
+        "best_parameters": default_parameters_json(),
+        "training_targets": 49830,
+        "training_instances": 1668,
+        "data_cutoff_ms": 1_794_317_600_000_i64
+    })
+}
+
+/// The default parameters as JSON numbers that read back as the same `f32`s (each the shortest decimal of its `f32`), as the writer writes them.
+fn default_parameters_json() -> Value {
+    json!(
+        ezber_core::model::MODEL_DEFAULT_PARAMETERS
+            .iter()
+            .map(|value| value.to_string().parse::<f64>().unwrap())
+            .collect::<Vec<f64>>()
+    )
+}
+
 fn correction_json() -> Value {
     json!({"review_event_id": "r1", "grade": 1})
 }
@@ -144,6 +202,8 @@ fn every_kind() -> Vec<(&'static str, Value)> {
         (EventDeckHandover::KIND, handover_json()),
         (EventSettings::KIND, settings_json()),
         (EventModelFit::KIND, model_fit_json()),
+        (EventModelFit::KIND, model_fit_fitted_json()),
+        (EventModelFitKept::KIND, model_fit_kept_json()),
         (EventReview::KIND, review_json()),
         (EventReview::KIND, review_stuck_json()),
         (EventReviewCorrection::KIND, correction_json()),
@@ -157,6 +217,7 @@ fn rewrite(kind: &str, text: &str) -> String {
         EventBody::DeckHandover(payload) => event_payload_write(&payload),
         EventBody::Settings(payload) => event_payload_write(&payload),
         EventBody::ModelFit(payload) => event_payload_write(&payload),
+        EventBody::ModelFitKept(payload) => event_payload_write(&payload),
         EventBody::Review(payload) => event_payload_write(&payload),
         EventBody::ReviewCorrection(payload) => event_payload_write(&payload),
         EventBody::ReviewAbandoned(payload) => event_payload_write(&payload),
@@ -286,6 +347,11 @@ fn every_field_of_the_first_version_is_required_unless_absence_means_something()
         "frozen_condition",
         "training_targets",
         "training_instances",
+        "seeds_tried",
+        "loss",
+        "kind",
+        "replaced",
+        "frozen_added_after_analysis",
     ];
     for (kind, json) in every_kind() {
         for field in json.as_object().unwrap().keys() {
@@ -302,6 +368,43 @@ fn every_field_of_the_first_version_is_required_unless_absence_means_something()
     }
 }
 
+#[test]
+fn a_kept_refit_has_no_optional_field() {
+    // A kind added after the first version, with nothing a writer of it ever leaves out.
+    let json = model_fit_kept_json();
+    for field in json.as_object().unwrap().keys() {
+        let mut without = json.clone();
+        without.as_object_mut().unwrap().remove(field);
+        assert!(
+            EventBody::parse(EventModelFitKept::KIND, &without.to_string()).is_err(),
+            "model-fit-kept without {field} must be refused"
+        );
+    }
+}
+
+#[test]
+fn a_fit_without_the_fields_added_later_reads_as_absent_and_writes_back_without_them() {
+    let EventBody::ModelFit(old) =
+        EventBody::parse(EventModelFit::KIND, &model_fit_json().to_string()).unwrap()
+    else {
+        panic!("a fit")
+    };
+    assert_eq!((&old.seeds_tried, old.loss), (&None, None));
+    let EventBody::ModelFit(new) =
+        EventBody::parse(EventModelFit::KIND, &model_fit_fitted_json().to_string()).unwrap()
+    else {
+        panic!("a fit")
+    };
+    assert_eq!(new.seeds_tried, Some(vec![1, 2, 3, 4]));
+    assert_eq!(new.loss, Some(0.524_330_123_456_789));
+    assert!(
+        event_payload_write(&new)
+            .unwrap()
+            .contains(r#""loss":0.524330123456789"#),
+        "the loss reads back as the same f64"
+    );
+}
+
 /// Reads `json` as `kind` (which must succeed: the reader enforces only types) and returns the writer's verdict on it.
 fn written_ok(kind: &str, json: &Value) -> bool {
     let text = json.to_string();
@@ -311,6 +414,7 @@ fn written_ok(kind: &str, json: &Value) -> bool {
         EventBody::DeckHandover(payload) => event_write_check(&payload),
         EventBody::Settings(payload) => event_write_check(&payload),
         EventBody::ModelFit(payload) => event_write_check(&payload),
+        EventBody::ModelFitKept(payload) => event_write_check(&payload),
         EventBody::Review(payload) => event_write_check(&payload),
         EventBody::ReviewCorrection(payload) => event_write_check(&payload),
         EventBody::ReviewAbandoned(payload) => event_write_check(&payload),
@@ -397,6 +501,89 @@ fn other_rules_are_the_writers_and_the_reader_loads_what_breaks_them() {
     let mut without_model = model_fit_json();
     without_model.as_object_mut().unwrap().remove("model");
     writer_refuses(EventModelFit::KIND, without_model);
+    // This version's fits state the seeds tried and the chosen one's loss; a frozen file may (a research file of format 2 does); the defaults have neither.
+    for field in ["seeds_tried", "loss"] {
+        let mut fit_without = model_fit_fitted_json();
+        fit_without.as_object_mut().unwrap().remove(field);
+        writer_refuses(EventModelFit::KIND, fit_without);
+    }
+    let mut frozen_with_seeds = model_fit_json();
+    frozen_with_seeds["seeds_tried"] = json!([1]);
+    frozen_with_seeds["loss"] = json!(0.5);
+    assert!(written_ok(EventModelFit::KIND, &frozen_with_seeds));
+    let mut frozen_seeds_only = model_fit_json();
+    frozen_seeds_only["seeds_tried"] = json!([1]);
+    writer_refuses(EventModelFit::KIND, frozen_seeds_only);
+    for (seeds, loss) in [
+        (json!([1, 2, 4]), json!(0.5)),
+        (json!([3, 1, 3]), json!(0.5)),
+        (json!([]), json!(0.5)),
+        (json!([1, 2, 3]), json!(-0.1)),
+    ] {
+        let mut fit = model_fit_fitted_json();
+        fit["seeds_tried"] = seeds;
+        fit["loss"] = loss;
+        writer_refuses(EventModelFit::KIND, fit);
+    }
+    let defaults = json!({
+        "source": "default", "model": "fsrs-7", "gaps": "exact-days", "fsrs_revision": "x",
+        "parameters": [0.5], "fallback": false, "seeds_tried": [1], "loss": 0.5
+    });
+    writer_refuses(EventModelFit::KIND, defaults);
+    // An adoption over a model in use beat it by the margin for the two kinds, and only a fit replaces one by loss.
+    for edit in [
+        // 0.0019 lower than a model of the other kind is within its margin of 0.003.
+        (|fit: &mut Value| fit["replaced"]["loss"] = json!(0.5262)) as fn(&mut Value),
+        |fit| {
+            fit.as_object_mut().unwrap().remove("kind");
+        },
+        |fit| fit["replaced"]["margin_other_kind"] = json!(0.0),
+        |fit| fit["kind"] = json!("wobbly"),
+    ] {
+        let mut fit = model_fit_fitted_json();
+        edit(&mut fit);
+        writer_refuses(EventModelFit::KIND, fit);
+    }
+    let mut same_kind = model_fit_fitted_json();
+    same_kind["replaced"]["kind"] = json!("recall-keeps-falling");
+    same_kind["replaced"]["loss"] = json!(0.5262);
+    assert!(
+        written_ok(EventModelFit::KIND, &same_kind),
+        "0.0018 lower beats the same kind's margin"
+    );
+    let mut frozen_replacing = model_fit_json();
+    frozen_replacing["replaced"] = model_fit_fitted_json()["replaced"].clone();
+    writer_refuses(EventModelFit::KIND, frozen_replacing);
+    // Only a frozen file can have been added after analysis, and then with its reason.
+    let mut post_hoc = model_fit_json();
+    post_hoc["frozen_added_after_analysis"] = json!("chosen after looking");
+    assert!(written_ok(EventModelFit::KIND, &post_hoc));
+    post_hoc["frozen_added_after_analysis"] = json!(" ");
+    writer_refuses(EventModelFit::KIND, post_hoc);
+    let mut fit_post_hoc = model_fit_fitted_json();
+    fit_post_hoc["frozen_added_after_analysis"] = json!("chosen after looking");
+    writer_refuses(EventModelFit::KIND, fit_post_hoc);
+    // A kept refit names a chosen seed it tried, losses that kept the model in use, and parameters this build runs.
+    // Of the other kind, 0.0022 lower is within its margin of 0.003; of the same kind it is not within 0.001.
+    let mut same_kind = model_fit_kept_json();
+    same_kind["best_kind"] = json!("recall-levels-off");
+    writer_refuses(EventModelFitKept::KIND, same_kind);
+    for edit in [
+        (|kept: &mut Value| kept["best_seed"] = json!(7)) as fn(&mut Value),
+        |kept| kept["seeds_tried"] = json!([1, 2, 2]),
+        |kept| kept["best_loss"] = json!(0.5),
+        |kept| kept["incumbent_loss"] = json!(-1.0),
+        |kept| kept["margin_same_kind"] = json!(0.0),
+        |kept| kept["margin_other_kind"] = json!(-0.003),
+        |kept| kept["best_parameters"] = json!([0.5]),
+        |kept| kept["model"] = json!("fsrs-8"),
+        |kept| kept["best_kind"] = json!("wobbly"),
+        |kept| kept["incumbent_kind"] = json!("wobbly"),
+    ] {
+        let mut kept = model_fit_kept_json();
+        edit(&mut kept);
+        writer_refuses(EventModelFitKept::KIND, kept);
+    }
     // A settings value out of today's range may be fine for a later version: it loads, and only the writer refuses it.
     for (threshold, gap) in [(1.0, 0), (0.0, 0), (0.5, -1), (0.5, 400 * 86_400_000_i64)] {
         writer_refuses(

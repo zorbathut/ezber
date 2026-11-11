@@ -15,6 +15,7 @@ pub mod event_ledger;
 pub mod history;
 pub mod media;
 pub mod model;
+pub mod model_fingerprint;
 pub mod model_source;
 pub mod scheduler;
 pub mod session;

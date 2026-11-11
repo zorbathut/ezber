@@ -8,13 +8,21 @@ use ezber_core::anki_read::AnkiDeckKind;
 use ezber_core::anki_snapshot::SnapshotStored;
 use ezber_core::deck_handover::{CardLeftTo, ConflictKind};
 use ezber_core::event::{
-    EventFocusLapse, EventImport, EventModelSource, EventRevealButton, card_id_anki,
+    EventFocusLapse, EventImport, EventModelKind, EventModelSource, EventRevealButton, card_id_anki,
 };
 use ezber_core::event_ledger::LedgerEntry;
 use ezber_core::history::Grade;
 use ezber_core::media::MediaSkipKind as CoreSkipKind;
+use ezber_core::model::ModelCrossing;
+use ezber_core::model_fingerprint::{
+    MODEL_FINGERPRINT_LAPSE_THRESHOLD, MODEL_FINGERPRINT_RECALL_AFTER_MS,
+    MODEL_FINGERPRINT_TWO_PASSES_GAP_MS, MODEL_WORKLOAD_DAYS, ModelFingerprint, ModelFitKind,
+};
 use ezber_core::scheduler::{SchedulerAnomalyKind, SchedulerChoice};
-use ezber_core::session::{SessionNext, SessionOutlook, SessionStatus, SessionWritten};
+use ezber_core::session::{
+    SessionModelComparison, SessionModelStatus, SessionNext, SessionOutlook, SessionStatus,
+    SessionWritten,
+};
 use ezber_core::store::anki_import_prepare;
 use ezber_core::template::MediaBase;
 
@@ -22,12 +30,13 @@ use crate::app_state::{AppSession, AppState};
 use crate::dto::{
     AppInfo, CardNotice, CardProblem, DeckHandoverRequest, ErrorReport, EventSkipped,
     EventUnreadable, EventWritten, FocusLapse, ImportRun, ImportRunRequest, ImportSnapshot,
-    ImportSummary, MediaSkipKind, MediaSkipped, MediaSound, ModelSource, RevealButton,
-    ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer, ReviewCard, ReviewContinueRequest,
-    ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPick, ReviewPrevious,
-    ReviewPreviousCard, ReviewRevealRequest, ReviewShownRequest, SchedulerAnomaly,
+    ImportSummary, MediaSkipKind, MediaSkipped, MediaSound, ModelDue, ModelKind, ModelSource,
+    RevealButton, ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer, ReviewCard,
+    ReviewContinueRequest, ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPick,
+    ReviewPrevious, ReviewPreviousCard, ReviewRevealRequest, ReviewShownRequest, SchedulerAnomaly,
     SchedulerAnomalyKind as AnomalyKind, SettingsSetRequest, Status, StatusCardLeft, StatusDeck,
-    StatusMedia, StatusModel, StatusOutlook, StatusSettings, StatusUnsupported,
+    StatusMedia, StatusModel, StatusModelComparison, StatusModelFingerprint, StatusModelKept,
+    StatusModelReplaced, StatusOutlook, StatusSettings, StatusUnsupported,
 };
 
 pub fn app_info(state: &AppState) -> Result<AppInfo, ErrorReport> {
@@ -173,6 +182,118 @@ fn outlook(outlook: Result<SessionOutlook, Error>) -> StatusOutlook {
     }
 }
 
+fn model_due(crossing: ModelCrossing) -> ModelDue {
+    match crossing {
+        ModelCrossing::AlreadyBelow => ModelDue::AlreadyBelow,
+        ModelCrossing::At { elapsed_ms } => ModelDue::After { elapsed_ms },
+        ModelCrossing::NotWithin { horizon_ms } => ModelDue::NotWithin { horizon_ms },
+    }
+}
+
+fn model_kind(kind: ModelFitKind) -> ModelKind {
+    match kind {
+        ModelFitKind::RecallKeepsFalling => ModelKind::RecallKeepsFalling,
+        ModelFitKind::RecallLevelsOff => ModelKind::RecallLevelsOff,
+    }
+}
+
+/// A kind as the log records it, a word a later version wrote kept as it is.
+fn model_kind_event(kind: &EventModelKind) -> ModelKind {
+    match kind {
+        EventModelKind::RecallKeepsFalling => ModelKind::RecallKeepsFalling,
+        EventModelKind::RecallLevelsOff => ModelKind::RecallLevelsOff,
+        EventModelKind::Other(word) => ModelKind::Other(word.clone()),
+    }
+}
+
+fn status_fingerprint(fingerprint: &ModelFingerprint) -> StatusModelFingerprint {
+    StatusModelFingerprint {
+        recall_after_two_passes: fingerprint.recall_after_two_passes,
+        recall_after_ms: MODEL_FINGERPRINT_RECALL_AFTER_MS,
+        two_passes_gap_ms: MODEL_FINGERPRINT_TWO_PASSES_GAP_MS,
+        kind: model_kind(fingerprint.kind),
+        first_good_due: model_due(fingerprint.first_good_due),
+        lapse_due: model_due(fingerprint.lapse_due),
+        lapse_threshold: MODEL_FINGERPRINT_LAPSE_THRESHOLD,
+        reviews_per_day: fingerprint.workload.reviews_per_day,
+        workload_days: MODEL_WORKLOAD_DAYS as u64,
+        workload_cards: fingerprint.workload.cards as u64,
+        workload_cards_unusable: fingerprint.workload.cards_unusable as u64,
+        workload_cards_capped: fingerprint.workload.cards_capped as u64,
+    }
+}
+
+fn status_comparison(
+    comparison: Result<SessionModelComparison, String>,
+) -> (Option<StatusModelComparison>, Option<String>) {
+    match comparison {
+        Ok(comparison) => (
+            Some(StatusModelComparison {
+                fingerprint: status_fingerprint(&comparison.fingerprint),
+                kind_changed: comparison.change.kind_changed,
+                workload_change_large: comparison.change.workload_change_large,
+                first_good_due_change_large: comparison.change.first_good_due_change_large,
+                flagged: comparison.change.flagged(),
+            }),
+            None,
+        ),
+        Err(problem) => (None, Some(problem)),
+    }
+}
+
+fn status_model(model: SessionModelStatus) -> StatusModel {
+    let payload = model.entry.payload;
+    let (fingerprint, fingerprint_problem) = match model.fingerprint {
+        Ok(fingerprint) => (Some(status_fingerprint(&fingerprint)), None),
+        Err(problem) => (None, Some(problem)),
+    };
+    StatusModel {
+        event_id: model.entry.event_id,
+        time_ms: model.entry.time_ms,
+        source: model_source(&payload.source),
+        frozen_path: payload.frozen_path,
+        frozen_condition: payload.frozen_condition,
+        data_cutoff_ms: payload.data_cutoff_ms,
+        reviews_after_cutoff: model.reviews_after_cutoff,
+        seed: payload.seed,
+        seed_count: payload.seeds_tried.map(|seeds| seeds.len() as u64),
+        loss: payload.loss,
+        training_targets: payload.training_targets,
+        added_after_analysis: payload.frozen_added_after_analysis,
+        fingerprint,
+        fingerprint_problem,
+        kept: model.kept.map(|kept| {
+            let (comparison, comparison_problem) = status_comparison(kept.comparison);
+            let payload = kept.entry.payload;
+            StatusModelKept {
+                event_id: kept.entry.event_id,
+                time_ms: kept.entry.time_ms,
+                seed_count: payload.seeds_tried.len() as u64,
+                best_seed: payload.best_seed,
+                best_loss: payload.best_loss,
+                best_kind: model_kind_event(&payload.best_kind),
+                incumbent_loss: payload.incumbent_loss,
+                incumbent_kind: model_kind_event(&payload.incumbent_kind),
+                margin_same_kind: payload.margin_same_kind,
+                margin_other_kind: payload.margin_other_kind,
+                training_targets: payload.training_targets,
+                comparison,
+                comparison_problem,
+            }
+        }),
+        replaced: model.replaced.map(|replaced| {
+            let (comparison, comparison_problem) = status_comparison(replaced.comparison);
+            StatusModelReplaced {
+                event_id: replaced.entry.event_id,
+                time_ms: replaced.entry.time_ms,
+                source: model_source(&replaced.entry.payload.source),
+                comparison,
+                comparison_problem,
+            }
+        }),
+    }
+}
+
 fn status_of(status: SessionStatus, outlook_now: Result<SessionOutlook, Error>) -> Status {
     let mut unsupported: BTreeMap<String, u64> = BTreeMap::new();
     for (_, reason) in &status.unsupported {
@@ -237,15 +358,7 @@ fn status_of(status: SessionStatus, outlook_now: Result<SessionOutlook, Error>) 
             })
             .collect(),
         decks_missing: status.decks_missing,
-        model: status.model.map(|model| StatusModel {
-            event_id: model.entry.event_id,
-            time_ms: model.entry.time_ms,
-            source: model_source(&model.entry.payload.source),
-            frozen_path: model.entry.payload.frozen_path,
-            frozen_condition: model.entry.payload.frozen_condition,
-            data_cutoff_ms: model.entry.payload.data_cutoff_ms,
-            reviews_after_cutoff: model.reviews_after_cutoff,
-        }),
+        model: status.model.map(status_model),
         models_unusable: status
             .models_unusable
             .into_iter()

@@ -389,6 +389,53 @@ event_vocabulary!(
     }
 );
 
+event_vocabulary!(
+    /// Which of the two kinds of fit a model's parameters are (`model_fingerprint::ModelFitKind`), as the writer classified them.
+    EventModelKind {
+        RecallKeepsFalling = "recall-keeps-falling",
+        RecallLevelsOff = "recall-levels-off",
+    }
+);
+
+/// The model in use that a fit replaced, and the rule it was replaced by: the fit's loss on the same reviews was lower than `loss` by more than `margin_same_kind` if both are of one kind, by more than `margin_other_kind` if not (`model_source::model_fit_choose`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EventModelFitReplaced {
+    pub model_fit_event_id: String,
+    /// Its mean log loss over the reviews the fit was trained on.
+    pub loss: f64,
+    pub kind: EventModelKind,
+    pub margin_same_kind: f64,
+    pub margin_other_kind: f64,
+    #[serde(skip)]
+    pub extra: EventExtra,
+}
+
+fn margins_check(same_kind: f64, other_kind: f64) -> Result<(), String> {
+    for margin in [same_kind, other_kind] {
+        if !(margin.is_finite() && margin > 0.0) {
+            return Err(format!("a margin of {margin} is not a positive amount"));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a fit of `kind` with `loss` beats a model in use of `incumbent_kind` with `incumbent_loss` by the margin for the two kinds.
+fn margin_beaten(
+    loss: f64,
+    kind: &EventModelKind,
+    incumbent_loss: f64,
+    incumbent_kind: &EventModelKind,
+    margin_same_kind: f64,
+    margin_other_kind: f64,
+) -> bool {
+    let margin = if kind == incumbent_kind {
+        margin_same_kind
+    } else {
+        margin_other_kind
+    };
+    crate::model_source::model_fit_beats(loss, incumbent_loss, margin)
+}
+
 /// A memory model's parameters, from now on the model in use, unless this build cannot run them (see `model_source`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EventModelFit {
@@ -412,9 +459,28 @@ pub struct EventModelFit {
     pub fsrs_revision: String,
     /// The model's parameters, as JSON numbers that read back as the same `f32`s.
     pub parameters: Vec<f32>,
-    /// The training seed; absent for the defaults.
+    /// The training seed; absent for the defaults. Of several seeds tried, the one chosen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
+    /// Every seed fitted, in the order given, including any that fell back or failed; the parameters are the fit of `seed`, the one chosen (see `model_source::model_fit_choose`). A list, not a count, so the record does not rest on a convention for which seeds a count means. Absent from fits written before the field existed (one seed, `seed`), from frozen files that do not say, and for the defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seeds_tried: Option<Vec<u64>>,
+    /// The chosen fit's mean log loss over the reviews it was trained on (`model::model_loss`), present with `seeds_tried`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loss: Option<f64>,
+    /// Which kind of fit the parameters are, as the writer classified them; absent from events written before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<EventModelKind>,
+    /// For a fit adopted over a model in use that was scored on the same reviews: that model and the rule it lost by. Absent when there was none.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "event_part_option"
+    )]
+    pub replaced: Option<EventModelFitReplaced>,
+    /// For a frozen file made after its snapshot had been analysed (research format 2 on): the file's reason, so that it is not mistaken for a pre-registered check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen_added_after_analysis: Option<String>,
     /// The reviews trained on (every review after the first of each learning run); absent when the source does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub training_targets: Option<u64>,
@@ -436,6 +502,29 @@ pub struct EventModelFit {
     pub extra: EventExtra,
 }
 
+/// A list of seeds tried names each seed once and includes the chosen one.
+fn seeds_check(seeds: &[u64], chosen: Option<u64>) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    if let Some(seed) = seeds.iter().find(|&&seed| !seen.insert(seed)) {
+        return Err(format!("seed {seed} is listed twice among the seeds tried"));
+    }
+    match chosen {
+        Some(chosen) if seen.contains(&chosen) => Ok(()),
+        Some(chosen) => Err(format!(
+            "the chosen seed {chosen} is not among the seeds tried"
+        )),
+        None => Err("seeds tried name a chosen seed".to_string()),
+    }
+}
+
+fn loss_check(loss: f64) -> Result<(), String> {
+    if loss.is_finite() && loss >= 0.0 {
+        Ok(())
+    } else {
+        Err(format!("a loss of {loss} is not a mean log loss"))
+    }
+}
+
 event_fields_checked!(EventModelFit, |fit| {
     fit.source.known()?;
     fit.model.as_ref().ok_or("the model is named")?.known()?;
@@ -449,14 +538,52 @@ event_fields_checked!(EventModelFit, |fit| {
     if fit.fallback {
         return Err("a fallback fit is not recorded".to_string());
     }
+    match (&fit.seeds_tried, fit.loss) {
+        (None, None) => {}
+        (Some(seeds), Some(loss)) => {
+            seeds_check(seeds, fit.seed)?;
+            loss_check(loss)?;
+        }
+        _ => return Err("the seeds tried and the loss are present together".to_string()),
+    }
+    if let Some(kind) = &fit.kind {
+        kind.known()?;
+    }
+    if let Some(replaced) = &fit.replaced {
+        replaced.kind.known()?;
+        loss_check(replaced.loss)?;
+        margins_check(replaced.margin_same_kind, replaced.margin_other_kind)?;
+        let (Some(loss), Some(kind), EventModelSource::Fit) = (fit.loss, &fit.kind, &fit.source)
+        else {
+            return Err("only a fit, with its loss and kind, replaces a model by loss".to_string());
+        };
+        if !margin_beaten(
+            loss,
+            kind,
+            replaced.loss,
+            &replaced.kind,
+            replaced.margin_same_kind,
+            replaced.margin_other_kind,
+        ) {
+            return Err(
+                "a fit replacing a model beat it by the margin for their kinds".to_string(),
+            );
+        }
+    }
+    if let Some(reason) = &fit.frozen_added_after_analysis
+        && (fit.source != EventModelSource::FrozenFile || reason.trim().is_empty())
+    {
+        return Err("only a frozen file is added after analysis, with its reason".to_string());
+    }
     match fit.source {
         EventModelSource::Fit
             if frozen.iter().any(|&present| present)
                 || !trained.iter().all(|&present| present)
                 || fit.training_targets.is_none()
-                || fit.training_instances.is_none() =>
+                || fit.training_instances.is_none()
+                || fit.seeds_tried.is_none() =>
         {
-            Err("a fit names no frozen file and states its seed, cutoff, targets and instances".to_string())
+            Err("a fit names no frozen file and states its seed, the seeds tried, its loss, cutoff, targets and instances".to_string())
         }
         EventModelSource::FrozenFile
             if !frozen.iter().all(|&present| present) || !trained.iter().all(|&present| present) =>
@@ -467,12 +594,76 @@ event_fields_checked!(EventModelFit, |fit| {
             if frozen.iter().any(|&present| present)
                 || trained.iter().any(|&present| present)
                 || fit.training_targets.is_some()
-                || fit.training_instances.is_some() =>
+                || fit.training_instances.is_some()
+                || fit.seeds_tried.is_some() =>
         {
             Err("the defaults come from no file, seed, cutoff or training".to_string())
         }
         _ => Ok(()),
     }
+});
+
+/// A refit that left the model in use in place: no fit beat it, on the same reviews, by the margin for their kinds (see `model_source::model_fit_choose`). Nothing changes with it; it puts the attempt on record, with the best fit that lost. The model in use stays the latest usable `model-fit`, and a version that does not know this kind skips it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EventModelFitKept {
+    /// The `model-fit` event of the model kept.
+    pub model_fit_event_id: String,
+    /// The kept model's mean log loss over the reviews below, and its kind.
+    pub incumbent_loss: f64,
+    pub incumbent_kind: EventModelKind,
+    /// How much lower a fit's loss had to be to replace the model: of its kind, and of the other kind.
+    pub margin_same_kind: f64,
+    pub margin_other_kind: f64,
+    /// The model and gaps the new fits were made for.
+    pub model: EventModelName,
+    pub gaps: EventModelGaps,
+    pub fsrs_revision: String,
+    /// Every seed fitted, in the order given, including any that fell back or failed.
+    pub seeds_tried: Vec<u64>,
+    /// The best of them by loss alone (a tie going to the lowest seed), its loss, kind and parameters.
+    pub best_seed: u64,
+    pub best_loss: f64,
+    pub best_kind: EventModelKind,
+    pub best_parameters: Vec<f32>,
+    /// The reviews both losses are over, as for `EventModelFit`.
+    pub training_targets: u64,
+    pub training_instances: u64,
+    pub data_cutoff_ms: i64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "event_part_option"
+    )]
+    pub client: Option<EventClient>,
+    #[serde(skip)]
+    pub extra: EventExtra,
+}
+
+event_fields_checked!(EventModelFitKept, |kept| {
+    kept.model.known()?;
+    kept.gaps.known()?;
+    kept.incumbent_kind.known()?;
+    kept.best_kind.known()?;
+    seeds_check(&kept.seeds_tried, Some(kept.best_seed))?;
+    loss_check(kept.incumbent_loss)?;
+    loss_check(kept.best_loss)?;
+    margins_check(kept.margin_same_kind, kept.margin_other_kind)?;
+    if margin_beaten(
+        kept.best_loss,
+        &kept.best_kind,
+        kept.incumbent_loss,
+        &kept.incumbent_kind,
+        kept.margin_same_kind,
+        kept.margin_other_kind,
+    ) {
+        return Err(
+            "a fit better by the margin for its kind replaces the model; it is not kept"
+                .to_string(),
+        );
+    }
+    crate::model::Model::new(&kept.best_parameters)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 });
 
 /// Which version of a card's content was shown: the content is recoverable from the import's snapshot.
@@ -820,12 +1011,14 @@ event_payload!(EventImport, "import");
 event_payload!(EventDeckHandover, "deck-handover");
 event_payload!(EventSettings, "settings");
 event_payload!(EventModelFit, "model-fit");
+event_payload!(EventModelFitKept, "model-fit-kept");
 event_payload!(EventReview, "review");
 event_payload!(EventReviewCorrection, "review-correction");
 event_payload!(EventReviewAbandoned, "review-abandoned");
 
 event_fields_plain!(
     EventImport,
+    EventModelFitReplaced,
     EventClient,
     EventHandoverCard,
     EventCardContent,
@@ -843,6 +1036,7 @@ pub enum EventBody {
     DeckHandover(EventDeckHandover),
     Settings(EventSettings),
     ModelFit(EventModelFit),
+    ModelFitKept(EventModelFitKept),
     Review(EventReview),
     ReviewCorrection(EventReviewCorrection),
     ReviewAbandoned(EventReviewAbandoned),
@@ -861,6 +1055,7 @@ impl EventBody {
             EventDeckHandover::KIND => EventBody::DeckHandover(event_payload_parse(payload)?),
             EventSettings::KIND => EventBody::Settings(event_payload_parse(payload)?),
             EventModelFit::KIND => EventBody::ModelFit(event_payload_parse(payload)?),
+            EventModelFitKept::KIND => EventBody::ModelFitKept(event_payload_parse(payload)?),
             EventReview::KIND => EventBody::Review(event_payload_parse(payload)?),
             EventReviewCorrection::KIND => {
                 EventBody::ReviewCorrection(event_payload_parse(payload)?)

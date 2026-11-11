@@ -7,10 +7,15 @@ use ezber_core::history::{
     ANKI_KIND_LEARNING, ANKI_KIND_REVIEW, Grade, HistoryAnkiRow, HistoryCard, HistoryEzberReview,
     HistoryInstance, HistoryResponse, HistoryReview,
 };
+use std::num::NonZeroUsize;
+
 use ezber_core::model::{
-    MODEL_CROSSING_HORIZON_MS, MODEL_DAY_MS, MODEL_DEFAULT_PARAMETERS, Model, ModelCrossing,
-    ModelError, ModelFallback, ModelTarget, model_days, model_fit,
+    MODEL_CROSSING_HORIZON_MS, MODEL_DAY_MS, MODEL_DEFAULT_PARAMETERS, MODEL_FIT_SEEDS_MAX,
+    MODEL_FIT_THREADS_MAX, Model, ModelCrossing, ModelError, ModelFallback, ModelFit, ModelFitBest,
+    ModelItems, ModelSeedOutcome, ModelTarget, model_days, model_fit, model_fit_best,
+    model_fit_seeds, model_fit_threads, model_loss,
 };
+use ezber_core::model_fingerprint::model_fit_kind;
 
 const SECOND_MS: i64 = 1_000;
 const MINUTE_MS: i64 = 60 * SECOND_MS;
@@ -364,6 +369,348 @@ fn fitting_enough_data_trains_and_is_repeatable() {
     assert!(Model::new(&first.parameters).is_ok());
 }
 
+// The loss and the best of several seeds.
+
+/// The mean log loss over `items`' targets worked out one target at a time, each predicted through `Model::state` and `Model::recall` (the path parity test 2 holds bit-equal to the research driver), with the research package's clip.
+fn loss_by_hand(instances: &[HistoryInstance], model: &Model) -> f64 {
+    let items = ModelItems::from_instances(instances);
+    let losses: Vec<f64> = items
+        .targets()
+        .iter()
+        .map(|target| {
+            let instance = &instances[target.instance];
+            let state = model
+                .state(instance.prefix(target.position).unwrap())
+                .unwrap();
+            let p = f64::from(model.recall(&state, instance.run().gaps_ms()[target.position]))
+                .clamp(1e-6, 1.0 - 1e-6);
+            if instance.reviews()[target.position].grade == Grade::Again {
+                -(1.0 - p).ln()
+            } else {
+                -p.ln()
+            }
+        })
+        .collect();
+    losses.iter().sum::<f64>() / losses.len() as f64
+}
+
+#[test]
+fn the_loss_is_the_mean_log_loss_of_every_target_predicted_from_its_history() {
+    let instances = [
+        instance(&[
+            (0, Grade::Good),
+            (DAY_MS, Grade::Good),
+            (4 * DAY_MS, Grade::Again),
+            (4 * DAY_MS + 10 * MINUTE_MS, Grade::Hard),
+        ]),
+        instance(&[(0, Grade::Again), (MINUTE_MS, Grade::Easy)]),
+        instance(&[(5 * DAY_MS, Grade::Good)]),
+    ];
+    let model = default_model();
+    let loss = model_loss(&ModelItems::from_instances(&instances), &model).unwrap();
+    assert!(
+        (loss - loss_by_hand(&instances, &model)).abs() < 1e-12,
+        "{loss}"
+    );
+    // Four targets; a different model gives a different loss.
+    let frozen = Model::new(&frozen_c4()).unwrap();
+    let other = model_loss(&ModelItems::from_instances(&instances), &frozen).unwrap();
+    assert!((other - loss_by_hand(&instances, &frozen)).abs() < 1e-12);
+    assert_ne!(loss, other);
+}
+
+#[test]
+fn the_loss_of_no_targets_is_refused() {
+    let only_first_reviews = [instance(&[(0, Grade::Good)])];
+    assert_eq!(
+        model_loss(
+            &ModelItems::from_instances(&only_first_reviews),
+            &default_model()
+        ),
+        Err(ModelError::LossNothing)
+    );
+}
+
+#[test]
+fn fit_seeds_count_from_one_up_to_a_bound() {
+    assert_eq!(model_fit_seeds(3), Ok(vec![1, 2, 3]));
+    assert_eq!(model_fit_seeds(1), Ok(vec![1]));
+    assert_eq!(
+        model_fit_seeds(MODEL_FIT_SEEDS_MAX).unwrap().len() as u64,
+        MODEL_FIT_SEEDS_MAX
+    );
+    assert!(matches!(
+        model_fit_seeds(0),
+        Err(ModelError::FitSeeds { .. })
+    ));
+    assert!(matches!(
+        model_fit_seeds(MODEL_FIT_SEEDS_MAX + 1),
+        Err(ModelError::FitSeeds { .. })
+    ));
+    assert_eq!(MODEL_FIT_SEEDS_MAX, 1000);
+}
+
+#[test]
+fn fit_threads_are_the_cores_up_to_a_cap() {
+    let n = |count| NonZeroUsize::new(count).unwrap();
+    assert_eq!(model_fit_threads(n(3)), n(3));
+    assert_eq!(model_fit_threads(n(64)), n(MODEL_FIT_THREADS_MAX));
+    assert_eq!(MODEL_FIT_THREADS_MAX, 8);
+}
+
+/// Parameter sets for a fake fitter, and the loss of each on `items`.
+struct FitVariants {
+    items: ModelItems,
+    defaults: Vec<f32>,
+    fitted: Vec<f32>,
+}
+
+impl FitVariants {
+    fn new() -> FitVariants {
+        let items = ModelItems::from_instances(&synthetic_instances(60, 12));
+        let fitted = model_fit(&items, 7).unwrap().parameters;
+        FitVariants {
+            items,
+            defaults: MODEL_DEFAULT_PARAMETERS.to_vec(),
+            fitted,
+        }
+    }
+
+    fn loss(&self, parameters: &[f32]) -> f64 {
+        model_loss(&self.items, &Model::new(parameters).unwrap()).unwrap()
+    }
+}
+
+fn trained(parameters: &[f32]) -> Result<ModelFit, ModelError> {
+    Ok(ModelFit {
+        parameters: parameters.to_vec(),
+        fallback: ModelFallback::None,
+    })
+}
+
+fn threads(count: usize) -> NonZeroUsize {
+    NonZeroUsize::new(count).unwrap()
+}
+
+fn loss_of(best: &ModelFitBest, seed: u64) -> Option<f64> {
+    best.tried()
+        .iter()
+        .find(|tried| tried.seed == seed)
+        .and_then(|tried| tried.trained())
+        .map(|trained| trained.loss)
+}
+
+#[test]
+fn the_best_of_several_seeds_is_the_lowest_loss_and_each_seed_is_reported() {
+    let variants = FitVariants::new();
+    assert!(variants.loss(&variants.fitted) < variants.loss(&variants.defaults));
+    let best = model_fit_best(&variants.items, &[1, 2, 3], threads(2), |_, seed| {
+        trained(if seed == 2 {
+            &variants.fitted
+        } else {
+            &variants.defaults
+        })
+    })
+    .unwrap();
+    let chosen = best.chosen().unwrap();
+    assert_eq!(chosen.seed, 2);
+    let trained = chosen.trained().unwrap();
+    assert_eq!(trained.parameters, variants.fitted);
+    assert_eq!(trained.loss, variants.loss(&variants.fitted));
+    assert_eq!(
+        trained.kind,
+        model_fit_kind(&Model::new(&variants.fitted).unwrap()).unwrap()
+    );
+    let order: Vec<u64> = best.tried().iter().map(|tried| tried.seed).collect();
+    assert_eq!(order, [1, 2, 3]);
+    let defaults = Some(variants.loss(&variants.defaults));
+    assert_eq!([loss_of(&best, 1), loss_of(&best, 3)], [defaults, defaults]);
+}
+
+#[test]
+fn a_tie_goes_to_the_lowest_seed_whatever_order_the_seeds_are_given_in() {
+    let variants = FitVariants::new();
+    let best = model_fit_best(&variants.items, &[9, 4, 6, 5], threads(3), |_, seed| {
+        trained(if seed == 9 {
+            &variants.defaults
+        } else {
+            &variants.fitted
+        })
+    })
+    .unwrap();
+    assert_eq!(best.chosen().unwrap().seed, 4);
+    let order: Vec<u64> = best.tried().iter().map(|seed| seed.seed).collect();
+    assert_eq!(order, [9, 4, 6, 5], "reported in the order given");
+}
+
+#[test]
+fn the_best_of_one_kind_is_found_among_all_kinds() {
+    use ezber_core::model_fingerprint::ModelFitKind;
+    let variants = FitVariants::new();
+    // The frozen parameters are of the kind whose long-range recall keeps falling, the library's defaults of the other.
+    let frozen = frozen_c4();
+    let best = model_fit_best(&variants.items, &[3, 1, 2], threads(2), |_, seed| {
+        trained(if seed == 2 {
+            &variants.defaults
+        } else {
+            &frozen
+        })
+    })
+    .unwrap();
+    let kind_of = |seed| {
+        best.tried()
+            .iter()
+            .find(|tried| tried.seed == seed)
+            .unwrap()
+            .trained()
+            .unwrap()
+            .kind
+    };
+    assert_eq!(kind_of(1), ModelFitKind::RecallKeepsFalling);
+    assert_eq!(kind_of(2), ModelFitKind::RecallLevelsOff);
+    let falling = best.chosen_of_kind(|kind| kind == ModelFitKind::RecallKeepsFalling);
+    assert_eq!(
+        falling.map(|chosen| chosen.seed),
+        Some(1),
+        "a tie within the kind goes to the lowest seed"
+    );
+    let levels = best.chosen_of_kind(|kind| kind == ModelFitKind::RecallLevelsOff);
+    assert_eq!(levels.map(|chosen| chosen.seed), Some(2));
+    assert_eq!(best.chosen_of_kind(|_| false), None);
+    assert_eq!(best.chosen_of_kind(|_| true), best.chosen());
+}
+
+#[test]
+fn a_fit_that_fell_back_is_never_chosen_and_all_falling_back_chooses_nothing() {
+    let variants = FitVariants::new();
+    // The fallback carries the best parameters, so only its exclusion keeps it from being chosen.
+    let best = model_fit_best(&variants.items, &[1, 2], threads(2), |_, seed| {
+        Ok(ModelFit {
+            parameters: if seed == 1 {
+                variants.fitted.clone()
+            } else {
+                variants.defaults.clone()
+            },
+            fallback: if seed == 1 {
+                ModelFallback::Default
+            } else {
+                ModelFallback::None
+            },
+        })
+    })
+    .unwrap();
+    assert_eq!(best.chosen().unwrap().seed, 2);
+    assert_eq!(best.tried()[0].outcome, ModelSeedOutcome::FellBack);
+    let none = model_fit_best(&variants.items, &[1, 2, 3], threads(2), |_, _| {
+        Ok(ModelFit {
+            parameters: variants.defaults.clone(),
+            fallback: ModelFallback::Default,
+        })
+    })
+    .unwrap();
+    assert_eq!(none.chosen(), None);
+    assert_eq!(none.tried().len(), 3);
+}
+
+#[test]
+fn the_best_of_several_seeds_does_not_depend_on_which_fit_finishes_first() {
+    let variants = FitVariants::new();
+    // Earlier seeds take longer, so on several threads they finish last.
+    let fit = |_: &ModelItems, seed: u64| {
+        std::thread::sleep(std::time::Duration::from_millis(5 * (8 - seed)));
+        trained(if seed.is_multiple_of(3) {
+            &variants.fitted
+        } else {
+            &variants.defaults
+        })
+    };
+    let seeds = model_fit_seeds(7).unwrap();
+    let one = model_fit_best(&variants.items, &seeds, threads(1), fit).unwrap();
+    let many = model_fit_best(&variants.items, &seeds, threads(7), fit).unwrap();
+    assert_eq!(one, many);
+    assert_eq!(many.chosen().unwrap().seed, 3);
+}
+
+#[test]
+fn a_seed_that_fails_is_reported_with_its_reason_and_the_others_still_count() {
+    let variants = FitVariants::new();
+    let mut unusable = variants.fitted.clone();
+    unusable[5] = 99.0;
+    let best = model_fit_best(
+        &variants.items,
+        &[1, 2, 3],
+        threads(3),
+        |_, seed| match seed {
+            1 => Err(ModelError::FitFailed {
+                detail: "test-failure".to_string(),
+            }),
+            2 => trained(&unusable),
+            _ => trained(&variants.defaults),
+        },
+    )
+    .unwrap();
+    assert_eq!(best.chosen().unwrap().seed, 3);
+    let ModelSeedOutcome::Failed { reason } = &best.tried()[0].outcome else {
+        panic!("seed 1 failed: {:?}", best.tried()[0])
+    };
+    assert!(reason.contains("test-failure"), "{reason}");
+    assert!(
+        matches!(best.tried()[1].outcome, ModelSeedOutcome::Failed { .. }),
+        "parameters the model refuses are a failure"
+    );
+    let all = model_fit_best(&variants.items, &[1, 2], threads(2), |_, _| {
+        Err(ModelError::FitFailed {
+            detail: "test-failure".to_string(),
+        })
+    })
+    .unwrap();
+    assert_eq!(all.chosen(), None);
+}
+
+#[test]
+fn bad_seed_lists_and_items_with_no_target_are_refused_before_fitting() {
+    let variants = FitVariants::new();
+    let never = |_: &ModelItems, _: u64| -> Result<ModelFit, ModelError> {
+        panic!("nothing is fitted for a refused seed list")
+    };
+    for seeds in [
+        vec![],
+        vec![1, 2, 1],
+        (1..=MODEL_FIT_SEEDS_MAX + 1).collect::<Vec<u64>>(),
+    ] {
+        assert!(matches!(
+            model_fit_best(&variants.items, &seeds, threads(1), never),
+            Err(ModelError::FitSeeds { .. })
+        ));
+    }
+    let nothing = ModelItems::from_instances(&[instance(&[(0, Grade::Good)])]);
+    assert_eq!(
+        model_fit_best(&nothing, &[1], threads(1), never),
+        Err(ModelError::FitNothing)
+    );
+}
+
+#[test]
+fn the_best_of_real_fits_is_one_of_them() {
+    let variants = FitVariants::new();
+    let best = model_fit_best(&variants.items, &[7, 8], threads(2), model_fit).unwrap();
+    let chosen = best.chosen().unwrap();
+    assert_eq!(
+        chosen.trained().unwrap().parameters,
+        model_fit(&variants.items, chosen.seed).unwrap().parameters,
+        "a fit on a worker thread is the fit on this one"
+    );
+    let losses: Vec<f64> = best
+        .tried()
+        .iter()
+        .map(|seed| seed.trained().unwrap().loss)
+        .collect();
+    assert_eq!(
+        chosen.trained().unwrap().loss,
+        losses.iter().copied().fold(f64::INFINITY, f64::min)
+    );
+}
+
 #[test]
 fn anki_and_ezber_halves_of_one_history_give_one_state() {
     // The model reads only times and grades: the same reviews from either source give the same state.
@@ -532,6 +879,38 @@ fn parity_fit_reproduces_the_frozen_parameters() {
     let identical = fit.parameters == export.c4_parameters;
     println!("parity 3: max |core fit - frozen| = {max_difference:e}; identical: {identical}");
     assert!(max_difference <= 1e-6, "{differences:?}");
+}
+
+/// The frozen parameters' in-sample log loss on the snapshot: the core's `model_loss`, and the same mean over the research driver's predictions (the export's `p`) with the research package's clip. `research/tests/test_loss_slow.py` holds the research package's own loss to the same figure (`LOSS_FROZEN_C4`).
+const PARITY_LOSS_FROZEN_C4: f64 = 0.528_094_515;
+
+#[test]
+#[ignore = "needs EZBER_PARITY_DIR: the private snapshot's export"]
+fn parity_loss_with_the_frozen_parameters() {
+    let export = parity::load();
+    let instances = parity_instances(&export);
+    let items = ModelItems::from_instances(&instances);
+    let ours = model_loss(&items, &Model::new(&export.c4_parameters).unwrap()).unwrap();
+    let theirs: Vec<f64> = export
+        .targets()
+        .iter()
+        .map(|target| {
+            let p = target.p.clamp(1e-6, 1.0 - 1e-6);
+            if export.instances[target.instance].ratings[target.position] > 1 {
+                -p.ln()
+            } else {
+                -(1.0 - p).ln()
+            }
+        })
+        .collect();
+    let theirs = theirs.iter().sum::<f64>() / theirs.len() as f64;
+    println!(
+        "parity 4: {} targets; core loss {ours:.9}, from the driver's predictions {theirs:.9}, |difference| {:e}",
+        items.targets().len(),
+        (ours - theirs).abs()
+    );
+    assert!((ours - theirs).abs() <= 1e-6);
+    assert!((ours - PARITY_LOSS_FROZEN_C4).abs() <= 1e-6, "{ours}");
 }
 
 /// Figures for the design: with the frozen parameters, how long after a new card's reviews its predicted recall falls below 0.85. Numbers only; run with `cargo test -p ezber-core --test model -- --ignored --nocapture report_frozen_crossings`.

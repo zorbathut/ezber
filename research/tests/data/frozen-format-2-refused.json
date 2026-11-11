@@ -1,0 +1,114 @@
+{
+  "note": "Changes to frozen-format-2-sample.json that both the research package's frozen_validate and the core's frozen-file reader refuse: each is a path into the file and the value to set there, or delete.",
+  "refused": [
+    {
+      "name": "a top-level seed, as format 1 had",
+      "path": [
+        "seed"
+      ],
+      "value": 1
+    },
+    {
+      "name": "no added_after_analysis",
+      "path": [
+        "added_after_analysis"
+      ],
+      "delete": true
+    },
+    {
+      "name": "no added_after_analysis_reason",
+      "path": [
+        "added_after_analysis_reason"
+      ],
+      "delete": true
+    },
+    {
+      "name": "added after analysis without a reason",
+      "path": [
+        "added_after_analysis_reason"
+      ],
+      "value": null
+    },
+    {
+      "name": "added after analysis with an empty reason",
+      "path": [
+        "added_after_analysis_reason"
+      ],
+      "value": "  "
+    },
+    {
+      "name": "not added after analysis, with a reason",
+      "path": [
+        "added_after_analysis"
+      ],
+      "value": false
+    },
+    {
+      "name": "C4 without its seed",
+      "path": [
+        "conditions",
+        "C4",
+        "seed"
+      ],
+      "delete": true
+    },
+    {
+      "name": "C4 without its seeds tried",
+      "path": [
+        "conditions",
+        "C4",
+        "seeds_tried"
+      ],
+      "delete": true
+    },
+    {
+      "name": "C4 without its training loss",
+      "path": [
+        "conditions",
+        "C4",
+        "training_loss"
+      ],
+      "delete": true
+    },
+    {
+      "name": "C4's seed not among those tried",
+      "path": [
+        "conditions",
+        "C4",
+        "seeds_tried"
+      ],
+      "value": [
+        2,
+        3
+      ]
+    },
+    {
+      "name": "a seed tried twice",
+      "path": [
+        "conditions",
+        "C4",
+        "seeds_tried"
+      ],
+      "value": [
+        1,
+        1
+      ]
+    },
+    {
+      "name": "a negative training loss",
+      "path": [
+        "conditions",
+        "C4",
+        "training_loss"
+      ],
+      "value": -0.5
+    },
+    {
+      "name": "a format neither reads",
+      "path": [
+        "format_version"
+      ],
+      "value": 3
+    }
+  ]
+}

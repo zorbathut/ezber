@@ -102,6 +102,13 @@ pub struct HistoryInstance {
 }
 
 impl HistoryInstance {
+    /// An instance of one review, to be `extended`: a made-up history, such as those the model's fingerprint reads.
+    pub fn new(first: HistoryReview) -> HistoryInstance {
+        HistoryInstance {
+            reviews: vec![first],
+        }
+    }
+
     pub fn reviews(&self) -> &[HistoryReview] {
         &self.reviews
     }

@@ -92,6 +92,16 @@ export type MediaSkipped = { name: string, kind: MediaSkipKind, };
 export type MediaSound = { name: string, url: string, };
 
 /**
+ * When a made-up card's recall falls below a threshold, as time after its last review.
+ */
+export type ModelDue = { "kind": "already-below" } | { "kind": "after", elapsed_ms: number, } | { "kind": "not-within", horizon_ms: number, };
+
+/**
+ * Which of the two kinds of fit a model is, named for what it predicts (see `ezber_core::model_fingerprint::ModelFitKind`). `other` carries a word a later version wrote in the log; a kind this version works out is never `other`.
+ */
+export type ModelKind = "recall-keeps-falling" | "recall-levels-off" | { "other": string };
+
+/**
  * Where the model's parameters came from. `other` carries a word a later version wrote, as the log keeps it.
  */
 export type ModelSource = "fit" | "frozen-file" | "default" | { "other": string };
@@ -281,7 +291,79 @@ export type StatusModel = { event_id: string, time_ms: number, source: ModelSour
 /**
  * Graded reviews answered after its data cutoff.
  */
-reviews_after_cutoff: number, };
+reviews_after_cutoff: number, 
+/**
+ * The training seed; of several tried, the one chosen. Absent for the defaults.
+ */
+seed?: number, 
+/**
+ * How many seeds were tried, and the chosen fit's mean log loss over the reviews it was trained on; absent where the source does not say (and for the defaults, which were not trained).
+ */
+seed_count?: number, loss?: number, training_targets?: number, 
+/**
+ * For a frozen file made after its snapshot had been analysed: the file's reason, so that it is not taken for a pre-registered check.
+ */
+added_after_analysis?: string, 
+/**
+ * What the model says about fixed histories and the eligible cards; absent, with `fingerprint_problem` saying why, if it gives a fixed history no memory state.
+ */
+fingerprint?: StatusModelFingerprint, fingerprint_problem?: string, 
+/**
+ * The latest refit that kept this model, if one has since it was adopted.
+ */
+kept?: StatusModelKept, 
+/**
+ * The model this one replaced, if a usable one was in use before it.
+ */
+replaced?: StatusModelReplaced, };
+
+/**
+ * Another model's fingerprint over the same cards, and what is large enough to point out in the change between it and the model in use.
+ */
+export type StatusModelComparison = { fingerprint: StatusModelFingerprint, kind_changed: boolean, workload_change_large: boolean, first_good_due_change_large: boolean, 
+/**
+ * Any of the three.
+ */
+flagged: boolean, };
+
+/**
+ * A model's fingerprint (see `ezber_core::model_fingerprint`).
+ */
+export type StatusModelFingerprint = { 
+/**
+ * Predicted recall `recall_after_ms` after the second of two passes `two_passes_gap_ms` apart, and the kind of fit read off it.
+ */
+recall_after_two_passes: number, recall_after_ms: number, two_passes_gap_ms: number, kind: ModelKind, 
+/**
+ * When a card passed on first sight falls below the settings' recall threshold.
+ */
+first_good_due: ModelDue, 
+/**
+ * When a made-up mature card that lapses falls below `lapse_threshold` after the lapse.
+ */
+lapse_due: ModelDue, lapse_threshold: number, 
+/**
+ * Reviews a day projected over the next `workload_days` days for the `workload_cards` eligible cards with a history, assuming every review is passed: for comparing models, not a forecast. `workload_cards_unusable` are cards the model gives no memory state; `workload_cards_capped` are counted only up to the cap.
+ */
+reviews_per_day: number, workload_days: number, workload_cards: number, workload_cards_unusable: number, workload_cards_capped: number, };
+
+/**
+ * A refit that kept the model in use: no fit beat it, on the same reviews, by the margin for their kinds.
+ */
+export type StatusModelKept = { event_id: string, time_ms: number, seed_count: number, best_seed: number, best_loss: number, best_kind: ModelKind, incumbent_loss: number, incumbent_kind: ModelKind, margin_same_kind: number, margin_other_kind: number, training_targets: number, 
+/**
+ * The best fit compared with the model in use (from the model in use to it); absent, with `comparison_problem` saying why, if it cannot be.
+ */
+comparison?: StatusModelComparison, comparison_problem?: string, };
+
+/**
+ * The model the model in use replaced.
+ */
+export type StatusModelReplaced = { event_id: string, time_ms: number, source: ModelSource, 
+/**
+ * It compared with the model in use (from it to the model in use); absent, with `comparison_problem` saying why, if it cannot be.
+ */
+comparison?: StatusModelComparison, comparison_problem?: string, };
 
 /**
  * What the scheduler would do now.

@@ -1,6 +1,17 @@
 <script lang="ts">
 import type { AppModel } from "./app-model.svelte";
-import { homeNotices, importPathInitial, modelSourceText, settingsParse, shellQuote, timeLocalText } from "./home-model";
+import {
+  homeNotices,
+  importPathInitial,
+  lossAgainstText,
+  modelChoiceText,
+  modelComparisonText,
+  modelFingerprintLines,
+  modelSourceText,
+  settingsParse,
+  shellQuote,
+  timeLocalText,
+} from "./home-model";
 
 let { app }: { app: AppModel } = $props();
 const model = $derived(app.model);
@@ -223,9 +234,41 @@ function count(value: number | undefined): string {
           loaded {timeLocalText(status.model.time_ms, nowMs)}{status.model.data_cutoff_ms !== undefined ? `; data up to ${timeLocalText(status.model.data_cutoff_ms, nowMs)}` : ""};
           {status.model.reviews_after_cutoff} graded reviews since.
         </p>
+        <p data-model-choice>{modelChoiceText(status.model)}</p>
+        {#if status.model.added_after_analysis !== undefined}
+          <p data-model-post-hoc>
+            Added after analysis: this frozen file was made after its snapshot had been analysed, so it is not a pre-registered check. {status.model.added_after_analysis}
+          </p>
+        {/if}
+        {#if status.model.replaced !== undefined}
+          <p data-model-replaced>
+            {modelComparisonText(
+              `It replaced the model in use since ${timeLocalText(status.model.replaced.time_ms, nowMs)}, which`,
+              status.model.replaced.comparison,
+              status.model.replaced.comparison_problem,
+            )}
+          </p>
+        {/if}
+        {#if status.model.kept !== undefined}
+          <p data-model-kept>
+            A refit {timeLocalText(status.model.kept.time_ms, nowMs)} kept this model: the best of {status.model.kept.seed_count} seeds (seed {status.model.kept.best_seed}) scored
+            {lossAgainstText(status.model.kept.best_loss, status.model.kept.incumbent_loss)} on the same {status.model.kept.training_targets} reviews, not lower by more than
+            {status.model.kept.margin_same_kind} for a fit of the same kind or {status.model.kept.margin_other_kind} for the other.
+            {modelComparisonText("Its best fit", status.model.kept.comparison, status.model.kept.comparison_problem)}
+          </p>
+        {/if}
+        {#if status.model.fingerprint !== undefined}
+          <ul data-model-fingerprint>
+            {#each modelFingerprintLines(status.model.fingerprint, status.settings.recall_threshold) as line}
+              <li>{line}</li>
+            {/each}
+          </ul>
+        {:else}
+          <p data-model-fingerprint="none">No fingerprint: {status.model.fingerprint_problem}</p>
+        {/if}
       {:else}
         <p data-model="none">
-          No memory model is in use, so nothing can be scheduled. This version sets one up with the command-line tool: <code>ezber-cli fit --data-dir {dataDirQuoted}</code>,
+          No memory model is in use, so nothing can be scheduled. This version sets one up with the command-line tool: <code>ezber-cli fit --data-dir {dataDirQuoted}</code> (<code>--seeds</code> sets how many seeds it tries),
           or <code>ezber-cli model-load --data-dir {dataDirQuoted} --frozen &lt;frozen file&gt;</code>, or <code>ezber-cli model-default --data-dir {dataDirQuoted}</code> for a collection too small to fit (close the app first).
         </p>
       {/if}

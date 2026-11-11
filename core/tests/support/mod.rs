@@ -177,6 +177,44 @@ pub fn frozen_write(path: &Path, parameters: &[f32]) {
     std::fs::write(path, serde_json::to_vec_pretty(&frozen).unwrap()).expect("frozen file written");
 }
 
+/// Test data: FSRS-7 parameters of the other kind of fit than the frozen ones, whose long-range recall levels off (a fit of the owner's history with seed 37, recall a year after two passes about 0.80).
+pub const FIT_FLAT_PARAMETERS: [f32; 34] = [
+    0.0001,
+    2.8316293,
+    3.893594,
+    11.118982,
+    6.0580406,
+    0.3185444,
+    3.7668345,
+    1.8709497,
+    0.12693796,
+    1.3238039,
+    0.65077627,
+    0.671578,
+    0.8484253,
+    0.7644323,
+    1.0002011,
+    0.66201437,
+    0.0002289664,
+    3.3594015,
+    0.5881822,
+    0.44361278,
+    2.048482,
+    0.6143903,
+    1.2957445,
+    0.03978816,
+    0.013698343,
+    0.52137923,
+    0.8414315,
+    0.1762106,
+    0.72454596,
+    0.20212515,
+    0.6912594,
+    0.40909207,
+    0.59970903,
+    0.032725446,
+];
+
 pub fn store_open(dir: &Path) -> Store {
     store_open_at(dir, FAKE_CLOCK_START_MS, 1)
 }

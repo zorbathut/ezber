@@ -117,6 +117,8 @@ pub enum ErrorUser {
         "there are too few reviews to fit the model to (the library would fall back to its default parameters); nothing was recorded. To use the defaults on purpose, adopt them with model-default"
     )]
     FitFallback,
+    #[error("cannot fit with those seeds: {detail}")]
+    FitSeeds { detail: String },
     #[error("{path} is not a usable frozen model file: {detail}")]
     FrozenInvalid { path: PathBuf, detail: String },
     #[error("invalid settings: {detail}")]
@@ -157,6 +159,7 @@ impl ErrorUser {
             ErrorUser::ModelNone => "model-none",
             ErrorUser::FitNothing => "fit-nothing",
             ErrorUser::FitFallback => "fit-fallback",
+            ErrorUser::FitSeeds { .. } => "fit-seeds",
             ErrorUser::FrozenInvalid { .. } => "frozen-invalid",
             ErrorUser::SettingsInvalid { .. } => "settings-invalid",
             ErrorUser::CardUnknown { .. } => "card-unknown",

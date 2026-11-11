@@ -2,12 +2,16 @@
 //!
 //! Elapsed times enter as integer milliseconds and become days only at the call into the library.
 
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use fsrs::{
     CardPrefix, CardPrefixes, CardReviews, ComputeParametersInput, ComputeParametersVersion, FSRS,
     FSRSItem, FSRSReview, MemoryState, TrainingConfig, compute_parameters_from_card_prefixes,
 };
 
 use crate::history::{HistoryInstance, HistoryRun};
+use crate::model_fingerprint::{ModelFitKind, model_fit_kind};
 
 pub const MODEL_DAY_MS: i64 = 86_400_000;
 
@@ -178,6 +182,227 @@ pub fn model_fit(items: &ModelItems, seed: u64) -> Result<ModelFit, ModelError> 
     })
 }
 
+/// Predictions are clipped to `[MODEL_LOSS_CLIP, 1 - MODEL_LOSS_CLIP]` before they are scored, as the research package clips them (`metrics.CLIP`), so that a prediction of exactly 0 or 1 costs a large finite amount.
+pub const MODEL_LOSS_CLIP: f64 = 1e-6;
+
+/// The log loss of one prediction: natural log, the prediction clipped.
+fn model_loss_one(recalled: bool, p: f32) -> f64 {
+    let p = f64::from(p).clamp(MODEL_LOSS_CLIP, 1.0 - MODEL_LOSS_CLIP);
+    if recalled { -p.ln() } else { -(1.0 - p).ln() }
+}
+
+/// The mean log loss of `model` over `items`' targets, each predicted from its true history (the reviews before it in its instance), summed in `f64` in the targets' order. This is the loss every fit is judged by: the research package's in-sample loss of a frozen condition is the same mean (`research/src/ezber_research/forward.py`, `training_loss`), and an ignored parity test holds the two together on the owner's snapshot.
+///
+/// The predictions are the library's walk over each card's reviews (`predict_retrievability_from_card_prefixes`), the call the research driver's `predict` makes, so they are its predictions bit for bit. A target is recalled unless its grade is Again.
+pub fn model_loss(items: &ModelItems, model: &Model) -> Result<f64, ModelError> {
+    if items.targets.is_empty() {
+        return Err(ModelError::LossNothing);
+    }
+    let cards = &items.prefixes.cards;
+    let p = model
+        .fsrs
+        .predict_retrievability_from_card_prefixes(cards, &items.prefixes.prefixes, |_| true)
+        .map_err(|error| ModelError::PredictFailed {
+            detail: format!("{error:?}"),
+        })?;
+    if p.len() != items.prefixes.prefixes.len() {
+        return Err(ModelError::PredictFailed {
+            detail: format!(
+                "{} predictions for {} targets",
+                p.len(),
+                items.prefixes.prefixes.len()
+            ),
+        });
+    }
+    let mut total = 0.0f64;
+    for (prefix, &p) in items.prefixes.prefixes.iter().zip(&p) {
+        if !(0.0..=1.0).contains(&p) {
+            return Err(ModelError::PredictFailed {
+                detail: format!("a prediction of {p} is not a probability"),
+            });
+        }
+        let review = &cards[prefix.card_index as usize].reviews[prefix.len as usize - 1];
+        total += model_loss_one(review.rating > 1, p);
+    }
+    Ok(total / p.len() as f64)
+}
+
+/// **[measured]** How many seeds a fit tries by default: on the owner's history, the lowest training loss of 40 seeds did best out of sample (design section 15).
+pub const MODEL_FIT_SEEDS_DEFAULT: u64 = 40;
+
+/// The most seeds one fit tries: each is a full training run, and the event that records the fit lists them all.
+pub const MODEL_FIT_SEEDS_MAX: u64 = 1000;
+
+/// The most fits run at once. Each concurrent fit holds its own copy of the training set while it trains, and fsrs-rs trains FSRS-7 on two threads of its own, so beyond this memory grows with no gain on a typical machine.
+pub const MODEL_FIT_THREADS_MAX: usize = 8;
+
+/// The seeds a fit of `count` seeds tries: 1 to `count`; refused for none or more than `MODEL_FIT_SEEDS_MAX`.
+pub fn model_fit_seeds(count: u64) -> Result<Vec<u64>, ModelError> {
+    if !(1..=MODEL_FIT_SEEDS_MAX).contains(&count) {
+        return Err(ModelError::FitSeeds {
+            detail: format!("{count} seeds; a fit tries 1 to {MODEL_FIT_SEEDS_MAX}"),
+        });
+    }
+    Ok((1..=count).collect())
+}
+
+/// How many fits to run at once on a machine with `available` processors: all of them, up to `MODEL_FIT_THREADS_MAX`.
+pub fn model_fit_threads(available: NonZeroUsize) -> NonZeroUsize {
+    available.min(NonZeroUsize::new(MODEL_FIT_THREADS_MAX).expect("the cap is not zero"))
+}
+
+/// A seed's fit that trained: its parameters, its loss on the items fitted, and its kind.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelSeedTrained {
+    pub parameters: Vec<f32>,
+    pub loss: f64,
+    pub kind: ModelFitKind,
+}
+
+/// What one seed's fit came to. Only a fit that trained can be chosen.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ModelSeedOutcome {
+    Trained(ModelSeedTrained),
+    /// The library returned its default parameters (see `ModelFallback::Default`).
+    FellBack,
+    /// Training failed, or gave parameters this build refuses or that predict nothing usable: why.
+    Failed {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelSeedFit {
+    pub seed: u64,
+    pub outcome: ModelSeedOutcome,
+}
+
+impl ModelSeedFit {
+    pub fn trained(&self) -> Option<&ModelSeedTrained> {
+        match &self.outcome {
+            ModelSeedOutcome::Trained(trained) => Some(trained),
+            _ => None,
+        }
+    }
+}
+
+/// The fits of several seeds, in the order the seeds were given.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelFitBest {
+    tried: Vec<ModelSeedFit>,
+}
+
+impl ModelFitBest {
+    /// Fits made elsewhere, such as a stand-in in a test of the choice between fits.
+    pub fn new(tried: Vec<ModelSeedFit>) -> ModelFitBest {
+        ModelFitBest { tried }
+    }
+
+    pub fn tried(&self) -> &[ModelSeedFit] {
+        &self.tried
+    }
+
+    /// The trained fit with the lowest loss, a tie going to the lowest seed; None if none trained.
+    pub fn chosen(&self) -> Option<&ModelSeedFit> {
+        self.chosen_of_kind(|_| true)
+    }
+
+    /// The same, among the fits whose kind `kind` accepts.
+    pub fn chosen_of_kind(&self, kind: impl Fn(ModelFitKind) -> bool) -> Option<&ModelSeedFit> {
+        self.tried
+            .iter()
+            .filter_map(|tried| tried.trained().map(|trained| (trained, tried)))
+            .filter(|(trained, _)| kind(trained.kind))
+            .min_by(|(a, x), (b, y)| a.loss.total_cmp(&b.loss).then(x.seed.cmp(&y.seed)))
+            .map(|(_, tried)| tried)
+    }
+}
+
+/// One seed's fit with `fit`, scored: a fit that errs or whose parameters cannot be scored is a failure of that seed, not of the whole fit.
+fn model_seed_fit(
+    items: &ModelItems,
+    seed: u64,
+    fit: &(impl Fn(&ModelItems, u64) -> Result<ModelFit, ModelError> + Sync),
+) -> ModelSeedFit {
+    let scored = || -> Result<ModelSeedOutcome, ModelError> {
+        let fitted = fit(items, seed)?;
+        if fitted.fallback == ModelFallback::Default {
+            return Ok(ModelSeedOutcome::FellBack);
+        }
+        let model = Model::new(&fitted.parameters)?;
+        Ok(ModelSeedOutcome::Trained(ModelSeedTrained {
+            loss: model_loss(items, &model)?,
+            kind: model_fit_kind(&model)?,
+            parameters: fitted.parameters,
+        }))
+    };
+    ModelSeedFit {
+        seed,
+        outcome: scored().unwrap_or_else(|error| ModelSeedOutcome::Failed {
+            reason: error.to_string(),
+        }),
+    }
+}
+
+/// Fits `items` once per seed with `fit` (`model_fit`, or a stand-in in tests), on up to `threads` threads, and scores each fit that trained with `model_loss` and `model_fingerprint::model_fit_kind`. A seed that fails is reported in its place and the others still count. The result depends only on the seeds and the fits, not on which thread finished first.
+///
+/// Refused before any fit: no seed, a seed given twice, more than `MODEL_FIT_SEEDS_MAX`, or items with no target. Once started it runs to the end: there is no way to stop it early.
+pub fn model_fit_best(
+    items: &ModelItems,
+    seeds: &[u64],
+    threads: NonZeroUsize,
+    fit: impl Fn(&ModelItems, u64) -> Result<ModelFit, ModelError> + Sync,
+) -> Result<ModelFitBest, ModelError> {
+    if seeds.is_empty() || seeds.len() as u64 > MODEL_FIT_SEEDS_MAX {
+        return Err(ModelError::FitSeeds {
+            detail: format!(
+                "{} seeds; a fit tries 1 to {MODEL_FIT_SEEDS_MAX}",
+                seeds.len()
+            ),
+        });
+    }
+    let mut distinct = seeds.to_vec();
+    distinct.sort_unstable();
+    if let Some(pair) = distinct.windows(2).find(|pair| pair[0] == pair[1]) {
+        return Err(ModelError::FitSeeds {
+            detail: format!("seed {} is given twice", pair[0]),
+        });
+    }
+    if items.targets.is_empty() {
+        return Err(ModelError::FitNothing);
+    }
+    // Workers take the next seed from a shared counter and keep their results with each seed's place, so the order is restored afterwards.
+    let next = AtomicUsize::new(0);
+    let mut done: Vec<(usize, ModelSeedFit)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads.get().min(seeds.len()))
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut mine = Vec::new();
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(&seed) = seeds.get(index) else {
+                            return mine;
+                        };
+                        mine.push((index, model_seed_fit(items, seed, &fit)));
+                    }
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    });
+    done.sort_by_key(|(index, _)| *index);
+    Ok(ModelFitBest {
+        tried: done.into_iter().map(|(_, tried)| tried).collect(),
+    })
+}
+
 /// When recall falls below a threshold, as elapsed time since the last review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelCrossing {
@@ -317,4 +542,30 @@ pub enum ModelError {
     FitFailed { detail: String },
     #[error("training produced unusable parameters: {detail}")]
     FitInvalid { detail: String },
+    #[error("the seeds to fit with are unusable: {detail}")]
+    FitSeeds { detail: String },
+    #[error("there is no target to score")]
+    LossNothing,
+    #[error("predicting the targets failed: {detail}")]
+    PredictFailed { detail: String },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_loss_of_one_prediction_is_its_negative_log_likelihood_clipped() {
+        assert_eq!(model_loss_one(true, 0.5), std::f64::consts::LN_2);
+        assert_eq!(model_loss_one(false, 0.5), std::f64::consts::LN_2);
+        assert_eq!(model_loss_one(true, 0.25), -(0.25f64.ln()));
+        assert_eq!(model_loss_one(false, 0.25), -(0.75f64.ln()));
+        // Certain and wrong costs about -ln(1e-6), 13.8, not infinity; as in the research package, the clipped prediction is subtracted from 1, not the clip taken as it is.
+        assert_eq!(
+            model_loss_one(false, 1.0),
+            -((1.0 - (1.0 - MODEL_LOSS_CLIP)).ln())
+        );
+        assert_eq!(model_loss_one(true, 0.0), -(MODEL_LOSS_CLIP.ln()));
+        assert_eq!(model_loss_one(true, 1.0), -((1.0 - MODEL_LOSS_CLIP).ln()));
+    }
 }

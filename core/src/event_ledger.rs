@@ -1,10 +1,10 @@
-//! The event log read as typed events, grouped by what later steps need: imports, deck handovers, settings, model fits, and the review events. Reading never fails: an event this version cannot read is collected in `unreadable` (it stays in the log and in exports, untouched) and every consumer carries on without it, reporting it.
+//! The event log read as typed events, grouped by what later steps need: imports, deck handovers, settings, model fits (and refits that kept a model), and the review events. Reading never fails: an event this version cannot read is collected in `unreadable` (it stays in the log and in exports, untouched) and every consumer carries on without it, reporting it.
 
 use std::collections::BTreeMap;
 
 use crate::event::{
-    EventBody, EventDeckHandover, EventImport, EventModelFit, EventReview, EventReviewAbandoned,
-    EventReviewCorrection, EventSettings,
+    EventBody, EventDeckHandover, EventImport, EventModelFit, EventModelFitKept, EventReview,
+    EventReviewAbandoned, EventReviewCorrection, EventSettings,
 };
 use crate::store_event::EventRecord;
 
@@ -47,6 +47,8 @@ pub struct EventLedger {
     pub settings: Vec<LedgerEntry<EventSettings>>,
     /// Every model-fit event, in log order; the latest usable one is the model in use (`model_source::ModelInUse::latest`).
     pub model_fits: Vec<LedgerEntry<EventModelFit>>,
+    /// Every refit that kept the model in use, in log order.
+    pub model_fits_kept: Vec<LedgerEntry<EventModelFitKept>>,
     pub reviews: Vec<LedgerEntry<EventReview>>,
     pub corrections: Vec<LedgerEntry<EventReviewCorrection>>,
     pub abandoned: Vec<LedgerEntry<EventReviewAbandoned>>,
@@ -79,6 +81,9 @@ impl EventLedger {
                     .push(LedgerEntry::from_record(event, payload)),
                 Ok(EventBody::ModelFit(payload)) => ledger
                     .model_fits
+                    .push(LedgerEntry::from_record(event, payload)),
+                Ok(EventBody::ModelFitKept(payload)) => ledger
+                    .model_fits_kept
                     .push(LedgerEntry::from_record(event, payload)),
                 Ok(EventBody::Review(payload)) => ledger
                     .reviews

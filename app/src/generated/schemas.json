@@ -1167,6 +1167,88 @@
           ],
           "type": "object"
         },
+        "ModelDue": {
+          "description": "When a made-up card's recall falls below a threshold, as time after its last review.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "Below it straight after the review.",
+              "properties": {
+                "kind": {
+                  "const": "already-below",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "elapsed_ms": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "after",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "elapsed_ms"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Not within `horizon_ms`.",
+              "properties": {
+                "horizon_ms": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "not-within",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "horizon_ms"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "ModelKind": {
+          "description": "Which of the two kinds of fit a model is, named for what it predicts (see `ezber_core::model_fingerprint::ModelFitKind`). `other` carries a word a later version wrote in the log; a kind this version works out is never `other`.",
+          "oneOf": [
+            {
+              "enum": [
+                "recall-keeps-falling",
+                "recall-levels-off"
+              ],
+              "type": "string"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "other": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "other"
+              ],
+              "type": "object"
+            }
+          ]
+        },
         "ModelSource": {
           "description": "Where the model's parameters came from. `other` carries a word a later version wrote, as the log keeps it.",
           "oneOf": [
@@ -1365,11 +1447,22 @@
         "StatusModel": {
           "additionalProperties": false,
           "properties": {
+            "added_after_analysis": {
+              "description": "For a frozen file made after its snapshot had been analysed: the file's reason, so that it is not taken for a pre-registered check.",
+              "type": "string"
+            },
             "data_cutoff_ms": {
               "format": "int64",
               "type": "integer"
             },
             "event_id": {
+              "type": "string"
+            },
+            "fingerprint": {
+              "$ref": "#/$defs/StatusModelFingerprint",
+              "description": "What the model says about fixed histories and the eligible cards; absent, with `fingerprint_problem` saying why, if it gives a fixed history no memory state."
+            },
+            "fingerprint_problem": {
               "type": "string"
             },
             "frozen_condition": {
@@ -1378,11 +1471,245 @@
             "frozen_path": {
               "type": "string"
             },
+            "kept": {
+              "$ref": "#/$defs/StatusModelKept",
+              "description": "The latest refit that kept this model, if one has since it was adopted."
+            },
+            "loss": {
+              "format": "double",
+              "type": "number"
+            },
+            "replaced": {
+              "$ref": "#/$defs/StatusModelReplaced",
+              "description": "The model this one replaced, if a usable one was in use before it."
+            },
             "reviews_after_cutoff": {
               "description": "Graded reviews answered after its data cutoff.",
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
+            },
+            "seed": {
+              "description": "The training seed; of several tried, the one chosen. Absent for the defaults.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "seed_count": {
+              "description": "How many seeds were tried, and the chosen fit's mean log loss over the reviews it was trained on; absent where the source does not say (and for the defaults, which were not trained).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "source": {
+              "$ref": "#/$defs/ModelSource"
+            },
+            "time_ms": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "training_targets": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "event_id",
+            "time_ms",
+            "source",
+            "reviews_after_cutoff"
+          ],
+          "type": "object"
+        },
+        "StatusModelComparison": {
+          "additionalProperties": false,
+          "description": "Another model's fingerprint over the same cards, and what is large enough to point out in the change between it and the model in use.",
+          "properties": {
+            "fingerprint": {
+              "$ref": "#/$defs/StatusModelFingerprint"
+            },
+            "first_good_due_change_large": {
+              "type": "boolean"
+            },
+            "flagged": {
+              "description": "Any of the three.",
+              "type": "boolean"
+            },
+            "kind_changed": {
+              "type": "boolean"
+            },
+            "workload_change_large": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "fingerprint",
+            "kind_changed",
+            "workload_change_large",
+            "first_good_due_change_large",
+            "flagged"
+          ],
+          "type": "object"
+        },
+        "StatusModelFingerprint": {
+          "additionalProperties": false,
+          "description": "A model's fingerprint (see `ezber_core::model_fingerprint`).",
+          "properties": {
+            "first_good_due": {
+              "$ref": "#/$defs/ModelDue",
+              "description": "When a card passed on first sight falls below the settings' recall threshold."
+            },
+            "kind": {
+              "$ref": "#/$defs/ModelKind"
+            },
+            "lapse_due": {
+              "$ref": "#/$defs/ModelDue",
+              "description": "When a made-up mature card that lapses falls below `lapse_threshold` after the lapse."
+            },
+            "lapse_threshold": {
+              "format": "float",
+              "type": "number"
+            },
+            "recall_after_ms": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "recall_after_two_passes": {
+              "description": "Predicted recall `recall_after_ms` after the second of two passes `two_passes_gap_ms` apart, and the kind of fit read off it.",
+              "format": "float",
+              "type": "number"
+            },
+            "reviews_per_day": {
+              "description": "Reviews a day projected over the next `workload_days` days for the `workload_cards` eligible cards with a history, assuming every review is passed: for comparing models, not a forecast. `workload_cards_unusable` are cards the model gives no memory state; `workload_cards_capped` are counted only up to the cap.",
+              "format": "double",
+              "type": "number"
+            },
+            "two_passes_gap_ms": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "workload_cards": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "workload_cards_capped": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "workload_cards_unusable": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "workload_days": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "recall_after_two_passes",
+            "recall_after_ms",
+            "two_passes_gap_ms",
+            "kind",
+            "first_good_due",
+            "lapse_due",
+            "lapse_threshold",
+            "reviews_per_day",
+            "workload_days",
+            "workload_cards",
+            "workload_cards_unusable",
+            "workload_cards_capped"
+          ],
+          "type": "object"
+        },
+        "StatusModelKept": {
+          "additionalProperties": false,
+          "description": "A refit that kept the model in use: no fit beat it, on the same reviews, by the margin for their kinds.",
+          "properties": {
+            "best_kind": {
+              "$ref": "#/$defs/ModelKind"
+            },
+            "best_loss": {
+              "format": "double",
+              "type": "number"
+            },
+            "best_seed": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "comparison": {
+              "$ref": "#/$defs/StatusModelComparison",
+              "description": "The best fit compared with the model in use (from the model in use to it); absent, with `comparison_problem` saying why, if it cannot be."
+            },
+            "comparison_problem": {
+              "type": "string"
+            },
+            "event_id": {
+              "type": "string"
+            },
+            "incumbent_kind": {
+              "$ref": "#/$defs/ModelKind"
+            },
+            "incumbent_loss": {
+              "format": "double",
+              "type": "number"
+            },
+            "margin_other_kind": {
+              "format": "double",
+              "type": "number"
+            },
+            "margin_same_kind": {
+              "format": "double",
+              "type": "number"
+            },
+            "seed_count": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "time_ms": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "training_targets": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "event_id",
+            "time_ms",
+            "seed_count",
+            "best_seed",
+            "best_loss",
+            "best_kind",
+            "incumbent_loss",
+            "incumbent_kind",
+            "margin_same_kind",
+            "margin_other_kind",
+            "training_targets"
+          ],
+          "type": "object"
+        },
+        "StatusModelReplaced": {
+          "additionalProperties": false,
+          "description": "The model the model in use replaced.",
+          "properties": {
+            "comparison": {
+              "$ref": "#/$defs/StatusModelComparison",
+              "description": "It compared with the model in use (from it to the model in use); absent, with `comparison_problem` saying why, if it cannot be."
+            },
+            "comparison_problem": {
+              "type": "string"
+            },
+            "event_id": {
+              "type": "string"
             },
             "source": {
               "$ref": "#/$defs/ModelSource"
@@ -1395,8 +1722,7 @@
           "required": [
             "event_id",
             "time_ms",
-            "source",
-            "reviews_after_cutoff"
+            "source"
           ],
           "type": "object"
         },

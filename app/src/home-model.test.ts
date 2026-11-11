@@ -1,6 +1,21 @@
 import { describe, expect, it } from "vitest";
-import type { Status } from "./generated/ipc";
-import { homeNotices, importPathInitial, latestOnly, modelSourceText, settingsParse, shellQuote, timeLocalText } from "./home-model";
+import type { Status, StatusModel, StatusModelComparison, StatusModelFingerprint } from "./generated/ipc";
+import {
+  durationText,
+  homeNotices,
+  importPathInitial,
+  latestOnly,
+  lossAgainstText,
+  modelChangeTexts,
+  modelChoiceText,
+  modelDueText,
+  modelFingerprintLines,
+  modelKindText,
+  modelSourceText,
+  settingsParse,
+  shellQuote,
+  timeLocalText,
+} from "./home-model";
 
 const SETTINGS = { recall_threshold: 0.85, reshow_gap_ms: 60_000 };
 
@@ -112,5 +127,96 @@ describe("the home screen's helpers", () => {
     const second = latest.begin();
     expect(latest.isLatest(first)).toBe(false);
     expect(latest.isLatest(second)).toBe(true);
+  });
+});
+
+const FINGERPRINT: StatusModelFingerprint = {
+  recall_after_two_passes: 0.42,
+  recall_after_ms: 365 * 86_400_000,
+  two_passes_gap_ms: 3 * 86_400_000,
+  kind: "recall-keeps-falling",
+  first_good_due: { kind: "after", elapsed_ms: 1.7 * 86_400_000 },
+  lapse_due: { kind: "after", elapsed_ms: 2.6 * 86_400_000 },
+  lapse_threshold: 0.9,
+  reviews_per_day: 27.3,
+  workload_days: 14,
+  workload_cards: 775,
+  workload_cards_unusable: 0,
+  workload_cards_capped: 0,
+};
+
+const MODEL: StatusModel = { event_id: "m", time_ms: 0, source: "fit", reviews_after_cutoff: 0, fingerprint: FINGERPRINT };
+
+const COMPARISON: StatusModelComparison = {
+  fingerprint: { ...FINGERPRINT, kind: "recall-levels-off", recall_after_two_passes: 0.8, reviews_per_day: 40 },
+  kind_changed: true,
+  workload_change_large: true,
+  first_good_due_change_large: false,
+  flagged: true,
+};
+
+describe("the model's description", () => {
+  it("shows a duration in the largest readable unit", () => {
+    expect(durationText(12 * 60_000)).toBe("12 minutes");
+    expect(durationText(90 * 60_000)).toBe("1.5 hours");
+    expect(durationText(36 * 3_600_000)).toBe("1.5 days");
+  });
+
+  it("says differently when a made-up card is due at once, after a time, or not within the horizon", () => {
+    const texts = [
+      modelDueText({ kind: "already-below" }),
+      modelDueText({ kind: "after", elapsed_ms: 60_000 }),
+      modelDueText({ kind: "not-within", horizon_ms: 3_153_600_000_000 }),
+    ];
+    expect(new Set(texts).size).toBe(3);
+    expect(texts.every((text) => text.length > 0)).toBe(true);
+  });
+
+  it("names each kind of fit differently, an unknown one by its word", () => {
+    const texts = [modelKindText("recall-keeps-falling"), modelKindText("recall-levels-off"), modelKindText({ other: "wobbly" })];
+    expect(new Set(texts).size).toBe(3);
+    expect(texts[2]).toContain("wobbly");
+  });
+
+  it("states how the model was chosen when the log says, that it does not when it does not, and that the defaults were not trained", () => {
+    const chosen = modelChoiceText({ ...MODEL, seed: 30, seed_count: 40, loss: 0.524332, training_targets: 49825 });
+    const unknown = modelChoiceText(MODEL);
+    const defaults = modelChoiceText({ ...MODEL, source: "default" });
+    expect(new Set([chosen, unknown, defaults]).size).toBe(3);
+    expect(chosen).toContain("40");
+    expect(chosen).toContain("0.524332");
+  });
+
+  it("never shows two close losses as one number", () => {
+    const text = lossAgainstText(0.5243321, 0.5243324);
+    expect(text).not.toBe(lossAgainstText(0.5243324, 0.5243321));
+    expect(text).toContain("e-7");
+  });
+
+  it("describes the fingerprint in several lines, the last a caveat that does not depend on the figures", () => {
+    const lines = modelFingerprintLines(FINGERPRINT, 0.85);
+    const other = modelFingerprintLines({ ...FINGERPRINT, recall_after_two_passes: 0.78, kind: "recall-levels-off", reviews_per_day: 40 }, 0.85);
+    expect(lines.length).toBeGreaterThanOrEqual(4);
+    expect(lines.every((line) => line.length > 0)).toBe(true);
+    expect(lines.slice(0, -1)).not.toEqual(other.slice(0, -1));
+    expect(lines.at(-1)).toBe(other.at(-1));
+    expect(lines.join(" ")).toContain("42%");
+    // The periods come from the figures given, not from fixed words.
+    const shorter = modelFingerprintLines({ ...FINGERPRINT, recall_after_ms: 30 * 86_400_000 }, 0.85);
+    expect(shorter[0]).not.toBe(lines[0]);
+  });
+
+  it("mentions cards the model cannot place or had to cap only when there are some", () => {
+    const clean = modelFingerprintLines(FINGERPRINT, 0.85).join(" ");
+    const unusable = modelFingerprintLines({ ...FINGERPRINT, workload_cards_unusable: 3 }, 0.85).join(" ");
+    const capped = modelFingerprintLines({ ...FINGERPRINT, workload_cards_capped: 2 }, 0.85).join(" ");
+    expect(new Set([clean, unusable, capped]).size).toBe(3);
+    expect(unusable).toContain("3");
+  });
+
+  it("lists what changes between two models, and nothing when nothing is large", () => {
+    expect(modelChangeTexts(COMPARISON)).toHaveLength(2);
+    expect(modelChangeTexts({ ...COMPARISON, kind_changed: false, workload_change_large: false, flagged: false })).toEqual([]);
+    expect(modelChangeTexts({ ...COMPARISON, first_good_due_change_large: true })).toHaveLength(3);
   });
 });

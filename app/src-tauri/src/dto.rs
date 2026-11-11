@@ -269,6 +269,127 @@ pub struct StatusModel {
     pub data_cutoff_ms: Option<i64>,
     /// Graded reviews answered after its data cutoff.
     pub reviews_after_cutoff: u64,
+    /// The training seed; of several tried, the one chosen. Absent for the defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+    /// How many seeds were tried, and the chosen fit's mean log loss over the reviews it was trained on; absent where the source does not say (and for the defaults, which were not trained).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loss: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub training_targets: Option<u64>,
+    /// For a frozen file made after its snapshot had been analysed: the file's reason, so that it is not taken for a pre-registered check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_after_analysis: Option<String>,
+    /// What the model says about fixed histories and the eligible cards; absent, with `fingerprint_problem` saying why, if it gives a fixed history no memory state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<StatusModelFingerprint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint_problem: Option<String>,
+    /// The latest refit that kept this model, if one has since it was adopted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<StatusModelKept>,
+    /// The model this one replaced, if a usable one was in use before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<StatusModelReplaced>,
+}
+
+/// Which of the two kinds of fit a model is, named for what it predicts (see `ezber_core::model_fingerprint::ModelFitKind`). `other` carries a word a later version wrote in the log; a kind this version works out is never `other`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ModelKind {
+    RecallKeepsFalling,
+    RecallLevelsOff,
+    Other(String),
+}
+
+/// When a made-up card's recall falls below a threshold, as time after its last review.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[schemars(deny_unknown_fields)]
+pub enum ModelDue {
+    /// Below it straight after the review.
+    AlreadyBelow,
+    After {
+        elapsed_ms: u64,
+    },
+    /// Not within `horizon_ms`.
+    NotWithin {
+        horizon_ms: u64,
+    },
+}
+
+/// A model's fingerprint (see `ezber_core::model_fingerprint`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StatusModelFingerprint {
+    /// Predicted recall `recall_after_ms` after the second of two passes `two_passes_gap_ms` apart, and the kind of fit read off it.
+    pub recall_after_two_passes: f32,
+    pub recall_after_ms: i64,
+    pub two_passes_gap_ms: i64,
+    pub kind: ModelKind,
+    /// When a card passed on first sight falls below the settings' recall threshold.
+    pub first_good_due: ModelDue,
+    /// When a made-up mature card that lapses falls below `lapse_threshold` after the lapse.
+    pub lapse_due: ModelDue,
+    pub lapse_threshold: f32,
+    /// Reviews a day projected over the next `workload_days` days for the `workload_cards` eligible cards with a history, assuming every review is passed: for comparing models, not a forecast. `workload_cards_unusable` are cards the model gives no memory state; `workload_cards_capped` are counted only up to the cap.
+    pub reviews_per_day: f64,
+    pub workload_days: u64,
+    pub workload_cards: u64,
+    pub workload_cards_unusable: u64,
+    pub workload_cards_capped: u64,
+}
+
+/// Another model's fingerprint over the same cards, and what is large enough to point out in the change between it and the model in use.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StatusModelComparison {
+    pub fingerprint: StatusModelFingerprint,
+    pub kind_changed: bool,
+    pub workload_change_large: bool,
+    pub first_good_due_change_large: bool,
+    /// Any of the three.
+    pub flagged: bool,
+}
+
+/// A refit that kept the model in use: no fit beat it, on the same reviews, by the margin for their kinds.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct StatusModelKept {
+    pub event_id: String,
+    pub time_ms: i64,
+    pub seed_count: u64,
+    pub best_seed: u64,
+    pub best_loss: f64,
+    pub best_kind: ModelKind,
+    pub incumbent_loss: f64,
+    pub incumbent_kind: ModelKind,
+    pub margin_same_kind: f64,
+    pub margin_other_kind: f64,
+    pub training_targets: u64,
+    /// The best fit compared with the model in use (from the model in use to it); absent, with `comparison_problem` saying why, if it cannot be.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comparison: Option<StatusModelComparison>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comparison_problem: Option<String>,
+}
+
+/// The model the model in use replaced.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct StatusModelReplaced {
+    pub event_id: String,
+    pub time_ms: i64,
+    pub source: ModelSource,
+    /// It compared with the model in use (from it to the model in use); absent, with `comparison_problem` saying why, if it cannot be.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comparison: Option<StatusModelComparison>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comparison_problem: Option<String>,
 }
 
 /// Where the model's parameters came from. `other` carries a word a later version wrote, as the log keeps it.

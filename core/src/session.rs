@@ -15,6 +15,7 @@
 //! Nothing is written until a review ends or a card is abandoned: a process that ends with a card up writes nothing for it.
 
 use std::collections::{BTreeMap, HashMap};
+use std::num::NonZeroUsize;
 use std::path::Path;
 
 use crate::anki_index::IndexMedia;
@@ -29,17 +30,19 @@ use crate::deck_handover::{
 };
 use crate::event::{
     EVENT_NEW_NEXT_MAX, EventCardContent, EventFocusLapse, EventImport, EventModelFit,
-    EventPayload, EventResponseMode, EventRevealButton, EventReview, EventReviewAbandoned,
-    EventReviewCorrection, EventSchedulerAnomaly, EventSchedulerAnomalyKind,
+    EventModelFitKept, EventPayload, EventResponseMode, EventRevealButton, EventReview,
+    EventReviewAbandoned, EventReviewCorrection, EventSchedulerAnomaly, EventSchedulerAnomalyKind,
     EventSchedulerCandidate, EventSchedulerExcluded, EventSchedulerNewCard, EventSchedulerPick,
     EventSchedulerRecord, card_id_anki, card_id_anki_parse,
 };
 use crate::event_ledger::{LedgerEntry, LedgerUnreadable};
-use crate::history::Grade;
+use crate::history::{Grade, HistoryInstance};
 use crate::media::MediaResolver;
-use crate::model::{Model, ModelCrossing, ModelState};
+use crate::model::{Model, ModelCrossing, ModelFitBest, ModelState, model_fit};
+use crate::model_fingerprint::{ModelChange, ModelFingerprint, model_change, model_fingerprint};
 use crate::model_source::{
-    ModelInUse, model_default_event, model_fit_event, model_frozen_event, reviews_after,
+    ModelFitEvent, ModelFitIncumbent, ModelInUse, model_default_event, model_fit_decide,
+    model_fit_incumbent, model_fit_items, model_frozen_event, reviews_after,
 };
 use crate::scheduler::{
     SCHEDULER_THRESHOLD_NAME, Scheduler, SchedulerAnomaly, SchedulerAnomalyKind, SchedulerCard,
@@ -92,6 +95,22 @@ struct Live {
     cards: BTreeMap<i64, LiveCard>,
     /// The card of every review event of an Anki card in the log, by review event id.
     review_cards: HashMap<String, i64>,
+}
+
+/// The open learning run of every eligible card whose history can be used: the cards a projected workload is over.
+fn eligible_current(
+    eligibility: &BTreeMap<i64, CardEligibility>,
+    inputs: &BTreeMap<i64, CardInputs>,
+) -> Vec<HistoryInstance> {
+    eligibility
+        .iter()
+        .filter(|(_, eligibility)| **eligibility == CardEligibility::Eligible)
+        .filter_map(|(card_id, _)| {
+            // A card whose history cannot be used is reported among the excluded cards (in status, decisions and fits).
+            let history = inputs.get(card_id)?.history(*card_id).ok()?;
+            history.current().cloned()
+        })
+        .collect()
 }
 
 /// New cards are offered in Anki's new-card order (`due` of a card Anki has as new); a card without a learning run that Anki does not have as new comes after them, by id.
@@ -269,11 +288,43 @@ pub struct SessionWritten {
     pub refresh_problem: Option<String>,
 }
 
-/// A fit written, with the cards whose history could not be used and were left out of it.
+/// A fit made: what was written, every seed's fit, the model in use it was weighed against, and the cards whose history could not be used and were left out of it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionFitted {
+    /// The new model's `model-fit` when it was adopted; otherwise the `model-fit-kept` recording that the model in use stays.
     pub written: SessionWritten,
+    pub adopted: bool,
+    pub best: ModelFitBest,
+    /// The model in use before the fit, scored against it; None if there was none.
+    pub incumbent: Option<ModelFitIncumbent>,
+    /// The fingerprint, over the eligible cards, of the fit adopted or, when the model in use was kept, of the best fit by loss.
+    pub fingerprint_fit: ModelFingerprint,
+    /// The fingerprint of the model in use before the fit, if there was one (why it has none, if it gives a fixed history no memory state).
+    pub fingerprint_in_use: Option<Result<ModelFingerprint, String>>,
+    /// What changes from the model in use to `fingerprint_fit`'s, when both have a fingerprint.
+    pub change: Option<ModelChange>,
     pub cards_excluded: Vec<CardProblem>,
+}
+
+/// Another model's fingerprint over the same cards, and what changes between it and the model in use.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionModelComparison {
+    pub fingerprint: ModelFingerprint,
+    pub change: ModelChange,
+}
+
+/// The latest refit that kept the model in use, and how its best fit compares with the model in use (from the model in use to it).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionModelKept {
+    pub entry: LedgerEntry<EventModelFitKept>,
+    pub comparison: Result<SessionModelComparison, String>,
+}
+
+/// The model that the model in use replaced, and how the model in use compares with it (from it to the model in use).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionModelReplaced {
+    pub entry: LedgerEntry<EventModelFit>,
+    pub comparison: Result<SessionModelComparison, String>,
 }
 
 /// A card put up by `review_next` or `review_new`: its question side.
@@ -375,12 +426,18 @@ pub struct SessionPredictionMemory {
     pub crossing_at_ms: Option<i64>,
 }
 
-/// The model in use and how much it has not seen.
+/// The model in use, how much it has not seen, and what it says.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionModelStatus {
     pub entry: LedgerEntry<EventModelFit>,
     /// Graded reviews answered after its data cutoff (all of them for the defaults).
     pub reviews_after_cutoff: u64,
+    /// Its fingerprint with the settings' threshold over the eligible cards, now; why there is none if the model gives a fixed history no memory state.
+    pub fingerprint: Result<ModelFingerprint, String>,
+    /// The latest refit that kept this model, if one has since it was adopted.
+    pub kept: Option<SessionModelKept>,
+    /// The usable model in use before this one was adopted, if there was one.
+    pub replaced: Option<SessionModelReplaced>,
 }
 
 /// Everything the home screen and `status` show beyond the log's own counts.
@@ -602,13 +659,48 @@ impl Session {
         self.append_rebuilding(&event)
     }
 
-    /// Fits the model to every usable card history (Anki's and Ezber's) and makes it the model in use. A fit the library would abandon for its default parameters is refused (`ErrorUser::FitFallback`) and nothing is written.
-    pub fn model_fit(&mut self, seed: u64) -> Result<SessionFitted, Error> {
+    /// Fits the model to every usable card history (Anki's and Ezber's) with each of `seeds`, on up to `threads` threads, and makes the best fit the model in use unless the model in use does as well on the same reviews (see `model_source::model_fit_decide`); that outcome is recorded too. Refused, writing nothing, when every seed falls back to the library's defaults (`ErrorUser::FitFallback`).
+    pub fn model_fit(
+        &mut self,
+        seeds: &[u64],
+        threads: NonZeroUsize,
+    ) -> Result<SessionFitted, Error> {
+        let now_ms = self.store.now().time_ms;
         let collected = collection_inputs(&mut self.store)?;
         let (instances, cards_excluded) = fit_instances(&collected.inputs.cards);
-        let event = model_fit_event(&instances, seed)?;
+        let (runs, items) = model_fit_items(&instances);
+        let in_use = ModelInUse::latest(&collected.ledger);
+        let incumbent = in_use
+            .as_ref()
+            .map(|in_use| model_fit_incumbent(&items, in_use));
+        let decided = model_fit_decide(&runs, &items, seeds, threads, incumbent, model_fit)?;
+        let threshold = Settings::current(&collected.ledger).recall_threshold;
+        let eligibility = cards_eligibility(self.store.index()?, &collected.ledger)?;
+        let current = eligible_current(&eligibility, &collected.inputs.cards);
+        let fingerprint_fit = model_fingerprint(&decided.model, threshold, &current, now_ms)
+            .map_err(|error| {
+                Error::Internal(format!("the chosen fit has no fingerprint: {error}"))
+            })?;
+        let fingerprint_in_use = in_use.as_ref().map(|in_use| {
+            model_fingerprint(&in_use.model, threshold, &current, now_ms)
+                .map_err(|error| error.to_string())
+        });
+        let change = fingerprint_in_use
+            .as_ref()
+            .and_then(|before| before.as_ref().ok())
+            .map(|before| model_change(before, &fingerprint_fit));
+        let (written, adopted) = match &decided.event {
+            ModelFitEvent::Adopted(event) => (self.append_rebuilding(event)?, true),
+            ModelFitEvent::Kept(event) => (self.append_rebuilding(event)?, false),
+        };
         Ok(SessionFitted {
-            written: self.append_rebuilding(&event)?,
+            written,
+            adopted,
+            best: decided.best,
+            incumbent: decided.incumbent,
+            fingerprint_fit,
+            fingerprint_in_use,
+            change,
             cards_excluded,
         })
     }
@@ -698,12 +790,49 @@ impl Session {
 
     /// The latest import's media, renderability and conflicts, the decks, the model and the settings, and everything in the log this version left out.
     pub fn status(&mut self) -> Result<SessionStatus, Error> {
+        let now_ms = self.store.now().time_ms;
         let collected = collection_inputs(&mut self.store)?;
         let ledger = &collected.ledger;
         let index = self.store.index()?;
         let model = ModelInUse::latest(ledger);
         let settings = Settings::current(ledger);
         let eligibility = cards_eligibility(index, ledger)?;
+        let current = eligible_current(&eligibility, &collected.inputs.cards);
+        let fingerprint_of = |model: &Model| {
+            model_fingerprint(model, settings.recall_threshold, &current, now_ms)
+                .map_err(|error| error.to_string())
+        };
+        let fingerprint_in_use = model.as_ref().map(|model| fingerprint_of(&model.model));
+        // Another model against the model in use: from it to the model in use if `to_in_use`, the other way otherwise.
+        let compare = |other: &Model, to_in_use: bool| -> Result<SessionModelComparison, String> {
+            let in_use = fingerprint_in_use
+                .clone()
+                .ok_or_else(|| "there is no model in use".to_string())??;
+            let fingerprint = fingerprint_of(other)?;
+            let change = if to_in_use {
+                model_change(&fingerprint, &in_use)
+            } else {
+                model_change(&in_use, &fingerprint)
+            };
+            Ok(SessionModelComparison {
+                fingerprint,
+                change,
+            })
+        };
+        let kept = model.as_ref().and_then(|model| {
+            ledger
+                .model_fits_kept
+                .iter()
+                .rev()
+                .find(|kept| {
+                    kept.seq > model.entry.seq
+                        && kept.payload.model_fit_event_id == model.entry.event_id
+                })
+                .cloned()
+        });
+        let replaced = model
+            .as_ref()
+            .and_then(|model| ModelInUse::latest_before(ledger, model.entry.seq));
         let mut cards_excluded = Vec::new();
         for (card_id, state) in &eligibility {
             if *state != CardEligibility::Eligible {
@@ -740,6 +869,20 @@ impl Session {
                     &collected.inputs.cards,
                     model.entry.payload.data_cutoff_ms,
                 ),
+                // Present: it was worked out for this model.
+                fingerprint: fingerprint_in_use.clone().unwrap_or_else(|| {
+                    Err("internal error: no fingerprint was worked out".to_string())
+                }),
+                kept: kept.map(|entry| SessionModelKept {
+                    comparison: Model::new(&entry.payload.best_parameters)
+                        .map_err(|error| error.to_string())
+                        .and_then(|other| compare(&other, false)),
+                    entry,
+                }),
+                replaced: replaced.map(|replaced| SessionModelReplaced {
+                    comparison: compare(&replaced.model, true),
+                    entry: replaced.entry,
+                }),
                 entry: model.entry,
             }),
             models_unusable: ModelInUse::unusable(ledger),
