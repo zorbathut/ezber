@@ -1,0 +1,239 @@
+// The self-drive mode of development builds (see `app/src-tauri/src/selfdrive.rs`): runs a script through the app's real handlers, pressing keys by dispatching keyboard events to the window and buttons by clicking them, snapshotting the webview at each step and logging to the console (which the development build sends to stdout). Compiled into development builds only (`__EZBER_SELFDRIVE__`).
+//
+// Script `stage4[:threshold=<t>][:handover=<deck id>][:hold=yes]`: home; import from the suggested path; start; show answer; Good, then (standing for the window being away, which the script cannot really do) the next card comes up while away and the window comes back after a while; I'm stuck; continue; undo, leave it; undo, correct the stuck press to Good; undo again to see the correction; back. With `hold=yes`, the first card stays up for two minutes first, for a signal to interrupt. Then, if given, set the recall threshold and hand over the deck through the home screen, start again, show the answer, and close the window with the card up.
+
+import type { AppModel } from "./app-model.svelte";
+import type { CommandRun } from "./ipc";
+import type { ReviewState } from "./review-screen";
+
+export type SelfdriveDeps = {
+  app: AppModel;
+  run: CommandRun;
+  now(): number;
+};
+
+const WAIT_TIMEOUT_MS = 60_000;
+/** After a frame has loaded and been painted, a little longer for the snapshot to be sure of it. */
+const PAINT_SETTLE_MS = 400;
+/** How long the window "stays away" in the script. */
+const AWAY_MS = 1_500;
+/** How long `hold=yes` keeps the first card up, waiting for a signal. */
+const HOLD_MS = 120_000;
+
+function log(line: string): void {
+  console.log(`[selfdrive] ${line}`);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+type Script = { readonly threshold: string | undefined; readonly handover: string | undefined; readonly hold: boolean };
+
+function scriptParse(text: string): Script {
+  const [name, ...options] = text.split(":");
+  if (name !== "stage4") {
+    throw new Error(`unknown self-drive script ${name}`);
+  }
+  const values = new Map<string, string>();
+  for (const option of options) {
+    const equals = option.indexOf("=");
+    if (equals < 0) {
+      throw new Error(`self-drive option ${option} is not name=value`);
+    }
+    const key = option.slice(0, equals);
+    if (key !== "threshold" && key !== "handover" && key !== "hold") {
+      throw new Error(`unknown self-drive option ${key}`);
+    }
+    values.set(key, option.slice(equals + 1));
+  }
+  return { threshold: values.get("threshold"), handover: values.get("handover"), hold: values.get("hold") === "yes" };
+}
+
+export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Promise<void> {
+  const { app } = deps;
+  let shot = 0;
+
+  async function waitFor(what: string, done: () => boolean): Promise<void> {
+    const start = deps.now();
+    while (!done()) {
+      if (deps.now() - start > WAIT_TIMEOUT_MS) {
+        throw new Error(`timed out waiting for ${what}`);
+      }
+      await sleep(50);
+    }
+  }
+
+  async function snap(name: string): Promise<void> {
+    shot += 1;
+    await sleep(PAINT_SETTLE_MS);
+    const full = `${String(shot).padStart(2, "0")}-${name}`;
+    log(`snapshot ${full}: ${describe()}`);
+    await deps.run("selfdrive_snapshot", { name: full });
+  }
+
+  function review(): ReviewState | undefined {
+    return app.model.review?.state;
+  }
+
+  function describe(): string {
+    const at = review();
+    if (app.model.screen === "home" || at === undefined) {
+      return `home; outlook ${app.model.status?.outlook.kind ?? "none"}; notices ${app.model.notices.length}`;
+    }
+    const card = at.kind === "question" || at.kind === "answer" ? ` ${at.card.card_id}` : at.kind === "undo" ? ` previous ${at.previous.card_id}` : "";
+    return `review ${at.kind}${card}; actions ${app.model.review?.actions.map((action) => action.kind).join(",")}`;
+  }
+
+  function element(selector: string): HTMLElement {
+    const found = document.querySelector(selector);
+    if (!(found instanceof HTMLElement)) {
+      throw new Error(`nothing on screen matches ${selector}`);
+    }
+    return found;
+  }
+
+  async function click(action: string): Promise<void> {
+    const selector = `[data-action="${action}"]`;
+    await waitFor(`${selector} enabled`, () => {
+      const found = document.querySelector(selector);
+      return found instanceof HTMLButtonElement && !found.disabled;
+    });
+    log(`click ${action}`);
+    element(selector).click();
+  }
+
+  function key(key: string): void {
+    log(`key ${JSON.stringify(key)}`);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  }
+
+  function fill(field: string, value: string): void {
+    const input = element(`[data-field="${field}"]`);
+    if (!(input instanceof HTMLInputElement)) {
+      throw new Error(`${field} is not an input`);
+    }
+    log(`fill ${field} = ${value}`);
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  function away(simulated: boolean | undefined): void {
+    log(`window ${simulated === undefined ? "real again" : simulated ? "away (simulated)" : "back (simulated)"}`);
+    app.awaySimulate(simulated, deps.now());
+  }
+
+  const idle = () => app.model.review?.busy === false;
+  const questionShown = () => {
+    const at = review();
+    return idle() && at?.kind === "question" && at.shown;
+  };
+  const answerLoaded = (button: "show" | "stuck") => () => {
+    const at = review();
+    return idle() && at?.kind === "answer" && at.button === button && at.answerShownMs !== undefined;
+  };
+  const undoLoaded = () => {
+    const at = review();
+    return idle() && at?.kind === "undo" && at.loaded;
+  };
+  const homeReady = () => app.model.screen === "home" && app.model.status !== undefined && !app.model.statusLoading && !app.model.homeBusy;
+  const cardId = () => {
+    const at = review();
+    return at?.kind === "question" || at?.kind === "answer" ? at.card.card_id : undefined;
+  };
+  const undoText = () => document.querySelector("[data-undo-recorded]")?.textContent ?? "(no undo text)";
+
+  try {
+    const script = scriptParse(scriptText);
+    log(`script ${scriptText}`);
+    await waitFor("the home screen", homeReady);
+    await snap("home");
+
+    await click("import");
+    await waitFor("the import to start", () => app.model.importing);
+    await waitFor("the import to finish", homeReady);
+    await snap("imported");
+
+    await click("start");
+    await waitFor("a question on screen", questionShown);
+    await snap("question");
+    if (script.hold) {
+      // For checking what a signal does: the card stays up until the process is told to stop.
+      log(`holding with ${describe()}`);
+      await sleep(HOLD_MS);
+    }
+    key(" ");
+    await waitFor("the answer on screen", answerLoaded("show"));
+    await snap("answer");
+    const graded = cardId();
+    key("3");
+    away(true);
+    await waitFor("the next question", () => questionShown() && cardId() !== graded);
+    await snap("next-question-while-away");
+    await sleep(AWAY_MS);
+    away(false);
+    away(undefined);
+    key("s");
+    await waitFor("the stuck card's answer", answerLoaded("stuck"));
+    await snap("stuck-answer");
+    const stuck = cardId();
+    key(" ");
+    await waitFor("the question after the stuck card", () => questionShown() && cardId() !== stuck);
+    const up = cardId();
+    await snap("after-continue");
+    key("u");
+    await waitFor("the undo view", undoLoaded);
+    log(`undo says: ${undoText()}`);
+    await snap("undo-stuck");
+    await click("undo-leave");
+    await waitFor("the same card again", () => questionShown() && cardId() === up);
+    await snap("after-leave");
+    key("u");
+    await waitFor("the undo view", undoLoaded);
+    key("3");
+    await waitFor("the same card after the correction", () => questionShown() && cardId() === up);
+    await snap("after-correction");
+    key("u");
+    await waitFor("the undo view", undoLoaded);
+    log(`undo says: ${undoText()}`);
+    await snap("undo-corrected");
+    await click("undo-leave");
+    await waitFor("the same card again", () => questionShown() && cardId() === up);
+    await click("back");
+    await waitFor("the home screen again", homeReady);
+    await snap("home-after");
+
+    if (script.threshold !== undefined) {
+      fill("recall-threshold", script.threshold);
+      await click("settings-save");
+      await waitFor("the settings to be saved", () => homeReady() && String(app.model.status?.settings.recall_threshold) === script.threshold);
+      await snap("settings");
+    }
+    if (script.handover !== undefined) {
+      await click(`handover:${script.handover}`);
+      await waitFor("the confirmation", () => document.querySelector("[data-confirm]") !== null);
+      await snap("handover-confirm");
+      await click("handover-confirm");
+      await waitFor(
+        "the handover",
+        () => homeReady() && app.model.status?.decks.some((deck) => String(deck.deck_id) === script.handover && deck.handed_over_ms !== undefined) === true,
+      );
+      await snap("handed-over");
+    }
+    if (script.threshold !== undefined || script.handover !== undefined) {
+      await click("start");
+      await waitFor("a question on screen", questionShown);
+      await snap("second-question");
+      key(" ");
+      await waitFor("the answer on screen", answerLoaded("show"));
+      // Time for the answer's sounds, if any, to be fetched.
+      await sleep(1_500);
+      await snap("second-answer");
+    }
+    log(`done; closing the window with ${describe()}`);
+  } catch (error) {
+    console.error(`[selfdrive] failed: ${error instanceof Error ? error.message : String(error)}`);
+    await snap("failure").catch((snapError) => console.error("[selfdrive] the failure snapshot failed too", snapError));
+  }
+  await deps.run("selfdrive_close", null);
+}

@@ -1,0 +1,32 @@
+[package]
+name = "ezber-app"
+version = "0.1.0"
+edition = "2024"
+description = "The Ezber desktop app: a thin Tauri shell over the core."
+publish = false
+
+[lib]
+name = "ezber_app"
+
+[build-dependencies]
+tauri-build = { version = "2.7.4", features = [] }
+
+[dependencies]
+chrono = "0.4.45"
+ezber-core = { version = "0.1.0", path = "../../core" }
+getrandom = "0.4.3"
+schemars = "1.2.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+signal-hook = "0.3.18"
+tauri = { version = "2.12.5", features = [] }
+ts-rs = "12.0.1"
+
+# For the debug-only self-drive mode's snapshots of the webview; pinned to the versions wry links.
+[target.'cfg(target_os = "linux")'.dependencies]
+cairo-rs = { version = "0.18.5", features = ["png"] }
+webkit2gtk = { version = "=2.0.2", features = ["v2_40"] }
+
+[dev-dependencies]
+ezber-core = { version = "0.1.0", path = "../../core", features = ["test-support"] }
+tempfile = "3.27.0"

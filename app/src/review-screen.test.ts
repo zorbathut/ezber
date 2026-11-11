@@ -1,0 +1,575 @@
+import { describe, expect, it } from "vitest";
+import type { CommandName, Commands, MediaSound, ReviewCard, ReviewNext, ReviewPreviousCard } from "./generated/ipc";
+import { ErrorCommand } from "./ipc";
+import {
+  type ReviewController,
+  type ReviewKeyEvent,
+  type ReviewState,
+  reviewActionId,
+  reviewActions,
+  reviewControllerCreate,
+  reviewKeyEventAction,
+  timerDue,
+} from "./review-screen";
+
+type Call = { readonly name: CommandName; readonly request: unknown };
+type Responder = (request: unknown) => unknown;
+
+/** A fake core: answers each command from a queue the test fills (or a default), and records every call. */
+function fakeCore() {
+  const calls: Call[] = [];
+  const queues = new Map<CommandName, Responder[]>();
+  const defaults = new Map<CommandName, Responder>([
+    ["review_shown", () => null],
+    ["review_abandon", () => ({ kind: "written", written: written("review-abandoned") })],
+    ["review_grade", () => written("review")],
+    ["review_continue", () => written("review")],
+    ["review_correct", () => written("review-correction")],
+  ]);
+  return {
+    calls,
+    named: (name: CommandName) => calls.filter((call) => call.name === name).map((call) => call.request),
+    names: () => calls.map((call) => call.name),
+    queue(name: CommandName, ...responders: Responder[]) {
+      queues.set(name, [...(queues.get(name) ?? []), ...responders]);
+    },
+    run: async <K extends CommandName>(name: K, request: Commands[K]["request"]): Promise<Commands[K]["response"]> => {
+      calls.push({ name, request });
+      const responder = queues.get(name)?.shift() ?? defaults.get(name);
+      if (responder === undefined) {
+        throw new Error(`the fake core has no answer for ${name}`);
+      }
+      // The test's answers are written to the command's response type.
+      return responder(request) as Commands[K]["response"];
+    },
+  };
+}
+
+function written(kind: string) {
+  return { event_id: `event-${kind}`, kind, time_ms: 1, warnings: [] };
+}
+
+function sound(name: string): MediaSound {
+  return { name, url: `ezbermedia://localhost/${name}` };
+}
+
+function card(id: number, newOther = 0): ReviewCard {
+  return {
+    card_id: `anki:${id}`,
+    question_document: `question ${id}`,
+    question_sounds: [sound(`q${id}.mp3`)],
+    pick: "review",
+    predicted_recall: 0.8,
+    rank: 0,
+    candidates: 2,
+    user_override: false,
+    new_available_other: newOther,
+  };
+}
+
+function presented(id: number, newOther = 0): Responder {
+  return (): ReviewNext => ({ kind: "presented", card: card(id, newOther) });
+}
+
+function nothing(nextAtMs: number): Responder {
+  return (): ReviewNext => ({ kind: "nothing", next_at_ms: nextAtMs, new_available: 0 });
+}
+
+const ANSWER: Responder = () => ({ answer_document: "the answer", answer_sounds: [sound("a.mp3")] });
+
+const PREVIOUS: ReviewPreviousCard = {
+  card_id: "anki:1",
+  question_document: "question 1",
+  question_sounds: [],
+  answer_document: "answer 1",
+  answer_sounds: [sound("p.mp3")],
+  review_event_id: "event-review",
+  reveal_button: "stuck",
+};
+const PREVIOUS_ANSWER: Responder = () => ({ kind: "previous", previous: PREVIOUS });
+
+function refused(kind: "user" | "transition"): Responder {
+  return () => {
+    throw new ErrorCommand("review_grade", { kind, code: kind === "user" ? "storage" : "session-transition", message: "refused" });
+  };
+}
+
+function scene(awayInitially = false) {
+  const core = fakeCore();
+  const played: (readonly MediaSound[])[] = [];
+  const errors: unknown[] = [];
+  const timers: { delayMs: number; fire: () => void; cancelled: boolean }[] = [];
+  let left = false;
+  let nowMs = 1_000_000;
+  const controller = reviewControllerCreate({
+    run: core.run,
+    sounds: { play: (sounds) => played.push(sounds), stop: () => undefined },
+    now: () => nowMs,
+    away: () => awayInitially,
+    eventTime: (timeStamp) => timeStamp,
+    timerSet(delayMs, fire) {
+      const timer = { delayMs, fire, cancelled: false };
+      timers.push(timer);
+      return () => {
+        timer.cancelled = true;
+      };
+    },
+    onChange: () => undefined,
+    onError: (error) => errors.push(error),
+    onWarnings: () => undefined,
+    onLeave: () => {
+      left = true;
+    },
+  });
+  return {
+    core,
+    controller,
+    played,
+    errors,
+    timers,
+    live: () => timers.filter((timer) => !timer.cancelled),
+    left: () => left,
+    clockSet: (ms: number) => {
+      nowMs = ms;
+    },
+  };
+}
+
+type Scene = ReturnType<typeof scene>;
+
+function key(key: string, timeStamp: number, extra: Partial<ReviewKeyEvent> = {}): ReviewKeyEvent {
+  return { key, timeStamp, repeat: false, ctrlKey: false, altKey: false, metaKey: false, ...extra };
+}
+
+function state(controller: ReviewController): ReviewState {
+  return controller.view().state;
+}
+
+function frameGeneration(controller: ReviewController): number {
+  const at = state(controller);
+  if (!("frame" in at)) {
+    throw new Error(`no frame in ${at.kind}`);
+  }
+  return at.frame.generation;
+}
+
+async function loaded(s: Scene, timeMs: number): Promise<void> {
+  await s.controller.frameLoaded(frameGeneration(s.controller), timeMs);
+}
+
+/** Starts and shows the first card at `shownMs`. */
+async function questionShown(s: Scene, shownMs: number, newOther = 0): Promise<void> {
+  s.core.queue("review_next", presented(1, newOther));
+  await s.controller.start(false);
+  await loaded(s, shownMs);
+}
+
+/** Reviews the card up with I'm stuck then Continue, and shows the next one. */
+async function stuckThenNext(s: Scene, at: number, next: Responder): Promise<void> {
+  s.core.queue("review_reveal", ANSWER);
+  await s.controller.key(key("s", at));
+  await loaded(s, at + 100);
+  s.core.queue("review_next", next);
+  await s.controller.key(key(" ", at + 200));
+}
+
+describe("review actions", () => {
+  it("derive the keys from the actions allowed, so a key does nothing a button could not", () => {
+    const question: ReviewState = { kind: "question", card: card(1), frame: { document: "", generation: 1 }, shown: true };
+    const allowed = (at: ReviewState, undo: boolean) => reviewActions(at, undo);
+    expect(reviewKeyEventAction(allowed(question, false), key(" ", 0))).toEqual({ kind: "reveal", button: "show" });
+    expect(reviewKeyEventAction(allowed(question, false), key("s", 0))).toEqual({ kind: "reveal", button: "stuck" });
+    expect(reviewKeyEventAction(allowed(question, false), key("u", 0)), "no undo before a review").toBeUndefined();
+    expect(reviewKeyEventAction(allowed(question, true), key("u", 0))).toEqual({ kind: "undo" });
+    expect(reviewKeyEventAction(allowed(question, false), key("n", 0)), "no new card when none exists").toBeUndefined();
+    expect(reviewKeyEventAction(allowed({ ...question, card: card(1, 2) }, false), key("n", 0))).toEqual({ kind: "new" });
+    expect(reviewKeyEventAction(allowed({ ...question, shown: false }, true), key(" ", 0)), "nothing before the frame has loaded").toBeUndefined();
+    const answer: ReviewState = { kind: "answer", card: card(1), button: "show", frame: { document: "", generation: 2 }, sounds: [], answerShownMs: undefined };
+    expect(allowed(answer, false).map(reviewActionId)).toEqual(["back"]);
+    expect(allowed({ ...answer, answerShownMs: 5 }, true).map(reviewActionId)).toEqual(["grade-1", "grade-2", "grade-3", "grade-4", "undo", "back"]);
+    expect(reviewKeyEventAction(allowed({ ...answer, answerShownMs: 5 }, false), key(" ", 0)), "space does not grade").toBeUndefined();
+    const stuck: ReviewState = { ...answer, button: "stuck", answerShownMs: 5, sounds: [sound("a.mp3")] };
+    expect(allowed(stuck, false).map(reviewActionId)).toEqual(["continue", "replay", "back"]);
+    expect(reviewKeyEventAction(allowed(stuck, false), key("Enter", 0))).toEqual({ kind: "continue" });
+    expect(allowed({ kind: "nothing", nextAtMs: undefined, newAvailable: 0 }, true).map(reviewActionId)).toEqual(["undo", "back"]);
+  });
+
+  it("ignore a held key's repeats and a key pressed with a modifier", () => {
+    const question: ReviewState = { kind: "question", card: card(1), frame: { document: "", generation: 1 }, shown: true };
+    const actions = reviewActions(question, true);
+    expect(reviewKeyEventAction(actions, key(" ", 0, { repeat: true }))).toBeUndefined();
+    for (const modifier of ["ctrlKey", "altKey", "metaKey"] as const) {
+      expect(reviewKeyEventAction(actions, key("u", 0, { [modifier]: true })), modifier).toBeUndefined();
+    }
+  });
+});
+
+describe("waiting for a time", () => {
+  function clock() {
+    let nowMs = 0;
+    const timers: { delayMs: number; fire: () => void; cancelled: boolean }[] = [];
+    return {
+      now: () => nowMs,
+      set: (ms: number) => {
+        nowMs = ms;
+      },
+      timers,
+      timerSet(delayMs: number, fire: () => void) {
+        const timer = { delayMs, fire, cancelled: false };
+        timers.push(timer);
+        return () => {
+          timer.cancelled = true;
+        };
+      },
+      fireLast() {
+        const timer = timers.at(-1);
+        if (timer === undefined || timer.cancelled) {
+          throw new Error("no live timer");
+        }
+        timer.fire();
+      },
+    };
+  }
+
+  it("never trusts one long timer: checks the clock at least every minute and fires once it has passed", () => {
+    const c = clock();
+    let fired = 0;
+    timerDue(c, 3_600_000, () => {
+      fired += 1;
+    });
+    expect(c.timers.at(-1)?.delayMs).toBe(60_000);
+    c.set(60_000);
+    c.fireLast();
+    expect(fired).toBe(0);
+    expect(c.timers).toHaveLength(2);
+    // The machine slept: the clock jumps past the time while a timer is still waiting.
+    c.set(7_200_000);
+    c.fireLast();
+    expect(fired).toBe(1);
+    expect(c.timers).toHaveLength(2);
+  });
+
+  it("waits until a little after the time, at least a second, and can be cancelled", () => {
+    const c = clock();
+    let fired = 0;
+    const cancel = timerDue(c, 10_000, () => {
+      fired += 1;
+    });
+    expect(c.timers.at(-1)?.delayMs).toBe(10_500);
+    cancel();
+    expect(c.timers.at(-1)?.cancelled).toBe(true);
+    timerDue(c, 0, () => {
+      fired += 1;
+    });
+    expect(c.timers.at(-1)?.delayMs).toBe(1_000);
+    expect(fired).toBe(0);
+  });
+});
+
+describe("the review controller", () => {
+  it("reports the question shown when its frame has loaded, then plays its sounds", async () => {
+    const s = scene();
+    s.core.queue("review_next", presented(1));
+    await s.controller.start(false);
+    expect(state(s.controller).kind).toBe("question");
+    expect(s.controller.view().actions.map(reviewActionId)).toEqual(["back"]);
+    await s.controller.frameLoaded(frameGeneration(s.controller) - 1, 999);
+    expect(s.core.named("review_shown"), "a stale load is ignored").toEqual([]);
+    await loaded(s, 1_234);
+    expect(s.core.named("review_shown")).toEqual([{ shown_ms: 1_234 }]);
+    expect(s.played).toEqual([[sound("q1.mp3")]]);
+    expect(s.controller.view().actions.map(reviewActionId)).toContain("reveal-show");
+  });
+
+  it("show answer then grade sends the press times, the answer's load time and the focus lapses of each step", async () => {
+    const s = scene();
+    await questionShown(s, 1_000);
+    s.controller.focusChanged(true, 1_500);
+    s.controller.focusChanged(false, 1_600);
+    s.core.queue("review_reveal", ANSWER);
+    await s.controller.key(key(" ", 2_000));
+    expect(s.core.named("review_reveal")).toEqual([{ button: "show", reveal_ms: 2_000, focus_lapses: [{ lost_ms: 1_500, regained_ms: 1_600 }] }]);
+    await s.controller.key(key("3", 2_100));
+    expect(s.core.named("review_grade"), "no grade before the answer has loaded").toEqual([]);
+    await loaded(s, 2_500);
+    expect(s.played.at(-1)).toEqual([sound("a.mp3")]);
+    s.controller.focusChanged(true, 2_700);
+    s.core.queue("review_next", presented(2));
+    await s.controller.key(key("3", 3_000));
+    expect(s.core.named("review_grade")).toEqual([{ grade: 3, answer_shown_ms: 2_500, answered_ms: 3_000, focus_lapses: [{ lost_ms: 2_700 }] }]);
+    expect(s.core.calls.at(-1)?.name).toBe("review_next");
+    expect(s.controller.view().undoAvailable).toBe(true);
+    const next = state(s.controller);
+    expect(next.kind === "question" && next.card.card_id).toBe("anki:2");
+  });
+
+  it("a card that comes up while the window is away starts with a lapse at its shown time", async () => {
+    const s = scene();
+    s.core.queue("review_next", nothing(1_010_000));
+    await s.controller.start(false);
+    s.controller.focusChanged(true, 1_002_000);
+    s.core.queue("review_next", presented(5));
+    s.clockSet(1_011_000);
+    s.live().at(-1)?.fire();
+    await s.controller.idle();
+    await loaded(s, 1_011_100);
+    s.controller.focusChanged(false, 1_551_100);
+    s.core.queue("review_reveal", ANSWER);
+    await s.controller.key(key(" ", 1_552_000));
+    expect(s.core.named("review_reveal")).toEqual([{ button: "show", reveal_ms: 1_552_000, focus_lapses: [{ lost_ms: 1_011_100, regained_ms: 1_551_100 }] }]);
+  });
+
+  it("a switch away in the gap after a grade is a lapse of the next card from its shown time", async () => {
+    const s = scene();
+    await questionShown(s, 1_000);
+    s.core.queue("review_reveal", ANSWER);
+    await s.controller.key(key(" ", 2_000));
+    await loaded(s, 2_100);
+    s.core.queue("review_next", presented(2));
+    const grading = s.controller.key(key("3", 3_000));
+    s.controller.focusChanged(true, 3_001);
+    await grading;
+    await loaded(s, 3_050);
+    s.controller.focusChanged(false, 9_000);
+    s.core.queue("review_reveal", ANSWER);
+    await s.controller.key(key(" ", 9_500));
+    expect(s.core.named("review_reveal").at(-1)).toEqual({ button: "show", reveal_ms: 9_500, focus_lapses: [{ lost_ms: 3_050, regained_ms: 9_000 }] });
+  });
+
+  it("a window away from the start counts from the first card's shown time", async () => {
+    const s = scene(true);
+    await questionShown(s, 1_000);
+    s.core.queue("review_reveal", ANSWER);
+    await s.controller.key(key(" ", 2_000));
+    expect(s.core.named("review_reveal")).toEqual([{ button: "show", reveal_ms: 2_000, focus_lapses: [{ lost_ms: 1_000 }] }]);
+  });
+
+  it("I'm stuck then continue sends the continue time, by space or enter", async () => {
+    const s = scene();
+    await questionShown(s, 1_000);
+    s.core.queue("review_reveal", ANSWER);
+    await s.controller.key(key("s", 2_000));
+    expect(s.core.named("review_reveal")).toEqual([{ button: "stuck", reveal_ms: 2_000, focus_lapses: [] }]);
+    await loaded(s, 2_200);
+    await s.controller.key(key("1", 2_300));
+    expect(s.core.named("review_grade"), "a stuck card is not graded").toEqual([]);
+    s.core.queue("review_next", presented(2));
+    await s.controller.key(key("Enter", 3_000));
+    expect(s.core.named("review_continue")).toEqual([{ answer_shown_ms: 2_200, continued_ms: 3_000, focus_lapses: [] }]);
+  });
+
+  it("drops a second press while the first one's step is running", async () => {
+    const s = scene();
+    await questionShown(s, 1_000);
+    s.core.queue("review_reveal", ANSWER, ANSWER);
+    await Promise.all([s.controller.key(key(" ", 2_000)), s.controller.key(key(" ", 2_001))]);
+    expect(s.core.named("review_reveal")).toHaveLength(1);
+  });
+
+  it("keeps the card and the lapses when a step is refused for a reason the user can fix, so the same press can be retried", async () => {
+    const s = scene();
+    await questionShown(s, 1_000);
+    s.core.queue("review_reveal", ANSWER);
+    await s.controller.key(key(" ", 2_000));
+    await loaded(s, 2_500);
+    s.controller.focusChanged(true, 2_600);
+    s.controller.focusChanged(false, 2_650);
+    s.core.queue("review_grade", refused("user"));
+    await s.controller.key(key("4", 3_000));
+    expect(s.errors).toHaveLength(1);
+    expect(state(s.controller).kind).toBe("answer");
+    s.core.queue("review_next", presented(2));
+    await s.controller.key(key("4", 3_500));
+    expect(s.core.named("review_grade")).toEqual([
+      { grade: 4, answer_shown_ms: 2_500, answered_ms: 3_000, focus_lapses: [{ lost_ms: 2_600, regained_ms: 2_650 }] },
+      { grade: 4, answer_shown_ms: 2_500, answered_ms: 3_500, focus_lapses: [{ lost_ms: 2_600, regained_ms: 2_650 }] },
+    ]);
+  });
+
+  it("a step refused because the core is in another state goes to the failed state, from which back leaves", async () => {
+    const s = scene();
+    await questionShown(s, 1_000);
+    s.core.queue("review_reveal", ANSWER);
+    await s.controller.key(key(" ", 2_000));
+    await loaded(s, 2_500);
+    s.controller.focusChanged(true, 2_600);
+    s.core.queue("review_grade", refused("transition"), refused("transition"));
+    await s.controller.key(key("3", 3_000));
+    expect(state(s.controller).kind).toBe("failed");
+    await s.controller.key(key("3", 3_100));
+    expect(s.core.named("review_grade"), "a failed state offers no grade").toHaveLength(1);
+    s.core.queue("review_abandon", () => ({ kind: "nothing" }));
+    await s.controller.act({ kind: "back" }, 4_000);
+    expect(s.core.named("review_abandon"), "the core's state is unknown, so nothing is claimed about the card").toEqual([{ focus_lapses: [] }]);
+    expect(s.left()).toBe(true);
+  });
+
+  it("retry from the failed state takes down whatever is up and asks again, even when the core says nothing is up", async () => {
+    const s = scene();
+    await questionShown(s, 1_000);
+    s.core.queue("review_reveal", refused("transition"));
+    await s.controller.key(key(" ", 2_000));
+    expect(state(s.controller).kind).toBe("failed");
+    s.core.queue("review_abandon", () => {
+      throw new ErrorCommand("review_abandon", { kind: "transition", code: "session-transition", message: "no card is up" });
+    });
+    s.core.queue("review_next", presented(2));
+    await s.controller.act({ kind: "retry" }, 3_000);
+    const at = state(s.controller);
+    expect(at.kind === "question" && at.card.card_id).toBe("anki:2");
+  });
+
+  it("undo leaves the card up, shows what was recorded, and leaving it writes nothing but returns to the same card", async () => {
+    const s = scene();
+    await questionShown(s, 1_000);
+    await stuckThenNext(s, 2_000, presented(2));
+    await loaded(s, 3_000);
+    s.core.queue("review_previous", PREVIOUS_ANSWER, PREVIOUS_ANSWER);
+    await s.controller.key(key("u", 4_000));
+    const undo = state(s.controller);
+    expect(undo.kind === "undo" && undo.previous.reveal_button).toBe("stuck");
+    expect(undo.kind === "undo" && undo.frame.document).toBe("answer 1");
+    expect(s.controller.view().actions.map(reviewActionId)).toEqual(["undo-leave", "back"]);
+    await loaded(s, 4_100);
+    expect(s.played.at(-1)).toEqual([sound("p.mp3")]);
+    expect(s.controller.view().actions.map(reviewActionId)).toEqual(["correct-1", "correct-2", "correct-3", "correct-4", "replay", "undo-leave", "back"]);
+    await s.controller.act({ kind: "undo-leave" }, 5_000);
+    const back = state(s.controller);
+    expect(back.kind === "question" && back.card.card_id && back.shown).toBe(true);
+    expect(back.kind === "question" && back.card.card_id).toBe("anki:2");
+    expect(s.controller.view().undoAvailable, "undo stays available for the same review").toBe(true);
+    await s.controller.key(key("u", 6_000));
+    await loaded(s, 6_100);
+    await s.controller.key(key("3", 7_000));
+    expect(s.core.named("review_correct")).toEqual([{ review_event_id: "event-review", grade: 3 }]);
+    expect(s.core.named("review_abandon"), "undo takes nothing down").toEqual([]);
+    expect(s.core.named("review_next"), "the card that was up is still the one up").toHaveLength(2);
+    const after = state(s.controller);
+    expect(after.kind === "question" && after.card.card_id).toBe("anki:2");
+    await loaded(s, 7_100);
+    expect(s.core.named("review_shown"), "returning to the question does not report it shown again").toHaveLength(2);
+    s.core.queue("review_reveal", ANSWER);
+    await s.controller.key(key(" ", 8_000));
+    expect(s.core.named("review_reveal").at(-1)).toEqual({
+      button: "show",
+      reveal_ms: 8_000,
+      focus_lapses: [
+        { lost_ms: 4_000, regained_ms: 5_000 },
+        { lost_ms: 6_000, regained_ms: 7_000 },
+      ],
+    });
+  });
+
+  it("undo on an answer returns to the same answer, its load time kept", async () => {
+    const s = scene();
+    await questionShown(s, 1_000);
+    await stuckThenNext(s, 2_000, presented(2));
+    await loaded(s, 3_000);
+    s.core.queue("review_reveal", ANSWER);
+    await s.controller.key(key(" ", 3_500));
+    await loaded(s, 3_600);
+    s.core.queue("review_previous", PREVIOUS_ANSWER);
+    await s.controller.key(key("u", 4_000));
+    await loaded(s, 4_100);
+    await s.controller.key(key("1", 4_500));
+    const back = state(s.controller);
+    expect(back.kind === "answer" && back.answerShownMs).toBe(3_600);
+    await loaded(s, 4_600);
+    s.core.queue("review_next", presented(3));
+    await s.controller.key(key("4", 5_000));
+    expect(s.core.named("review_grade")).toEqual([
+      { grade: 4, answer_shown_ms: 3_600, answered_ms: 5_000, focus_lapses: [{ lost_ms: 4_000, regained_ms: 4_500 }] },
+    ]);
+  });
+
+  it("undo from the nothing-due screen returns to it, with no lapse and its timer again", async () => {
+    const s = scene();
+    await questionShown(s, 1_000);
+    await stuckThenNext(s, 2_000, nothing(1_100_000));
+    expect(state(s.controller).kind).toBe("nothing");
+    s.core.queue("review_previous", PREVIOUS_ANSWER);
+    await s.controller.key(key("u", 4_000));
+    expect(s.live(), "no timer while the undo view is up").toHaveLength(0);
+    await loaded(s, 4_100);
+    await s.controller.key(key("2", 4_500));
+    expect(state(s.controller)).toEqual({ kind: "nothing", nextAtMs: 1_100_000, newAvailable: 0 });
+    expect(s.live()).toHaveLength(1);
+    expect(s.core.named("review_correct")).toEqual([{ review_event_id: "event-review", grade: 2 }]);
+  });
+
+  it("new card abandons the card up and asks for a new one", async () => {
+    const s = scene();
+    await questionShown(s, 1_000, 1);
+    s.core.queue("review_new", presented(9));
+    await s.controller.key(key("n", 2_000));
+    expect(s.core.names()).toEqual(["review_next", "review_shown", "review_abandon", "review_new"]);
+  });
+
+  it("when nothing is due, asks again once the time has come, checking the clock rather than trusting the timer", async () => {
+    const s = scene();
+    s.core.queue("review_next", nothing(1_010_000));
+    await s.controller.start(false);
+    expect(state(s.controller)).toEqual({ kind: "nothing", nextAtMs: 1_010_000, newAvailable: 0 });
+    s.live().at(-1)?.fire();
+    await s.controller.idle();
+    expect(s.core.named("review_next"), "the clock has not reached it: wait more").toHaveLength(1);
+    s.core.queue("review_next", presented(4));
+    s.clockSet(1_020_000);
+    s.controller.focusChanged(false, 1_020_000);
+    await s.controller.idle();
+    expect(state(s.controller).kind, "coming back to the window checks the clock").toBe("question");
+    expect(s.core.named("review_next")).toHaveLength(2);
+  });
+
+  it("back takes the card down, with the answer's load time, and leaves, clearing its timers", async () => {
+    const s = scene();
+    await questionShown(s, 1_000);
+    s.core.queue("review_reveal", ANSWER);
+    await s.controller.key(key(" ", 2_000));
+    await loaded(s, 2_400);
+    await s.controller.act({ kind: "back" }, 3_000);
+    expect(s.core.named("review_abandon")).toEqual([{ answer_shown_ms: 2_400, focus_lapses: [] }]);
+    expect(s.left()).toBe(true);
+    await s.controller.key(key("3", 3_100));
+    expect(s.core.named("review_grade"), "a finished screen does nothing more").toEqual([]);
+    const t = scene();
+    t.core.queue("review_next", nothing(1_010_000));
+    await t.controller.start(false);
+    await t.controller.act({ kind: "back" }, 2_000);
+    expect(t.live()).toHaveLength(0);
+  });
+
+  it("closing the window abandons the card up with the lapses so far, once, after any step in flight", async () => {
+    const s = scene();
+    await questionShown(s, 1_000);
+    s.core.queue("review_reveal", ANSWER);
+    const revealing = s.controller.key(key(" ", 1_400));
+    // Arrives while the reveal is in flight, after it took its lapses: the abandon at close carries it.
+    s.controller.focusChanged(true, 1_500);
+    const closing = s.controller.close();
+    const again = s.controller.close();
+    await Promise.all([revealing, closing, again]);
+    expect(s.core.names()).toEqual(["review_next", "review_shown", "review_reveal", "review_abandon"]);
+    expect(s.core.named("review_abandon")).toEqual([{ answer_shown_ms: undefined, focus_lapses: [{ lost_ms: 1_500 }] }]);
+    await s.controller.close();
+    expect(s.core.named("review_abandon")).toHaveLength(1);
+  });
+
+  it("closing during undo takes down the card that was up, its undo lapse still open", async () => {
+    const s = scene();
+    await questionShown(s, 1_000);
+    await stuckThenNext(s, 2_000, presented(2));
+    await loaded(s, 3_000);
+    s.core.queue("review_previous", PREVIOUS_ANSWER);
+    await s.controller.key(key("u", 4_000));
+    await s.controller.close();
+    expect(s.core.named("review_abandon")).toEqual([{ answer_shown_ms: undefined, focus_lapses: [{ lost_ms: 4_000 }] }]);
+  });
+
+  it("a button the state no longer offers is dropped", async () => {
+    const s = scene();
+    await questionShown(s, 1_000);
+    await s.controller.act({ kind: "grade", grade: 3 }, 2_000);
+    expect(s.core.named("review_grade")).toEqual([]);
+  });
+});

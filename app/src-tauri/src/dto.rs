@@ -1,0 +1,615 @@
+//! What crosses the IPC boundary: the request and response type of every command, defined here once. The TypeScript types (ts-rs) and the JSON Schemas (schemars) the front end validates every response against are generated from these (see `generate`), so nothing is listed twice.
+//!
+//! Conventions, which `generate` relies on: every type rejects unknown fields (the tagged unions, which are only ever responses, through `schemars(deny_unknown_fields)`, since ts-rs does not read serde's on an enum); an `Option` field is left out when absent, never `null` (TypeScript `field?: T`); a response that may be absent is a tagged union, not an `Option`.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+/// Whether an error is the user's to act on (`user`), a review step the session was not ready for (`transition`: the front end out of step with the core), or a bug (`internal`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ErrorKind {
+    User,
+    Transition,
+    Internal,
+}
+
+/// A failed command, as the front end receives it. `code` is stable; `message` is for people.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ErrorReport {
+    pub kind: ErrorKind,
+    pub code: String,
+    pub message: String,
+}
+
+impl From<&ezber_core::Error> for ErrorReport {
+    fn from(error: &ezber_core::Error) -> ErrorReport {
+        let report = error.report();
+        let kind = match report.kind.as_str() {
+            "user" => ErrorKind::User,
+            "transition" => ErrorKind::Transition,
+            "internal" => ErrorKind::Internal,
+            other => {
+                return ErrorReport {
+                    kind: ErrorKind::Internal,
+                    code: report.code,
+                    message: format!(
+                        "{} (the core reported an error kind {other:?} this app does not know)",
+                        report.message
+                    ),
+                };
+            }
+        };
+        ErrorReport {
+            kind,
+            code: report.code,
+            message: report.message,
+        }
+    }
+}
+
+impl From<ezber_core::Error> for ErrorReport {
+    fn from(error: ezber_core::Error) -> ErrorReport {
+        ErrorReport::from(&error)
+    }
+}
+
+impl ErrorReport {
+    /// An error of the app itself (not the core's), with its stable code.
+    pub fn app(kind: ErrorKind, code: &str, message: impl Into<String>) -> ErrorReport {
+        ErrorReport {
+            kind,
+            code: code.to_string(),
+            message: message.into(),
+        }
+    }
+
+    /// A bug: a request no honest front end sends, or a broken invariant of the app.
+    pub fn internal(message: impl Into<String>) -> ErrorReport {
+        ErrorReport::app(ErrorKind::Internal, "internal", message)
+    }
+}
+
+/// Facts about the running app that the front end needs at start.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct AppInfo {
+    pub version: String,
+    /// The data directory in use.
+    pub data_dir: String,
+    /// The Anki collection to suggest when nothing has been imported yet: the Flatpak install's first profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection_path_default: Option<String>,
+    /// Whether this is a development build.
+    pub debug: bool,
+    /// The self-drive script to run (development builds only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selfdrive: Option<String>,
+    /// Problems found at start that did not stop it.
+    pub warnings: Vec<String>,
+}
+
+/// A media file to play, by name, with the URL the media scheme serves it at.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MediaSound {
+    pub name: String,
+    pub url: String,
+}
+
+/// An event an action appended. `warnings` are problems after the write (the session's state not following it, a backup that failed): the event stands, but the user is told.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EventWritten {
+    pub event_id: String,
+    pub kind: String,
+    pub time_ms: i64,
+    pub warnings: Vec<String>,
+}
+
+// Import
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImportRunRequest {
+    /// The collection file, e.g. `…/Anki2/User 1/collection.anki2`.
+    pub collection_path: String,
+}
+
+/// One import as its event recorded it. The media and later fields are absent from imports made by versions that did not record them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct ImportSummary {
+    pub event_id: String,
+    pub time_ms: i64,
+    pub source_path: String,
+    pub snapshot_sha256: String,
+    pub rows_cards: u64,
+    pub rows_notes: u64,
+    pub rows_revlog: u64,
+    pub revlog_new: u64,
+    pub revlog_changed: u64,
+    pub revlog_vanished: u64,
+    pub revlog_reappeared: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_dir_present: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_files: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_referenced: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_missing: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_skipped: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_stored_new: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cards_unsupported: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflicts_kept: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflicts_dropped: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handover_cards_left: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handover_decks_missing: Option<u64>,
+}
+
+/// What became of the collection's file: stored as a new snapshot, identical to one already stored, or replacing a damaged copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ImportSnapshot {
+    New,
+    Existing,
+    Replaced,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImportRun {
+    pub summary: ImportSummary,
+    pub snapshot: ImportSnapshot,
+    pub warnings: Vec<String>,
+}
+
+// Status
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MediaSkipped {
+    pub name: String,
+    pub kind: MediaSkipKind,
+}
+
+/// Why a media folder entry was not stored. `unknown` is a kind a later version recorded; the manifest reader does not keep its word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum MediaSkipKind {
+    /// A symbolic link: never followed.
+    Symlink,
+    Directory,
+    /// A socket, pipe, device or anything else that is not a regular file.
+    Other,
+    NameNotUtf8,
+    Unknown,
+}
+
+/// The latest import's media, from its manifest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct StatusMedia {
+    pub files: u64,
+    pub bytes: u64,
+    /// Absent when the manifest does not say (format 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub referenced: Option<u64>,
+    pub missing: Vec<String>,
+    pub skipped: Vec<MediaSkipped>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StatusUnsupported {
+    pub reason: String,
+    pub cards: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct StatusDeck {
+    pub deck_id: i64,
+    /// As Anki shows it, components joined by `::`.
+    pub name: String,
+    pub filtered: bool,
+    pub cards: u64,
+    /// Suspended in Anki now.
+    pub suspended: u64,
+    pub unsupported: u64,
+    /// Cards Ezber schedules; 0 unless handed over.
+    pub eligible: u64,
+    /// When the deck was first handed over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handed_over_ms: Option<i64>,
+    /// When its suspensions were last refreshed, if they have been since the handover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refreshed_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct StatusCardLeft {
+    pub card_id: String,
+    pub deck_id: i64,
+    /// The deck it is in now; absent when it is no longer in the collection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_deck_id: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct StatusModel {
+    pub event_id: String,
+    pub time_ms: i64,
+    pub source: ModelSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen_condition: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_cutoff_ms: Option<i64>,
+    /// Graded reviews answered after its data cutoff.
+    pub reviews_after_cutoff: u64,
+}
+
+/// Where the model's parameters came from. `other` carries a word a later version wrote, as the log keeps it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ModelSource {
+    /// Fitted by Ezber to the store's reviews.
+    Fit,
+    /// A research package frozen file.
+    FrozenFile,
+    /// The library's default parameters.
+    Default,
+    Other(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct StatusSettings {
+    pub recall_threshold: f32,
+    pub reshow_gap_ms: i64,
+    /// The settings event in force; absent for the defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_id: Option<String>,
+}
+
+/// An event of the log this version skips, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EventSkipped {
+    pub event_id: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EventUnreadable {
+    pub seq: i64,
+    pub event_id: String,
+    pub kind: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CardProblem {
+    pub card_id: String,
+    pub reason: String,
+}
+
+/// A review event left out of the histories.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct CardNotice {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<String>,
+    pub event_id: String,
+    pub reason: String,
+}
+
+/// A card time after the moment of a decision: a clock that stepped back, or a device with a wrong clock.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SchedulerAnomaly {
+    pub card_id: String,
+    pub kind: SchedulerAnomalyKind,
+    pub time_ms: i64,
+    pub now_ms: i64,
+}
+
+/// Which card time was after the decision. A closed set: the scheduler computes it now, so no word from the log reaches it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum SchedulerAnomalyKind {
+    /// The card's last review is after now.
+    ReviewAfterNow,
+    /// The card was last shown after now.
+    ShownAfterNow,
+}
+
+/// What the scheduler would do now.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[schemars(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub enum StatusOutlook {
+    /// Nothing can be scheduled: nothing imported, no model, or another failure (in `error`).
+    Unavailable { error: ErrorReport },
+    /// A card would be put up now: `candidates` cards are due, or, with none due, a new card.
+    Ready {
+        now_ms: i64,
+        eligible: u64,
+        candidates: u64,
+        new_available: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next_review_at_ms: Option<i64>,
+        anomalies: Vec<SchedulerAnomaly>,
+        cards_excluded: u64,
+    },
+    /// Nothing to show now; `next_at_ms` is when there will be, absent if never.
+    Nothing {
+        now_ms: i64,
+        eligible: u64,
+        new_available: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next_at_ms: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next_review_at_ms: Option<i64>,
+        anomalies: Vec<SchedulerAnomaly>,
+        cards_excluded: u64,
+    },
+}
+
+/// Everything the home screen shows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct Status {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import_latest: Option<ImportSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<StatusMedia>,
+    /// Cards of the latest import Ezber cannot render, counted by reason, sorted by reason.
+    pub unsupported: Vec<StatusUnsupported>,
+    pub conflicts_kept: u64,
+    pub conflicts_dropped: u64,
+    pub decks: Vec<StatusDeck>,
+    pub cards_left: Vec<StatusCardLeft>,
+    pub decks_missing: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<StatusModel>,
+    pub models_unusable: Vec<EventSkipped>,
+    pub settings: StatusSettings,
+    pub settings_unusable: Vec<EventSkipped>,
+    pub reviews: u64,
+    pub reviews_scripted: u64,
+    pub cards_excluded: Vec<CardProblem>,
+    pub notices: Vec<CardNotice>,
+    pub events_unknown: u64,
+    pub events_unreadable: Vec<EventUnreadable>,
+    pub outlook: StatusOutlook,
+}
+
+// Decks and settings
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeckHandoverRequest {
+    pub deck_id: i64,
+}
+
+/// New settings; a value left out keeps its current one.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct SettingsSetRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recall_threshold: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reshow_gap_ms: Option<i64>,
+}
+
+// Review
+
+/// A time the window lost focus (or was hidden) while a card was up, front-end clock; `regained_ms` absent when focus had not come back by the step that reports it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct FocusLapse {
+    pub lost_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regained_ms: Option<i64>,
+}
+
+/// "Show answer" (an unaided attempt) or "I'm stuck".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum RevealButton {
+    Show,
+    Stuck,
+}
+
+/// Whether the scheduler picked a due card or a new one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReviewPick {
+    Review,
+    New,
+}
+
+/// A card put up: its question side, and what the decision was.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct ReviewCard {
+    pub card_id: String,
+    /// A complete document for the sandboxed card frame's `srcdoc`.
+    pub question_document: String,
+    pub question_sounds: Vec<MediaSound>,
+    pub pick: ReviewPick,
+    /// Absent for a new card, as is `rank`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub predicted_recall: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rank: Option<u64>,
+    /// Cards due at the decision.
+    pub candidates: u64,
+    /// Whether the user asked for a new card.
+    pub user_override: bool,
+    /// New cards other than this one that could be shown now.
+    pub new_available_other: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[schemars(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub enum ReviewNext {
+    Presented {
+        card: ReviewCard,
+    },
+    /// Nothing to show now; `next_at_ms` is when there will be, absent if never.
+    Nothing {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next_at_ms: Option<i64>,
+        new_available: u64,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewShownRequest {
+    /// When the question frame's load event fired (one animation frame later, so it is on screen), Unix ms. The load event comes after the frame's images, so on an image card the time to think starts when the card is complete; the front end ignores a reveal pressed before it, by design.
+    pub shown_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewRevealRequest {
+    pub button: RevealButton,
+    /// When the button was pressed, Unix ms.
+    pub reveal_ms: i64,
+    /// Focus lapses since the previous step.
+    pub focus_lapses: Vec<FocusLapse>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewAnswer {
+    pub answer_document: String,
+    /// The answer's sounds, leaving out the question's.
+    pub answer_sounds: Vec<MediaSound>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewGradeRequest {
+    /// 1 (Again) to 4 (Easy).
+    #[ts(type = "1 | 2 | 3 | 4")]
+    #[schemars(range(min = 1, max = 4))]
+    pub grade: u8,
+    /// When the answer frame had loaded, Unix ms.
+    pub answer_shown_ms: i64,
+    /// When the grade was given, Unix ms.
+    pub answered_ms: i64,
+    pub focus_lapses: Vec<FocusLapse>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewContinueRequest {
+    pub answer_shown_ms: i64,
+    /// When the user moved on, Unix ms.
+    pub continued_ms: i64,
+    pub focus_lapses: Vec<FocusLapse>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct ReviewAbandonRequest {
+    /// When the answer frame had loaded, if the answer is up and had loaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_shown_ms: Option<i64>,
+    pub focus_lapses: Vec<FocusLapse>,
+}
+
+/// What abandoning wrote: a `review-abandoned` (or, after a stuck press, the stuck review), or nothing when no card was up.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[schemars(deny_unknown_fields)]
+pub enum ReviewAbandoned {
+    Written { written: EventWritten },
+    Nothing,
+}
+
+/// The last card this session reviewed, to show again for an undo.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct ReviewPreviousCard {
+    pub card_id: String,
+    pub question_document: String,
+    pub question_sounds: Vec<MediaSound>,
+    pub answer_document: String,
+    pub answer_sounds: Vec<MediaSound>,
+    /// The review event a correction refers to.
+    pub review_event_id: String,
+    /// What was pressed to reveal it.
+    pub reveal_button: RevealButton,
+    /// The grade in force for it (a correction's, if it has been corrected this session); absent for a stuck press not corrected. Grading a stuck press replaces it for scheduling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "1 | 2 | 3 | 4")]
+    #[schemars(range(min = 1, max = 4))]
+    pub grade: Option<u8>,
+}
+
+/// The previous card, or nothing before the session's first review (in particular after a restart).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[schemars(deny_unknown_fields)]
+pub enum ReviewPrevious {
+    Previous { previous: ReviewPreviousCard },
+    Nothing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewCorrectRequest {
+    pub review_event_id: String,
+    #[ts(type = "1 | 2 | 3 | 4")]
+    #[schemars(range(min = 1, max = 4))]
+    pub grade: u8,
+}
+
+// Self-drive (development builds only)
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SelfdriveSnapshotRequest {
+    /// The PNG's file name stem: letters, digits, `-` and `_`.
+    pub name: String,
+}

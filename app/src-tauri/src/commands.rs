@@ -1,0 +1,568 @@
+//! The commands, as plain functions of the app state: each locks the session, calls the core and maps its outcome to the DTOs. The Tauri wrappers in `ipc` only add the runtime around these, so everything here is testable without one.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use ezber_core::Error;
+use ezber_core::anki_read::AnkiDeckKind;
+use ezber_core::anki_snapshot::SnapshotStored;
+use ezber_core::deck_handover::{CardLeftTo, ConflictKind};
+use ezber_core::event::{
+    EventFocusLapse, EventImport, EventModelSource, EventRevealButton, card_id_anki,
+};
+use ezber_core::event_ledger::LedgerEntry;
+use ezber_core::history::Grade;
+use ezber_core::media::MediaSkipKind as CoreSkipKind;
+use ezber_core::scheduler::{SchedulerAnomalyKind, SchedulerChoice};
+use ezber_core::session::{SessionNext, SessionOutlook, SessionStatus, SessionWritten};
+use ezber_core::store::anki_import_prepare;
+use ezber_core::template::MediaBase;
+
+use crate::app_state::{AppSession, AppState};
+use crate::dto::{
+    AppInfo, CardNotice, CardProblem, DeckHandoverRequest, ErrorReport, EventSkipped,
+    EventUnreadable, EventWritten, FocusLapse, ImportRun, ImportRunRequest, ImportSnapshot,
+    ImportSummary, MediaSkipKind, MediaSkipped, MediaSound, ModelSource, RevealButton,
+    ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer, ReviewCard, ReviewContinueRequest,
+    ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPick, ReviewPrevious,
+    ReviewPreviousCard, ReviewRevealRequest, ReviewShownRequest, SchedulerAnomaly,
+    SchedulerAnomalyKind as AnomalyKind, SettingsSetRequest, Status, StatusCardLeft, StatusDeck,
+    StatusMedia, StatusModel, StatusOutlook, StatusSettings, StatusUnsupported,
+};
+
+pub fn app_info(state: &AppState) -> Result<AppInfo, ErrorReport> {
+    Ok(state.info().clone())
+}
+
+fn sounds(base: &MediaBase, names: &[String]) -> Vec<MediaSound> {
+    names
+        .iter()
+        .map(|name| MediaSound {
+            name: name.clone(),
+            url: base.url(name),
+        })
+        .collect()
+}
+
+fn lapses(focus_lapses: Vec<FocusLapse>) -> Vec<EventFocusLapse> {
+    focus_lapses
+        .into_iter()
+        .map(|lapse| EventFocusLapse {
+            lost_ms: lapse.lost_ms,
+            regained_ms: lapse.regained_ms,
+            extra: Default::default(),
+        })
+        .collect()
+}
+
+fn grade(rating: u8) -> Result<Grade, ErrorReport> {
+    Grade::from_rating(i64::from(rating))
+        .ok_or_else(|| ErrorReport::internal(format!("grade {rating} is not 1 to 4")))
+}
+
+/// An appended event as the front end sees it, after counting it towards the next backup.
+fn written(locked: &mut AppSession, written: SessionWritten) -> EventWritten {
+    let mut warnings: Vec<String> = written.refresh_problem.into_iter().collect();
+    warnings.extend(locked.written_count());
+    EventWritten {
+        event_id: written.event.event_id,
+        kind: written.event.kind,
+        time_ms: written.event.time_ms,
+        warnings,
+    }
+}
+
+fn import_summary(entry: &LedgerEntry<EventImport>) -> ImportSummary {
+    let import = &entry.payload;
+    ImportSummary {
+        event_id: entry.event_id.clone(),
+        time_ms: entry.time_ms,
+        source_path: import.source_path.clone(),
+        snapshot_sha256: import.snapshot_sha256.clone(),
+        rows_cards: import.rows_cards,
+        rows_notes: import.rows_notes,
+        rows_revlog: import.rows_revlog,
+        revlog_new: import.revlog_new,
+        revlog_changed: import.revlog_changed,
+        revlog_vanished: import.revlog_vanished,
+        revlog_reappeared: import.revlog_reappeared,
+        media_dir: import.media_dir.clone(),
+        media_dir_present: import.media_dir_present,
+        media_files: import.media_files,
+        media_referenced: import.media_referenced,
+        media_missing: import.media_missing,
+        media_skipped: import.media_skipped,
+        media_stored_new: import.media_stored_new,
+        cards_unsupported: import.cards_unsupported,
+        conflicts_kept: import.conflicts_kept,
+        conflicts_dropped: import.conflicts_dropped,
+        handover_cards_left: import.handover_cards_left,
+        handover_decks_missing: import.handover_decks_missing,
+    }
+}
+
+fn media_skip_kind(kind: CoreSkipKind) -> MediaSkipKind {
+    match kind {
+        CoreSkipKind::Symlink => MediaSkipKind::Symlink,
+        CoreSkipKind::Directory => MediaSkipKind::Directory,
+        CoreSkipKind::Other => MediaSkipKind::Other,
+        CoreSkipKind::NameNotUtf8 => MediaSkipKind::NameNotUtf8,
+        CoreSkipKind::Unknown => MediaSkipKind::Unknown,
+    }
+}
+
+fn model_source(source: &EventModelSource) -> ModelSource {
+    match source {
+        EventModelSource::Fit => ModelSource::Fit,
+        EventModelSource::FrozenFile => ModelSource::FrozenFile,
+        EventModelSource::Default => ModelSource::Default,
+        EventModelSource::Other(word) => ModelSource::Other(word.clone()),
+    }
+}
+
+fn anomalies(outlook: &SessionOutlook) -> Vec<SchedulerAnomaly> {
+    outlook
+        .decision
+        .anomalies
+        .iter()
+        .map(|anomaly| SchedulerAnomaly {
+            card_id: anomaly.card_id.clone(),
+            kind: match anomaly.kind {
+                SchedulerAnomalyKind::ReviewAfterNow => AnomalyKind::ReviewAfterNow,
+                SchedulerAnomalyKind::ShownAfterNow => AnomalyKind::ShownAfterNow,
+            },
+            time_ms: anomaly.time_ms,
+            now_ms: anomaly.now_ms,
+        })
+        .collect()
+}
+
+fn outlook(outlook: Result<SessionOutlook, Error>) -> StatusOutlook {
+    let outlook = match outlook {
+        Ok(outlook) => outlook,
+        Err(error) => {
+            return StatusOutlook::Unavailable {
+                error: error.into(),
+            };
+        }
+    };
+    let anomalies = anomalies(&outlook);
+    let eligible = outlook.eligible as u64;
+    let new_available = outlook.new_available as u64;
+    let cards_excluded = outlook.cards_excluded.len() as u64;
+    let next_review_at_ms = outlook.decision.next_review_at_ms;
+    match outlook.decision.choice {
+        SchedulerChoice::Card(pick) => StatusOutlook::Ready {
+            now_ms: outlook.now_ms,
+            eligible,
+            candidates: pick.candidates.len() as u64,
+            new_available,
+            next_review_at_ms,
+            anomalies,
+            cards_excluded,
+        },
+        SchedulerChoice::Nothing { next_at_ms } => StatusOutlook::Nothing {
+            now_ms: outlook.now_ms,
+            eligible,
+            new_available,
+            next_at_ms,
+            next_review_at_ms,
+            anomalies,
+            cards_excluded,
+        },
+    }
+}
+
+fn status_of(status: SessionStatus, outlook_now: Result<SessionOutlook, Error>) -> Status {
+    let mut unsupported: BTreeMap<String, u64> = BTreeMap::new();
+    for (_, reason) in &status.unsupported {
+        *unsupported.entry(reason.clone()).or_default() += 1;
+    }
+    let conflicts_kept = status
+        .conflicts
+        .iter()
+        .filter(|conflict| conflict.kind == ConflictKind::Kept)
+        .count() as u64;
+    Status {
+        import_latest: status.import_latest.as_ref().map(import_summary),
+        media: status.media.map(|media| StatusMedia {
+            files: media.present,
+            bytes: media.present_bytes,
+            referenced: media.referenced,
+            missing: media.missing,
+            skipped: media
+                .skipped
+                .into_iter()
+                .map(|skipped| MediaSkipped {
+                    name: skipped.name,
+                    kind: media_skip_kind(skipped.kind),
+                })
+                .collect(),
+        }),
+        unsupported: unsupported
+            .into_iter()
+            .map(|(reason, cards)| StatusUnsupported { reason, cards })
+            .collect(),
+        conflicts_kept,
+        conflicts_dropped: status.conflicts.len() as u64 - conflicts_kept,
+        decks: status
+            .decks
+            .iter()
+            .map(|deck| StatusDeck {
+                deck_id: deck.deck.id,
+                name: deck.deck.name_human(),
+                filtered: deck.deck.kind == AnkiDeckKind::Filtered,
+                cards: deck.cards,
+                suspended: deck.suspended,
+                unsupported: deck.unsupported,
+                eligible: deck.eligible,
+                handed_over_ms: deck.handovers.first().map(|handover| handover.time_ms),
+                refreshed_ms: deck
+                    .handovers
+                    .get(1..)
+                    .and_then(|later| later.last())
+                    .map(|handover| handover.time_ms),
+            })
+            .collect(),
+        cards_left: status
+            .cards_left
+            .iter()
+            .map(|left| StatusCardLeft {
+                card_id: card_id_anki(left.card_id),
+                deck_id: left.deck_id,
+                to_deck_id: match left.to {
+                    CardLeftTo::Deck(deck_id) => Some(deck_id),
+                    CardLeftTo::Deleted => None,
+                },
+            })
+            .collect(),
+        decks_missing: status.decks_missing,
+        model: status.model.map(|model| StatusModel {
+            event_id: model.entry.event_id,
+            time_ms: model.entry.time_ms,
+            source: model_source(&model.entry.payload.source),
+            frozen_path: model.entry.payload.frozen_path,
+            frozen_condition: model.entry.payload.frozen_condition,
+            data_cutoff_ms: model.entry.payload.data_cutoff_ms,
+            reviews_after_cutoff: model.reviews_after_cutoff,
+        }),
+        models_unusable: status
+            .models_unusable
+            .into_iter()
+            .map(|skipped| EventSkipped {
+                event_id: skipped.event_id,
+                reason: skipped.reason,
+            })
+            .collect(),
+        settings: StatusSettings {
+            recall_threshold: status.settings.recall_threshold,
+            reshow_gap_ms: status.settings.reshow_gap_ms,
+            event_id: status.settings.event_id,
+        },
+        settings_unusable: status
+            .settings_unusable
+            .into_iter()
+            .map(|skipped| EventSkipped {
+                event_id: skipped.event_id,
+                reason: skipped.reason,
+            })
+            .collect(),
+        reviews: status.reviews,
+        reviews_scripted: status.reviews_scripted,
+        cards_excluded: status
+            .cards_excluded
+            .into_iter()
+            .map(|problem| CardProblem {
+                card_id: card_id_anki(problem.card_id),
+                reason: problem.reason,
+            })
+            .collect(),
+        notices: status
+            .notices
+            .into_iter()
+            .map(|notice| CardNotice {
+                card_id: notice.card_id.map(card_id_anki),
+                event_id: notice.event_id,
+                reason: notice.reason,
+            })
+            .collect(),
+        events_unknown: status.events_unknown,
+        events_unreadable: status
+            .events_unreadable
+            .into_iter()
+            .map(|unreadable| EventUnreadable {
+                seq: unreadable.seq,
+                event_id: unreadable.event_id,
+                kind: unreadable.kind,
+                reason: unreadable.reason,
+            })
+            .collect(),
+        outlook: outlook(outlook_now),
+    }
+}
+
+/// Runs a command's body, turning a panic (a bug) into an internal error the front end shows, so one bug does not take the window's commands down with it.
+pub fn guarded<T>(
+    state: &AppState,
+    work: impl FnOnce(&AppState) -> Result<T, ErrorReport>,
+) -> Result<T, ErrorReport> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(state))).unwrap_or_else(|panic| {
+        let what = panic
+            .downcast_ref::<&str>()
+            .map(|text| text.to_string())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "no message".to_string());
+        Err(ErrorReport::internal(format!(
+            "a bug stopped the command: {what}"
+        )))
+    })
+}
+
+/// Reads the status even after a panic poisoned the session's lock: reading changes nothing, and the home screen is where the user learns to restart.
+pub fn status(state: &AppState) -> Result<Status, ErrorReport> {
+    let mut locked = state.lock_recovered();
+    let status = locked.session.status()?;
+    let outlook = locked.session.peek();
+    Ok(status_of(status, outlook))
+}
+
+/// Imports the collection at the path given: the slow preparation without the session lock (so reviewing can go on meanwhile), then a short commit under it, then a fresh media snapshot for the scheme. One import at a time.
+pub fn import_run(state: &AppState, request: ImportRunRequest) -> Result<ImportRun, ErrorReport> {
+    let _claim = state.import_claim()?;
+    let prepared = anki_import_prepare(state.paths(), Path::new(&request.collection_path))?;
+    let mut locked = state.lock()?;
+    let imported = locked.session.anki_import_commit(prepared)?;
+    let mut warnings: Vec<String> = locked.written_count().into_iter().collect();
+    match locked.session.media_resolver() {
+        Ok(resolver) => state.media_resolver_set(resolver),
+        Err(error) => warnings.push(format!("the import was recorded, but its media cannot be served until the app restarts: {error}")),
+    }
+    let entry = LedgerEntry {
+        seq: imported.event.seq,
+        event_id: imported.event.event_id.clone(),
+        time_ms: imported.event.time_ms,
+        payload: imported.summary,
+    };
+    Ok(ImportRun {
+        summary: import_summary(&entry),
+        snapshot: match imported.snapshot {
+            SnapshotStored::New => ImportSnapshot::New,
+            SnapshotStored::Existing => ImportSnapshot::Existing,
+            SnapshotStored::Replaced => ImportSnapshot::Replaced,
+        },
+        warnings,
+    })
+}
+
+/// Hands a deck over, or refreshes the suspensions of one already handed over.
+pub fn deck_handover(
+    state: &AppState,
+    request: DeckHandoverRequest,
+) -> Result<EventWritten, ErrorReport> {
+    let mut locked = state.lock()?;
+    let outcome = locked.session.deck_handover(request.deck_id)?;
+    Ok(written(&mut locked, outcome))
+}
+
+pub fn settings_set(
+    state: &AppState,
+    request: SettingsSetRequest,
+) -> Result<EventWritten, ErrorReport> {
+    let mut locked = state.lock()?;
+    let outcome = locked
+        .session
+        .settings_set(request.recall_threshold, request.reshow_gap_ms)?;
+    Ok(written(&mut locked, outcome))
+}
+
+/// Puts up the card the scheduler picks (or, with `new`, a new card), with how many other new cards there are, so the front end offers "New card" only when one exists.
+fn review_present(state: &AppState, new: bool) -> Result<ReviewNext, ErrorReport> {
+    let mut locked = state.lock()?;
+    let new_available = locked.session.peek()?.new_available as u64;
+    let next = if new {
+        locked.session.review_new()?
+    } else {
+        locked.session.review_next()?
+    };
+    Ok(match next {
+        SessionNext::Nothing(nothing) => ReviewNext::Nothing {
+            next_at_ms: nothing.next_at_ms,
+            new_available,
+        },
+        SessionNext::Presented(presented) => {
+            let scheduler = &presented.scheduler;
+            let pick = match scheduler.pick.as_str() {
+                "review" => ReviewPick::Review,
+                "new" => ReviewPick::New,
+                other => {
+                    return Err(ErrorReport::internal(format!(
+                        "the core picked a card of kind {other:?}"
+                    )));
+                }
+            };
+            ReviewNext::Presented {
+                card: ReviewCard {
+                    card_id: presented.card_id.clone(),
+                    question_document: presented.question_document.clone(),
+                    question_sounds: sounds(state.media_base(), &presented.question_sounds),
+                    pick,
+                    predicted_recall: scheduler.predicted_recall,
+                    rank: scheduler.rank,
+                    candidates: scheduler.candidates.len() as u64,
+                    user_override: scheduler.user_override,
+                    // The new card put up was among those counted.
+                    new_available_other: if pick == ReviewPick::New {
+                        new_available.saturating_sub(1)
+                    } else {
+                        new_available
+                    },
+                },
+            }
+        }
+    })
+}
+
+pub fn review_next(state: &AppState) -> Result<ReviewNext, ErrorReport> {
+    review_present(state, false)
+}
+
+/// A new card on the user's request, whatever is due.
+pub fn review_new(state: &AppState) -> Result<ReviewNext, ErrorReport> {
+    review_present(state, true)
+}
+
+pub fn review_shown(state: &AppState, request: ReviewShownRequest) -> Result<(), ErrorReport> {
+    Ok(state.lock()?.session.review_shown(request.shown_ms)?)
+}
+
+pub fn review_reveal(
+    state: &AppState,
+    request: ReviewRevealRequest,
+) -> Result<ReviewAnswer, ErrorReport> {
+    let button = match request.button {
+        RevealButton::Show => EventRevealButton::Show,
+        RevealButton::Stuck => EventRevealButton::Stuck,
+    };
+    let answer = state.lock()?.session.review_reveal(
+        button,
+        request.reveal_ms,
+        lapses(request.focus_lapses),
+    )?;
+    Ok(ReviewAnswer {
+        answer_document: answer.answer_document,
+        answer_sounds: sounds(state.media_base(), &answer.answer_sounds),
+    })
+}
+
+pub fn review_grade(
+    state: &AppState,
+    request: ReviewGradeRequest,
+) -> Result<EventWritten, ErrorReport> {
+    let grade = grade(request.grade)?;
+    let mut locked = state.lock()?;
+    let outcome = locked.session.review_grade(
+        grade,
+        request.answer_shown_ms,
+        request.answered_ms,
+        lapses(request.focus_lapses),
+    )?;
+    Ok(written(&mut locked, outcome))
+}
+
+pub fn review_continue(
+    state: &AppState,
+    request: ReviewContinueRequest,
+) -> Result<EventWritten, ErrorReport> {
+    let mut locked = state.lock()?;
+    let outcome = locked.session.review_continue(
+        request.answer_shown_ms,
+        request.continued_ms,
+        lapses(request.focus_lapses),
+    )?;
+    Ok(written(&mut locked, outcome))
+}
+
+pub fn review_abandon(
+    state: &AppState,
+    request: ReviewAbandonRequest,
+) -> Result<ReviewAbandoned, ErrorReport> {
+    let mut locked = state.lock()?;
+    Ok(
+        match locked
+            .session
+            .review_abandon(request.answer_shown_ms, lapses(request.focus_lapses))?
+        {
+            Some(outcome) => ReviewAbandoned::Written {
+                written: written(&mut locked, outcome),
+            },
+            None => ReviewAbandoned::Nothing,
+        },
+    )
+}
+
+pub fn review_previous(state: &AppState) -> Result<ReviewPrevious, ErrorReport> {
+    let locked = state.lock()?;
+    Ok(match locked.session.review_previous() {
+        None => ReviewPrevious::Nothing,
+        Some(previous) => ReviewPrevious::Previous {
+            previous: ReviewPreviousCard {
+                card_id: previous.card_id.clone(),
+                question_document: previous.question_document.clone(),
+                question_sounds: sounds(state.media_base(), &previous.question_sounds),
+                answer_document: previous.answer_document.clone(),
+                answer_sounds: sounds(state.media_base(), &previous.answer_sounds),
+                review_event_id: previous.review_event_id.clone(),
+                reveal_button: match &previous.reveal_button {
+                    EventRevealButton::Show => RevealButton::Show,
+                    EventRevealButton::Stuck => RevealButton::Stuck,
+                    EventRevealButton::Other(word) => {
+                        return Err(ErrorReport::internal(format!(
+                            "the session wrote a review with reveal button {word:?}"
+                        )));
+                    }
+                },
+                grade: previous.grade.map(|grade| grade.rating() as u8),
+            },
+        },
+    })
+}
+
+pub fn review_correct(
+    state: &AppState,
+    request: ReviewCorrectRequest,
+) -> Result<EventWritten, ErrorReport> {
+    let grade = grade(request.grade)?;
+    let mut locked = state.lock()?;
+    let outcome = locked
+        .session
+        .review_correct(&request.review_event_id, grade)?;
+    Ok(written(&mut locked, outcome))
+}
+
+/// What the app does as it exits: takes down a card left up (the front end abandons it first, with its focus lapses; this catches one it could not) and backs the log up. Returns a line for each thing done or failed, for the log.
+pub fn close(state: &AppState) -> Vec<String> {
+    let mut lines = Vec::new();
+    // Even after a panic poisoned the lock: taking the card down and backing up is still the best that can be done, and each is one whole append or copy.
+    let mut locked = state.lock_recovered();
+    match locked.session.review_abandon(None, Vec::new()) {
+        Ok(Some(outcome)) => lines.push(format!(
+            "at close: the card left up was taken down ({} event {})",
+            outcome.event.kind, outcome.event.event_id
+        )),
+        Ok(None) => {}
+        Err(error) => lines.push(format!(
+            "at close: taking down the card left up failed: {error}"
+        )),
+    }
+    match locked.session.store().backup_if_grown() {
+        Ok(Some(path)) => lines.push(format!(
+            "at close: backed up the event log to {}",
+            path.display()
+        )),
+        Ok(None) => {}
+        Err(error) => lines.push(format!(
+            "at close: backing up the event log failed: {error}"
+        )),
+    }
+    lines
+}

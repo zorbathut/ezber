@@ -1,0 +1,101 @@
+//! The `ezbermedia:` URI scheme: serves the latest import's media files by name to the card frame (images, fonts) and to the page (sounds, which it fetches and plays itself).
+//!
+//! A request is answered only for a URL the renderer could have produced under the media base (`MediaBase::name_from_url` refuses anything else, so a path like `..%2Fezber.db` never reaches the filesystem) whose name the latest import holds a file for; everything else is a 404. Every response allows any origin: the page (`tauri://localhost`) fetches sounds, and nothing served is secret from the app's own pages.
+
+use ezber_core::media::MediaResolver;
+use ezber_core::template::MediaBase;
+use tauri::http::{Method, Request, Response, StatusCode, header};
+
+pub const MEDIA_SCHEME: &str = "ezbermedia";
+
+// WebView2 (Windows) and Android serve a custom scheme as `http://<scheme>.localhost/`, which the cards' CSP (`img-src <scheme>:`) would turn into all of `http:`; that needs its own review before those platforms are supported.
+#[cfg(any(target_os = "windows", target_os = "android"))]
+compile_error!(
+    "the media scheme's URL form and the card frame's CSP are only worked out for Linux and macOS"
+);
+
+/// Where media references in rendered cards point: the form WebKit gives a custom scheme on Linux and macOS.
+pub const MEDIA_BASE_URL: &str = "ezbermedia://localhost/";
+
+/// The response to one request of the scheme. The file is read whole and each request gets a thread of its own (in `lib.rs`): card media are small and few per card, so neither streaming nor a pool has paid for itself yet.
+pub fn media_respond(
+    resolver: &MediaResolver,
+    base: &MediaBase,
+    request: &Request<Vec<u8>>,
+) -> Response<Vec<u8>> {
+    if request.method() != Method::GET {
+        return media_status(StatusCode::METHOD_NOT_ALLOWED);
+    }
+    let url = request.uri().to_string();
+    let Ok(name) = base.name_from_url(&url) else {
+        return media_status(StatusCode::NOT_FOUND);
+    };
+    let Some(path) = resolver.resolve(&name) else {
+        return media_status(StatusCode::NOT_FOUND);
+    };
+    match std::fs::read(path) {
+        Ok(bytes) => Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, media_content_type(&name))
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+            .body(bytes)
+            .unwrap_or_else(|error| media_build_failed(&error)),
+        Err(error) => {
+            eprintln!(
+                "ezber: media {name:?} ({}) cannot be read: {error}",
+                path.display()
+            );
+            media_status(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+    }
+}
+
+fn media_status(status: StatusCode) -> Response<Vec<u8>> {
+    Response::builder()
+        .status(status)
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .body(Vec::new())
+        .unwrap_or_else(|error| media_build_failed(&error))
+}
+
+/// Building a response from a valid status and static header names cannot fail; if it ever does, that is a bug, reported and answered with an empty 500.
+fn media_build_failed(error: &tauri::http::Error) -> Response<Vec<u8>> {
+    eprintln!("ezber: bug: building a media response failed: {error}");
+    let mut response = Response::new(Vec::new());
+    *response.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
+    response
+}
+
+/// The media type browsers need to use a file, by its name's extension; anything else is served as bytes, which an `<img>` still sniffs.
+fn media_content_type(name: &str) -> &'static str {
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+        .unwrap_or_default();
+    match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "svg" => "image/svg+xml",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "tif" | "tiff" => "image/tiff",
+        "mp3" => "audio/mpeg",
+        "ogg" | "oga" => "audio/ogg",
+        "opus" => "audio/opus",
+        "wav" => "audio/wav",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "flac" => "audio/flac",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        _ => "application/octet-stream",
+    }
+}

@@ -1,0 +1,338 @@
+// Generated from the Rust DTOs in app/src-tauri (src/generate.rs); do not edit. Regenerate with `EZBER_GENERATE=1 cargo test -p ezber-app generated`.
+
+/**
+ * Facts about the running app that the front end needs at start.
+ */
+export type AppInfo = { version: string, 
+/**
+ * The data directory in use.
+ */
+data_dir: string, 
+/**
+ * The Anki collection to suggest when nothing has been imported yet: the Flatpak install's first profile.
+ */
+collection_path_default?: string, 
+/**
+ * Whether this is a development build.
+ */
+debug: boolean, 
+/**
+ * The self-drive script to run (development builds only).
+ */
+selfdrive?: string, 
+/**
+ * Problems found at start that did not stop it.
+ */
+warnings: Array<string>, };
+
+/**
+ * A review event left out of the histories.
+ */
+export type CardNotice = { card_id?: string, event_id: string, reason: string, };
+
+export type CardProblem = { card_id: string, reason: string, };
+
+export type DeckHandoverRequest = { deck_id: number, };
+
+/**
+ * Whether an error is the user's to act on (`user`), a review step the session was not ready for (`transition`: the front end out of step with the core), or a bug (`internal`).
+ */
+export type ErrorKind = "user" | "transition" | "internal";
+
+/**
+ * A failed command, as the front end receives it. `code` is stable; `message` is for people.
+ */
+export type ErrorReport = { kind: ErrorKind, code: string, message: string, };
+
+/**
+ * An event of the log this version skips, and why.
+ */
+export type EventSkipped = { event_id: string, reason: string, };
+
+export type EventUnreadable = { seq: number, event_id: string, kind: string, reason: string, };
+
+/**
+ * An event an action appended. `warnings` are problems after the write (the session's state not following it, a backup that failed): the event stands, but the user is told.
+ */
+export type EventWritten = { event_id: string, kind: string, time_ms: number, warnings: Array<string>, };
+
+/**
+ * A time the window lost focus (or was hidden) while a card was up, front-end clock; `regained_ms` absent when focus had not come back by the step that reports it.
+ */
+export type FocusLapse = { lost_ms: number, regained_ms?: number, };
+
+export type ImportRun = { summary: ImportSummary, snapshot: ImportSnapshot, warnings: Array<string>, };
+
+export type ImportRunRequest = { 
+/**
+ * The collection file, e.g. `…/Anki2/User 1/collection.anki2`.
+ */
+collection_path: string, };
+
+/**
+ * What became of the collection's file: stored as a new snapshot, identical to one already stored, or replacing a damaged copy.
+ */
+export type ImportSnapshot = "new" | "existing" | "replaced";
+
+/**
+ * One import as its event recorded it. The media and later fields are absent from imports made by versions that did not record them.
+ */
+export type ImportSummary = { event_id: string, time_ms: number, source_path: string, snapshot_sha256: string, rows_cards: number, rows_notes: number, rows_revlog: number, revlog_new: number, revlog_changed: number, revlog_vanished: number, revlog_reappeared: number, media_dir?: string, media_dir_present?: boolean, media_files?: number, media_referenced?: number, media_missing?: number, media_skipped?: number, media_stored_new?: number, cards_unsupported?: number, conflicts_kept?: number, conflicts_dropped?: number, handover_cards_left?: number, handover_decks_missing?: number, };
+
+/**
+ * Why a media folder entry was not stored. `unknown` is a kind a later version recorded; the manifest reader does not keep its word.
+ */
+export type MediaSkipKind = "symlink" | "directory" | "other" | "name-not-utf8" | "unknown";
+
+export type MediaSkipped = { name: string, kind: MediaSkipKind, };
+
+/**
+ * A media file to play, by name, with the URL the media scheme serves it at.
+ */
+export type MediaSound = { name: string, url: string, };
+
+/**
+ * Where the model's parameters came from. `other` carries a word a later version wrote, as the log keeps it.
+ */
+export type ModelSource = "fit" | "frozen-file" | "default" | { "other": string };
+
+/**
+ * "Show answer" (an unaided attempt) or "I'm stuck".
+ */
+export type RevealButton = "show" | "stuck";
+
+export type ReviewAbandonRequest = { 
+/**
+ * When the answer frame had loaded, if the answer is up and had loaded.
+ */
+answer_shown_ms?: number, focus_lapses: Array<FocusLapse>, };
+
+/**
+ * What abandoning wrote: a `review-abandoned` (or, after a stuck press, the stuck review), or nothing when no card was up.
+ */
+export type ReviewAbandoned = { "kind": "written", written: EventWritten, } | { "kind": "nothing" };
+
+export type ReviewAnswer = { answer_document: string, 
+/**
+ * The answer's sounds, leaving out the question's.
+ */
+answer_sounds: Array<MediaSound>, };
+
+/**
+ * A card put up: its question side, and what the decision was.
+ */
+export type ReviewCard = { card_id: string, 
+/**
+ * A complete document for the sandboxed card frame's `srcdoc`.
+ */
+question_document: string, question_sounds: Array<MediaSound>, pick: ReviewPick, 
+/**
+ * Absent for a new card, as is `rank`.
+ */
+predicted_recall?: number, rank?: number, 
+/**
+ * Cards due at the decision.
+ */
+candidates: number, 
+/**
+ * Whether the user asked for a new card.
+ */
+user_override: boolean, 
+/**
+ * New cards other than this one that could be shown now.
+ */
+new_available_other: number, };
+
+export type ReviewContinueRequest = { answer_shown_ms: number, 
+/**
+ * When the user moved on, Unix ms.
+ */
+continued_ms: number, focus_lapses: Array<FocusLapse>, };
+
+export type ReviewCorrectRequest = { review_event_id: string, grade: 1 | 2 | 3 | 4, };
+
+export type ReviewGradeRequest = { 
+/**
+ * 1 (Again) to 4 (Easy).
+ */
+grade: 1 | 2 | 3 | 4, 
+/**
+ * When the answer frame had loaded, Unix ms.
+ */
+answer_shown_ms: number, 
+/**
+ * When the grade was given, Unix ms.
+ */
+answered_ms: number, focus_lapses: Array<FocusLapse>, };
+
+export type ReviewNext = { "kind": "presented", card: ReviewCard, } | { "kind": "nothing", next_at_ms?: number, new_available: number, };
+
+/**
+ * Whether the scheduler picked a due card or a new one.
+ */
+export type ReviewPick = "review" | "new";
+
+/**
+ * The previous card, or nothing before the session's first review (in particular after a restart).
+ */
+export type ReviewPrevious = { "kind": "previous", previous: ReviewPreviousCard, } | { "kind": "nothing" };
+
+/**
+ * The last card this session reviewed, to show again for an undo.
+ */
+export type ReviewPreviousCard = { card_id: string, question_document: string, question_sounds: Array<MediaSound>, answer_document: string, answer_sounds: Array<MediaSound>, 
+/**
+ * The review event a correction refers to.
+ */
+review_event_id: string, 
+/**
+ * What was pressed to reveal it.
+ */
+reveal_button: RevealButton, 
+/**
+ * The grade in force for it (a correction's, if it has been corrected this session); absent for a stuck press not corrected. Grading a stuck press replaces it for scheduling.
+ */
+grade?: 1 | 2 | 3 | 4, };
+
+export type ReviewRevealRequest = { button: RevealButton, 
+/**
+ * When the button was pressed, Unix ms.
+ */
+reveal_ms: number, 
+/**
+ * Focus lapses since the previous step.
+ */
+focus_lapses: Array<FocusLapse>, };
+
+export type ReviewShownRequest = { 
+/**
+ * When the question frame's load event fired (one animation frame later, so it is on screen), Unix ms. The load event comes after the frame's images, so on an image card the time to think starts when the card is complete; the front end ignores a reveal pressed before it, by design.
+ */
+shown_ms: number, };
+
+/**
+ * A card time after the moment of a decision: a clock that stepped back, or a device with a wrong clock.
+ */
+export type SchedulerAnomaly = { card_id: string, kind: SchedulerAnomalyKind, time_ms: number, now_ms: number, };
+
+/**
+ * Which card time was after the decision. A closed set: the scheduler computes it now, so no word from the log reaches it.
+ */
+export type SchedulerAnomalyKind = "review-after-now" | "shown-after-now";
+
+export type SelfdriveSnapshotRequest = { 
+/**
+ * The PNG's file name stem: letters, digits, `-` and `_`.
+ */
+name: string, };
+
+/**
+ * New settings; a value left out keeps its current one.
+ */
+export type SettingsSetRequest = { recall_threshold?: number, reshow_gap_ms?: number, };
+
+/**
+ * Everything the home screen shows.
+ */
+export type Status = { import_latest?: ImportSummary, media?: StatusMedia, 
+/**
+ * Cards of the latest import Ezber cannot render, counted by reason, sorted by reason.
+ */
+unsupported: Array<StatusUnsupported>, conflicts_kept: number, conflicts_dropped: number, decks: Array<StatusDeck>, cards_left: Array<StatusCardLeft>, decks_missing: Array<number>, model?: StatusModel, models_unusable: Array<EventSkipped>, settings: StatusSettings, settings_unusable: Array<EventSkipped>, reviews: number, reviews_scripted: number, cards_excluded: Array<CardProblem>, notices: Array<CardNotice>, events_unknown: number, events_unreadable: Array<EventUnreadable>, outlook: StatusOutlook, };
+
+export type StatusCardLeft = { card_id: string, deck_id: number, 
+/**
+ * The deck it is in now; absent when it is no longer in the collection.
+ */
+to_deck_id?: number, };
+
+export type StatusDeck = { deck_id: number, 
+/**
+ * As Anki shows it, components joined by `::`.
+ */
+name: string, filtered: boolean, cards: number, 
+/**
+ * Suspended in Anki now.
+ */
+suspended: number, unsupported: number, 
+/**
+ * Cards Ezber schedules; 0 unless handed over.
+ */
+eligible: number, 
+/**
+ * When the deck was first handed over.
+ */
+handed_over_ms?: number, 
+/**
+ * When its suspensions were last refreshed, if they have been since the handover.
+ */
+refreshed_ms?: number, };
+
+/**
+ * The latest import's media, from its manifest.
+ */
+export type StatusMedia = { files: number, bytes: number, 
+/**
+ * Absent when the manifest does not say (format 1).
+ */
+referenced?: number, missing: Array<string>, skipped: Array<MediaSkipped>, };
+
+export type StatusModel = { event_id: string, time_ms: number, source: ModelSource, frozen_path?: string, frozen_condition?: string, data_cutoff_ms?: number, 
+/**
+ * Graded reviews answered after its data cutoff.
+ */
+reviews_after_cutoff: number, };
+
+/**
+ * What the scheduler would do now.
+ */
+export type StatusOutlook = { "kind": "unavailable", error: ErrorReport, } | { "kind": "ready", now_ms: number, eligible: number, candidates: number, new_available: number, next_review_at_ms?: number, anomalies: Array<SchedulerAnomaly>, cards_excluded: number, } | { "kind": "nothing", now_ms: number, eligible: number, new_available: number, next_at_ms?: number, next_review_at_ms?: number, anomalies: Array<SchedulerAnomaly>, cards_excluded: number, };
+
+export type StatusSettings = { recall_threshold: number, reshow_gap_ms: number, 
+/**
+ * The settings event in force; absent for the defaults.
+ */
+event_id?: string, };
+
+export type StatusUnsupported = { reason: string, cards: number, };
+
+/** Every command, with the type of its `request` argument (null for one that takes none) and of its response. */
+export type Commands = {
+  app_info: { request: null; response: AppInfo };
+  status: { request: null; response: Status };
+  review_next: { request: null; response: ReviewNext };
+  review_new: { request: null; response: ReviewNext };
+  review_previous: { request: null; response: ReviewPrevious };
+  import_run: { request: ImportRunRequest; response: ImportRun };
+  deck_handover: { request: DeckHandoverRequest; response: EventWritten };
+  settings_set: { request: SettingsSetRequest; response: EventWritten };
+  review_shown: { request: ReviewShownRequest; response: null };
+  review_reveal: { request: ReviewRevealRequest; response: ReviewAnswer };
+  review_grade: { request: ReviewGradeRequest; response: EventWritten };
+  review_continue: { request: ReviewContinueRequest; response: EventWritten };
+  review_abandon: { request: ReviewAbandonRequest; response: ReviewAbandoned };
+  review_correct: { request: ReviewCorrectRequest; response: EventWritten };
+  selfdrive_snapshot: { request: SelfdriveSnapshotRequest; response: null };
+  selfdrive_close: { request: null; response: null };
+};
+
+export type CommandName = keyof Commands;
+
+export const COMMAND_NAMES: readonly CommandName[] = [
+  "app_info",
+  "status",
+  "review_next",
+  "review_new",
+  "review_previous",
+  "import_run",
+  "deck_handover",
+  "settings_set",
+  "review_shown",
+  "review_reveal",
+  "review_grade",
+  "review_continue",
+  "review_abandon",
+  "review_correct",
+  "selfdrive_snapshot",
+  "selfdrive_close",
+];

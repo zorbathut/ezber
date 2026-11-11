@@ -1,0 +1,167 @@
+//! The Ezber desktop app: a Tauri shell over the core. See `ipc` for the commands, `commands` for what they do, and `app/src` for the front end.
+
+pub mod app_state;
+pub mod commands;
+pub mod data_dir;
+pub mod dto;
+pub mod generate;
+pub mod ipc;
+pub mod media_scheme;
+#[cfg(debug_assertions)]
+pub mod selfdrive;
+
+use std::path::Path;
+
+use ezber_core::env::{Clock, Moment, Random};
+use tauri::{Manager, RunEvent};
+
+use crate::app_state::{AppStartup, AppState, BACKUP_EVERY_WRITES};
+use crate::data_dir::{DataDirEnv, data_dir_current};
+use crate::dto::ErrorReport;
+use crate::media_scheme::{MEDIA_SCHEME, media_respond};
+
+struct ClockSystem;
+
+impl Clock for ClockSystem {
+    fn now(&mut self) -> Moment {
+        let now = chrono::Local::now();
+        Moment {
+            time_ms: now.timestamp_millis(),
+            utc_offset_minutes: now.offset().local_minus_utc() / 60,
+        }
+    }
+}
+
+struct RandomSystem;
+
+impl Random for RandomSystem {
+    fn bytes_16(&mut self) -> [u8; 16] {
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).expect("the operating system's random source failed");
+        bytes
+    }
+}
+
+/// Where Anki keeps its collection in the Flatpak install's first profile, which the import field suggests until something has been imported.
+fn collection_path_default(env: &DataDirEnv) -> Option<String> {
+    let home = env
+        .home
+        .as_ref()
+        .filter(|home| Path::new(home).is_absolute())?;
+    Some(
+        Path::new(home)
+            .join(".var/app/net.ankiweb.Anki/data/Anki2/User 1/collection.anki2")
+            .to_string_lossy()
+            .into_owned(),
+    )
+}
+
+fn app_open(selfdrive: Option<&str>) -> Result<AppState, ErrorReport> {
+    let env = DataDirEnv::current();
+    let dir = data_dir_current(&env)?;
+    let mut state = AppState::open(
+        &dir,
+        Box::new(ClockSystem),
+        Box::new(RandomSystem),
+        selfdrive.is_some(),
+        BACKUP_EVERY_WRITES,
+        collection_path_default(&env),
+    )?;
+    state.info_mut().selfdrive = selfdrive.map(str::to_string);
+    Ok(state)
+}
+
+/// Serves one media request, on a thread of its own so the webview never waits on the disk.
+fn media_handler(
+    context: tauri::UriSchemeContext<'_, tauri::Wry>,
+    request: tauri::http::Request<Vec<u8>>,
+    responder: tauri::UriSchemeResponder,
+) {
+    let app = context.app_handle().clone();
+    std::thread::spawn(move || {
+        let response = match app.state::<AppStartup>().get() {
+            Ok(state) => {
+                let response = media_respond(&state.media_resolver(), state.media_base(), &request);
+                if cfg!(debug_assertions) && state.info().selfdrive.is_some() {
+                    println!(
+                        "[ezbermedia] {} {} -> {}",
+                        request.method(),
+                        request.uri(),
+                        response.status().as_u16()
+                    );
+                }
+                response
+            }
+            Err(_) => {
+                let mut response = tauri::http::Response::new(Vec::new());
+                *response.status_mut() = tauri::http::StatusCode::SERVICE_UNAVAILABLE;
+                response
+            }
+        };
+        responder.respond(response);
+    });
+}
+
+/// On SIGTERM, SIGHUP or SIGINT (a logout, a terminal closing, Ctrl-C), does what closing the window does on the Rust side, the card up taken down (without the focus lapses only the page knows) and the log backed up, then exits; the exit runs `commands::close` again, which then has nothing left to do. A panic on the main thread ends the process without either: what was recorded before it is safe, a card up at that moment is not recorded at all.
+fn signals_watch(app: tauri::AppHandle) {
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+    let mut signals = match signal_hook::iterator::Signals::new([SIGTERM, SIGHUP, SIGINT]) {
+        Ok(signals) => signals,
+        Err(error) => {
+            eprintln!(
+                "ezber: cannot watch for termination signals; a card up when the app is killed will not be taken down: {error}"
+            );
+            return;
+        }
+    };
+    std::thread::spawn(move || {
+        if let Some(signal) = signals.forever().next() {
+            eprintln!("ezber: signal {signal}: closing");
+            if let Ok(state) = app.state::<AppStartup>().get() {
+                for line in commands::close(state) {
+                    eprintln!("ezber: {line}");
+                }
+            }
+            app.exit(0);
+        }
+    });
+}
+
+pub fn run() {
+    #[cfg(debug_assertions)]
+    let selfdrive = selfdrive::selfdrive_from_env();
+    #[cfg(debug_assertions)]
+    let startup = AppStartup::new(selfdrive.clone().and_then(|selfdrive| {
+        app_open(
+            selfdrive
+                .as_ref()
+                .map(|selfdrive| selfdrive.script.as_str()),
+        )
+    }));
+    #[cfg(not(debug_assertions))]
+    let startup = AppStartup::new(app_open(None));
+    if let Err(error) = startup.get() {
+        eprintln!("ezber: cannot start: {}", error.message);
+    }
+    let builder = tauri::Builder::default()
+        .manage(startup)
+        .register_asynchronous_uri_scheme_protocol(MEDIA_SCHEME, media_handler)
+        .invoke_handler(ipc::command_handler());
+    #[cfg(debug_assertions)]
+    let builder = builder
+        .manage(selfdrive::SelfdriveState(selfdrive.ok().flatten()))
+        .setup(selfdrive::selfdrive_setup);
+    let app = builder
+        .build(tauri::generate_context!())
+        .expect("the window system or the webview failed to start");
+    signals_watch(app.handle().clone());
+    app.run(|app, event| {
+        if let RunEvent::Exit = event
+            && let Ok(state) = app.state::<AppStartup>().get()
+        {
+            for line in commands::close(state) {
+                eprintln!("ezber: {line}");
+            }
+        }
+    });
+}

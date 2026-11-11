@@ -1,0 +1,146 @@
+//! The self-drive mode of development builds, for checking the app by running it where nobody can click: with `EZBER_SELFDRIVE=<script>` the front end runs that script through its own key and button handlers (`app/src/selfdrive.ts`), and `selfdrive_snapshot` saves a PNG of the webview, card frame included, into the absolute directory `EZBER_SELFDRIVE_SHOTS` at each step. Reviews it writes are marked as scripted. Not compiled into release builds.
+
+use std::path::PathBuf;
+
+use tauri::{Manager, State};
+
+use crate::dto::{ErrorKind, ErrorReport, SelfdriveSnapshotRequest};
+
+pub const SELFDRIVE_ENV: &str = "EZBER_SELFDRIVE";
+pub const SELFDRIVE_SHOTS_ENV: &str = "EZBER_SELFDRIVE_SHOTS";
+
+#[derive(Clone, Debug)]
+pub struct Selfdrive {
+    pub script: String,
+    pub shots: PathBuf,
+}
+
+/// The self-drive mode the environment asks for, if any.
+pub fn selfdrive_from_env() -> Result<Option<Selfdrive>, ErrorReport> {
+    let Some(script) = std::env::var_os(SELFDRIVE_ENV) else {
+        return Ok(None);
+    };
+    let refused = |message: String| ErrorReport::app(ErrorKind::User, "selfdrive-invalid", message);
+    let script = script
+        .into_string()
+        .map_err(|_| refused(format!("{SELFDRIVE_ENV} is not UTF-8")))?;
+    let shots = std::env::var_os(SELFDRIVE_SHOTS_ENV).map(PathBuf::from).filter(|path| path.is_absolute()).ok_or_else(|| refused(format!("{SELFDRIVE_ENV} needs {SELFDRIVE_SHOTS_ENV}, an absolute directory for the snapshots")))?;
+    std::fs::create_dir_all(&shots)
+        .map_err(|error| refused(format!("{}: {error}", shots.display())))?;
+    Ok(Some(Selfdrive { script, shots }))
+}
+
+/// The self-drive mode in force, as managed state.
+pub struct SelfdriveState(pub Option<Selfdrive>);
+
+/// Sends the webview's console to stdout, so a run's log shows what the page printed (CSP violations included).
+pub fn selfdrive_setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    if app.state::<SelfdriveState>().0.is_none() {
+        return Ok(());
+    }
+    let window = app
+        .get_webview_window("main")
+        .ok_or("the main window is missing")?;
+    window.with_webview(|webview| {
+        use webkit2gtk::{SettingsExt, WebViewExt};
+        match WebViewExt::settings(&webview.inner()) {
+            Some(settings) => settings.set_enable_write_console_messages_to_stdout(true),
+            None => eprintln!(
+                "ezber: selfdrive: the webview has no settings; its console will not reach stdout"
+            ),
+        }
+    })?;
+    Ok(())
+}
+
+fn snapshot_name_valid(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Saves a PNG of the whole page as the webview draws it now.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn selfdrive_snapshot(
+    window: tauri::WebviewWindow,
+    selfdrive: State<'_, SelfdriveState>,
+    request: SelfdriveSnapshotRequest,
+) -> Result<(), ErrorReport> {
+    let Some(selfdrive) = &selfdrive.0 else {
+        return Err(ErrorReport::internal(
+            "a snapshot was asked for outside self-drive mode",
+        ));
+    };
+    if !snapshot_name_valid(&request.name) {
+        return Err(ErrorReport::internal(format!(
+            "snapshot name {:?} is not letters, digits, - and _",
+            request.name
+        )));
+    }
+    let path = selfdrive.shots.join(format!("{}.png", request.name));
+    let (sender, receiver) = std::sync::mpsc::channel::<Result<(), String>>();
+    let target = path.clone();
+    window
+        .with_webview(move |webview| {
+            use webkit2gtk::{SnapshotOptions, SnapshotRegion, WebViewExt};
+            webview.inner().snapshot(
+                SnapshotRegion::FullDocument,
+                SnapshotOptions::NONE,
+                None::<&webkit2gtk::gio::Cancellable>,
+                move |result| {
+                    let outcome = result
+                        .map_err(|error| error.to_string())
+                        .and_then(|surface| {
+                            let image = cairo::ImageSurface::try_from(surface)
+                                .map_err(|_| "the snapshot is not an image surface".to_string())?;
+                            let mut file = std::fs::File::create(&target)
+                                .map_err(|error| format!("{}: {error}", target.display()))?;
+                            image
+                                .write_to_png(&mut file)
+                                .map_err(|error| error.to_string())
+                        });
+                    if sender.send(outcome).is_err() {
+                        eprintln!(
+                            "ezber: selfdrive: a snapshot finished after its command gave up"
+                        );
+                    }
+                },
+            );
+        })
+        .map_err(|error| ErrorReport::internal(format!("reaching the webview: {error}")))?;
+    let outcome = tauri::async_runtime::spawn_blocking(move || receiver.recv())
+        .await
+        .map_err(|error| ErrorReport::internal(error.to_string()))?;
+    match outcome {
+        Ok(Ok(())) => {
+            println!("[selfdrive] snapshot {}", path.display());
+            Ok(())
+        }
+        Ok(Err(error)) => Err(ErrorReport::internal(format!(
+            "snapshot {}: {error}",
+            path.display()
+        ))),
+        Err(_) => Err(ErrorReport::internal(
+            "the webview dropped the snapshot request",
+        )),
+    }
+}
+
+/// Asks the window to close as the user's close button does, so the front end's close handler runs (and takes the card up down) before the window goes.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn selfdrive_close(
+    window: tauri::WebviewWindow,
+    selfdrive: State<'_, SelfdriveState>,
+    request: (),
+) -> Result<(), ErrorReport> {
+    let () = request;
+    if selfdrive.0.is_none() {
+        return Err(ErrorReport::internal(
+            "closing was asked for outside self-drive mode",
+        ));
+    }
+    window
+        .close()
+        .map_err(|error| ErrorReport::internal(format!("closing the window: {error}")))
+}

@@ -1,0 +1,102 @@
+/* The app's own chrome. The card frame is styled by the card's own CSS and is left alone here. */
+
+:root {
+  --bg: #ffffff;
+  --fg: #1d1d1f;
+  --muted: #5f6368;
+  --panel: #f3f4f6;
+  --border: #d1d5db;
+  --accent: #1d4ed8;
+  --accent-fg: #ffffff;
+  --error-bg: #fde8e8;
+  --error-fg: #8a1c1c;
+  --warning-bg: #fff4d6;
+  --warning-fg: #6b4e00;
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+  font-size: 15px;
+  line-height: 1.4;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #18191b;
+    --fg: #e8e8ea;
+    --muted: #a0a4ab;
+    --panel: #232529;
+    --border: #3a3d43;
+    --accent: #6b9bff;
+    --accent-fg: #0b1020;
+    --error-bg: #4a1f1f;
+    --error-fg: #ffd2d2;
+    --warning-bg: #403411;
+    --warning-fg: #ffe9a8;
+  }
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+#app {
+  height: 100%;
+}
+
+button {
+  font: inherit;
+  padding: 0.35em 0.9em;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--fg);
+  cursor: pointer;
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+input {
+  font: inherit;
+  padding: 0.3em 0.5em;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+kbd {
+  font-size: 0.8em;
+  color: var(--muted);
+  margin-left: 0.4em;
+}
+
+table {
+  border-collapse: collapse;
+}
+
+th,
+td {
+  text-align: left;
+  padding: 0.25em 0.8em 0.25em 0;
+  vertical-align: top;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+code {
+  font-size: 0.9em;
+}

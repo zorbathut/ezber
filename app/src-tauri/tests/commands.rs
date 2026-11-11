@@ -1,0 +1,829 @@
+//! The command layer against real stores built from synthetic collections: what each command returns and what it appends, without a Tauri runtime.
+
+use ezber_app::app_state::{AppState, BACKUP_EVERY_WRITES};
+use ezber_app::commands;
+use ezber_app::dto::{
+    DeckHandoverRequest, ErrorKind, ErrorReport, FocusLapse, ImportRunRequest, ImportSnapshot,
+    RevealButton, ReviewAbandonRequest, ReviewAbandoned, ReviewCard, ReviewContinueRequest,
+    ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPick, ReviewPrevious,
+    ReviewRevealRequest, ReviewShownRequest, SettingsSetRequest, StatusOutlook,
+};
+use ezber_app::media_scheme::{MEDIA_BASE_URL, media_respond};
+use ezber_core::event::{EventBody, EventReview};
+use ezber_core::store_event::EventRecord;
+use ezber_core::test_support::{
+    AnkiFixture, FIXTURE_DECK_TURKISH, REVIEW_CARD_LEARNED, REVIEW_CARD_NEW_EARLY, RandomFake,
+    SessionScene,
+};
+use serde_json::Value;
+use tauri::http::{Method, Request, StatusCode};
+
+fn state_open(scene: &SessionScene, scripted: bool, backup_every_writes: u32) -> AppState {
+    AppState::open(
+        &scene.scene.data,
+        Box::new(scene.clock.clone()),
+        Box::new(RandomFake::new(11)),
+        scripted,
+        backup_every_writes,
+        None,
+    )
+    .expect("the app state opens")
+}
+
+fn import(state: &AppState, scene: &SessionScene) {
+    commands::import_run(
+        state,
+        ImportRunRequest {
+            collection_path: scene.scene.collection.to_str().unwrap().to_string(),
+        },
+    )
+    .expect("import");
+}
+
+/// Imported, the Turkish deck handed over and a model loaded: ready to review.
+fn state_ready(scene: &SessionScene) -> AppState {
+    let state = state_open(scene, false, BACKUP_EVERY_WRITES);
+    import(&state, scene);
+    commands::deck_handover(
+        &state,
+        DeckHandoverRequest {
+            deck_id: FIXTURE_DECK_TURKISH,
+        },
+    )
+    .expect("handover");
+    state
+        .with_session(|session| session.model_load_frozen(&scene.frozen).map(|_| ()))
+        .unwrap()
+        .expect("model");
+    state
+}
+
+fn events(state: &AppState) -> Vec<EventRecord> {
+    // Recovered, so a test can read the log after it poisoned the lock on purpose.
+    state.lock_recovered().session.store().events().unwrap()
+}
+
+fn payload(event: &EventRecord) -> Value {
+    serde_json::from_str(&event.payload).unwrap()
+}
+
+fn review_of(event: &EventRecord) -> EventReview {
+    match event.body().unwrap() {
+        EventBody::Review(review) => review,
+        other => panic!("expected a review, got {other:?}"),
+    }
+}
+
+fn card(next: ReviewNext) -> ReviewCard {
+    match next {
+        ReviewNext::Presented { card } => card,
+        ReviewNext::Nothing { .. } => panic!("expected a card"),
+    }
+}
+
+fn lapse(lost_ms: i64, regained_ms: Option<i64>) -> FocusLapse {
+    FocusLapse {
+        lost_ms,
+        regained_ms,
+    }
+}
+
+fn error_of<T: std::fmt::Debug>(result: Result<T, ErrorReport>) -> ErrorReport {
+    result.expect_err("the command fails")
+}
+
+#[test]
+fn status_before_any_import_says_so_and_names_no_model() {
+    let scene = SessionScene::new();
+    let state = state_open(&scene, false, BACKUP_EVERY_WRITES);
+    let status = commands::status(&state).unwrap();
+    assert_eq!(status.import_latest, None);
+    assert!(status.decks.is_empty());
+    assert_eq!(status.model, None);
+    match status.outlook {
+        StatusOutlook::Unavailable { error } => assert_eq!(
+            (error.kind, error.code.as_str()),
+            (ErrorKind::User, "import-none")
+        ),
+        other => panic!("expected no outlook, got {other:?}"),
+    }
+}
+
+#[test]
+fn status_describes_the_import_the_decks_the_model_and_the_outlook() {
+    let scene = SessionScene::new();
+    let state = state_open(&scene, false, BACKUP_EVERY_WRITES);
+    import(&state, &scene);
+    let status = commands::status(&state).unwrap();
+    let summary = status.import_latest.clone().expect("an import");
+    assert_eq!(
+        summary.source_path,
+        scene.scene.collection.to_str().unwrap()
+    );
+    assert_eq!(summary.rows_cards, 6);
+    assert_eq!(summary.cards_unsupported, Some(1));
+    assert_eq!(status.unsupported.len(), 1, "the cloze card, by its reason");
+    assert_eq!(status.unsupported[0].cards, 1);
+    match &status.outlook {
+        StatusOutlook::Unavailable { error } => assert_eq!(error.code, "model-none"),
+        other => panic!("expected no outlook without a model, got {other:?}"),
+    }
+    let turkish = status
+        .decks
+        .iter()
+        .find(|deck| deck.deck_id == FIXTURE_DECK_TURKISH)
+        .unwrap();
+    assert_eq!(turkish.name, "a languages::Türkçe");
+    assert_eq!((turkish.handed_over_ms, turkish.eligible), (None, 0));
+
+    commands::deck_handover(
+        &state,
+        DeckHandoverRequest {
+            deck_id: FIXTURE_DECK_TURKISH,
+        },
+    )
+    .unwrap();
+    state
+        .with_session(|session| session.model_load_frozen(&scene.frozen).map(|_| ()))
+        .unwrap()
+        .unwrap();
+    let status = commands::status(&state).unwrap();
+    let turkish = status
+        .decks
+        .iter()
+        .find(|deck| deck.deck_id == FIXTURE_DECK_TURKISH)
+        .unwrap();
+    assert!(turkish.handed_over_ms.is_some());
+    assert_eq!(turkish.refreshed_ms, None);
+    assert_eq!(
+        turkish.eligible, 3,
+        "learned and two new; the suspended card and the unsupported one are not"
+    );
+    let model = status.model.expect("a model");
+    assert_eq!(model.source, ezber_app::dto::ModelSource::FrozenFile);
+    assert!(model.frozen_path.is_some());
+    assert_eq!(status.settings.event_id, None);
+    match status.outlook {
+        StatusOutlook::Ready {
+            candidates,
+            new_available,
+            eligible,
+            ..
+        } => assert_eq!((candidates, new_available, eligible), (1, 2, 3)),
+        other => panic!("expected a card ready, got {other:?}"),
+    }
+
+    commands::deck_handover(
+        &state,
+        DeckHandoverRequest {
+            deck_id: FIXTURE_DECK_TURKISH,
+        },
+    )
+    .unwrap();
+    let status = commands::status(&state).unwrap();
+    let turkish = status
+        .decks
+        .iter()
+        .find(|deck| deck.deck_id == FIXTURE_DECK_TURKISH)
+        .unwrap();
+    assert!(
+        turkish.refreshed_ms.is_some(),
+        "a second handover refreshes the suspensions"
+    );
+}
+
+#[test]
+fn show_answer_then_grade_writes_one_review_with_the_front_end_times_and_the_app_as_client() {
+    let scene = SessionScene::new();
+    let state = state_ready(&scene);
+    let card = card(commands::review_next(&state).unwrap());
+    assert_eq!(card.card_id, format!("anki:{REVIEW_CARD_LEARNED}"));
+    assert_eq!(
+        (
+            card.pick,
+            card.user_override,
+            card.candidates,
+            card.new_available_other
+        ),
+        (ReviewPick::Review, false, 1, 2)
+    );
+    assert!(card.predicted_recall.is_some() && card.rank == Some(0));
+    assert!(card.question_document.contains("kitap"));
+    let before = events(&state).len();
+    commands::review_shown(&state, ReviewShownRequest { shown_ms: 5_000 }).unwrap();
+    let answer = commands::review_reveal(
+        &state,
+        ReviewRevealRequest {
+            button: RevealButton::Show,
+            reveal_ms: 6_000,
+            focus_lapses: vec![lapse(5_100, Some(5_200))],
+        },
+    )
+    .unwrap();
+    assert!(answer.answer_document.contains("book"));
+    assert_eq!(events(&state).len(), before, "revealing writes nothing");
+    let written = commands::review_grade(
+        &state,
+        ReviewGradeRequest {
+            grade: 3,
+            answer_shown_ms: 6_500,
+            answered_ms: 7_000,
+            focus_lapses: vec![lapse(6_600, None)],
+        },
+    )
+    .unwrap();
+    assert_eq!(written.kind, "review");
+    assert!(written.warnings.is_empty(), "{:?}", written.warnings);
+    let all = events(&state);
+    assert_eq!(all.len(), before + 1);
+    let event = all.last().unwrap();
+    assert_eq!(event.event_id, written.event_id);
+    let review = review_of(event);
+    assert_eq!(
+        (
+            review.shown_ms,
+            review.reveal_ms,
+            review.answer_shown_ms,
+            review.answered_ms,
+            review.grade
+        ),
+        (5_000, 6_000, Some(6_500), Some(7_000), Some(3))
+    );
+    assert_eq!(review.reveal_button.as_str(), "show");
+    assert_eq!(review.focus_lapses.len(), 2);
+    assert_eq!(
+        (
+            review.focus_lapses[0].lost_ms,
+            review.focus_lapses[0].regained_ms
+        ),
+        (5_100, Some(5_200))
+    );
+    assert_eq!(
+        (
+            review.focus_lapses[1].lost_ms,
+            review.focus_lapses[1].regained_ms
+        ),
+        (6_600, None)
+    );
+    let json = payload(event);
+    assert_eq!(json["client"]["name"], "ezber-app");
+    assert!(
+        json.get("scripted").is_none(),
+        "a person's review is not marked scripted"
+    );
+}
+
+#[test]
+fn stuck_then_continue_writes_a_review_without_a_grade_and_a_script_marks_it() {
+    let scene = SessionScene::new();
+    let state = state_open(&scene, true, BACKUP_EVERY_WRITES);
+    import(&state, &scene);
+    commands::deck_handover(
+        &state,
+        DeckHandoverRequest {
+            deck_id: FIXTURE_DECK_TURKISH,
+        },
+    )
+    .unwrap();
+    state
+        .with_session(|session| session.model_load_frozen(&scene.frozen).map(|_| ()))
+        .unwrap()
+        .unwrap();
+    let card = card(commands::review_new(&state).unwrap());
+    assert_eq!(card.card_id, format!("anki:{REVIEW_CARD_NEW_EARLY}"));
+    assert_eq!(
+        (card.pick, card.user_override, card.new_available_other),
+        (ReviewPick::New, true, 1)
+    );
+    commands::review_shown(&state, ReviewShownRequest { shown_ms: 10_000 }).unwrap();
+    commands::review_reveal(
+        &state,
+        ReviewRevealRequest {
+            button: RevealButton::Stuck,
+            reveal_ms: 12_000,
+            focus_lapses: Vec::new(),
+        },
+    )
+    .unwrap();
+    let written = commands::review_continue(
+        &state,
+        ReviewContinueRequest {
+            answer_shown_ms: 12_100,
+            continued_ms: 13_000,
+            focus_lapses: Vec::new(),
+        },
+    )
+    .unwrap();
+    let all = events(&state);
+    let review = review_of(all.last().unwrap());
+    assert_eq!(all.last().unwrap().event_id, written.event_id);
+    assert_eq!(review.reveal_button.as_str(), "stuck");
+    assert_eq!(
+        (review.grade, review.answer_shown_ms, review.continued_ms),
+        (None, Some(12_100), Some(13_000))
+    );
+    assert_eq!(review.scripted, Some(true));
+    assert!(review.scheduler.user_override);
+}
+
+#[test]
+fn undo_shows_the_previous_card_and_corrects_its_grade() {
+    let scene = SessionScene::new();
+    let state = state_ready(&scene);
+    assert_eq!(
+        commands::review_previous(&state).unwrap(),
+        ReviewPrevious::Nothing
+    );
+    card(commands::review_next(&state).unwrap());
+    commands::review_shown(&state, ReviewShownRequest { shown_ms: 1 }).unwrap();
+    commands::review_reveal(
+        &state,
+        ReviewRevealRequest {
+            button: RevealButton::Show,
+            reveal_ms: 2,
+            focus_lapses: Vec::new(),
+        },
+    )
+    .unwrap();
+    let graded = commands::review_grade(
+        &state,
+        ReviewGradeRequest {
+            grade: 3,
+            answer_shown_ms: 3,
+            answered_ms: 4,
+            focus_lapses: Vec::new(),
+        },
+    )
+    .unwrap();
+    let previous = match commands::review_previous(&state).unwrap() {
+        ReviewPrevious::Previous { previous } => previous,
+        ReviewPrevious::Nothing => panic!("a review was just written"),
+    };
+    assert_eq!(previous.review_event_id, graded.event_id);
+    assert_eq!(previous.card_id, format!("anki:{REVIEW_CARD_LEARNED}"));
+    assert!(previous.answer_document.contains("book"));
+    let corrected = commands::review_correct(
+        &state,
+        ReviewCorrectRequest {
+            review_event_id: graded.event_id.clone(),
+            grade: 1,
+        },
+    )
+    .unwrap();
+    assert_eq!(corrected.kind, "review-correction");
+    let json = payload(events(&state).last().unwrap());
+    assert_eq!(
+        (json["review_event_id"].as_str(), json["grade"].as_u64()),
+        (Some(graded.event_id.as_str()), Some(1))
+    );
+    assert_eq!(json["client"]["name"], "ezber-app");
+}
+
+#[test]
+fn abandoning_writes_what_the_core_writes_and_closing_abandons_a_card_left_up() {
+    let scene = SessionScene::new();
+    let state = state_ready(&scene);
+    assert_eq!(
+        commands::review_abandon(
+            &state,
+            ReviewAbandonRequest {
+                answer_shown_ms: None,
+                focus_lapses: Vec::new()
+            }
+        )
+        .unwrap(),
+        ReviewAbandoned::Nothing
+    );
+    card(commands::review_next(&state).unwrap());
+    commands::review_shown(&state, ReviewShownRequest { shown_ms: 100 }).unwrap();
+    match commands::review_abandon(
+        &state,
+        ReviewAbandonRequest {
+            answer_shown_ms: None,
+            focus_lapses: vec![lapse(150, Some(160))],
+        },
+    )
+    .unwrap()
+    {
+        ReviewAbandoned::Written { written } => assert_eq!(written.kind, "review-abandoned"),
+        ReviewAbandoned::Nothing => panic!("a card was up"),
+    }
+    let json = payload(events(&state).last().unwrap());
+    assert_eq!(json["focus_lapses"][0]["lost_ms"], 150);
+
+    card(commands::review_new(&state).unwrap());
+    commands::review_shown(&state, ReviewShownRequest { shown_ms: 200 }).unwrap();
+    let before = events(&state).len();
+    let closed = commands::close(&state);
+    assert!(
+        closed.iter().any(|line| line.contains("review-abandoned")),
+        "{closed:?}"
+    );
+    let all = events(&state);
+    assert_eq!(all.len(), before + 1);
+    assert_eq!(all.last().unwrap().kind, "review-abandoned");
+    let closed_again = commands::close(&state);
+    assert_eq!(
+        events(&state).len(),
+        before + 1,
+        "nothing is up any more: {closed_again:?}"
+    );
+}
+
+#[test]
+fn closing_and_every_so_many_writes_back_the_log_up() {
+    let scene = SessionScene::new();
+    let state = state_open(&scene, false, 2);
+    import(&state, &scene);
+    let backups = scene.scene.data.join("backups");
+    let count = || {
+        std::fs::read_dir(&backups)
+            .map(|entries| entries.count())
+            .unwrap_or(0)
+    };
+    let after_import = count();
+    commands::settings_set(
+        &state,
+        SettingsSetRequest {
+            recall_threshold: Some(0.8),
+            reshow_gap_ms: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        count(),
+        after_import + 1,
+        "the second write since the last backup backs up"
+    );
+    commands::settings_set(
+        &state,
+        SettingsSetRequest {
+            recall_threshold: None,
+            reshow_gap_ms: Some(30_000),
+        },
+    )
+    .unwrap();
+    assert_eq!(count(), after_import + 1);
+    let closed = commands::close(&state);
+    assert_eq!(count(), after_import + 2, "{closed:?}");
+}
+
+#[test]
+fn errors_cross_as_reports_with_their_kind_and_code() {
+    let scene = SessionScene::new();
+    let state = state_open(&scene, false, BACKUP_EVERY_WRITES);
+    let missing = error_of(commands::import_run(
+        &state,
+        ImportRunRequest {
+            collection_path: scene
+                .scene
+                .root
+                .path()
+                .join("nothing.anki2")
+                .to_str()
+                .unwrap()
+                .to_string(),
+        },
+    ));
+    assert_eq!(
+        (missing.kind, missing.code.as_str()),
+        (ErrorKind::User, "anki-missing")
+    );
+    import(&state, &scene);
+    let deck = error_of(commands::deck_handover(
+        &state,
+        DeckHandoverRequest { deck_id: 42 },
+    ));
+    assert_eq!(
+        (deck.kind, deck.code.as_str()),
+        (ErrorKind::User, "deck-unknown")
+    );
+    let settings = error_of(commands::settings_set(
+        &state,
+        SettingsSetRequest {
+            recall_threshold: Some(1.5),
+            reshow_gap_ms: None,
+        },
+    ));
+    assert_eq!(
+        (settings.kind, settings.code.as_str()),
+        (ErrorKind::User, "settings-invalid")
+    );
+    let model = error_of(commands::review_next(&state));
+    assert_eq!(
+        (model.kind, model.code.as_str()),
+        (ErrorKind::User, "model-none")
+    );
+    let transition = error_of(commands::review_shown(
+        &state,
+        ReviewShownRequest { shown_ms: 1 },
+    ));
+    assert_eq!(
+        (transition.kind, transition.code.as_str()),
+        (ErrorKind::Transition, "session-transition")
+    );
+    let grade = error_of(commands::review_grade(
+        &state,
+        ReviewGradeRequest {
+            grade: 7,
+            answer_shown_ms: 1,
+            answered_ms: 2,
+            focus_lapses: Vec::new(),
+        },
+    ));
+    assert_eq!(
+        grade.kind,
+        ErrorKind::Internal,
+        "no honest front end sends grade 7"
+    );
+    let unknown = error_of(commands::review_correct(
+        &state,
+        ReviewCorrectRequest {
+            review_event_id: "nope".to_string(),
+            grade: 2,
+        },
+    ));
+    assert_eq!(
+        (unknown.kind, unknown.code.as_str()),
+        (ErrorKind::User, "review-unknown")
+    );
+    for report in [missing, deck, settings, model, transition, grade, unknown] {
+        assert!(!report.message.is_empty());
+    }
+}
+
+#[test]
+fn import_runs_again_after_a_failed_one_and_refreshes_the_media_the_scheme_serves() {
+    let scene = SessionScene::new();
+    scene.scene.media_put("house.jpg", b"jpeg bytes");
+    let state = state_open(&scene, false, BACKUP_EVERY_WRITES);
+    let base = ezber_core::template::MediaBase::new(MEDIA_BASE_URL).unwrap();
+    let get = |state: &AppState| {
+        let request = Request::builder()
+            .method(Method::GET)
+            .uri(format!("{MEDIA_BASE_URL}house.jpg"))
+            .body(Vec::new())
+            .unwrap();
+        media_respond(&state.media_resolver(), &base, &request)
+    };
+    assert_eq!(
+        get(&state).status(),
+        StatusCode::NOT_FOUND,
+        "nothing imported yet"
+    );
+    error_of(commands::import_run(
+        &state,
+        ImportRunRequest {
+            collection_path: "/nonexistent/collection.anki2".to_string(),
+        },
+    ));
+    let first = commands::import_run(
+        &state,
+        ImportRunRequest {
+            collection_path: scene.scene.collection.to_str().unwrap().to_string(),
+        },
+    )
+    .unwrap();
+    assert_eq!(first.snapshot, ImportSnapshot::New);
+    assert_eq!(
+        (first.summary.media_files, first.summary.media_missing),
+        (Some(1), Some(0))
+    );
+    let response = get(&state);
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.body().as_slice(), b"jpeg bytes");
+    let second = commands::import_run(
+        &state,
+        ImportRunRequest {
+            collection_path: scene.scene.collection.to_str().unwrap().to_string(),
+        },
+    )
+    .unwrap();
+    assert_eq!(second.snapshot, ImportSnapshot::Existing);
+}
+
+#[test]
+fn sounds_come_with_the_urls_the_media_scheme_serves() {
+    let mut fixture = AnkiFixture::review_deck();
+    let note = fixture
+        .notes
+        .iter_mut()
+        .find(|note| note.fields[0] == "kitap")
+        .unwrap();
+    note.fields[0] = "kitap[sound:ki tap.mp3]".to_string();
+    note.fields[1] = "book[sound:book.ogg]".to_string();
+    let scene = SessionScene::with_fixture(&fixture);
+    let state = state_ready(&scene);
+    let card = card(commands::review_next(&state).unwrap());
+    assert_eq!(card.question_sounds.len(), 1);
+    assert_eq!(card.question_sounds[0].name, "ki tap.mp3");
+    assert_eq!(
+        card.question_sounds[0].url,
+        format!("{MEDIA_BASE_URL}ki%20tap.mp3")
+    );
+    commands::review_shown(&state, ReviewShownRequest { shown_ms: 1 }).unwrap();
+    let answer = commands::review_reveal(
+        &state,
+        ReviewRevealRequest {
+            button: RevealButton::Show,
+            reveal_ms: 2,
+            focus_lapses: Vec::new(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        answer
+            .answer_sounds
+            .iter()
+            .map(|sound| sound.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["book.ogg"]
+    );
+}
+
+#[test]
+fn nothing_due_says_when_and_counts_new_cards() {
+    let scene = SessionScene::new();
+    let state = state_ready(&scene);
+    // Review the learned card and both new cards; then nothing is due until a re-show gap or a crossing.
+    for _ in 0..3 {
+        card(commands::review_next(&state).unwrap());
+        commands::review_shown(&state, ReviewShownRequest { shown_ms: 1 }).unwrap();
+        commands::review_reveal(
+            &state,
+            ReviewRevealRequest {
+                button: RevealButton::Show,
+                reveal_ms: 2,
+                focus_lapses: Vec::new(),
+            },
+        )
+        .unwrap();
+        commands::review_grade(
+            &state,
+            ReviewGradeRequest {
+                grade: 3,
+                answer_shown_ms: 3,
+                answered_ms: 4,
+                focus_lapses: Vec::new(),
+            },
+        )
+        .unwrap();
+    }
+    match commands::review_next(&state).unwrap() {
+        ReviewNext::Nothing {
+            next_at_ms,
+            new_available,
+        } => {
+            assert_eq!(new_available, 0);
+            assert!(next_at_ms.is_some_and(|at| at > scene.clock.peek()));
+        }
+        ReviewNext::Presented { card } => panic!("expected nothing due, got {card:?}"),
+    }
+}
+
+#[test]
+fn undo_says_what_the_previous_review_recorded_and_follows_its_corrections() {
+    let scene = SessionScene::new();
+    let state = state_ready(&scene);
+    card(commands::review_next(&state).unwrap());
+    commands::review_shown(&state, ReviewShownRequest { shown_ms: 1 }).unwrap();
+    commands::review_reveal(
+        &state,
+        ReviewRevealRequest {
+            button: RevealButton::Stuck,
+            reveal_ms: 2,
+            focus_lapses: Vec::new(),
+        },
+    )
+    .unwrap();
+    let stuck = commands::review_continue(
+        &state,
+        ReviewContinueRequest {
+            answer_shown_ms: 3,
+            continued_ms: 4,
+            focus_lapses: Vec::new(),
+        },
+    )
+    .unwrap();
+    let previous = |state: &AppState| match commands::review_previous(state).unwrap() {
+        ReviewPrevious::Previous { previous } => previous,
+        ReviewPrevious::Nothing => panic!("a review was written"),
+    };
+    let before = previous(&state);
+    assert_eq!(
+        (before.reveal_button, before.grade),
+        (RevealButton::Stuck, None)
+    );
+    commands::review_correct(
+        &state,
+        ReviewCorrectRequest {
+            review_event_id: stuck.event_id.clone(),
+            grade: 3,
+        },
+    )
+    .unwrap();
+    let after = previous(&state);
+    assert_eq!(
+        (after.reveal_button, after.grade),
+        (RevealButton::Stuck, Some(3))
+    );
+}
+
+#[test]
+fn closing_twice_does_the_work_once() {
+    let scene = SessionScene::new();
+    let state = state_ready(&scene);
+    card(commands::review_next(&state).unwrap());
+    commands::review_shown(&state, ReviewShownRequest { shown_ms: 1 }).unwrap();
+    let first = commands::close(&state);
+    assert_eq!(first.len(), 2, "abandon and backup: {first:?}");
+    let count = events(&state).len();
+    assert_eq!(commands::close(&state), Vec::<String>::new());
+    assert_eq!(events(&state).len(), count);
+}
+
+#[test]
+fn a_panic_in_a_command_becomes_an_internal_error_and_a_poisoned_session_is_explained() {
+    let scene = SessionScene::new();
+    let state = state_ready(&scene);
+    let panicked = commands::guarded(&state, |_| -> Result<(), ErrorReport> { panic!("a bug") });
+    assert_eq!(panicked.unwrap_err().kind, ErrorKind::Internal);
+    card(commands::review_next(&state).unwrap());
+    commands::review_shown(&state, ReviewShownRequest { shown_ms: 1 }).unwrap();
+    let poisoning = commands::guarded(&state, |state| -> Result<(), ErrorReport> {
+        state.with_session(|_| panic!("a bug while holding the session"))
+    });
+    assert_eq!(poisoning.unwrap_err().kind, ErrorKind::Internal);
+    assert!(
+        commands::status(&state).is_ok(),
+        "reading the status still works"
+    );
+    let refused = error_of(commands::review_previous(&state));
+    assert_eq!(
+        (refused.kind, refused.code.as_str()),
+        (ErrorKind::Internal, "state-poisoned"),
+        "{refused:?}"
+    );
+    assert!(refused.message.contains("restart"), "{refused:?}");
+    let before = events(&state).len();
+    let closed = commands::close(&state);
+    assert!(
+        closed.iter().any(|line| line.contains("review-abandoned")),
+        "{closed:?}"
+    );
+    assert_eq!(
+        events(&state).len(),
+        before + 1,
+        "closing still takes the card down"
+    );
+}
+
+#[test]
+fn two_review_steps_at_once_never_interleave() {
+    let scene = SessionScene::new();
+    let state = std::sync::Arc::new(state_ready(&scene));
+    card(commands::review_next(&state).unwrap());
+    commands::review_shown(&state, ReviewShownRequest { shown_ms: 1 }).unwrap();
+    commands::review_reveal(
+        &state,
+        ReviewRevealRequest {
+            button: RevealButton::Show,
+            reveal_ms: 2,
+            focus_lapses: Vec::new(),
+        },
+    )
+    .unwrap();
+    let before = events(&state).len();
+    let threads: Vec<_> = (0..8)
+        .map(|index| {
+            let state = state.clone();
+            std::thread::spawn(move || {
+                commands::review_grade(
+                    &state,
+                    ReviewGradeRequest {
+                        grade: 1 + (index % 4) as u8,
+                        answer_shown_ms: 3,
+                        answered_ms: 4,
+                        focus_lapses: Vec::new(),
+                    },
+                )
+            })
+        })
+        .collect();
+    let outcomes: Vec<_> = threads
+        .into_iter()
+        .map(|thread| thread.join().unwrap())
+        .collect();
+    assert_eq!(
+        outcomes.iter().filter(|outcome| outcome.is_ok()).count(),
+        1,
+        "{outcomes:?}"
+    );
+    assert!(
+        outcomes
+            .iter()
+            .filter_map(|outcome| outcome.as_ref().err())
+            .all(|error| error.kind == ErrorKind::Transition)
+    );
+    assert_eq!(events(&state).len(), before + 1);
+}

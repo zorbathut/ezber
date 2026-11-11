@@ -1,0 +1,98 @@
+//! The Tauri commands: thin wrappers that take the app state from the runtime and run `commands` on a worker thread, never on the window's main thread, so the window does not freeze while a command waits for the session. `commands!` lists every command once, with its request and response types: the handler Tauri dispatches to and the command table `generate` emits for the front end are both built from that list, and a compile-time check holds each wrapper to the types listed.
+//!
+//! Every command takes its input as one argument named `request` (`()` for a command that takes none, which the front end sends as `null`).
+//!
+//! **Order.** Worker threads can run commands at the same moment, but every command that touches the session holds its lock throughout, so two review steps never interleave: each sees the session as the previous one left it, and one sent out of turn is refused as a transition (`commands` tests this). The front end sends one review step at a time and waits for its answer, so steps are applied in the order the user made them.
+
+use tauri::State;
+
+use crate::app_state::{AppStartup, AppState};
+use crate::commands;
+use crate::dto::{
+    AppInfo, DeckHandoverRequest, ErrorReport, EventWritten, ImportRun, ImportRunRequest,
+    ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer, ReviewContinueRequest,
+    ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPrevious, ReviewRevealRequest,
+    ReviewShownRequest, SelfdriveSnapshotRequest, SettingsSetRequest, Status,
+};
+use crate::generate::CommandSpec;
+
+/// Runs `work` on a worker thread with the app state; a panic in it comes back as an internal error.
+async fn worker<T: Send + 'static>(
+    startup: State<'_, AppStartup>,
+    work: impl FnOnce(&AppState) -> Result<T, ErrorReport> + Send + 'static,
+) -> Result<T, ErrorReport> {
+    let state = startup.get()?.clone();
+    tauri::async_runtime::spawn_blocking(move || commands::guarded(&state, work))
+        .await
+        .map_err(|error| ErrorReport::internal(format!("the worker thread failed: {error}")))?
+}
+
+/// Lists every command once: `plain` ones take no input (`request: ()`) and call `commands::<name>(state)`, `request` ones call `commands::<name>(state, request)`; `debug` ones are written in `selfdrive` and exist only in development builds.
+macro_rules! commands {
+    (
+        plain { $($plain:ident => $plain_response:ty;)* }
+        request { $($name:ident: $request:ty => $response:ty;)* }
+        debug { $($debug:ident: $debug_request:ty => $debug_response:ty;)* }
+    ) => {
+        /// Every command, in the order the generated command table lists them.
+        pub fn command_specs() -> Vec<CommandSpec> {
+            vec![
+                $(CommandSpec::request::<(), $plain_response>(stringify!($plain)),)*
+                $(CommandSpec::request::<$request, $response>(stringify!($name)),)*
+                $(CommandSpec::request::<$debug_request, $debug_response>(stringify!($debug)),)*
+            ]
+        }
+
+        $(
+            #[tauri::command(rename_all = "snake_case")]
+            async fn $plain(startup: State<'_, AppStartup>, request: ()) -> Result<$plain_response, ErrorReport> {
+                let () = request;
+                worker(startup, commands::$plain).await
+            }
+        )*
+
+        $(
+            #[tauri::command(rename_all = "snake_case")]
+            async fn $name(startup: State<'_, AppStartup>, request: $request) -> Result<$response, ErrorReport> {
+                worker(startup, move |state| commands::$name(state, request)).await
+            }
+        )*
+
+        /// The handler Tauri dispatches commands to.
+        pub fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
+            #[cfg(debug_assertions)]
+            {
+                tauri::generate_handler![$($plain,)* $($name,)* $(crate::selfdrive::$debug,)*]
+            }
+            #[cfg(not(debug_assertions))]
+            {
+                tauri::generate_handler![$($plain,)* $($name,)*]
+            }
+        }
+    };
+}
+
+commands! {
+    plain {
+        app_info => AppInfo;
+        status => Status;
+        review_next => ReviewNext;
+        review_new => ReviewNext;
+        review_previous => ReviewPrevious;
+    }
+    request {
+        import_run: ImportRunRequest => ImportRun;
+        deck_handover: DeckHandoverRequest => EventWritten;
+        settings_set: SettingsSetRequest => EventWritten;
+        review_shown: ReviewShownRequest => ();
+        review_reveal: ReviewRevealRequest => ReviewAnswer;
+        review_grade: ReviewGradeRequest => EventWritten;
+        review_continue: ReviewContinueRequest => EventWritten;
+        review_abandon: ReviewAbandonRequest => ReviewAbandoned;
+        review_correct: ReviewCorrectRequest => EventWritten;
+    }
+    debug {
+        selfdrive_snapshot: SelfdriveSnapshotRequest => ();
+        selfdrive_close: () => ();
+    }
+}

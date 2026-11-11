@@ -1,0 +1,1696 @@
+{
+  "error": {
+    "$defs": {
+      "ErrorKind": {
+        "description": "Whether an error is the user's to act on (`user`), a review step the session was not ready for (`transition`: the front end out of step with the core), or a bug (`internal`).",
+        "enum": [
+          "user",
+          "transition",
+          "internal"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "A failed command, as the front end receives it. `code` is stable; `message` is for people.",
+    "properties": {
+      "code": {
+        "type": "string"
+      },
+      "kind": {
+        "$ref": "#/$defs/ErrorKind"
+      },
+      "message": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "kind",
+      "code",
+      "message"
+    ],
+    "title": "ErrorReport",
+    "type": "object"
+  },
+  "responses": {
+    "app_info": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Facts about the running app that the front end needs at start.",
+      "properties": {
+        "collection_path_default": {
+          "description": "The Anki collection to suggest when nothing has been imported yet: the Flatpak install's first profile.",
+          "type": "string"
+        },
+        "data_dir": {
+          "description": "The data directory in use.",
+          "type": "string"
+        },
+        "debug": {
+          "description": "Whether this is a development build.",
+          "type": "boolean"
+        },
+        "selfdrive": {
+          "description": "The self-drive script to run (development builds only).",
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "warnings": {
+          "description": "Problems found at start that did not stop it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "version",
+        "data_dir",
+        "debug",
+        "warnings"
+      ],
+      "title": "AppInfo",
+      "type": "object"
+    },
+    "deck_handover": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "An event an action appended. `warnings` are problems after the write (the session's state not following it, a backup that failed): the event stands, but the user is told.",
+      "properties": {
+        "event_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "time_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "event_id",
+        "kind",
+        "time_ms",
+        "warnings"
+      ],
+      "title": "EventWritten",
+      "type": "object"
+    },
+    "import_run": {
+      "$defs": {
+        "ImportSnapshot": {
+          "description": "What became of the collection's file: stored as a new snapshot, identical to one already stored, or replacing a damaged copy.",
+          "enum": [
+            "new",
+            "existing",
+            "replaced"
+          ],
+          "type": "string"
+        },
+        "ImportSummary": {
+          "additionalProperties": false,
+          "description": "One import as its event recorded it. The media and later fields are absent from imports made by versions that did not record them.",
+          "properties": {
+            "cards_unsupported": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "conflicts_dropped": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "conflicts_kept": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "event_id": {
+              "type": "string"
+            },
+            "handover_cards_left": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "handover_decks_missing": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "media_dir": {
+              "type": "string"
+            },
+            "media_dir_present": {
+              "type": "boolean"
+            },
+            "media_files": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "media_missing": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "media_referenced": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "media_skipped": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "media_stored_new": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "revlog_changed": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "revlog_new": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "revlog_reappeared": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "revlog_vanished": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rows_cards": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rows_notes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rows_revlog": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "snapshot_sha256": {
+              "type": "string"
+            },
+            "source_path": {
+              "type": "string"
+            },
+            "time_ms": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "event_id",
+            "time_ms",
+            "source_path",
+            "snapshot_sha256",
+            "rows_cards",
+            "rows_notes",
+            "rows_revlog",
+            "revlog_new",
+            "revlog_changed",
+            "revlog_vanished",
+            "revlog_reappeared"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "snapshot": {
+          "$ref": "#/$defs/ImportSnapshot"
+        },
+        "summary": {
+          "$ref": "#/$defs/ImportSummary"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "summary",
+        "snapshot",
+        "warnings"
+      ],
+      "title": "ImportRun",
+      "type": "object"
+    },
+    "review_abandon": {
+      "$defs": {
+        "EventWritten": {
+          "additionalProperties": false,
+          "description": "An event an action appended. `warnings` are problems after the write (the session's state not following it, a backup that failed): the event stands, but the user is told.",
+          "properties": {
+            "event_id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "time_ms": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "warnings": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "event_id",
+            "kind",
+            "time_ms",
+            "warnings"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "What abandoning wrote: a `review-abandoned` (or, after a stuck press, the stuck review), or nothing when no card was up.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "written",
+              "type": "string"
+            },
+            "written": {
+              "$ref": "#/$defs/EventWritten"
+            }
+          },
+          "required": [
+            "kind",
+            "written"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "nothing",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "ReviewAbandoned"
+    },
+    "review_continue": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "An event an action appended. `warnings` are problems after the write (the session's state not following it, a backup that failed): the event stands, but the user is told.",
+      "properties": {
+        "event_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "time_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "event_id",
+        "kind",
+        "time_ms",
+        "warnings"
+      ],
+      "title": "EventWritten",
+      "type": "object"
+    },
+    "review_correct": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "An event an action appended. `warnings` are problems after the write (the session's state not following it, a backup that failed): the event stands, but the user is told.",
+      "properties": {
+        "event_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "time_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "event_id",
+        "kind",
+        "time_ms",
+        "warnings"
+      ],
+      "title": "EventWritten",
+      "type": "object"
+    },
+    "review_grade": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "An event an action appended. `warnings` are problems after the write (the session's state not following it, a backup that failed): the event stands, but the user is told.",
+      "properties": {
+        "event_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "time_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "event_id",
+        "kind",
+        "time_ms",
+        "warnings"
+      ],
+      "title": "EventWritten",
+      "type": "object"
+    },
+    "review_new": {
+      "$defs": {
+        "MediaSound": {
+          "additionalProperties": false,
+          "description": "A media file to play, by name, with the URL the media scheme serves it at.",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "url"
+          ],
+          "type": "object"
+        },
+        "ReviewCard": {
+          "additionalProperties": false,
+          "description": "A card put up: its question side, and what the decision was.",
+          "properties": {
+            "candidates": {
+              "description": "Cards due at the decision.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "card_id": {
+              "type": "string"
+            },
+            "new_available_other": {
+              "description": "New cards other than this one that could be shown now.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "pick": {
+              "$ref": "#/$defs/ReviewPick"
+            },
+            "predicted_recall": {
+              "description": "Absent for a new card, as is `rank`.",
+              "format": "float",
+              "type": "number"
+            },
+            "question_document": {
+              "description": "A complete document for the sandboxed card frame's `srcdoc`.",
+              "type": "string"
+            },
+            "question_sounds": {
+              "items": {
+                "$ref": "#/$defs/MediaSound"
+              },
+              "type": "array"
+            },
+            "rank": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "user_override": {
+              "description": "Whether the user asked for a new card.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "card_id",
+            "question_document",
+            "question_sounds",
+            "pick",
+            "candidates",
+            "user_override",
+            "new_available_other"
+          ],
+          "type": "object"
+        },
+        "ReviewPick": {
+          "description": "Whether the scheduler picked a due card or a new one.",
+          "enum": [
+            "review",
+            "new"
+          ],
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "card": {
+              "$ref": "#/$defs/ReviewCard"
+            },
+            "kind": {
+              "const": "presented",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "card"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Nothing to show now; `next_at_ms` is when there will be, absent if never.",
+          "properties": {
+            "kind": {
+              "const": "nothing",
+              "type": "string"
+            },
+            "new_available": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "next_at_ms": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "new_available"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "ReviewNext"
+    },
+    "review_next": {
+      "$defs": {
+        "MediaSound": {
+          "additionalProperties": false,
+          "description": "A media file to play, by name, with the URL the media scheme serves it at.",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "url"
+          ],
+          "type": "object"
+        },
+        "ReviewCard": {
+          "additionalProperties": false,
+          "description": "A card put up: its question side, and what the decision was.",
+          "properties": {
+            "candidates": {
+              "description": "Cards due at the decision.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "card_id": {
+              "type": "string"
+            },
+            "new_available_other": {
+              "description": "New cards other than this one that could be shown now.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "pick": {
+              "$ref": "#/$defs/ReviewPick"
+            },
+            "predicted_recall": {
+              "description": "Absent for a new card, as is `rank`.",
+              "format": "float",
+              "type": "number"
+            },
+            "question_document": {
+              "description": "A complete document for the sandboxed card frame's `srcdoc`.",
+              "type": "string"
+            },
+            "question_sounds": {
+              "items": {
+                "$ref": "#/$defs/MediaSound"
+              },
+              "type": "array"
+            },
+            "rank": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "user_override": {
+              "description": "Whether the user asked for a new card.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "card_id",
+            "question_document",
+            "question_sounds",
+            "pick",
+            "candidates",
+            "user_override",
+            "new_available_other"
+          ],
+          "type": "object"
+        },
+        "ReviewPick": {
+          "description": "Whether the scheduler picked a due card or a new one.",
+          "enum": [
+            "review",
+            "new"
+          ],
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "card": {
+              "$ref": "#/$defs/ReviewCard"
+            },
+            "kind": {
+              "const": "presented",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "card"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Nothing to show now; `next_at_ms` is when there will be, absent if never.",
+          "properties": {
+            "kind": {
+              "const": "nothing",
+              "type": "string"
+            },
+            "new_available": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "next_at_ms": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "new_available"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "ReviewNext"
+    },
+    "review_previous": {
+      "$defs": {
+        "MediaSound": {
+          "additionalProperties": false,
+          "description": "A media file to play, by name, with the URL the media scheme serves it at.",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "url"
+          ],
+          "type": "object"
+        },
+        "RevealButton": {
+          "description": "\"Show answer\" (an unaided attempt) or \"I'm stuck\".",
+          "enum": [
+            "show",
+            "stuck"
+          ],
+          "type": "string"
+        },
+        "ReviewPreviousCard": {
+          "additionalProperties": false,
+          "description": "The last card this session reviewed, to show again for an undo.",
+          "properties": {
+            "answer_document": {
+              "type": "string"
+            },
+            "answer_sounds": {
+              "items": {
+                "$ref": "#/$defs/MediaSound"
+              },
+              "type": "array"
+            },
+            "card_id": {
+              "type": "string"
+            },
+            "grade": {
+              "description": "The grade in force for it (a correction's, if it has been corrected this session); absent for a stuck press not corrected. Grading a stuck press replaces it for scheduling.",
+              "format": "uint8",
+              "maximum": 4,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "question_document": {
+              "type": "string"
+            },
+            "question_sounds": {
+              "items": {
+                "$ref": "#/$defs/MediaSound"
+              },
+              "type": "array"
+            },
+            "reveal_button": {
+              "$ref": "#/$defs/RevealButton",
+              "description": "What was pressed to reveal it."
+            },
+            "review_event_id": {
+              "description": "The review event a correction refers to.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "card_id",
+            "question_document",
+            "question_sounds",
+            "answer_document",
+            "answer_sounds",
+            "review_event_id",
+            "reveal_button"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "The previous card, or nothing before the session's first review (in particular after a restart).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "previous",
+              "type": "string"
+            },
+            "previous": {
+              "$ref": "#/$defs/ReviewPreviousCard"
+            }
+          },
+          "required": [
+            "kind",
+            "previous"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "nothing",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "ReviewPrevious"
+    },
+    "review_reveal": {
+      "$defs": {
+        "MediaSound": {
+          "additionalProperties": false,
+          "description": "A media file to play, by name, with the URL the media scheme serves it at.",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "url"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "answer_document": {
+          "type": "string"
+        },
+        "answer_sounds": {
+          "description": "The answer's sounds, leaving out the question's.",
+          "items": {
+            "$ref": "#/$defs/MediaSound"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "answer_document",
+        "answer_sounds"
+      ],
+      "title": "ReviewAnswer",
+      "type": "object"
+    },
+    "review_shown": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "null",
+      "type": "null"
+    },
+    "selfdrive_close": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "null",
+      "type": "null"
+    },
+    "selfdrive_snapshot": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "null",
+      "type": "null"
+    },
+    "settings_set": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "An event an action appended. `warnings` are problems after the write (the session's state not following it, a backup that failed): the event stands, but the user is told.",
+      "properties": {
+        "event_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "time_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "event_id",
+        "kind",
+        "time_ms",
+        "warnings"
+      ],
+      "title": "EventWritten",
+      "type": "object"
+    },
+    "status": {
+      "$defs": {
+        "CardNotice": {
+          "additionalProperties": false,
+          "description": "A review event left out of the histories.",
+          "properties": {
+            "card_id": {
+              "type": "string"
+            },
+            "event_id": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "event_id",
+            "reason"
+          ],
+          "type": "object"
+        },
+        "CardProblem": {
+          "additionalProperties": false,
+          "properties": {
+            "card_id": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "card_id",
+            "reason"
+          ],
+          "type": "object"
+        },
+        "ErrorKind": {
+          "description": "Whether an error is the user's to act on (`user`), a review step the session was not ready for (`transition`: the front end out of step with the core), or a bug (`internal`).",
+          "enum": [
+            "user",
+            "transition",
+            "internal"
+          ],
+          "type": "string"
+        },
+        "ErrorReport": {
+          "additionalProperties": false,
+          "description": "A failed command, as the front end receives it. `code` is stable; `message` is for people.",
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "kind": {
+              "$ref": "#/$defs/ErrorKind"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "code",
+            "message"
+          ],
+          "type": "object"
+        },
+        "EventSkipped": {
+          "additionalProperties": false,
+          "description": "An event of the log this version skips, and why.",
+          "properties": {
+            "event_id": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "event_id",
+            "reason"
+          ],
+          "type": "object"
+        },
+        "EventUnreadable": {
+          "additionalProperties": false,
+          "properties": {
+            "event_id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "seq": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "seq",
+            "event_id",
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        },
+        "ImportSummary": {
+          "additionalProperties": false,
+          "description": "One import as its event recorded it. The media and later fields are absent from imports made by versions that did not record them.",
+          "properties": {
+            "cards_unsupported": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "conflicts_dropped": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "conflicts_kept": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "event_id": {
+              "type": "string"
+            },
+            "handover_cards_left": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "handover_decks_missing": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "media_dir": {
+              "type": "string"
+            },
+            "media_dir_present": {
+              "type": "boolean"
+            },
+            "media_files": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "media_missing": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "media_referenced": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "media_skipped": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "media_stored_new": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "revlog_changed": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "revlog_new": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "revlog_reappeared": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "revlog_vanished": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rows_cards": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rows_notes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rows_revlog": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "snapshot_sha256": {
+              "type": "string"
+            },
+            "source_path": {
+              "type": "string"
+            },
+            "time_ms": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "event_id",
+            "time_ms",
+            "source_path",
+            "snapshot_sha256",
+            "rows_cards",
+            "rows_notes",
+            "rows_revlog",
+            "revlog_new",
+            "revlog_changed",
+            "revlog_vanished",
+            "revlog_reappeared"
+          ],
+          "type": "object"
+        },
+        "MediaSkipKind": {
+          "description": "Why a media folder entry was not stored. `unknown` is a kind a later version recorded; the manifest reader does not keep its word.",
+          "oneOf": [
+            {
+              "enum": [
+                "directory",
+                "name-not-utf8",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "symlink",
+              "description": "A symbolic link: never followed.",
+              "type": "string"
+            },
+            {
+              "const": "other",
+              "description": "A socket, pipe, device or anything else that is not a regular file.",
+              "type": "string"
+            }
+          ]
+        },
+        "MediaSkipped": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/MediaSkipKind"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "kind"
+          ],
+          "type": "object"
+        },
+        "ModelSource": {
+          "description": "Where the model's parameters came from. `other` carries a word a later version wrote, as the log keeps it.",
+          "oneOf": [
+            {
+              "const": "fit",
+              "description": "Fitted by Ezber to the store's reviews.",
+              "type": "string"
+            },
+            {
+              "const": "frozen-file",
+              "description": "A research package frozen file.",
+              "type": "string"
+            },
+            {
+              "const": "default",
+              "description": "The library's default parameters.",
+              "type": "string"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "other": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "other"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "SchedulerAnomaly": {
+          "additionalProperties": false,
+          "description": "A card time after the moment of a decision: a clock that stepped back, or a device with a wrong clock.",
+          "properties": {
+            "card_id": {
+              "type": "string"
+            },
+            "kind": {
+              "$ref": "#/$defs/SchedulerAnomalyKind"
+            },
+            "now_ms": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "time_ms": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "card_id",
+            "kind",
+            "time_ms",
+            "now_ms"
+          ],
+          "type": "object"
+        },
+        "SchedulerAnomalyKind": {
+          "description": "Which card time was after the decision. A closed set: the scheduler computes it now, so no word from the log reaches it.",
+          "oneOf": [
+            {
+              "const": "review-after-now",
+              "description": "The card's last review is after now.",
+              "type": "string"
+            },
+            {
+              "const": "shown-after-now",
+              "description": "The card was last shown after now.",
+              "type": "string"
+            }
+          ]
+        },
+        "StatusCardLeft": {
+          "additionalProperties": false,
+          "properties": {
+            "card_id": {
+              "type": "string"
+            },
+            "deck_id": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "to_deck_id": {
+              "description": "The deck it is in now; absent when it is no longer in the collection.",
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "card_id",
+            "deck_id"
+          ],
+          "type": "object"
+        },
+        "StatusDeck": {
+          "additionalProperties": false,
+          "properties": {
+            "cards": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "deck_id": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "eligible": {
+              "description": "Cards Ezber schedules; 0 unless handed over.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "filtered": {
+              "type": "boolean"
+            },
+            "handed_over_ms": {
+              "description": "When the deck was first handed over.",
+              "format": "int64",
+              "type": "integer"
+            },
+            "name": {
+              "description": "As Anki shows it, components joined by `::`.",
+              "type": "string"
+            },
+            "refreshed_ms": {
+              "description": "When its suspensions were last refreshed, if they have been since the handover.",
+              "format": "int64",
+              "type": "integer"
+            },
+            "suspended": {
+              "description": "Suspended in Anki now.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "unsupported": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "deck_id",
+            "name",
+            "filtered",
+            "cards",
+            "suspended",
+            "unsupported",
+            "eligible"
+          ],
+          "type": "object"
+        },
+        "StatusMedia": {
+          "additionalProperties": false,
+          "description": "The latest import's media, from its manifest.",
+          "properties": {
+            "bytes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "files": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "missing": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "referenced": {
+              "description": "Absent when the manifest does not say (format 1).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "skipped": {
+              "items": {
+                "$ref": "#/$defs/MediaSkipped"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "files",
+            "bytes",
+            "missing",
+            "skipped"
+          ],
+          "type": "object"
+        },
+        "StatusModel": {
+          "additionalProperties": false,
+          "properties": {
+            "data_cutoff_ms": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "event_id": {
+              "type": "string"
+            },
+            "frozen_condition": {
+              "type": "string"
+            },
+            "frozen_path": {
+              "type": "string"
+            },
+            "reviews_after_cutoff": {
+              "description": "Graded reviews answered after its data cutoff.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "source": {
+              "$ref": "#/$defs/ModelSource"
+            },
+            "time_ms": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "event_id",
+            "time_ms",
+            "source",
+            "reviews_after_cutoff"
+          ],
+          "type": "object"
+        },
+        "StatusOutlook": {
+          "description": "What the scheduler would do now.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "Nothing can be scheduled: nothing imported, no model, or another failure (in `error`).",
+              "properties": {
+                "error": {
+                  "$ref": "#/$defs/ErrorReport"
+                },
+                "kind": {
+                  "const": "unavailable",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "error"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "A card would be put up now: `candidates` cards are due, or, with none due, a new card.",
+              "properties": {
+                "anomalies": {
+                  "items": {
+                    "$ref": "#/$defs/SchedulerAnomaly"
+                  },
+                  "type": "array"
+                },
+                "candidates": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "cards_excluded": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "eligible": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "ready",
+                  "type": "string"
+                },
+                "new_available": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "next_review_at_ms": {
+                  "format": "int64",
+                  "type": "integer"
+                },
+                "now_ms": {
+                  "format": "int64",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "kind",
+                "now_ms",
+                "eligible",
+                "candidates",
+                "new_available",
+                "anomalies",
+                "cards_excluded"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Nothing to show now; `next_at_ms` is when there will be, absent if never.",
+              "properties": {
+                "anomalies": {
+                  "items": {
+                    "$ref": "#/$defs/SchedulerAnomaly"
+                  },
+                  "type": "array"
+                },
+                "cards_excluded": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "eligible": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "nothing",
+                  "type": "string"
+                },
+                "new_available": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "next_at_ms": {
+                  "format": "int64",
+                  "type": "integer"
+                },
+                "next_review_at_ms": {
+                  "format": "int64",
+                  "type": "integer"
+                },
+                "now_ms": {
+                  "format": "int64",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "kind",
+                "now_ms",
+                "eligible",
+                "new_available",
+                "anomalies",
+                "cards_excluded"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "StatusSettings": {
+          "additionalProperties": false,
+          "properties": {
+            "event_id": {
+              "description": "The settings event in force; absent for the defaults.",
+              "type": "string"
+            },
+            "recall_threshold": {
+              "format": "float",
+              "type": "number"
+            },
+            "reshow_gap_ms": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "recall_threshold",
+            "reshow_gap_ms"
+          ],
+          "type": "object"
+        },
+        "StatusUnsupported": {
+          "additionalProperties": false,
+          "properties": {
+            "cards": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason",
+            "cards"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Everything the home screen shows.",
+      "properties": {
+        "cards_excluded": {
+          "items": {
+            "$ref": "#/$defs/CardProblem"
+          },
+          "type": "array"
+        },
+        "cards_left": {
+          "items": {
+            "$ref": "#/$defs/StatusCardLeft"
+          },
+          "type": "array"
+        },
+        "conflicts_dropped": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "conflicts_kept": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "decks": {
+          "items": {
+            "$ref": "#/$defs/StatusDeck"
+          },
+          "type": "array"
+        },
+        "decks_missing": {
+          "items": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "events_unknown": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "events_unreadable": {
+          "items": {
+            "$ref": "#/$defs/EventUnreadable"
+          },
+          "type": "array"
+        },
+        "import_latest": {
+          "$ref": "#/$defs/ImportSummary"
+        },
+        "media": {
+          "$ref": "#/$defs/StatusMedia"
+        },
+        "model": {
+          "$ref": "#/$defs/StatusModel"
+        },
+        "models_unusable": {
+          "items": {
+            "$ref": "#/$defs/EventSkipped"
+          },
+          "type": "array"
+        },
+        "notices": {
+          "items": {
+            "$ref": "#/$defs/CardNotice"
+          },
+          "type": "array"
+        },
+        "outlook": {
+          "$ref": "#/$defs/StatusOutlook"
+        },
+        "reviews": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reviews_scripted": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "settings": {
+          "$ref": "#/$defs/StatusSettings"
+        },
+        "settings_unusable": {
+          "items": {
+            "$ref": "#/$defs/EventSkipped"
+          },
+          "type": "array"
+        },
+        "unsupported": {
+          "description": "Cards of the latest import Ezber cannot render, counted by reason, sorted by reason.",
+          "items": {
+            "$ref": "#/$defs/StatusUnsupported"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "unsupported",
+        "conflicts_kept",
+        "conflicts_dropped",
+        "decks",
+        "cards_left",
+        "decks_missing",
+        "models_unusable",
+        "settings",
+        "settings_unusable",
+        "reviews",
+        "reviews_scripted",
+        "cards_excluded",
+        "notices",
+        "events_unknown",
+        "events_unreadable",
+        "outlook"
+      ],
+      "title": "Status",
+      "type": "object"
+    }
+  }
+}

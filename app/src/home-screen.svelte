@@ -1,0 +1,295 @@
+<script lang="ts">
+import type { AppModel } from "./app-model.svelte";
+import { homeNotices, importPathInitial, modelSourceText, settingsParse, shellQuote, timeLocalText } from "./home-model";
+
+let { app }: { app: AppModel } = $props();
+const model = $derived(app.model);
+const status = $derived(model.status);
+const info = $derived(model.info);
+const nowMs = $derived(model.nowMs);
+const busy = $derived(model.homeBusy);
+const dataDirQuoted = $derived(info === undefined ? "<data dir>" : shellQuote(info.data_dir));
+
+let collectionPath = $state("");
+let collectionPathTouched = false;
+let thresholdText = $state("");
+let reshowGapText = $state("");
+let settingsShownFor: string | undefined;
+let settingsMessage = $state<string | undefined>(undefined);
+let confirmingDeck = $state<number | undefined>(undefined);
+
+// The fields follow the store until the user edits them.
+$effect(() => {
+  const initial = importPathInitial(status, info);
+  if (!collectionPathTouched) {
+    collectionPath = initial;
+  }
+});
+$effect(() => {
+  if (status === undefined) {
+    return;
+  }
+  const key = `${status.settings.recall_threshold}/${status.settings.reshow_gap_ms}`;
+  if (key !== settingsShownFor) {
+    settingsShownFor = key;
+    thresholdText = String(status.settings.recall_threshold);
+    reshowGapText = String(status.settings.reshow_gap_ms / 1000);
+  }
+});
+
+const notices = $derived(status === undefined ? [] : homeNotices(status));
+
+function settingsSave(): void {
+  if (status === undefined) {
+    return;
+  }
+  const parsed = settingsParse(thresholdText, reshowGapText, status.settings);
+  if (!parsed.ok) {
+    settingsMessage = parsed.message;
+    return;
+  }
+  settingsMessage = undefined;
+  app.settingsSave(parsed.request).catch((error) => console.error(error));
+}
+
+function run(task: Promise<void>): void {
+  task.catch((error) => console.error(error));
+}
+
+function count(value: number | undefined): string {
+  return value === undefined ? "not recorded" : String(value);
+}
+</script>
+
+<main class="home">
+  <header>
+    <h1>Ezber</h1>
+    {#if info !== undefined}
+      <span class="muted">{info.version}{info.debug ? " (development build)" : ""} · data in <code>{info.data_dir}</code></span>
+    {/if}
+  </header>
+
+  <section>
+    <h2>Review</h2>
+    {#if status === undefined}
+      <p class="muted">{model.statusLoading ? "Loading…" : "No status."}</p>
+    {:else if status.outlook.kind === "unavailable"}
+      <p data-outlook="unavailable">{status.outlook.error.message}</p>
+    {:else if status.outlook.kind === "ready"}
+      <p data-outlook="ready">
+        {#if status.outlook.candidates > 0}
+          <strong>{status.outlook.candidates} cards ready</strong>
+        {:else}
+          <strong>No reviews due</strong>; a new card is ready.
+        {/if}
+        <span class="muted">({status.outlook.eligible} cards scheduled by Ezber)</span>
+      </p>
+      <button type="button" class="primary" data-action="start" disabled={busy} onclick={() => run(app.reviewStart(false))}>Start</button>
+      {#if status.outlook.new_available > 0 && status.outlook.candidates > 0}
+        <button type="button" data-action="new-card" disabled={busy} onclick={() => run(app.reviewStart(true))}>New card ({status.outlook.new_available} available)</button>
+      {/if}
+    {:else}
+      <p data-outlook="nothing">
+        <strong>Nothing due</strong>
+        {#if status.outlook.next_at_ms !== undefined}
+          — next card at {timeLocalText(status.outlook.next_at_ms, nowMs)}
+        {:else}
+          — no card is scheduled to come due.
+        {/if}
+        <span class="muted">({status.outlook.eligible} cards scheduled by Ezber)</span>
+      </p>
+      {#if status.outlook.new_available > 0}
+        <button type="button" data-action="new-card" disabled={busy} onclick={() => run(app.reviewStart(true))}>New card ({status.outlook.new_available} available)</button>
+      {/if}
+    {/if}
+    {#if notices.length > 0}
+      <details class="notices">
+        <summary>{notices.length} notices</summary>
+        <ul>
+          {#each notices as line, index (index)}
+            <li>{line}</li>
+          {/each}
+        </ul>
+      </details>
+    {/if}
+  </section>
+
+  <section>
+    <h2>Import from Anki</h2>
+    <form
+      onsubmit={(event) => {
+        event.preventDefault();
+        run(app.importRun(collectionPath));
+      }}
+    >
+      <input
+        class="path"
+        data-field="collection-path"
+        bind:value={collectionPath}
+        oninput={() => {
+          collectionPathTouched = true;
+        }}
+        placeholder="…/Anki2/User 1/collection.anki2"
+      />
+      <button type="submit" data-action="import" disabled={busy || collectionPath.trim() === ""}>Import</button>
+      {#if model.importing}<span data-importing>Importing…</span>{/if}
+    </form>
+    <p class="muted">Anki must be closed. The collection and its media folder are only read.</p>
+    {#if status?.import_latest !== undefined}
+      {@const last = status.import_latest}
+      <table class="summary" data-import-summary>
+        <tbody>
+          <tr><th>Last import</th><td>{timeLocalText(last.time_ms, nowMs)}{model.importLast?.summary.event_id === last.event_id ? ` (${model.importLast.snapshot === "existing" ? "collection unchanged since an earlier import" : "new snapshot stored"})` : ""}</td></tr>
+          <tr><th>From</th><td><code>{last.source_path}</code></td></tr>
+          <tr><th>Cards</th><td>{last.rows_cards} ({last.rows_notes} notes, {last.rows_revlog} reviews in Anki's log)</td></tr>
+          <tr><th>Media</th><td>{count(last.media_files)} files; {count(last.media_referenced)} referenced, {count(last.media_missing)} missing, {count(last.media_skipped)} skipped</td></tr>
+          <tr><th>Unsupported cards</th><td>{count(last.cards_unsupported)}</td></tr>
+          <tr><th>Anki reviews after a handover</th><td>{count(last.conflicts_kept)} kept, {count(last.conflicts_dropped)} left out of the model</td></tr>
+          <tr><th>Review log rows</th><td>{last.revlog_new} new, {last.revlog_changed} changed, {last.revlog_vanished} vanished since the previous import</td></tr>
+          <tr><th>Cards that left a handed-over deck</th><td>{count(last.handover_cards_left)}</td></tr>
+        </tbody>
+      </table>
+      {#if status.unsupported.length > 0}
+        <details>
+          <summary>Unsupported cards by reason</summary>
+          <ul>
+            {#each status.unsupported as entry (entry.reason)}
+              <li>{entry.cards} × {entry.reason}</li>
+            {/each}
+          </ul>
+        </details>
+      {/if}
+    {/if}
+  </section>
+
+  {#if status !== undefined && status.decks.length > 0}
+    <section>
+      <h2>Decks</h2>
+      <table class="decks">
+        <thead>
+          <tr><th>Deck</th><th>Cards</th><th>Ezber</th><th></th></tr>
+        </thead>
+        <tbody>
+          {#each status.decks as deck (deck.deck_id)}
+            <tr>
+              <td>{deck.name}{deck.filtered ? " (filtered)" : ""}</td>
+              <td>{deck.cards}{deck.suspended > 0 ? `, ${deck.suspended} suspended in Anki` : ""}{deck.unsupported > 0 ? `, ${deck.unsupported} unsupported` : ""}</td>
+              <td>
+                {#if deck.handed_over_ms !== undefined}
+                  handed over {timeLocalText(deck.handed_over_ms, nowMs)}; {deck.eligible} scheduled{deck.refreshed_ms !== undefined ? `; suspensions refreshed ${timeLocalText(deck.refreshed_ms, nowMs)}` : ""}
+                {:else}
+                  <span class="muted">not handed over</span>
+                {/if}
+              </td>
+              <td>
+                {#if deck.filtered}
+                  <span class="muted">hand over the decks its cards come from</span>
+                {:else if deck.cards === 0}
+                  <span class="muted">no cards</span>
+                {:else if deck.handed_over_ms !== undefined}
+                  <button type="button" data-action="refresh:{deck.deck_id}" disabled={busy} onclick={() => run(app.deckHandover({ deck_id: deck.deck_id }))}>Refresh suspension state</button>
+                {:else if confirmingDeck === deck.deck_id}
+                  <div class="confirm" data-confirm>
+                    <p>Handing a deck over is <strong>one-way</strong> in this version: Ezber will schedule its cards from now on, and nothing goes back to Anki. Suspend the deck in Anki afterwards, so Anki stops scheduling it too.</p>
+                    <button
+                      type="button"
+                      class="primary"
+                      data-action="handover-confirm"
+                      disabled={busy}
+                      onclick={() => {
+                        confirmingDeck = undefined;
+                        run(app.deckHandover({ deck_id: deck.deck_id }));
+                      }}>Hand over</button
+                    >
+                    <button type="button" data-action="handover-cancel" onclick={() => (confirmingDeck = undefined)}>Cancel</button>
+                  </div>
+                {:else}
+                  <button type="button" data-action="handover:{deck.deck_id}" onclick={() => (confirmingDeck = deck.deck_id)}>Hand over…</button>
+                {/if}
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </section>
+  {/if}
+
+  {#if status !== undefined}
+    <section>
+      <h2>Model</h2>
+      {#if status.model !== undefined}
+        <p data-model>
+          {modelSourceText(status.model.source)}{status.model.frozen_path !== undefined ? ` (${status.model.frozen_condition ?? "?"} from ${status.model.frozen_path})` : ""},
+          loaded {timeLocalText(status.model.time_ms, nowMs)}{status.model.data_cutoff_ms !== undefined ? `; data up to ${timeLocalText(status.model.data_cutoff_ms, nowMs)}` : ""};
+          {status.model.reviews_after_cutoff} graded reviews since.
+        </p>
+      {:else}
+        <p data-model="none">
+          No memory model is in use, so nothing can be scheduled. This version sets one up with the command-line tool: <code>ezber-cli fit --data-dir {dataDirQuoted}</code>,
+          or <code>ezber-cli model-load --data-dir {dataDirQuoted} --frozen &lt;frozen file&gt;</code>, or <code>ezber-cli model-default --data-dir {dataDirQuoted}</code> for a collection too small to fit (close the app first).
+        </p>
+      {/if}
+    </section>
+
+    <section>
+      <h2>Settings</h2>
+      <form
+        class="settings"
+        onsubmit={(event) => {
+          event.preventDefault();
+          settingsSave();
+        }}
+      >
+        <label>Recall threshold <input data-field="recall-threshold" bind:value={thresholdText} size="6" /></label>
+        <label>Re-show gap (seconds) <input data-field="reshow-gap" bind:value={reshowGapText} size="6" /></label>
+        <button type="submit" data-action="settings-save" disabled={busy}>Save</button>
+        <span class="muted">{status.settings.event_id === undefined ? "(the defaults)" : ""}</span>
+      </form>
+      {#if settingsMessage !== undefined}<p class="invalid">{settingsMessage}</p>{/if}
+    </section>
+  {/if}
+</main>
+
+<style>
+  .home {
+    padding: 0 1em 2em;
+    overflow-y: auto;
+  }
+  header {
+    display: flex;
+    align-items: baseline;
+    gap: 1em;
+  }
+  h1 {
+    font-size: 1.4em;
+  }
+  h2 {
+    font-size: 1.1em;
+    margin: 1.2em 0 0.4em;
+  }
+  .path {
+    width: min(60em, 80%);
+  }
+  .confirm {
+    max-width: 32em;
+    padding: 0.5em;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--panel);
+  }
+  .confirm p {
+    margin: 0 0 0.5em;
+  }
+  .settings {
+    display: flex;
+    gap: 1em;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .invalid {
+    color: var(--error-fg);
+  }
+  .notices {
+    margin-top: 0.6em;
+  }
+</style>

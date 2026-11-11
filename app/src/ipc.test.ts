@@ -1,0 +1,103 @@
+import { describe, expect, it } from "vitest";
+import { COMMAND_NAMES, type CommandName, type ReviewCard, type Status } from "./generated/ipc";
+import { ErrorBoundary, ErrorCommand, type Invoke, ipcCreate } from "./ipc";
+
+function invokeReturning(value: unknown): Invoke {
+  return async () => value;
+}
+
+function invokeRejecting(value: unknown): Invoke {
+  return async () => {
+    throw value;
+  };
+}
+
+const CARD: ReviewCard = {
+  card_id: "anki:1",
+  question_document: "<!doctype html>",
+  question_sounds: [{ name: "a.mp3", url: "ezbermedia://localhost/a.mp3" }],
+  pick: "review",
+  predicted_recall: 0.8,
+  rank: 0,
+  candidates: 3,
+  user_override: false,
+  new_available_other: 0,
+};
+
+const STATUS: Status = {
+  unsupported: [],
+  conflicts_kept: 0,
+  conflicts_dropped: 0,
+  decks: [{ deck_id: 17, name: "D", filtered: false, cards: 2, suspended: 0, unsupported: 0, eligible: 2, handed_over_ms: 1 }],
+  cards_left: [],
+  decks_missing: [],
+  models_unusable: [],
+  settings: { recall_threshold: 0.85, reshow_gap_ms: 60000 },
+  settings_unusable: [],
+  reviews: 0,
+  reviews_scripted: 0,
+  cards_excluded: [],
+  notices: [],
+  events_unknown: 0,
+  events_unreadable: [],
+  outlook: { kind: "unavailable", error: { kind: "user", code: "model-none", message: "no model" } },
+};
+
+describe("the IPC boundary", () => {
+  it("rejects a malformed response from every command", async () => {
+    for (const name of COMMAND_NAMES) {
+      for (const malformed of [{ unexpected: 1 }, "text", 42, [], undefined]) {
+        const run = ipcCreate(invokeReturning(malformed));
+        await expect(run(name as CommandName, null as never), `${name} returning ${JSON.stringify(malformed)}`).rejects.toBeInstanceOf(ErrorBoundary);
+      }
+    }
+  });
+
+  it("passes a well-formed response through, typed", async () => {
+    const run = ipcCreate(invokeReturning({ kind: "presented", card: CARD }));
+    await expect(run("review_next", null)).resolves.toEqual({ kind: "presented", card: CARD });
+    await expect(ipcCreate(invokeReturning(STATUS))("status", null)).resolves.toEqual(STATUS);
+    await expect(ipcCreate(invokeReturning(null))("review_shown", { shown_ms: 1 })).resolves.toBeNull();
+  });
+
+  it("rejects an extra field, a missing one, a null for an absent value, a wrong type and a variant outside the union", async () => {
+    const { rank: _rank, ...withoutRank } = CARD;
+    const { card_id: _cardId, ...withoutId } = CARD;
+    const accepted = [{ kind: "presented", card: withoutRank }];
+    const rejected = [
+      { kind: "presented", card: { ...CARD, extra: true } },
+      { kind: "presented", card: withoutId },
+      { kind: "presented", card: { ...CARD, rank: null } },
+      { kind: "presented", card: { ...CARD, candidates: "3" } },
+      { kind: "presented", card: { ...CARD, pick: "random" } },
+      { kind: "elsewhere" },
+      { kind: "nothing", new_available: 0, next_at_ms: null },
+    ];
+    for (const value of accepted) {
+      await expect(ipcCreate(invokeReturning(value))("review_next", null)).resolves.toEqual(value);
+    }
+    for (const value of rejected) {
+      await expect(ipcCreate(invokeReturning(value))("review_next", null), JSON.stringify(value)).rejects.toBeInstanceOf(ErrorBoundary);
+    }
+    await expect(ipcCreate(invokeReturning({ ...STATUS, outlook: { kind: "ready" } }))("status", null)).rejects.toBeInstanceOf(ErrorBoundary);
+  });
+
+  it("turns an error report into a typed error and anything else into a boundary error", async () => {
+    const report = { kind: "user", code: "anki-open", message: "close Anki and retry" };
+    const refused = ipcCreate(invokeRejecting(report))("import_run", { collection_path: "/c" });
+    await expect(refused).rejects.toBeInstanceOf(ErrorCommand);
+    await expect(refused).rejects.toMatchObject({ report, command: "import_run" });
+    await expect(ipcCreate(invokeRejecting("command import_run not found"))("import_run", { collection_path: "/c" })).rejects.toBeInstanceOf(ErrorBoundary);
+    await expect(ipcCreate(invokeRejecting({ ...report, kind: "fatal" }))("import_run", { collection_path: "/c" })).rejects.toBeInstanceOf(ErrorBoundary);
+  });
+
+  it("sends the request as the one argument named request", async () => {
+    const calls: [string, unknown][] = [];
+    const run = ipcCreate(async (command, args) => {
+      calls.push([command, args]);
+      return null;
+    });
+    await run("review_shown", { shown_ms: 5 });
+    expect(calls).toEqual([["review_shown", { request: { shown_ms: 5 } }]]);
+  });
+});
