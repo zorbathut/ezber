@@ -1,0 +1,1272 @@
+//! `ezber-cli`: import an Anki collection, hand decks over, set up the model, review without a UI, and report on the store.
+//!
+//! Every command needs `--data-dir`; there is no default location. Every time printed is UTC. A mistake the user can fix is printed as one line with a non-zero exit; anything else is a bug and panics. Commands that only report open the store read-only; those that append take the store's lock for writing.
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use ezber_core::Error;
+use ezber_core::anki_snapshot::SnapshotStored;
+use ezber_core::deck_handover::{CardLeftTo, ConflictKind};
+use ezber_core::env::{Clock, Moment, Random};
+use ezber_core::event::{
+    EventBody, EventClient, EventImport, EventModelSource, EventRevealButton, card_id_anki,
+    card_id_anki_parse,
+};
+use ezber_core::history::Grade;
+use ezber_core::model::ModelCrossing;
+use ezber_core::scheduler::{SchedulerChoice, SchedulerPickKind};
+use ezber_core::session::{Session, SessionNext, SessionStatus, SessionWritten};
+use ezber_core::settings::Settings;
+use ezber_core::store::{Store, StoreBackup, StoreOpenMode};
+use ezber_core::store_event::{EventRecord, event_export_jsonl};
+use ezber_core::template::MediaBase;
+
+/// The CLI shows no card frames; media URLs in what it renders only need to be well-formed.
+const CLI_MEDIA_BASE: &str = "ezbermedia://localhost/";
+
+/// How many candidates `next` lists.
+const NEXT_CANDIDATES_SHOWN: usize = 10;
+
+#[derive(Parser)]
+#[command(name = "ezber-cli", about = "Ezber command-line tools")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Args)]
+struct DataDir {
+    /// Absolute path of the Ezber data directory.
+    #[arg(long)]
+    data_dir: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum RevealArg {
+    Show,
+    Stuck,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Import an Anki collection and its media (read only; Anki must be closed). Creates the store in a new or empty directory.
+    Import {
+        #[command(flatten)]
+        data: DataDir,
+        /// Path of the collection file, e.g. `.../Anki2/User 1/collection.anki2`.
+        #[arg(long)]
+        collection: PathBuf,
+    },
+    /// Summarise the store: events, the latest import, media, unsupported cards, conflicts, decks handed over, the model and the settings. Writes nothing but the index cache.
+    Status {
+        #[command(flatten)]
+        data: DataDir,
+    },
+    /// Write the whole event log to stdout as JSON lines, payloads verbatim. Reads only the log.
+    ExportEvents {
+        #[command(flatten)]
+        data: DataDir,
+    },
+    /// List the decks of the latest import with their cards and whether they are handed over.
+    Decks {
+        #[command(flatten)]
+        data: DataDir,
+    },
+    /// Hand one deck (by Anki id, not its subdecks) over to Ezber; for a deck already handed over, refresh which of its cards Anki has suspended. There is no handing back.
+    Handover {
+        #[command(flatten)]
+        data: DataDir,
+        #[arg(long)]
+        deck: i64,
+    },
+    /// Show the scheduler's settings, or record new ones (a value not given keeps its current one).
+    Settings {
+        #[command(flatten)]
+        data: DataDir,
+        /// Recall below which a card is due, strictly between 0 and 1.
+        #[arg(long)]
+        recall_threshold: Option<f32>,
+        /// The least time before a card is shown again, in milliseconds.
+        #[arg(long)]
+        reshow_gap_ms: Option<i64>,
+    },
+    /// Make condition C4 of a research frozen file (e.g. `research/frozen/owner-2026-11-10.json`) the model in use.
+    ModelLoad {
+        #[command(flatten)]
+        data: DataDir,
+        #[arg(long)]
+        frozen: PathBuf,
+    },
+    /// Make the library's default FSRS-7 parameters the model in use, for a collection with too little data to fit.
+    ModelDefault {
+        #[command(flatten)]
+        data: DataDir,
+    },
+    /// Fit the model to every review in the store and make it the model in use. Refused, writing nothing, when there is too little data (see model-default).
+    Fit {
+        #[command(flatten)]
+        data: DataDir,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+    },
+    /// Show what the scheduler would pick now and why. Writes nothing.
+    Next {
+        #[command(flatten)]
+        data: DataDir,
+    },
+    /// Show the model's view of one card now.
+    Predict {
+        #[command(flatten)]
+        data: DataDir,
+        /// The card, as `anki:<id>` or the bare Anki id.
+        #[arg(long)]
+        card: String,
+    },
+    /// Run one whole review of the card the scheduler picks (or, with --new, a new card), timing every step by the clock, and print the events it appended. The review is marked as scripted.
+    ReviewOnce {
+        #[command(flatten)]
+        data: DataDir,
+        #[arg(long, value_enum)]
+        reveal: RevealArg,
+        /// 1 (Again) to 4 (Easy); required with --reveal show, refused with --reveal stuck.
+        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=4))]
+        grade: Option<u8>,
+        /// Ask for a new card, whatever is due.
+        #[arg(long)]
+        new: bool,
+    },
+    /// Replace the grade of a review, by its event id.
+    Correct {
+        #[command(flatten)]
+        data: DataDir,
+        #[arg(long)]
+        review: String,
+        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=4))]
+        grade: u8,
+    },
+}
+
+/// Appends one formatted line to a `String`.
+macro_rules! out_line {
+    ($out:expr, $($arg:tt)*) => {{
+        $out.push_str(&format!($($arg)*));
+        $out.push('\n');
+    }};
+}
+
+struct ClockSystem;
+
+impl Clock for ClockSystem {
+    fn now(&mut self) -> Moment {
+        let now = chrono::Local::now();
+        Moment {
+            time_ms: now.timestamp_millis(),
+            utc_offset_minutes: now.offset().local_minus_utc() / 60,
+        }
+    }
+}
+
+struct RandomSystem;
+
+impl Random for RandomSystem {
+    fn bytes_16(&mut self) -> [u8; 16] {
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).expect("the operating system's random source failed");
+        bytes
+    }
+}
+
+enum Failure {
+    User(String),
+    Bug(Error),
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Failure {
+        match error {
+            Error::User(error) => Failure::User(error.to_string()),
+            Error::Output(error) => Failure::User(format!("writing output: {error}")),
+            other => Failure::Bug(other),
+        }
+    }
+}
+
+fn data_dir_check(data: &DataDir) -> Result<&Path, Failure> {
+    if !data.data_dir.is_absolute() {
+        return Err(Failure::User(format!(
+            "--data-dir must be an absolute path, got {}",
+            data.data_dir.display()
+        )));
+    }
+    Ok(&data.data_dir)
+}
+
+/// Reports on stderr what opening the store did.
+fn opened_report(store: &Store) {
+    let opened = store.opened();
+    if opened.created {
+        eprintln!("created a new store");
+    }
+    if opened.tmp_swept > 0 {
+        eprintln!("removed {} leftover scratch files", opened.tmp_swept);
+    }
+    match &opened.backup {
+        StoreBackup::Written(path) => eprintln!("backed up the event log to {}", path.display()),
+        StoreBackup::Failed(error) => {
+            eprintln!("warning: could not back up the event log: {error}")
+        }
+        StoreBackup::Skipped | StoreBackup::NotNeeded => {}
+    }
+}
+
+fn index_rebuilt_report(store: &Store) {
+    // A new store always builds its (empty) index; that is not news.
+    if let Some(reason) = store.index_rebuilt().filter(|_| !store.opened().created) {
+        eprintln!("rebuilt the index: {reason}");
+    }
+}
+
+/// The CLI as the writer of the events it appends.
+fn client() -> EventClient {
+    EventClient {
+        name: env!("CARGO_PKG_NAME").to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        build: option_env!("EZBER_BUILD_ID").map(str::to_string),
+        extra: Default::default(),
+    }
+}
+
+fn store_open(data: &DataDir, mode: StoreOpenMode) -> Result<Store, Failure> {
+    let store = Store::open(
+        data_dir_check(data)?,
+        mode,
+        Box::new(ClockSystem),
+        Box::new(RandomSystem),
+        client(),
+    )?;
+    opened_report(&store);
+    Ok(store)
+}
+
+fn session_open(data: &DataDir, mode: StoreOpenMode) -> Result<Session, Failure> {
+    let base = MediaBase::new(CLI_MEDIA_BASE).expect("the CLI's media base is valid");
+    Ok(Session::new(store_open(data, mode)?, base))
+}
+
+/// Writes to stdout, turning a closed pipe into a reported failure rather than a panic.
+fn stdout_write(text: &str) -> Result<(), Failure> {
+    let mut stdout = std::io::stdout().lock();
+    stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+        .map_err(|error| Failure::from(Error::Output(error)))
+}
+
+/// A recorded time as text; one recorded by another device with an offset or time out of range is shown raw rather than refused.
+fn moment_text(time_ms: i64, utc_offset_minutes: i64) -> String {
+    let offset = i32::try_from(utc_offset_minutes)
+        .ok()
+        .and_then(|minutes| minutes.checked_mul(60))
+        .and_then(chrono::FixedOffset::east_opt);
+    match (chrono::DateTime::from_timestamp_millis(time_ms), offset) {
+        (Some(time), Some(offset)) => time
+            .with_timezone(&offset)
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, false),
+        _ => format!("time {time_ms} ms, UTC offset {utc_offset_minutes} min (out of range)"),
+    }
+}
+
+/// A time with no recorded offset, in UTC.
+fn time_text(time_ms: i64) -> String {
+    moment_text(time_ms, 0)
+}
+
+fn import_summary_text(
+    out: &mut String,
+    event: &EventRecord,
+    import: &EventImport,
+    snapshot: &str,
+) {
+    out_line!(
+        out,
+        "import (event {}, {})",
+        event.seq,
+        time_text(event.time_ms)
+    );
+    out_line!(out, "  source: {}", import.source_path);
+    if import.source_path_canonical != import.source_path {
+        out_line!(
+            out,
+            "  source, links resolved: {}",
+            import.source_path_canonical
+        );
+    }
+    out_line!(out, "  snapshot: {} ({snapshot})", import.snapshot_sha256);
+    out_line!(out, "  anki schema version: {}", import.anki_schema_version);
+    out_line!(
+        out,
+        "  rows: revlog {}, cards {}, notes {}, decks {}, notetypes {}, graves {}",
+        import.rows_revlog,
+        import.rows_cards,
+        import.rows_notes,
+        import.rows_decks,
+        import.rows_notetypes,
+        import.rows_graves
+    );
+    out_line!(
+        out,
+        "  revlog against earlier imports: new {}, changed {}, vanished {}, reappeared {}",
+        import.revlog_new,
+        import.revlog_changed,
+        import.revlog_vanished,
+        import.revlog_reappeared
+    );
+    match (
+        &import.media_dir,
+        import.media_dir_present,
+        import.media_referenced,
+        import.media_stored_new,
+        import.media_missing,
+    ) {
+        (Some(dir), Some(present), Some(referenced), Some(stored_new), Some(missing)) => {
+            out_line!(
+                out,
+                "  media folder: {dir}{}",
+                if present {
+                    ""
+                } else {
+                    " (absent: every referenced file counts as missing)"
+                }
+            );
+            out_line!(
+                out,
+                "  media: referenced {referenced}, stored new {stored_new}, missing {missing}"
+            );
+            if let (Some(files), Some(skipped)) = (import.media_files, import.media_skipped) {
+                out_line!(
+                    out,
+                    "  media folder: {files} regular files, all kept; {skipped} other entries skipped (symbolic links are never followed)"
+                );
+            }
+        }
+        _ => out_line!(out, "  media: not recorded (imported before media was)"),
+    }
+    if let Some(manifest) = &import.media_manifest_sha256 {
+        out_line!(out, "  media manifest: {manifest}");
+    }
+    if let Some(unsupported) = import.cards_unsupported {
+        out_line!(out, "  cards Ezber cannot render: {unsupported}");
+    }
+    if let (Some(kept), Some(dropped)) = (import.conflicts_kept, import.conflicts_dropped) {
+        out_line!(
+            out,
+            "  Anki rows after a handover: {kept} graded (kept), {dropped} other (left out of the model)"
+        );
+    }
+    if let (Some(left), Some(missing)) = (import.handover_cards_left, import.handover_decks_missing)
+    {
+        out_line!(
+            out,
+            "  handed-over decks: {left} cards no longer in their deck, {missing} decks no longer in the collection"
+        );
+    }
+}
+
+fn import_run(data: &DataDir, collection: &Path) -> Result<(), Failure> {
+    let started = std::time::Instant::now();
+    let (store, imported) = Store::open_and_import(
+        data_dir_check(data)?,
+        collection,
+        Box::new(ClockSystem),
+        Box::new(RandomSystem),
+        client(),
+    )?;
+    opened_report(&store);
+    index_rebuilt_report(&store);
+    let snapshot = match imported.snapshot {
+        SnapshotStored::New => "stored new",
+        SnapshotStored::Existing => "identical to an earlier one; nothing stored",
+        SnapshotStored::Replaced => "an earlier copy was damaged and has been replaced",
+    };
+    let mut out = String::new();
+    import_summary_text(&mut out, &imported.event, &imported.summary, snapshot);
+    eprintln!("import took {:.2} s", started.elapsed().as_secs_f64());
+    stdout_write(&out)
+}
+
+fn settings_text(settings: &Settings) -> String {
+    format!(
+        "recall threshold {}, re-show gap {} ms ({})",
+        settings.recall_threshold,
+        settings.reshow_gap_ms,
+        match &settings.event_id {
+            Some(event_id) => format!("settings event {event_id}"),
+            None => "the defaults".to_string(),
+        }
+    )
+}
+
+fn status_detail_text(out: &mut String, status: &SessionStatus) {
+    match &status.media {
+        None => out_line!(out, "media: none recorded for the latest import"),
+        Some(media) => {
+            out_line!(
+                out,
+                "media: {} files stored ({} bytes), {} names referenced, {} missing, {} entries skipped (manifest {})",
+                media.present,
+                media.present_bytes,
+                media
+                    .referenced
+                    .map_or("an unrecorded number of".to_string(), |count| count
+                        .to_string()),
+                media.missing.len(),
+                media.skipped.len(),
+                media.manifest_sha256
+            );
+            for name in &media.missing {
+                out_line!(out, "  missing: {name}");
+            }
+            for skipped in &media.skipped {
+                out_line!(out, "  skipped: {} ({:?})", skipped.name, skipped.kind);
+            }
+        }
+    }
+    out_line!(out, "unsupported cards: {}", status.unsupported.len());
+    let mut reasons: std::collections::BTreeMap<&str, Vec<i64>> = Default::default();
+    for (card_id, reason) in &status.unsupported {
+        reasons.entry(reason).or_default().push(*card_id);
+    }
+    for (reason, cards) in &reasons {
+        out_line!(out, "  {} × {reason}", cards.len());
+    }
+    let kept = status
+        .conflicts
+        .iter()
+        .filter(|conflict| conflict.kind == ConflictKind::Kept)
+        .count();
+    out_line!(
+        out,
+        "conflicts (Anki rows after a handover): {kept} graded, kept; {} other, left out of the model",
+        status.conflicts.len() - kept
+    );
+    for conflict in &status.conflicts {
+        out_line!(
+            out,
+            "  {} {}: row {} ({}), type {}, ease {}",
+            match conflict.kind {
+                ConflictKind::Kept => "kept",
+                ConflictKind::Dropped => "dropped",
+            },
+            card_id_anki(conflict.row.cid),
+            conflict.row.id,
+            time_text(conflict.row.id),
+            conflict.row.kind,
+            conflict.row.ease
+        );
+    }
+    let handed_over: Vec<_> = status
+        .decks
+        .iter()
+        .filter(|deck| !deck.handovers.is_empty())
+        .collect();
+    out_line!(out, "decks handed over: {}", handed_over.len());
+    for deck in handed_over {
+        let first = &deck.handovers[0];
+        let latest = &deck.handovers[deck.handovers.len() - 1];
+        out_line!(
+            out,
+            "  {} {}: handed over {} (event {}){}; {} cards, {} scheduled by Ezber",
+            deck.deck.id,
+            deck.deck.name_human(),
+            time_text(first.time_ms),
+            first.event_id,
+            if deck.handovers.len() > 1 {
+                format!(
+                    ", suspensions refreshed {} (event {})",
+                    time_text(latest.time_ms),
+                    latest.event_id
+                )
+            } else {
+                String::new()
+            },
+            deck.cards,
+            deck.eligible
+        );
+    }
+    out_line!(
+        out,
+        "cards that left a handed-over deck: {}",
+        status.cards_left.len()
+    );
+    for left in &status.cards_left {
+        out_line!(
+            out,
+            "  {} from deck {}: {}",
+            card_id_anki(left.card_id),
+            left.deck_id,
+            match left.to {
+                CardLeftTo::Deck(deck_id) => format!("now in deck {deck_id}"),
+                CardLeftTo::Deleted => "deleted".to_string(),
+            }
+        );
+    }
+    for deck_id in &status.decks_missing {
+        out_line!(
+            out,
+            "handed-over deck {deck_id} is no longer in the collection"
+        );
+    }
+    out_line!(
+        out,
+        "reviews: {} ({} of them scripted, by review-once)",
+        status.reviews,
+        status.reviews_scripted
+    );
+    out_line!(
+        out,
+        "cards left out of scheduling (history unusable): {}",
+        status.cards_excluded.len()
+    );
+    for problem in &status.cards_excluded {
+        out_line!(
+            out,
+            "  {}: {}",
+            card_id_anki(problem.card_id),
+            problem.reason
+        );
+    }
+    out_line!(
+        out,
+        "review events left out of histories: {}",
+        status.notices.len()
+    );
+    for notice in &status.notices {
+        out_line!(out, "  event {}: {}", notice.event_id, notice.reason);
+    }
+    match &status.model {
+        None => out_line!(out, "model: none (run fit or model-load)"),
+        Some(model) => {
+            let fit = &model.entry.payload;
+            out_line!(
+                out,
+                "model: {} (event {}, {}), fsrs-rs {}, seed {}{}",
+                match &fit.source {
+                    EventModelSource::Fit => "fitted".to_string(),
+                    EventModelSource::FrozenFile => format!(
+                        "frozen file {} condition {}",
+                        fit.frozen_path.as_deref().unwrap_or("?"),
+                        fit.frozen_condition.as_deref().unwrap_or("?")
+                    ),
+                    EventModelSource::Default => "the library's default parameters".to_string(),
+                    EventModelSource::Other(source) => format!("from {source:?}"),
+                },
+                model.entry.event_id,
+                time_text(model.entry.time_ms),
+                fit.fsrs_revision,
+                fit.seed.map_or("none".to_string(), |seed| seed.to_string()),
+                if fit.fallback {
+                    "; FALLBACK: the library's default parameters"
+                } else {
+                    ""
+                }
+            );
+            out_line!(
+                out,
+                "  data cutoff {}; {} graded reviews since",
+                fit.data_cutoff_ms.map_or("none".to_string(), time_text),
+                model.reviews_after_cutoff
+            );
+        }
+    }
+    for unusable in &status.models_unusable {
+        out_line!(
+            out,
+            "  model-fit event {} skipped: {}",
+            unusable.event_id,
+            unusable.reason
+        );
+    }
+    out_line!(out, "settings: {}", settings_text(&status.settings));
+    for unusable in &status.settings_unusable {
+        out_line!(
+            out,
+            "  settings event {} skipped: {}",
+            unusable.event_id,
+            unusable.reason
+        );
+    }
+    if status.events_unknown > 0 {
+        out_line!(
+            out,
+            "events of kinds this version does not know: {}",
+            status.events_unknown
+        );
+    }
+    for unreadable in &status.events_unreadable {
+        out_line!(
+            out,
+            "unreadable event {} (kind {:?}): {}",
+            unreadable.seq,
+            unreadable.kind,
+            unreadable.reason
+        );
+    }
+}
+
+fn status_run(data: &DataDir) -> Result<(), Failure> {
+    let mut session = session_open(data, StoreOpenMode::ReadOnly)?;
+    let events = session.store().events()?;
+    let mut out = String::new();
+    let mut imports: Vec<(&EventRecord, EventImport)> = Vec::new();
+    for event in &events {
+        // Unreadable events are listed with the rest of what this version left out, below.
+        if let Ok(EventBody::Import(import)) = event.body() {
+            imports.push((event, import));
+        }
+    }
+    let mut snapshots: Vec<&str> = imports
+        .iter()
+        .map(|(_, import)| import.snapshot_sha256.as_str())
+        .collect();
+    snapshots.sort();
+    snapshots.dedup();
+    out_line!(out, "events: {}", events.len());
+    out_line!(out, "imports: {}", imports.len());
+    out_line!(out, "snapshots: {}", snapshots.len());
+    match imports.split_last() {
+        None => {
+            out_line!(out, "latest import: none");
+        }
+        Some(((event, import), earlier)) => {
+            let first = !earlier
+                .iter()
+                .any(|(_, previous)| previous.snapshot_sha256 == import.snapshot_sha256);
+            out.push_str("latest ");
+            import_summary_text(
+                &mut out,
+                event,
+                import,
+                if first {
+                    "first import of this snapshot"
+                } else {
+                    "identical to an earlier one"
+                },
+            );
+        }
+    }
+    let index_failure = match session.store().index().and_then(|index| index.counts()) {
+        Ok(counts) => {
+            index_rebuilt_report(session.store());
+            out_line!(
+                out,
+                "index: cards {}, notes {}, decks {}, notetypes {}, revlog current {}, revlog vanished {}",
+                counts.cards,
+                counts.notes,
+                counts.decks,
+                counts.notetypes,
+                counts.revlog_current,
+                counts.revlog_vanished
+            );
+            for inconsistency in session.store().index_inconsistencies()? {
+                out_line!(
+                    out,
+                    "inconsistent: event {} recorded {:?}, the snapshots give {:?}",
+                    inconsistency.seq,
+                    inconsistency.recorded,
+                    inconsistency.recomputed
+                );
+            }
+            status_detail_text(&mut out, &session.status()?);
+            None
+        }
+        Err(error) => {
+            let failure = Failure::from(error);
+            out_line!(out, "index: unavailable");
+            Some(failure)
+        }
+    };
+    stdout_write(&out)?;
+    match index_failure {
+        None => Ok(()),
+        Some(Failure::User(message)) => Err(Failure::User(format!(
+            "the index is unavailable: {message}"
+        ))),
+        Some(bug) => Err(bug),
+    }
+}
+
+fn export_events_run(data: &DataDir) -> Result<(), Failure> {
+    let store = store_open(data, StoreOpenMode::ReadOnly)?;
+    let events = store.events()?;
+    events_print(&events)
+}
+
+fn events_print(events: &[EventRecord]) -> Result<(), Failure> {
+    let mut out = Vec::new();
+    event_export_jsonl(events, &mut out)?;
+    let mut stdout = std::io::stdout().lock();
+    stdout
+        .write_all(&out)
+        .and_then(|()| stdout.flush())
+        .map_err(|error| Failure::from(Error::Output(error)))
+}
+
+fn decks_run(data: &DataDir) -> Result<(), Failure> {
+    let mut session = session_open(data, StoreOpenMode::ReadOnly)?;
+    let status = session.status()?;
+    let mut out = String::new();
+    for deck in &status.decks {
+        out_line!(
+            out,
+            "{} {}{}: {} cards ({} suspended in Anki, {} unsupported); {}",
+            deck.deck.id,
+            deck.deck.name_human(),
+            if deck.deck.kind == ezber_core::anki_read::AnkiDeckKind::Filtered {
+                " (filtered; its cards count in their home decks)"
+            } else {
+                ""
+            },
+            deck.cards,
+            deck.suspended,
+            deck.unsupported,
+            match deck.handovers.first() {
+                Some(handover) => format!(
+                    "handed over {}, {} scheduled by Ezber",
+                    time_text(handover.time_ms),
+                    deck.eligible
+                ),
+                None => "not handed over".to_string(),
+            }
+        );
+    }
+    stdout_write(&out)
+}
+
+fn handover_run(data: &DataDir, deck: i64) -> Result<(), Failure> {
+    let mut session = session_open(data, StoreOpenMode::Existing)?;
+    let refresh = session.store().ledger()?.handovers.contains_key(&deck);
+    let written = session.deck_handover(deck)?;
+    refresh_report(&written);
+    let event = written.event;
+    let EventBody::DeckHandover(handover) = event.body()? else {
+        return Err(Failure::Bug(Error::Internal(
+            "a handover appended something else".to_string(),
+        )));
+    };
+    let suspended = handover.cards.iter().filter(|card| card.suspended).count();
+    stdout_write(&format!(
+        "{} deck {} {} (event {}): {} cards, {suspended} of them suspended in Anki and so not scheduled\n",
+        if refresh {
+            "refreshed the suspensions of already handed-over"
+        } else {
+            "handed over"
+        },
+        handover.deck_id,
+        handover.deck_name,
+        event.event_id,
+        handover.cards.len()
+    ))
+}
+
+fn settings_run(
+    data: &DataDir,
+    recall_threshold: Option<f32>,
+    reshow_gap_ms: Option<i64>,
+) -> Result<(), Failure> {
+    if recall_threshold.is_none() && reshow_gap_ms.is_none() {
+        let mut session = session_open(data, StoreOpenMode::ReadOnly)?;
+        let settings = session.settings()?;
+        return stdout_write(&format!("settings: {}\n", settings_text(&settings)));
+    }
+    let mut session = session_open(data, StoreOpenMode::Existing)?;
+    session.settings_set(recall_threshold, reshow_gap_ms)?;
+    let settings = session.settings()?;
+    stdout_write(&format!("settings now: {}\n", settings_text(&settings)))
+}
+
+/// Reports on stderr that an event was written but the session's in-memory state could not follow.
+fn refresh_report(written: &SessionWritten) {
+    if let Some(problem) = &written.refresh_problem {
+        eprintln!(
+            "note: event {} was written; {problem}",
+            written.event.event_id
+        );
+    }
+}
+
+fn model_print(event: &EventRecord) -> Result<(), Failure> {
+    let EventBody::ModelFit(fit) = event.body()? else {
+        return Err(Failure::Bug(Error::Internal(
+            "a model step appended something else".to_string(),
+        )));
+    };
+    let mut out = String::new();
+    out_line!(
+        out,
+        "model in use: event {} ({}), seed {}, training targets {}, instances {}, data cutoff {}{}",
+        event.event_id,
+        fit.source.as_str(),
+        fit.seed.map_or("none".to_string(), |seed| seed.to_string()),
+        fit.training_targets
+            .map_or("not recorded".to_string(), |count| count.to_string()),
+        fit.training_instances
+            .map_or("not recorded".to_string(), |count| count.to_string()),
+        fit.data_cutoff_ms.map_or("none".to_string(), time_text),
+        if fit.fallback {
+            "; FALLBACK: too little data, the library's default parameters"
+        } else {
+            ""
+        }
+    );
+    out_line!(
+        out,
+        "parameters: {}",
+        fit.parameters
+            .iter()
+            .map(|value| value.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    stdout_write(&out)
+}
+
+fn model_load_run(data: &DataDir, frozen: &Path) -> Result<(), Failure> {
+    let mut session = session_open(data, StoreOpenMode::Existing)?;
+    let written = session.model_load_frozen(frozen)?;
+    model_print(&written.event)
+}
+
+fn model_default_run(data: &DataDir) -> Result<(), Failure> {
+    let mut session = session_open(data, StoreOpenMode::Existing)?;
+    let written = session.model_default()?;
+    model_print(&written.event)
+}
+
+fn fit_run(data: &DataDir, seed: u64) -> Result<(), Failure> {
+    let mut session = session_open(data, StoreOpenMode::Existing)?;
+    let started = std::time::Instant::now();
+    let fitted = session.model_fit(seed)?;
+    eprintln!("fit took {:.2} s", started.elapsed().as_secs_f64());
+    for problem in &fitted.cards_excluded {
+        eprintln!(
+            "left out of the fit: {}: {}",
+            card_id_anki(problem.card_id),
+            problem.reason
+        );
+    }
+    model_print(&fitted.written.event)
+}
+
+fn next_run(data: &DataDir) -> Result<(), Failure> {
+    let mut session = session_open(data, StoreOpenMode::ReadOnly)?;
+    let outlook = session.peek()?;
+    let decision = &outlook.decision;
+    let mut out = String::new();
+    out_line!(out, "now: {}", time_text(outlook.now_ms));
+    out_line!(out, "settings: {}", settings_text(&outlook.settings));
+    out_line!(out, "model: event {}", outlook.model_fit_event_id);
+    out_line!(out, "cards Ezber schedules: {}", outlook.eligible);
+    let candidates = match &decision.choice {
+        SchedulerChoice::Card(pick) => {
+            match pick.kind {
+                SchedulerPickKind::Review {
+                    predicted_recall,
+                    rank,
+                } => out_line!(
+                    out,
+                    "pick: {} (review, predicted recall {predicted_recall:.4}, rank {rank})",
+                    pick.card_id
+                ),
+                SchedulerPickKind::New => out_line!(out, "pick: {} (new card)", pick.card_id),
+            }
+            pick.candidates.as_slice()
+        }
+        SchedulerChoice::Nothing { next_at_ms } => {
+            out_line!(
+                out,
+                "pick: nothing now; next at {}",
+                next_at_ms.map_or("never".to_string(), time_text)
+            );
+            &[]
+        }
+    };
+    out_line!(out, "candidates: {}", candidates.len());
+    for (rank, candidate) in candidates.iter().take(NEXT_CANDIDATES_SHOWN).enumerate() {
+        out_line!(
+            out,
+            "  {rank}. {} {:.4}",
+            candidate.card_id,
+            candidate.predicted_recall
+        );
+    }
+    out_line!(
+        out,
+        "next review at: {}",
+        decision
+            .next_review_at_ms
+            .map_or("never".to_string(), time_text)
+    );
+    out_line!(out, "anomalies: {}", decision.anomalies.len());
+    for anomaly in &decision.anomalies {
+        out_line!(
+            out,
+            "  {} {:?} at {} (now {})",
+            anomaly.card_id,
+            anomaly.kind,
+            time_text(anomaly.time_ms),
+            time_text(anomaly.now_ms)
+        );
+    }
+    stdout_write(&out)
+}
+
+/// A card argument: `anki:<id>` or the bare Anki id.
+fn card_arg(text: &str) -> Result<i64, Failure> {
+    card_id_anki_parse(text)
+        .or_else(|_| text.parse::<i64>())
+        .map_err(|_| {
+            Failure::User(format!(
+                "--card {text:?} is neither anki:<id> nor an Anki card id"
+            ))
+        })
+}
+
+fn predict_run(data: &DataDir, card: &str) -> Result<(), Failure> {
+    let card_id = card_arg(card)?;
+    let mut session = session_open(data, StoreOpenMode::ReadOnly)?;
+    let prediction = session.predict(card_id)?;
+    let mut out = String::new();
+    out_line!(out, "card: {}", prediction.card_id);
+    out_line!(out, "eligibility: {:?}", prediction.eligibility);
+    out_line!(out, "now: {}", time_text(prediction.now_ms));
+    out_line!(out, "learning runs: {}", prediction.instances);
+    out_line!(
+        out,
+        "last shown in Ezber: {}",
+        prediction
+            .last_shown_ms
+            .map_or("never".to_string(), time_text)
+    );
+    match &prediction.memory {
+        None => out_line!(out, "memory: none (no open learning run: a new card)"),
+        Some(memory) => {
+            out_line!(
+                out,
+                "memory: {} reviews in the open run, last {}",
+                memory.reviews,
+                time_text(memory.last_review_ms)
+            );
+            out_line!(
+                out,
+                "  stability {:.4} d (fast {:.4}), difficulty {:.4}",
+                memory.stability,
+                memory.stability_fast,
+                memory.difficulty
+            );
+            out_line!(out, "  recall now: {:.4}", memory.recall_now);
+            out_line!(
+                out,
+                "  below {} {}",
+                prediction.recall_threshold,
+                match (memory.crossing, memory.crossing_at_ms) {
+                    (ModelCrossing::AlreadyBelow, _) => "from the last review on".to_string(),
+                    (ModelCrossing::At { elapsed_ms }, Some(at_ms)) => format!(
+                        "at {} ({elapsed_ms} ms after the last review)",
+                        time_text(at_ms)
+                    ),
+                    (ModelCrossing::NotWithin { horizon_ms }, _) =>
+                        format!("never within {horizon_ms} ms"),
+                    (ModelCrossing::At { .. }, None) => "at a time out of range".to_string(),
+                }
+            );
+        }
+    }
+    stdout_write(&out)
+}
+
+/// The grade `review-once` gives: required with show, refused with stuck.
+fn review_once_grade(reveal: RevealArg, grade: Option<u8>) -> Result<Option<Grade>, Failure> {
+    match (reveal, grade) {
+        (RevealArg::Show, Some(grade)) => Grade::from_rating(i64::from(grade))
+            .map(Some)
+            .ok_or_else(|| Failure::User(format!("--grade {grade} is not 1 to 4"))),
+        (RevealArg::Show, None) => Err(Failure::User(
+            "--reveal show needs a --grade (1 to 4)".to_string(),
+        )),
+        (RevealArg::Stuck, Some(_)) => Err(Failure::User(
+            "--reveal stuck records a failure with no grade; leave out --grade".to_string(),
+        )),
+        (RevealArg::Stuck, None) => Ok(None),
+    }
+}
+
+fn review_once_run(
+    data: &DataDir,
+    reveal: RevealArg,
+    grade: Option<u8>,
+    new: bool,
+) -> Result<(), Failure> {
+    let grade = review_once_grade(reveal, grade)?;
+    let mut session = session_open(data, StoreOpenMode::Existing)?;
+    session.scripted_set(true);
+    let before = session.store().events()?.len();
+    let mut clock = ClockSystem;
+    let next = if new {
+        session.review_new()?
+    } else {
+        session.review_next()?
+    };
+    let card = match next {
+        SessionNext::Nothing(nothing) => {
+            return stdout_write(&format!(
+                "nothing to review now; next at {}\n",
+                nothing.next_at_ms.map_or("never".to_string(), time_text)
+            ));
+        }
+        SessionNext::Presented(card) => card,
+    };
+    eprintln!("reviewing {}", card.card_id);
+    session.review_shown(clock.now().time_ms)?;
+    match grade {
+        None => {
+            session.review_reveal(EventRevealButton::Stuck, clock.now().time_ms, Vec::new())?;
+            let answer_shown_ms = clock.now().time_ms;
+            refresh_report(&session.review_continue(
+                answer_shown_ms,
+                clock.now().time_ms,
+                Vec::new(),
+            )?);
+        }
+        Some(grade) => {
+            session.review_reveal(EventRevealButton::Show, clock.now().time_ms, Vec::new())?;
+            let answer_shown_ms = clock.now().time_ms;
+            refresh_report(&session.review_grade(
+                grade,
+                answer_shown_ms,
+                clock.now().time_ms,
+                Vec::new(),
+            )?);
+        }
+    }
+    let events = session.store().events()?;
+    events_print(&events[before..])
+}
+
+fn correct_run(data: &DataDir, review: &str, grade: u8) -> Result<(), Failure> {
+    let grade = Grade::from_rating(i64::from(grade))
+        .ok_or_else(|| Failure::User(format!("--grade {grade} is not 1 to 4")))?;
+    let mut session = session_open(data, StoreOpenMode::Existing)?;
+    let written = session.review_correct(review, grade)?;
+    refresh_report(&written);
+    events_print(&[written.event])
+}
+
+fn run(command: &Command) -> Result<(), Failure> {
+    match command {
+        Command::Import { data, collection } => import_run(data, collection),
+        Command::Status { data } => status_run(data),
+        Command::ExportEvents { data } => export_events_run(data),
+        Command::Decks { data } => decks_run(data),
+        Command::Handover { data, deck } => handover_run(data, *deck),
+        Command::Settings {
+            data,
+            recall_threshold,
+            reshow_gap_ms,
+        } => settings_run(data, *recall_threshold, *reshow_gap_ms),
+        Command::ModelLoad { data, frozen } => model_load_run(data, frozen),
+        Command::Fit { data, seed } => fit_run(data, *seed),
+        Command::ModelDefault { data } => model_default_run(data),
+        Command::Next { data } => next_run(data),
+        Command::Predict { data, card } => predict_run(data, card),
+        Command::ReviewOnce {
+            data,
+            reveal,
+            grade,
+            new,
+        } => review_once_run(data, *reveal, *grade, *new),
+        Command::Correct {
+            data,
+            review,
+            grade,
+        } => correct_run(data, review, *grade),
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(&cli.command) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(Failure::User(message)) => {
+            eprintln!("ezber-cli: {message}");
+            ExitCode::FAILURE
+        }
+        Err(Failure::Bug(error)) => panic!("internal error: {error:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ezber_core::ErrorUser;
+
+    #[test]
+    fn user_errors_are_reported_and_others_are_bugs() {
+        assert!(matches!(
+            Failure::from(Error::User(ErrorUser::StoreMissing {
+                dir: PathBuf::from("/x")
+            })),
+            Failure::User(_)
+        ));
+        assert!(matches!(
+            Failure::from(Error::Output(std::io::Error::from(
+                std::io::ErrorKind::BrokenPipe
+            ))),
+            Failure::User(_)
+        ));
+        assert!(matches!(
+            Failure::from(Error::Internal("x".to_string())),
+            Failure::Bug(_)
+        ));
+    }
+
+    #[test]
+    fn relative_data_dir_is_refused() {
+        let result = store_open(
+            &DataDir {
+                data_dir: PathBuf::from("relative/dir"),
+            },
+            StoreOpenMode::Existing,
+        );
+        assert!(matches!(result, Err(Failure::User(_))));
+    }
+
+    #[test]
+    fn moment_text_shows_out_of_range_values_raw() {
+        let normal = moment_text(1_800_000_000_000, -360);
+        assert!(normal.ends_with("-06:00"), "{normal}");
+        for (time_ms, offset) in [
+            (1_800_000_000_000, 100_000),
+            (1_800_000_000_000, i64::MAX),
+            (i64::MAX, 0),
+        ] {
+            let text = moment_text(time_ms, offset);
+            assert!(
+                text.contains(&time_ms.to_string()) && text.contains(&offset.to_string()),
+                "{text}"
+            );
+        }
+    }
+
+    fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(
+            ["ezber-cli"]
+                .iter()
+                .chain(args)
+                .chain(&["--data-dir", "/d"]),
+        )
+    }
+
+    #[test]
+    fn malformed_arguments_are_refused_before_anything_runs() {
+        for args in [
+            &["review-once", "--reveal", "show", "--grade", "5"][..],
+            &["review-once", "--reveal", "show", "--grade", "0"],
+            &["review-once", "--reveal", "peek"],
+            &["correct", "--review", "r", "--grade", "7"],
+            &["handover", "--deck", "x"],
+            &["fit", "--seed", "-1"],
+            &["settings", "--recall-threshold", "high"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+        assert!(parse(&["review-once", "--reveal", "stuck", "--new"]).is_ok());
+    }
+
+    #[test]
+    fn review_once_needs_a_grade_exactly_when_the_answer_is_shown() {
+        assert!(matches!(
+            review_once_grade(RevealArg::Show, None),
+            Err(Failure::User(_))
+        ));
+        assert!(matches!(
+            review_once_grade(RevealArg::Stuck, Some(3)),
+            Err(Failure::User(_))
+        ));
+        assert!(matches!(
+            review_once_grade(RevealArg::Show, Some(3)),
+            Ok(Some(Grade::Good))
+        ));
+        assert!(matches!(
+            review_once_grade(RevealArg::Stuck, None),
+            Ok(None)
+        ));
+    }
+
+    #[test]
+    fn card_arguments_take_either_form() {
+        assert!(matches!(card_arg("anki:17"), Ok(17)));
+        assert!(matches!(card_arg("17"), Ok(17)));
+        assert!(matches!(card_arg("card 17"), Err(Failure::User(_))));
+    }
+
+    fn fixture_copy(to: &Path) {
+        let from =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/fixtures/store-v1/data");
+        fn copy(from: &Path, to: &Path) {
+            std::fs::create_dir_all(to).unwrap();
+            for entry in std::fs::read_dir(from).unwrap() {
+                let entry = entry.unwrap();
+                let target = to.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    copy(&entry.path(), &target);
+                } else {
+                    std::fs::copy(entry.path(), target).unwrap();
+                }
+            }
+        }
+        copy(&from, to);
+    }
+
+    #[test]
+    fn next_writes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir {
+            data_dir: root.path().join("data"),
+        };
+        fixture_copy(&data.data_dir);
+        // The fixture's Turkish deck, and the committed frozen file.
+        handover_run(&data, 1_700_000_000_001).unwrap_or_else(|_| panic!("handover"));
+        let frozen =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../research/frozen/owner-2026-11-10.json");
+        model_load_run(&data, &frozen).unwrap_or_else(|_| panic!("model load"));
+        let log = data.data_dir.join("ezber.db");
+        let before = std::fs::read(&log).unwrap();
+        next_run(&data).unwrap_or_else(|_| panic!("next"));
+        assert_eq!(std::fs::read(&log).unwrap(), before);
+    }
+
+    #[test]
+    fn review_once_writes_a_scripted_review_naming_the_cli() {
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir {
+            data_dir: root.path().join("data"),
+        };
+        fixture_copy(&data.data_dir);
+        handover_run(&data, 1_700_000_000_001).unwrap_or_else(|_| panic!("handover"));
+        model_default_run(&data).unwrap_or_else(|_| panic!("model-default"));
+        review_once_run(&data, RevealArg::Stuck, None, true)
+            .unwrap_or_else(|_| panic!("review-once"));
+        let store = store_open(&data, StoreOpenMode::ReadOnly).unwrap_or_else(|_| panic!("open"));
+        let events = store.events().unwrap();
+        let last: serde_json::Value =
+            serde_json::from_str(&events.last().unwrap().payload).unwrap();
+        assert_eq!(events.last().unwrap().kind, "review");
+        assert_eq!(last["scripted"], true);
+        assert_eq!(last["client"]["name"], "ezber-cli");
+        assert_eq!(last["reveal_button"], "stuck");
+        assert!(last["continued_ms"].is_i64());
+    }
+}
