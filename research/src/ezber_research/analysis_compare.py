@@ -8,6 +8,8 @@ from ezber_research.metrics import auc, clip_counts, log_loss, log_loss_each, rm
 # A difference in log loss counts as real only if its interval excludes zero and it is at least this large: half the published gap between FSRS-6 and FSRS-7.
 PRACTICAL_BAR = 0.003
 NEAR_CERTAIN = 0.999
+# The quantiles of the bootstrap distribution that bound a 95% interval.
+INTERVAL_QUANTILES = (0.025, 0.975)
 
 
 def seed_mean_loss(targets: pd.DataFrame, predictions: pd.DataFrame, condition: str) -> pd.Series:
@@ -58,7 +60,7 @@ def cluster_bootstrap_mean(values: np.ndarray, clusters: np.ndarray, n_resamples
     rng = np.random.default_rng(seed)
     draws = rng.integers(0, len(sums), size=(n_resamples, len(sums)))
     means = sums[draws].sum(axis=1) / counts[draws].sum(axis=1)
-    low, high = np.quantile(means, [0.025, 0.975])
+    low, high = np.quantile(means, list(INTERVAL_QUANTILES))
     return float(values.mean()), float(low), float(high)
 
 

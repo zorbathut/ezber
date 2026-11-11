@@ -18,6 +18,10 @@ class DriverError(RuntimeError):
     """The driver rejected a request or failed."""
 
 
+class FallbackError(Exception):
+    """The FSRS library returned untrained parameters for at least one fit, so the run's comparisons are not what they claim to be."""
+
+
 @dataclass(frozen=True)
 class FitResult:
     parameters: list[float]

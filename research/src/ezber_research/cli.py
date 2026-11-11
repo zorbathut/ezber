@@ -12,7 +12,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ezber_research.model_fsrs import ProcessRunner, run_subprocess
+from ezber_research.model_fsrs import FallbackError, ProcessRunner, run_subprocess
 
 log = logging.getLogger("ezber_research")
 
@@ -29,14 +29,15 @@ BENCHMARK_DEFAULT_FSRS7 = "FSRS-7-default-short-secs.jsonl"
 # Our default-parameter FSRS-7 should match the benchmark's to within the effect of its whole-second gap truncation.
 DEFAULT_FSRS7_TOLERANCE = 1.5e-3
 OUTCOME_FILE = "outcome.json"
+# Appended to the commit by `code_version` when the research tree has changes the commit does not hold.
+CODE_UNCOMMITTED = "+uncommitted"
+
+
+TRAINING_DESCRIPTION = f"fsrs-rs TrainingConfig::default() with the seed set: each model version uses its own epochs and learning rate, batch size 512, and training items with more than {TRAINING_MAX_HISTORY} reviews of history are dropped; enable_short_term on; no scheduling penalties"
 
 
 class UserError(Exception):
     """A mistake in how the tool was invoked or in the files it was pointed at; printed without a traceback."""
-
-
-class FallbackError(Exception):
-    """The FSRS library returned untrained parameters for at least one fit, so the run's comparisons are not what they claim to be."""
 
 
 def absolute_path(text: str) -> Path:
@@ -83,7 +84,42 @@ def code_version(run_process: ProcessRunner) -> str:
     code, status, stderr = run_process(["git", "-C", str(RESEARCH_ROOT), "status", "--porcelain", "--", "."], "")
     if code != 0:
         raise UserError(f"could not read the repository status: {stderr.strip()}")
-    return head.strip() + ("+uncommitted" if status.strip() else "")
+    return head.strip() + (CODE_UNCOMMITTED if status.strip() else "")
+
+
+def tool_metadata(binary: Path) -> dict:
+    """What produced a result apart from the research code's version: the library revision, driver build, training settings and locked dependencies."""
+    return {
+        "fsrs_revision": fsrs_revision(),
+        "driver_sha256": sha256_of(binary),
+        "training": TRAINING_DESCRIPTION,
+        "uv_lock_sha256": sha256_of(RESEARCH_ROOT / "uv.lock"),
+    }
+
+
+def collection_load(path: Path):
+    """Read an Anki collection, turning a file the reader cannot use into a user error."""
+    from ezber_research.anki_collection import CollectionError, collection_read
+
+    try:
+        return collection_read(path)
+    except CollectionError as error:
+        raise UserError(str(error)) from error
+
+
+def collection_source(path: Path, collection) -> dict:
+    return {"kind": "collection", "path": str(path), "sha256": sha256_of(path), "rollover_hour": collection.rollover_hour, "local_offset_minutes_west": collection.local_offset_minutes_west}
+
+
+def collection_next_day_at_s(collection) -> int:
+    """The day rollover after the collection's last review, which fixes Anki's day boundaries for every review in it."""
+    from ezber_research.elapsed import next_day_at_after
+
+    return next_day_at_after(collection_last_review_ms(collection), collection.rollover_hour, collection.local_offset_minutes_west)
+
+
+def collection_last_review_ms(collection) -> int:
+    return max(review.time_ms for reviews in collection.logs.values() for review in reviews)
 
 
 def raw10k_sample(archive: Path, out_dir: Path, seed: int, count: int, run_process: ProcessRunner) -> list[int]:
@@ -174,11 +210,8 @@ def backtest_to_run_dir(
         "n_folds": N_FOLDS,
         "session_gap_ms": SESSION_GAP_MS,
         "next_day_at_s": next_day_at_s,
-        "fsrs_revision": fsrs_revision(),
-        "driver_sha256": sha256_of(binary),
+        **tool_metadata(binary),
         "code_version": code_version(run_subprocess),
-        "training": f"fsrs-rs TrainingConfig::default() with the seed set: each model version uses its own epochs and learning rate, batch size 512, and training items with more than {TRAINING_MAX_HISTORY} reviews of history are dropped; enable_short_term on; no scheduling penalties",
-        "uv_lock_sha256": sha256_of(RESEARCH_ROOT / "uv.lock"),
     }
     run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "-" + hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:8]
     result = backtest_run(logs, note_of_card, deck_of_card, next_day_at_s, [CONDITIONS[name] for name in condition_names], seeds, N_FOLDS, SESSION_GAP_MS, FsrsDriver(binary, run_subprocess))
@@ -213,17 +246,9 @@ def run_fallbacks(run_dir: Path) -> list[dict]:
 
 def run_owner(collection_path: Path, condition_names: Sequence[str], seeds: Sequence[int], out_root: Path) -> Path:
     """Backtest an Anki collection. Any fit that fell back to untrained parameters fails the run, after it has been written for inspection."""
-    from ezber_research.anki_collection import CollectionError, collection_read
-    from ezber_research.elapsed import next_day_at_after
-
-    try:
-        collection = collection_read(collection_path)
-    except CollectionError as error:
-        raise UserError(str(error)) from error
-    last_review_ms = max(review.time_ms for reviews in collection.logs.values() for review in reviews)
-    next_day_at_s = next_day_at_after(last_review_ms, collection.rollover_hour, collection.local_offset_minutes_west)
-    source = {"kind": "collection", "path": str(collection_path), "sha256": sha256_of(collection_path), "rollover_hour": collection.rollover_hour, "local_offset_minutes_west": collection.local_offset_minutes_west}
-    run_dir = backtest_to_run_dir(collection.logs, collection.note_of_card, collection.deck_of_card, next_day_at_s, source, condition_names, seeds, out_root)
+    collection = collection_load(collection_path)
+    source = collection_source(collection_path, collection)
+    run_dir = backtest_to_run_dir(collection.logs, collection.note_of_card, collection.deck_of_card, collection_next_day_at_s(collection), source, condition_names, seeds, out_root)
     if fallbacks := run_fallbacks(run_dir):
         raise FallbackError(f"untrained parameters were returned for {fallbacks}; the run is in {run_dir}")
     return run_dir

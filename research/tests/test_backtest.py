@@ -8,23 +8,9 @@ from ezber_research.split import TooLittleData
 
 from tests.support.histories import NEXT_DAY_AT_S, SPECIAL_CARD, special_log, synthetic_logs
 from tests.support.logs import MINUTE_MS
+from tests.support.runners import FakeRunner
 
 SESSION_GAP_MS = 30 * MINUTE_MS
-
-
-class FakeRunner:
-    def __init__(self, fallback="none"):
-        self.fits = []
-        self.predicts = []
-        self.fallback = fallback
-
-    def fit(self, model, seed, items):
-        self.fits.append((model, seed, items))
-        return FitResult(parameters=[float(model), float(seed), float(len(self.fits))], fallback=self.fallback)
-
-    def predict(self, parameters, items):
-        self.predicts.append((parameters, items))
-        return np.full(len(items["prefixes"]), 0.5)
 
 
 def run(condition_names, seeds=(1,), runner=None, logs=None):
