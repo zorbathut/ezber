@@ -34,6 +34,8 @@ CODE_UNCOMMITTED = "+uncommitted"
 
 
 TRAINING_DESCRIPTION = f"fsrs-rs TrainingConfig::default() with the seed set: each model version uses its own epochs and learning rate, batch size 512, and training items with more than {TRAINING_MAX_HISTORY} reviews of history are dropped; enable_short_term on; no scheduling penalties"
+# The seed `freeze` fits with unless told otherwise: the first seed of the owner's backtest.
+FREEZE_SEED = 1
 
 
 class UserError(Exception):
@@ -291,6 +293,100 @@ def report_run(run_dir: Path, n_resamples: int, n_placebo: int, bootstrap_seed: 
     return run_dir / "report.md"
 
 
+def code_version_committed(run_process: ProcessRunner) -> str:
+    """The commit the research code is at, refused unless the research tree holds nothing the commit does not: a frozen file must name code that can be checked out."""
+    version = code_version(run_process)
+    if version.endswith(CODE_UNCOMMITTED):
+        raise UserError(f"{RESEARCH_ROOT} has changes that are not committed (see `git status -- {RESEARCH_ROOT}`); commit or stash them first, so that the frozen file names the code that produced it")
+    return version
+
+
+def frozen_committed_blob(frozen_path: Path, run_process: ProcessRunner) -> str:
+    """The git blob of a frozen file, refused unless the file is committed at HEAD and identical to what was committed: only a file that cannot have been edited since it was frozen is scored."""
+    code, top, stderr = run_process(["git", "-C", str(frozen_path.parent), "rev-parse", "--show-toplevel"], "")
+    if code != 0:
+        raise UserError(f"{frozen_path} is not inside a git repository ({stderr.strip()}); a frozen file is scored only once it is committed")
+    top_path = Path(top.strip())
+    relative = frozen_path.resolve().relative_to(top_path.resolve()).as_posix()
+    code, committed, _ = run_process(["git", "-C", str(top_path), "rev-parse", "--verify", "--quiet", f"HEAD:{relative}"], "")
+    if code != 0:
+        raise UserError(f"{frozen_path} is not committed at HEAD of {top_path}; commit it before scoring it")
+    code, actual, stderr = run_process(["git", "-C", str(top_path), "hash-object", "--no-filters", str(frozen_path)], "")
+    if code != 0:
+        raise UserError(f"could not hash {frozen_path}: {stderr.strip()}")
+    if actual.strip() != committed.strip():
+        raise UserError(f"{frozen_path} differs from its committed version at HEAD; restore it with `git -C {top_path} checkout -- {relative}`")
+    return committed.strip()
+
+
+def freeze_write(collection, source: dict, out_path: Path, cutoff_ms: int | None, seed: int, runner, metadata: dict, run_process: ProcessRunner, now: datetime) -> dict:
+    """Fit the frozen conditions on a collection's history up to the cutoff (by default its last review) and write them, with the rules they will be judged by, to a new file. Refused unless the research code is committed."""
+    from ezber_research.forward import frozen_fit, utc_text
+    from ezber_research.split import TooLittleData
+
+    if out_path.exists():
+        raise UserError(f"{out_path} already exists; a frozen file is never overwritten")
+    version = code_version_committed(run_process)
+    if cutoff_ms is None:
+        cutoff_ms = collection_last_review_ms(collection)
+    try:
+        frozen = frozen_fit(collection.logs, collection.note_of_card, collection.deck_of_card, collection_next_day_at_s(collection), SESSION_GAP_MS, cutoff_ms, seed, runner, source, {**metadata, "code_version": version}, utc_text(now))
+    except TooLittleData as error:
+        raise UserError(f"{source['path']} has nothing to fit on: {error}") from error
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with out_path.open("x") as handle:
+            handle.write(json.dumps(frozen, indent=2, sort_keys=True, allow_nan=False) + "\n")
+    except FileExistsError as error:
+        raise UserError(f"{out_path} already exists; a frozen file is never overwritten") from error
+    return frozen
+
+
+def score_write(frozen_path: Path, collection, source: dict, out_dir: Path, runner, metadata: dict, run_process: ProcessRunner, now: datetime) -> Path:
+    """Score a committed frozen file on a later collection into a new directory under `out_dir`, holding `report.json` and `report.md`."""
+    from ezber_research.forward import frozen_score, frozen_validate, utc_text, utc_text_ms
+    from ezber_research.report_markdown import forward_markdown
+    from ezber_research.split import TooLittleData
+
+    blob = frozen_committed_blob(frozen_path, run_process)
+    try:
+        frozen = json.loads(frozen_path.read_text())
+    except json.JSONDecodeError as error:
+        raise UserError(f"{frozen_path} is not a frozen file: {error}") from error
+    frozen_validate(frozen)
+    if metadata["fsrs_revision"] != frozen["fsrs_revision"]:
+        raise UserError(f"the driver is built from fsrs {metadata['fsrs_revision']} but the parameters were frozen under fsrs {frozen['fsrs_revision']}; rebuild the driver at the frozen revision")
+    current = {**metadata, "code_version": code_version(run_process)}
+    notes = []
+    for key in ("rollover_hour", "local_offset_minutes_west"):
+        if source[key] != frozen["source"][key]:
+            notes.append({"kind": key, "text": f"The collection's {key} is now {source[key]}; it was {frozen['source'][key]} when frozen. Anki days here are the frozen ones, as the parameters were fitted on them."})
+    for key, what in (("driver_sha256", "driver binary"), ("code_version", "research code"), ("uv_lock_sha256", "locked Python dependencies")):
+        if current[key] != frozen[key]:
+            notes.append({"kind": key, "text": f"The {what} differs from when the parameters were frozen ({key} {current[key]} now, {frozen[key]} then)."})
+    try:
+        report = frozen_score(frozen, collection.logs, collection.note_of_card, collection.deck_of_card, SESSION_GAP_MS, runner)
+    except TooLittleData as error:
+        raise UserError(f"{source['path']} has nothing to score: {error}") from error
+    report = {
+        **report,
+        "frozen": {"path": str(frozen_path), "git_blob": blob, "sha256": sha256_of(frozen_path), "source": frozen["source"], "created_utc": frozen["created_utc"], "seed": frozen["seed"], "code_version": frozen["code_version"]},
+        "source": source,
+        "scored_utc": utc_text(now),
+        "last_review_utc": utc_text_ms(collection_last_review_ms(collection)),
+        "tool": current,
+        "notes": notes,
+    }
+    report_dir = out_dir / f"scored-{now.astimezone(UTC).strftime('%Y%m%dT%H%M%SZ')}-{source['sha256'][:8]}"
+    try:
+        report_dir.mkdir(parents=True, exist_ok=False)
+    except FileExistsError as error:
+        raise UserError(f"{report_dir} already exists; a report is never overwritten") from error
+    (report_dir / "report.json").write_text(json.dumps(report, indent=2, allow_nan=False))
+    (report_dir / "report.md").write_text(forward_markdown(report, f"Forward check of {frozen_path.name} on {Path(source['path']).name}"))
+    return report_dir
+
+
 def _sample_user_job(job: tuple) -> dict:
     """Backtest and report one sampled user, and record what happened in the user's directory so that the summary can be rebuilt without rerunning."""
     from ezber_research.split import TooLittleData
@@ -392,6 +488,16 @@ def main(argv: list[str] | None = None) -> int:
     for summarised in (batch, summarise):
         summarised.add_argument("--owner-run-dir", type=absolute_path, help="a reported owner run, to place the owner in each distribution")
 
+    freeze = commands.add_parser("freeze", help="fit the proposed model and its rival on a collection up to a cutoff and freeze them with their scoring rules; needs a committed research tree, and every device synced before the snapshot")
+    freeze.add_argument("--collection", type=absolute_path, required=True)
+    freeze.add_argument("--out", type=absolute_path, required=True, help="the frozen file to create; never overwritten")
+    freeze.add_argument("--cutoff-ms", type=int, help="fit on reviews answered at or before this time (Unix ms); default the collection's last review")
+    freeze.add_argument("--seed", type=int, default=FREEZE_SEED, help=f"training seed (default {FREEZE_SEED}, the owner backtest's first)")
+    scored = commands.add_parser("score-frozen", help="score a committed frozen file on the reviews a later collection has after its cutoff; sync every device before taking the snapshot")
+    scored.add_argument("--frozen", type=absolute_path, required=True)
+    scored.add_argument("--collection", type=absolute_path, required=True)
+    scored.add_argument("--out-dir", type=absolute_path, required=True, help="a new report directory is created inside")
+
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     try:
@@ -418,6 +524,23 @@ def main(argv: list[str] | None = None) -> int:
             if failed:
                 print(f"error: {failed} users failed; see {path}", file=sys.stderr)
                 return 1
+            return 0
+        if args.command in ("freeze", "score-frozen"):
+            from ezber_research.forward import ForwardError
+            from ezber_research.model_fsrs import FsrsDriver
+
+            collection = collection_load(args.collection)
+            source = collection_source(args.collection, collection)
+            binary = driver_binary()
+            runner = FsrsDriver(binary, run_subprocess)
+            try:
+                if args.command == "freeze":
+                    freeze_write(collection, source, args.out, args.cutoff_ms, args.seed, runner, tool_metadata(binary), run_subprocess, datetime.now(UTC))
+                    print(args.out)
+                else:
+                    print(score_write(args.frozen, collection, source, args.out_dir, runner, tool_metadata(binary), run_subprocess, datetime.now(UTC)) / "report.md")
+            except ForwardError as error:
+                raise UserError(str(error)) from error
             return 0
     except (UserError, FallbackError) as error:
         print(f"error: {error}", file=sys.stderr)

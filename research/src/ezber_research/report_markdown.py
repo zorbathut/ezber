@@ -166,3 +166,58 @@ def aggregate_markdown(summary: dict, title: str) -> str:
         )
     lines += ["", "## Transient state", "", _table(headers, rows)]
     return "\n".join(lines) + "\n"
+
+
+def forward_markdown(report: dict, title: str) -> str:
+    """Render the scoring of a frozen file: verdicts first, then the numbers they rest on. Empty cells are values that are undefined (null in report.json)."""
+    scoring = report["scoring"]
+    verdicts = report["verdicts"]
+    window = report["window"]
+
+    def table(headers: list[str], rows: list[list]) -> str:
+        return _table(headers, [["" if value is None else value for value in row] for row in rows])
+
+    labels = [label for flag, label in ((report["interim"], "INTERIM"), (report["retrospective"], "RETROSPECTIVE")) if flag]
+    out = [f"# {title}" + (f" ({', '.join(labels)})" if labels else ""), ""]
+    out.append(f"Parameters frozen at cutoff {report['cutoff_utc']} ({report['cutoff_ms']} ms) over {report['history']['graded_reviews']} graded reviews ({report['history']['rows']} revlog rows); this collection's revlog up to the cutoff is identical to the frozen one.")
+    if report["interim"]:
+        out.append(f"INTERIM: the verdict needs {window['verdict_min_inter']} scored `inter` reviews and this snapshot has {report['targets'][SET_INTER]}. Every item's verdict is interim; the numbers below are provisional.")
+    else:
+        out.append(f"The scored window closed at {window['end_utc']} with the {window['verdict_min_inter']}th `inter` review after the cutoff; {window['ignored_after_window']} later reviews are ignored, so later snapshots give the same result.")
+    if report["retrospective"]:
+        out.append("RETROSPECTIVE: the collection the parameters were fitted from already held reviews after the cutoff, so the scored reviews were not in the future when the rules were frozen.")
+    out.append(f"Scored: {report['targets'][SET_ALL]} reviews, {report['targets'][SET_INTER]} of them on a later Anki day than the card's previous review (`inter`).")
+    out.append("Sync every device before taking a snapshot: reviews a device has not synced appear later with their original times, change the history up to the cutoff, and make the snapshot unscorable.")
+    out += [f"Note: {note['text']}" for note in report["notes"]]
+    out += ["", "## Verdicts", ""]
+    item_1 = verdicts["item_1"]
+    item_2 = verdicts["item_2"]
+    out.append(
+        table(
+            ["item", "verdict", "detail"],
+            [
+                ["1: better than " + ", ".join(f"{b} on `{set_name}`" for _, b, set_name in scoring["comparisons"]), item_1["verdict"], f"worse: {', '.join(item_1['comparisons_worse']) or 'none'}; indistinguishable: {', '.join(item_1['comparisons_indistinguishable']) or 'none'}"],
+                [
+                    f"2: {scoring['calibrated']} within {scoring['tolerance']} of observed recall in every band of at least {scoring['band_min_n']} reviews on `{scoring['calibration_set']}`",
+                    item_2["verdict"],
+                    f"judged: {', '.join(item_2['bands_judged']) or 'none'}; failed: {', '.join(item_2['bands_failed']) or 'none'}; without verdict: {', '.join(item_2['bands_without_verdict']) or 'none'}; inconclusive: {', '.join(item_2['bands_inconclusive']) or 'none'}",
+                ],
+            ],
+        )
+    )
+    out += ["", f"Rules, as frozen: {scoring['rules']}"]
+    for set_name, rows in report["metrics"].items():
+        out += ["", f"## Metrics on `{set_name}`", ""]
+        out.append(table(["condition", "n", "log loss", "AUC", "RMSE(bins)"], [[r["condition"], r["n"], r["log_loss"], r["auc"], r["rmse_bins"]] for r in rows]))
+    out += ["", "## Paired comparisons", "", f"Per-review log loss of A minus B; negative means A predicts better. Intervals are 95%, resampling `{scoring['cluster_column']}` ({scoring['n_resamples']} resamples, seed {scoring['bootstrap_seed']}). The practical bar of {scoring['practical_bar']} is reported for reference and is not part of the verdict.", ""]
+    out.append(table(["A", "B", "set", "n", "clusters", "A − B", "low", "high", "outcome", "meets practical bar"], [[r["a"], r["b"], r["set"], r["n"], r["clusters"], r["difference"], r["low"], r["high"], r["outcome"], r["meets_practical_bar"]] for r in report["comparisons"]]))
+    for key, label in (("judged", "judged"), ("information", "for information only")):
+        calibration = report["calibration"][key]
+        out += ["", f"## Calibration of {scoring['calibrated']} by predicted recall on `{calibration['set']}` ({label})", ""]
+        out.append(
+            table(
+                ["predicted band", "n", "clusters", "well populated", "observed", "predicted", "observed − predicted", "low", "high", "verdict", "inconclusive"],
+                [[r["band"], r["n"], r["clusters"], r["well_populated"], r["observed"], r["predicted"], r["gap"], r["gap_low"], r["gap_high"], r["verdict"], r["inconclusive"]] for r in calibration["bands"]],
+            )
+        )
+    return "\n".join(out) + "\n"

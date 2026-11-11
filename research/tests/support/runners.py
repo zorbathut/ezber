@@ -21,3 +21,10 @@ class FakeRunner:
         self.predicts.append((parameters, items))
         return np.full(len(items["prefixes"]), 0.5)
 
+
+class SizedRunner(FakeRunner):
+    """A FakeRunner whose fits return as many parameters as the real model version has: (model, seed, how many fits so far), then 0.5s."""
+
+    def fit(self, model, seed, items):
+        super().fit(model, seed, items)
+        return FitResult(parameters=[float(model), float(seed), float(len(self.fits))] + [0.5] * ({6: 21, 7: 34}[model] - 3), fallback=self.fallback)

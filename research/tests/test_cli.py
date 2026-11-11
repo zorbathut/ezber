@@ -1,10 +1,20 @@
 import json
 import os
+import subprocess
+from dataclasses import replace
+from datetime import UTC, datetime
 
 import pytest
 
 from ezber_research import cli
+from ezber_research.anki_collection import Collection
+from ezber_research.forward import METADATA_KEYS, frozen_validate
+from ezber_research.model_fsrs import run_subprocess
 from ezber_research.split import TooLittleData
+
+from tests.support.histories import special_log, synthetic_logs
+from tests.support.logs import rev
+from tests.support.runners import SizedRunner
 
 
 def test_fsrs_revision_is_read_from_the_driver_lock_file():
@@ -128,3 +138,139 @@ def test_summary_places_the_owner_and_refuses_an_unreported_owner_run(tmp_path):
 def test_relative_paths_are_refused():
     with pytest.raises(SystemExit):
         cli.main(["report", "--run-dir", "relative/run", "--resamples", "1", "--placebos", "1", "--bootstrap-seed", "1"])
+
+
+FROZEN_NOW = datetime(2026, 11, 10, 12, 0, 0, tzinfo=UTC)
+# What `tool_metadata` returns; `code_version` comes from the repository.
+TOOL = {"fsrs_revision": "a" * 40, "driver_sha256": "d" * 64, "training": "test training", "uv_lock_sha256": "e" * 64}
+SOURCE = {"kind": "collection", "path": "/collections/test.anki2", "sha256": "c" * 64, "rollover_hour": 0, "local_offset_minutes_west": 360}
+
+
+def git_clean(argv, _):
+    return (0, "abc123\n", "") if "rev-parse" in argv else (0, "", "")
+
+
+def git_dirty(argv, _):
+    return (0, "abc123\n", "") if "rev-parse" in argv else (0, "?? research/new.py\n", "")
+
+
+def synthetic_collection(local_offset_minutes_west=360):
+    logs = synthetic_logs()
+    # Rollover at local midnight, six hours west of UTC: the 06:00 UTC rollover the synthetic history is built around.
+    return Collection(logs=logs, note_of_card={card: card // 2 for card in logs}, deck_of_card={card: 1 for card in logs}, rollover_hour=0, local_offset_minutes_west=local_offset_minutes_west)
+
+
+def middle_review_ms(collection):
+    times = sorted(review.time_ms for log in collection.logs.values() for review in log)
+    return times[len(times) // 2]
+
+
+def git(*argv):
+    subprocess.run(["git", *argv], check=True, capture_output=True)
+
+
+def committed_frozen(tmp_path, cutoff_ms=None):
+    """A frozen file of the synthetic collection, committed in a fresh repository."""
+    repo = tmp_path / "repo"
+    repo.mkdir(parents=True)
+    git("init", "-q", str(repo))
+    collection = synthetic_collection()
+    path = repo / "frozen.json"
+    cli.freeze_write(collection, SOURCE, path, middle_review_ms(collection) if cutoff_ms is None else cutoff_ms, 1, SizedRunner(), TOOL, git_clean, FROZEN_NOW)
+    git("-C", str(repo), "add", "frozen.json")
+    git("-C", str(repo), "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "freeze")
+    return path, collection
+
+
+def test_tool_metadata_and_the_code_version_are_what_a_frozen_file_records(tmp_path):
+    binary = tmp_path / "fsrs-driver"
+    binary.write_text("")
+    assert set(cli.tool_metadata(binary)) | {"code_version"} == set(METADATA_KEYS)
+
+
+def test_freeze_refuses_an_existing_output_before_fitting(tmp_path):
+    out = tmp_path / "frozen.json"
+    out.write_text("{}")
+    runner = SizedRunner()
+    with pytest.raises(cli.UserError, match="exists"):
+        cli.freeze_write(synthetic_collection(), SOURCE, out, None, 1, runner, TOOL, git_clean, FROZEN_NOW)
+    assert runner.fits == [] and out.read_text() == "{}"
+
+
+def test_freeze_refuses_uncommitted_research_code_before_fitting(tmp_path):
+    runner = SizedRunner()
+    with pytest.raises(cli.UserError, match="not committed"):
+        cli.freeze_write(synthetic_collection(), SOURCE, tmp_path / "frozen.json", None, 1, runner, TOOL, git_dirty, FROZEN_NOW)
+    assert runner.fits == [] and not (tmp_path / "frozen.json").exists()
+
+
+def test_freeze_of_a_history_with_nothing_to_fit_is_a_user_error(tmp_path):
+    empty = replace(synthetic_collection(), logs={1: [rev(1000), rev(90_000_000)]})
+    with pytest.raises(cli.UserError, match="nothing to fit"):
+        cli.freeze_write(empty, SOURCE, tmp_path / "frozen.json", None, 1, SizedRunner(), TOOL, git_clean, FROZEN_NOW)
+
+
+def test_freeze_defaults_the_cutoff_to_the_last_review_and_records_its_provenance(tmp_path):
+    collection = synthetic_collection()
+    out = tmp_path / "nested" / "frozen.json"
+    cli.freeze_write(collection, SOURCE, out, None, 1, SizedRunner(), TOOL, git_clean, FROZEN_NOW)
+    frozen = json.loads(out.read_text())
+    frozen_validate(frozen)
+    assert frozen["cutoff_ms"] == max(review.time_ms for log in collection.logs.values() for review in log) and frozen["reviews_after_cutoff_in_source"] == 0
+    assert frozen["source"] == SOURCE and frozen["created_utc"] == "2026-11-10T12:00:00Z" and frozen["code_version"] == "abc123"
+    assert {key: frozen[key] for key in TOOL} == TOOL
+
+
+def test_score_refuses_a_frozen_file_that_is_not_committed_as_it_is(tmp_path):
+    collection = synthetic_collection()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git("init", "-q", str(repo))
+    untracked = repo / "frozen.json"
+    cli.freeze_write(collection, SOURCE, untracked, middle_review_ms(collection), 1, SizedRunner(), TOOL, git_clean, FROZEN_NOW)
+    with pytest.raises(cli.UserError, match="not committed"):
+        cli.score_write(untracked, collection, SOURCE, tmp_path / "scores", SizedRunner(), TOOL, run_subprocess, FROZEN_NOW)
+    path, collection = committed_frozen(tmp_path / "second")
+    path.write_text(path.read_text().replace('"seed": 1', '"seed": 2'))
+    with pytest.raises(cli.UserError, match="differs from its committed version"):
+        cli.score_write(path, collection, SOURCE, tmp_path / "scores", SizedRunner(), TOOL, run_subprocess, FROZEN_NOW)
+    outside = tmp_path / "outside" / "frozen.json"
+    outside.parent.mkdir()
+    outside.write_text("{}")
+    with pytest.raises(cli.UserError, match="git"):
+        cli.score_write(outside, collection, SOURCE, tmp_path / "scores", SizedRunner(), TOOL, run_subprocess, FROZEN_NOW)
+    assert not (tmp_path / "scores").exists()
+
+
+def test_score_writes_a_new_report_directory_and_never_overwrites_one(tmp_path):
+    path, collection = committed_frozen(tmp_path)
+    later = FROZEN_NOW.replace(day=30)
+    report_dir = cli.score_write(path, collection, SOURCE, tmp_path / "scores", SizedRunner(), TOOL, run_subprocess, later)
+    assert report_dir.parent == tmp_path / "scores"
+    report = json.loads((report_dir / "report.json").read_text(), parse_constant=lambda name: pytest.fail(f"report.json holds {name}"))
+    assert report["frozen"]["path"] == str(path) and report["frozen"]["sha256"] == cli.sha256_of(path) and len(report["frozen"]["git_blob"]) == 40
+    assert report["targets"]["all"] > 0 and set(report["verdicts"]) == {"item_1", "item_2"} and report["interim"]
+    assert (report_dir / "report.md").read_text().startswith("# ")
+    before = (report_dir / "report.json").read_text()
+    with pytest.raises(cli.UserError, match="exists"):
+        cli.score_write(path, collection, SOURCE, tmp_path / "scores", SizedRunner(), TOOL, run_subprocess, later)
+    assert (report_dir / "report.json").read_text() == before
+
+
+def test_score_refuses_a_driver_built_from_another_fsrs_revision(tmp_path):
+    path, collection = committed_frozen(tmp_path)
+    with pytest.raises(cli.UserError, match="fsrs"):
+        cli.score_write(path, collection, SOURCE, tmp_path / "scores", SizedRunner(), {**TOOL, "fsrs_revision": "b" * 40}, run_subprocess, FROZEN_NOW)
+    assert not (tmp_path / "scores").exists()
+
+
+def test_score_keeps_the_frozen_day_phase_and_notes_what_changed(tmp_path):
+    path, collection = committed_frozen(tmp_path, cutoff_ms=special_log()[0].time_ms - 1)
+    same = json.loads((cli.score_write(path, collection, SOURCE, tmp_path / "same", SizedRunner(), TOOL, run_subprocess, FROZEN_NOW) / "report.json").read_text())
+    moved = replace(collection, local_offset_minutes_west=300)
+    changed = json.loads((cli.score_write(path, moved, {**SOURCE, "local_offset_minutes_west": 300}, tmp_path / "changed", SizedRunner(), {**TOOL, "driver_sha256": "f" * 64, "uv_lock_sha256": "0" * 64}, run_subprocess, FROZEN_NOW) / "report.json").read_text())
+    # The research code here is not the frozen file's made-up commit, so both reports note it.
+    assert {note["kind"] for note in same["notes"]} == {"code_version"}
+    assert {note["kind"] for note in changed["notes"]} == {"code_version", "local_offset_minutes_west", "driver_sha256", "uv_lock_sha256"}
+    for key in ("next_day_at_s", "targets", "metrics", "comparisons", "calibration", "verdicts"):
+        assert changed[key] == same[key], key
