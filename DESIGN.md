@@ -7,6 +7,7 @@ Each claim carries an evidence label:
 - **[solid]** — source code or a paper read directly while writing this.
 - **[secondhand]** — known from a summary in `corpus/papers/*/README.md`, or from the reviewer's reading of the paper or notebook. Read the source before relying on it.
 - **[guess]** — plausible reasoning with no direct evidence yet.
+- **[measured]** — a result of our own backtest, summarised in section 10.
 
 Papers are cited by author and year; the indexes in `corpus/papers/*/README.md` give the files. Apart from the index files under `corpus/` in this repository, paths beginning `corpus/` or `personal/` are in the reference tree, `../ezber-reference/`, which is outside it (see `CLAUDE.md`).
 
@@ -34,8 +35,11 @@ Papers are cited by author and year; the indexes in `corpus/papers/*/README.md` 
 
 **Consequences.**
 
-- **This commits us to FSRS-7 or a model of our own.** FSRS-7 does not round (`fsrs-rs/src/model_v7.rs:186`) and is described as the first version designed for fractional intervals (`corpus/src/open-spaced-repetition/srs-benchmark/README.md:46`). **[solid]** It has 34 parameters and has only been skimmed. The population defaults that ship with FSRS-6 were fitted on day-bucketed gaps and cannot be reused.
+- **The starting model is FSRS-7** (owner, 2026-11-10). It does not round (`fsrs-rs/src/model_v7.rs:186`) and is the first version designed for fractional intervals (`corpus/src/open-spaced-repetition/srs-benchmark/README.md:46`). **[solid]** On exact time it predicts better than FSRS-6 on Anki's day counts, for the owner and for most sampled users. **[measured]** The population defaults that ship with FSRS-6 were fitted on day-bucketed gaps and cannot be reused.
+- **Exact time helps, modestly.** With the model and training data held fixed, feeding exact elapsed time instead of Anki's day count improves prediction for the owner and for about half of sampled users by a meaningful amount; for the typical user the gain is small. The gain is sub-day resolution, not the rollover: rounding exact time to whole days does no better than Anki's count. For the owner it was large in the SM-2 era and absent in the most recent fifth of the history. **[measured]**
 - **Within-session repetition still has to exist.** New and just-failed cards need to come back within the session; successive relearning is one of the best-supported techniques in the corpus. **[secondhand]** Anki's configured learning steps go away, but something must replace them: either the model covers minutes to hours, or a separate short-term rule does. Rapid within-session repetitions are reported to bias decay estimates, so they should be modelled separately (Liu 2026, **[secondhand]**). A fallback of "never schedule below about a day" can therefore apply only to established cards.
+
+**Scheduling below a day.** Open until there is a working implementation to test it with. The owner expects sub-day behaviour to matter more once reviewing is continuous instead of once-a-day, and existing data cannot show that, because Anki chose every gap in it. What the data does show is that the fitted model is poorly calibrated between ten minutes and a day (off by 7 to 9 points for the owner). **[measured]** So the design keeps sub-day scheduling possible, and whether to turn it on for established cards is decided on evidence from real use.
 
 **Elapsed time or number of sleeps?** Open, and there is some evidence. Bell et al. 2014 compared massed, 12-hour same-day, 12-hour overnight and 24-hour gaps between study sessions for Swahili–English pairs: a 12-hour gap that included sleep gave long-term retention similar to the 24-hour gap. **[solid]** (abstract only.) Murre & Dros 2015 found retention jumping upward at 24 hours, attributed to sleep, which a monotone forgetting curve cannot represent. **[secondhand]** For a non-24-hour sleeper the two clocks separate, which makes the owner's own data unusually informative (section 10).
 
@@ -140,7 +144,7 @@ What this yields:
 
 **Giving up is probably cheap, provided an attempt was made.** Kornell 2015 implies that failing after a real attempt, with feedback, costs little. The risk is skipping the attempt, so log the time before the press.
 
-**Successes are not graded.** Decided (owner, 2026-11-10): right or wrong only, with no Hard or Easy. The model's difficulty signals are response time and the stuck button. This drops information that Anki's grades carry and that FSRS uses for its difficulty estimate, and response time is a weak substitute: one analysis found answer time orders the buttons as expected for only about 40% of users. **[secondhand]** Whether the model predicts worse without grades can be measured in the backtest by discarding them from the imported history.
+**One grading interface for everyone: Again, Hard, Good, Easy.** Decided (owner, 2026-11-10), replacing an earlier choice of right or wrong only. There is no reduced mode and no setting. Discarding Hard and Easy makes prediction measurably worse for the typical user (about 0.004 in log loss, worse for 77% of sampled users), and although it costs nothing detectable on the owner's history, one interface is simpler than two. **[measured]** The grade is given after the answer is shown, so it sits alongside the reveal choice above, not in place of it.
 
 **High-confidence errors are not a trigger for help.** Butterfield & Metcalfe 2001 found they are the errors most readily fixed by plain feedback, on trivia retested after five minutes. **[secondhand]** The trigger is repetition of the same error.
 
@@ -212,10 +216,12 @@ The last item is what makes it possible to compare scheduling policies after the
 
 ## 7. The memory model
 
-- **Starting point:** FSRS-7, or a model of our own, fitted on exact elapsed time.
+- **Starting point:** FSRS-7 fitted on exact elapsed time. Fitting to the user matters: the owner's fitted model beats default parameters by 0.012 in log loss on next-day reviews and 0.044 with same-day reviews included. **[measured]**
+- **It is overconfident at the top.** Where the owner's fitted model predicts 88% recall, 84% was observed; at 92%, 89%. **[measured]** A scheduler that reviews near a high target retention is working exactly where the model is least honest.
+- **An online recalibration layer is a candidate.** A plain moving average of recent outcomes, which adapts after every review, beats the frozen fitted model on next-day reviews for a third of sampled users, though not for the owner. A rolling mean of recent days' residuals also improves the owner's predictions slightly. **[measured]**
 - **Response modes need calibration.** Anki data is self-graded and does not record typing; machine-matched recall is stricter.
 - **Cards are not independent.** Cards from one note interfere, and edits change what a card is. Treating each card as independent is the assumption most likely to be wrong.
-- **Sessions are not independent of state.** A session done while exhausted makes every card in it look weak, and a per-card model punishes each one separately. The model needs a per-session effect so that a bad sitting is recognised as one. For irregular sleep this matters more than usual. **[guess]**
+- **A per-session term is optional, and not for the owner.** Beyond slow drift, terms for the current and previous sitting improve prediction for about 40% of sampled users (typical gain 0.007 in log loss) but barely for the owner (0.0015). The worry that a bad sitting makes the model punish its cards too harshly has no support: cards reviewed in a bad sitting are not under-predicted at their next review, for the owner or across the sample. **[measured]**
 - **Machine-graded data exists** in the Duolingo set (`corpus/data/duolingo-hlr`), as per-word session fractions over two weeks. **[solid]**
 
 ## 8. Boundaries
@@ -245,6 +251,21 @@ Removing "done for today" removes a completion signal. MaiMemo treats task compl
 | Do hints help? | None exists | Randomised: offer the hint on a random half of low-recall reviews, compare the next unaided review. Slow with one user. |
 | Typed versus self-graded calibration | None exists | Needs our own log. |
 
+**Backtest of 2026-11-10. [measured]** Code in `research/`; outputs in `../ezber-reference/work/backtest/` (`owner/` and `sample300/`, each with a readable report). Models were refitted on five expanding time-series folds and scored on later reviews; the owner's history gave 41,769 scored predictions, and 297 users were drawn from the 10,000-user raw dataset. Differences are in log loss, negative favouring the first-named option, and counted as real only if the 95% interval excludes zero and the size is at least 0.003.
+
+| Question | Owner | Sample mean | Sample median | Sampled users where it is real |
+| --- | --- | --- | --- | --- |
+| Exact time vs Anki day counts (FSRS-7, same training data) | −0.0115 | −0.0069 | −0.0025 | 47% better, 4% worse |
+| FSRS-7 on exact time vs FSRS-6 on day counts | −0.0080 | −0.0088 | −0.0046 | 59% better, 10% worse |
+| FSRS-7 on exact time vs a moving average, next-day reviews | −0.0321 | +0.0040 | −0.0067 | 49% better, 34% worse |
+| Right/wrong only vs four grades | +0.0013 | +0.0043 | +0.0033 | 7% better, 52% worse |
+| Gain from per-session terms beyond drift | 0.0015 | — | 0.007 | 38% real and beyond placebo sittings |
+
+- The owner's recall is low by the dataset's standards (76% on next-day reviews, Again on 35% of answers), so the owner's log loss is high (about 0.50) while ranking ability is ordinary (AUC 0.70).
+- The harness was checked against srs-benchmark's published per-user figures before any result was read: its moving average exactly, and default-parameter FSRS-7 through the production path to within 0.0002, for 20 users.
+- Limits: every gap in the data was chosen by Anki, so nothing here says how the model behaves under a different scheduler; intervals for model comparisons respect dependence within a card but not within a sitting.
+- A lead, not a finding: the owner's recall falls from 74% in the first five minutes of a sitting to 58% at 45 to 60 minutes, with the model over-predicting by 3 to 5 points late on. This is confounded by what Anki shows when.
+
 **Probe reviews.** With one user, the scheduler's log is biased by the scheduler's own choices: it only ever tests cards when it chose to. A small share of reviews should be timed at random, independent of the ranking, so that true retention can be measured and policies compared. They are marked as such in the log. **[guess]**
 
 Data on hand: `personal/README.md` and `corpus/data/README.md`.
@@ -256,9 +277,16 @@ Data on hand: `personal/README.md` and `corpus/data/README.md`.
 3. Clock, sleeps, or both.
 4. How within-session repetition is handled.
 5. Whether the scoring of section 4 earns its place over a threshold rule.
-6. FSRS-7 or our own model.
-7. The implementation language of the core (Rust is the leading candidate).
-8. What the backtest must demonstrate before the program schedules real reviews.
+6. The implementation language of the core (Rust is the leading candidate).
+7. Whether to schedule established cards below a day; to be settled with a working implementation.
+8. Whether to add an online recalibration layer, and a per-session term for users it helps.
+
+**Decided: the bar before the program schedules real reviews** (owner, 2026-11-10). Judged on reviews made after the 2026-11-10 snapshot, which no choice in the backtest has seen:
+
+1. The fitted model beats both FSRS-6 on Anki day counts and a moving average on next-day reviews, with an interval excluding zero.
+2. Observed recall is within 3 points of predicted in every well-populated band of predicted recall.
+
+On the history up to the snapshot it would pass the first and fail the second.
 
 ## 12. Content, import and switchover
 
@@ -273,7 +301,7 @@ Data on hand: `personal/README.md` and `corpus/data/README.md`.
 A proposal, to be argued about when planning. **[guess]** It runs as a desktop app on the owner's Linux machine, beside the Anki data, with no sync (owner, 2026-11-10).
 
 1. Lossless import of an Anki collection and its review history, repeatable so that it can follow a collection still in use.
-2. A backtest of the memory model on that history, then a short period of scoring predictions on newly imported reviews.
+2. A backtest of the memory model on that history (done; section 10), then a short period of scoring predictions on newly imported reviews against the bar in section 11.
 3. Continuous-time scheduling with a simple threshold rule, and no daily quota.
 4. The full review log of section 6, including probe reviews.
 
