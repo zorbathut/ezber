@@ -341,3 +341,95 @@ Whether these are right is what real use of this version is meant to show (open 
 - Importing while Anki is open.
 
 **Not yet verified.** Real key presses and focus tracking (checked only by a scripted run and unit tests), audible sound, behaviour across sleep, and a release build.
+
+## 15. What the simulations and the history showed (2026-11-10 and 11)
+
+Before building the usefulness indicator, its candidate quantities were measured on the owner's collection: by simulating months of use under the fitted model, and by checking the model against the review history. The simulated answers come from the same model that schedules, so simulation shows what the model implies, not whether it is right. Working files are in the reference tree's scratch area and are not kept.
+
+### The model is less settled than it looked
+
+- **The fit is not unique.** Fitting the same history with 40 random seeds gives two kinds of solution. They agree on recall in the minutes after a failure and disagree completely about the long run: after two passes three days apart, one predicts 27% recall at ten years and the other 78%. They also disagree on when a passed card next comes due: a card passed on first sight falls below the threshold after two to four days under one kind and within hours under the other. The parameters frozen on 2026-11-10 are a middling member of the first kind, and not the best fit found. **[measured]**
+- **The history cannot choose between them.** On held-out reviews the two kinds differ by 0.0003 in log loss, and which one a seed lands in changes with the training data. Only 43 reviews of non-guessable cards follow a gap of more than 60 days. **[measured]**
+- **Selection rule:** fit at least 40 seeds and keep the lowest training loss. This beat picking on a recent slice and beat averaging the fits. **[measured]**
+- **What it would take to know:** about 200 to 300 non-guessable mature cards deliberately left for four months, then reviewed. Ordinary scheduling never produces such gaps. This is a use for the probe reviews of section 6.
+- **Some answers are guesses.** On the Pokemon deck about 60% of first-sight passes were guesses of the usual answer, and cards whose answer is the usual one are almost never failed after long gaps. The model cannot tell a known card from a guessable one, and the guessable ones supply most of the long-gap evidence. **[measured]** The program should record the answer set where a card has one, and let a grade be marked as a guess.
+- **The first showing of a new card is an exposure, not a failed recall** (owner, 2026-11-11). On a deck started from nothing, 98% of first showings were Again. Nothing downstream should treat that as a failure.
+
+### What survived refitting, and what did not
+
+Each headline result was rerun under three parameter sets: the frozen one, the best of the steep kind, and the best of the flat kind.
+
+**Holds under all three. [measured]**
+
+- A mature collection barely cares about a few skipped days: one day costs between 0.007% and 0.014% of a month's knowledge, and a week under half a percent. The cost per skipped day grows with the length of the gap.
+- Young and fragile cards cost far more per skipped day, by a factor of 20 to 60 for a card introduced that day. The cause is how often they are due: each due card costs about the same to skip.
+- Trouble is concentrated: in the owner's last 120 days the worst 5% of cards produced a third of all lapses, and in simulation the cards with stability under a week take about 70% of review time.
+- Studying past the end of the queue buys well under a normal minute, between a tenth and a half.
+- Over a year a new card is worth more than a normal minute of review, and costs about five to seven minutes in that year.
+- Under a time budget smaller than the collection needs, setting cards aside entirely loses knowledge compared with working through them in order, but it stops the backlog and the indicator from being stuck. After a bad patch, taking the most-forgotten cards first loses least.
+
+**Depends on which fit is used, so it must not be shown as fact.**
+
+- The daily workload at a 0.85 threshold: 40 reviews a day under the frozen fit, 76 under the flat kind. Anki gave the owner 53.
+- Whether sturdy, easy cards are worth reviewing before they are due. Under the frozen fit a mature collection holds about 15 minutes of such work; under the flat kind almost none. Between a quarter and four fifths of that pool, depending on how it is counted, is guessable cards, for which an early review teaches nothing.
+- How much a neglected card still holds a year later: about half under one kind, four fifths under the other.
+
+### The indicator
+
+**Decided (owner, 2026-11-11).** Two quantities, both per minute, with five levels read off the best work available and how much of it there is.
+
+- **Memory not lost:** card-days saved per minute by reviewing a due card now instead of a day later. Zero for a card that is not due. A card-day is one card recallable for one day: recall probability summed over cards and over time.
+- **Work efficiency:** what a minute buys in long-run knowledge, relative to a review at the threshold.
+
+| Level | Condition |
+| --- | --- |
+| You should absolutely work right now | At least a minute of work saving 1.5 or more card-days per minute, or more memory-saving work than the maximum |
+| This is a good time to work | At least the minimum of memory-saving work, or of other work at 90% efficiency or better |
+| Take it or leave it | The same test at 70% |
+| If you have time to burn | The same test at 40% |
+| Seriously, stop | None of these |
+
+- The minimum and maximum are settings; the owner's are 2 and 30 minutes. Only memory-saving work counts toward the maximum.
+- "Good time" is the level to work down to. The three below it are increasingly firm advice to stop.
+- New cards that the intake rule would admit now count as good-time work, so a new deck does not read "stop".
+- The numbers behind the level are shown beside it.
+- The 1.5 puts a mature collection kept up daily at the top level only after about four days away, and a deck being learned after about a day and a half. **[measured]** on the frozen fit.
+
+**Efficiency is an estimate, and is used anyway** (owner, 2026-11-11). The figure for work that is not due comes from the part of the model the data cannot pin down. The decision is to derive the best estimate available, use it for the levels and for early reviews, and say wherever it appears that it is the model's estimate.
+
+**Target daily work** is a setting, in minutes per rolling 24 hours (the owner's is 20). It is the study-time target of section 3, and it bounds how many new cards are offered automatically.
+
+### Scheduling changes the measurements point to
+
+- **Order.** With a backlog, the current order (nearest the threshold first) never reaches the most-forgotten cards; in simulation some waited a year. Take the most-forgotten first when behind. **[measured]**
+- **A lapsed review card comes back once in the session.** Ten minutes after a lapse the owner passed 57% where the model predicted 65 to 71%; the cards the model would have held back were recalled 81% of the time. No benefit to later recall was detectable, so this rests on the threshold rule, not on proven gain. **[measured]** for the recall, **[guess]** for the spacing.
+- **First day of a new card.** Show it; bring it back at about a minute until the first successful recall; require one more after a real gap of ten minutes or more; then leave it until tomorrow. The model wants about four passes a minute apart, but on the owner's face deck a third same-day pass bought nothing measurable the next day (+1 point, interval −6 to +10), while a final pass at ten minutes instead of two went with +13 points. **[suggestive]**: the history has no experiment in it.
+- **Intake.** A time-boxed session with new cards treated as work kept the daily load flattest and slowed intake by itself when a deck was too large. A rule that admitted cards against projected future load overshot badly on the first day. **[measured]**
+- **Overload.** Cards set aside should come last, not be excluded, so unused time returns to them; no new cards are admitted while any are set aside; the owner is told how many and what keeping them would cost. **[guess]**, combining the triage results.
+
+### More that was measured
+
+- **The owner's history.** Reviews run from January 2023 to November 2026 in bursts, continuous since February 2026. The face deck (451 cards) was learned at 11 to 14 new cards a day and cost about 23 minutes a day for seven weeks; the Pokemon deck (324 cards) at 10 a day cost about 6. In the last 60 days Anki gave 53 graded rows a day on 43 distinct cards, about 5 minutes. **[measured]**
+- **Efficiency and memory saved are two scales, not one.** A young deck's due work is urgent but inefficient; a mature collection holds work the model rates as efficient that is not urgent. Per card, efficiency changes smoothly through the threshold; there is no cliff. **[measured]**, on the frozen fit.
+- **What waiting costs by maturity.** One more day of waiting costs a deck five days old about 10% of what it holds, a deck twenty days old about 5%, and a mature collection about 0.4%. **[measured]**, on the frozen fit.
+- **Trouble lasts under the model.** After one lapse a card stays several times more expensive for about three months, and the difficulty rating barely recovers (about 0.2 points in 90 days after rising by 2 to 3.5). This is the model's behaviour, not an observation of memory; if it is wrong, the model keeps penalising a card long after it has been learned. **[measured]** in simulation only.
+- **The model within a day.** On the owner's face deck it is too pessimistic after one exposure (43% recalled within a minute against 30% predicted), too optimistic after a first successful recall (30% against 46% at ten minutes), and too optimistic about the next day (26% against 41%). After a lapsed review card it is too optimistic within the sitting and too pessimistic by the next day. A simple purpose-built model of the first day did not beat it. **[measured]**
+- **Setting cards aside.** A card left alone for 90 days and then taken up again cost about the same minutes as one kept up, and recovered about four fifths of the lost knowledge. Under the model no card is better left alone for good when time exists. **[measured]** in simulation; depends on the long-run behaviour that is not pinned down.
+- **Working ahead before an absence.** Getting one day ahead before a day off cost about three extra minutes and more than recovered the skip; beyond a day the cost rose steeply. **[measured]** on the frozen fit.
+
+### Decisions for the build (plan approved 2026-11-11)
+
+- **The numbers behind the level are shown beside it**, including what is the model's estimate.
+- **Target daily work** counts study over a rolling 24 hours, not per sitting, so it does not depend on a day boundary and cannot be doubled by sitting down twice.
+- **Guesses.** A grade can be marked as a guess. A guess on a card's first showing is recorded as an exposure. A later guessed pass is recorded and counts as a showing but is left out of the model, so the card comes due as if it had not been reviewed. A guessed fail is a fail. The owner first chose "count as Hard"; that was dropped because Hard on first sight is treated as a real pass, raises difficulty permanently, and would come to dominate a parameter the history barely informs.
+- **First day of a new card.** Back after about a minute until the first successful recall; then one confirmation; then held for 12 hours whatever the model predicts. With a ten-minute confirmation this is Anki's learning steps with the gap enforced.
+- **The confirmation delay is randomised**, one minute or ten, half each, per card, with the assignment and its probability in the log. This is the first use of the randomisation fields of section 6, and the only way to learn whether the spaced final recall is worth its waiting.
+- **Every scheduling choice records why** the card was picked: due, a lapse returning, learning, a learning confirmation, new, or ahead of time.
+- **The indicator counts only what the scheduler would offer.** A card being held counts for nothing until it is released.
+- **Refits are damped.** The fit in use is always a candidate, and is replaced only if a new one is better by a margin, because a refit can otherwise flip between the two kinds of solution and double the workload overnight. The app says in words what the fit in use predicts.
+- **Efficient cards that are not yet due are offered** after due cards and new cards, down to the 90% cut-off; going further is the owner's choice at the time.
+
+**Not built, by decision or for lack of evidence:** setting cards aside under overload (to be measured in its "last in line" form first); answer sets and a guessing floor in the model; the withheld-cards experiment (owner: not now); export to Anki.
+
+A page of charts of these measurements exists as a private artifact; it is not part of the repository.
+
