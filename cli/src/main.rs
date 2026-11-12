@@ -633,6 +633,19 @@ fn status_detail_text(out: &mut String, status: &SessionStatus) {
     }
     out_line!(
         out,
+        "cards scheduled but left out of the indicator's reference rate (their value when due cannot be worked out): {}",
+        status.cards_unreferenced.len()
+    );
+    for problem in &status.cards_unreferenced {
+        out_line!(
+            out,
+            "  {}: {}",
+            card_id_anki(problem.card_id),
+            problem.reason
+        );
+    }
+    out_line!(
+        out,
         "review events left out of histories: {}",
         status.notices.len()
     );

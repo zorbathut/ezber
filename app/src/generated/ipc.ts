@@ -360,7 +360,11 @@ export type Status = { import_latest?: ImportSummary, media?: StatusMedia,
 /**
  * Cards of the latest import Ezber cannot render, counted by reason, sorted by reason.
  */
-unsupported: Array<StatusUnsupported>, conflicts_kept: number, conflicts_dropped: number, decks: Array<StatusDeck>, cards_left: Array<StatusCardLeft>, decks_missing: Array<number>, model?: StatusModel, models_unusable: Array<EventSkipped>, settings: StatusSettings, settings_unusable: Array<EventSkipped>, reviews: number, reviews_scripted: number, cards_excluded: Array<CardProblem>, notices: Array<CardNotice>, events_unknown: number, events_unreadable: Array<EventUnreadable>, outlook: StatusOutlook, };
+unsupported: Array<StatusUnsupported>, conflicts_kept: number, conflicts_dropped: number, decks: Array<StatusDeck>, cards_left: Array<StatusCardLeft>, decks_missing: Array<number>, model?: StatusModel, models_unusable: Array<EventSkipped>, settings: StatusSettings, settings_unusable: Array<EventSkipped>, reviews: number, reviews_scripted: number, cards_excluded: Array<CardProblem>, 
+/**
+ * Cards scheduled but left out of the indicator's reference rate: their value when they next come due cannot be worked out.
+ */
+cards_unreferenced: Array<CardProblem>, notices: Array<CardNotice>, events_unknown: number, events_unreadable: Array<EventUnreadable>, outlook: StatusOutlook, };
 
 export type StatusCardLeft = { card_id: string, deck_id: number, 
 /**

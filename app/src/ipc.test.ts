@@ -51,6 +51,7 @@ const STATUS: Status = {
   reviews: 0,
   reviews_scripted: 0,
   cards_excluded: [],
+  cards_unreferenced: [],
   notices: [],
   events_unknown: 0,
   events_unreadable: [],

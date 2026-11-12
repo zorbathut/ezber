@@ -129,8 +129,8 @@ struct LiveCard {
     new_order: i64,
     /// Its home deck.
     deck_id: i64,
-    /// What a review would be worth when it next comes due (`indicator::indicator_crossing`), for a card past its first day that comes due within the model's horizon: the reference rate is taken over these. Worked out with its memory, so that a decision never works it out.
-    crossing: Option<IndicatorCrossing>,
+    /// What a review would be worth when it next comes due (`indicator::indicator_crossing`), for a card past its first day that comes due within the model's horizon: the reference rate is taken over these. Worked out with its memory, so that a decision never works it out. When it cannot be worked out, why: the card is still scheduled, only left out of the reference (`SessionStatus::cards_unreferenced`).
+    crossing: Result<Option<IndicatorCrossing>, String>,
 }
 
 struct Live {
@@ -246,7 +246,7 @@ fn memory_of(
     }))
 }
 
-/// A card's memory and its `LiveCard::crossing`; a card whose crossing cannot be worked out is left out like one whose history cannot be used.
+/// A card's memory and its `LiveCard::crossing`, each with why it cannot be worked out: a card without a memory is left out of scheduling, one with a memory but no crossing only out of the reference rate.
 fn card_memory(
     model: &Model,
     settings: &Settings,
@@ -254,13 +254,11 @@ fn card_memory(
     inputs: &CardInputs,
 ) -> (
     Result<Option<LiveMemory>, String>,
-    Option<IndicatorCrossing>,
+    Result<Option<IndicatorCrossing>, String>,
 ) {
     let memory = memory_of(model, settings.recall_threshold, card_id, inputs);
-    match crossing_of(model, settings.reshow_gap_ms, &memory) {
-        Ok(crossing) => (memory, crossing),
-        Err(reason) => (Err(reason), None),
-    }
+    let crossing = crossing_of(model, settings.reshow_gap_ms, &memory);
+    (memory, crossing)
 }
 
 /// A card's `LiveCard::crossing`: for one past its first day, what a review would be worth when it next comes due under the live settings.
@@ -366,7 +364,7 @@ impl Live {
         self.reference = indicator_reference(
             self.cards
                 .values()
-                .filter_map(|card| card.crossing.as_ref()),
+                .filter_map(|card| card.crossing.as_ref().ok()?.as_ref()),
             &self.answer,
         );
     }
@@ -1003,6 +1001,8 @@ pub struct SessionStatus {
     pub reviews_scripted: u64,
     /// Eligible cards whose history cannot be used, left out of scheduling and fitting.
     pub cards_excluded: Vec<CardProblem>,
+    /// Eligible cards whose value when they next come due cannot be worked out: scheduled, but left out of the indicator's reference rate.
+    pub cards_unreferenced: Vec<CardProblem>,
     /// Review events left out of the histories.
     pub notices: Vec<CardNotice>,
     /// Reviews whose grade in force is marked as a guess, which the model counts as not recalled.
@@ -1408,6 +1408,7 @@ impl Session {
             .as_ref()
             .and_then(|model| ModelInUse::latest_before(ledger, model.entry.seq));
         let mut cards_excluded = Vec::new();
+        let mut cards_unreferenced = Vec::new();
         for (card_id, state) in &eligibility {
             if *state != CardEligibility::Eligible {
                 continue;
@@ -1420,7 +1421,15 @@ impl Session {
                 .unwrap_or_default();
             let reason = match &model {
                 Some(model) => {
-                    memory_of(&model.model, settings.recall_threshold, *card_id, &inputs).err()
+                    let (memory, crossing) =
+                        card_memory(&model.model, &settings, *card_id, &inputs);
+                    if let Err(reason) = crossing {
+                        cards_unreferenced.push(CardProblem {
+                            card_id: *card_id,
+                            reason,
+                        });
+                    }
+                    memory.err()
                 }
                 None => inputs.history(*card_id).err().map(|problem| problem.reason),
             };
@@ -1469,6 +1478,7 @@ impl Session {
                 .filter(|review| review.payload.scripted == Some(true))
                 .count() as u64,
             cards_excluded,
+            cards_unreferenced,
             notices: collected.inputs.notices.clone(),
             reviews_guessed: collected
                 .inputs

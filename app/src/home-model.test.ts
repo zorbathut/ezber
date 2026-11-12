@@ -56,6 +56,7 @@ const STATUS: Status = {
   reviews: 0,
   reviews_scripted: 0,
   cards_excluded: [],
+  cards_unreferenced: [],
   notices: [],
   events_unknown: 0,
   events_unreadable: [],
@@ -156,6 +157,7 @@ describe("the home screen's figures", () => {
     const noisy: Status = {
       ...STATUS,
       cards_excluded: [{ card_id: "anki:1", reason: "r" }],
+      cards_unreferenced: [{ card_id: "anki:9", reason: "r" }],
       notices: [{ event_id: "e1", reason: "r" }],
       events_unreadable: [{ seq: 4, event_id: "e4", kind: "review", reason: "r" }],
       events_unknown: 2,
@@ -178,8 +180,8 @@ describe("the home screen's figures", () => {
       },
     };
     const lines = homeNotices(noisy);
-    expect(lines).toHaveLength(11);
-    expect(new Set(lines).size).toBe(11);
+    expect(lines).toHaveLength(12);
+    expect(new Set(lines).size).toBe(12);
   });
 });
 

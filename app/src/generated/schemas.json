@@ -4272,6 +4272,13 @@
           },
           "type": "array"
         },
+        "cards_unreferenced": {
+          "description": "Cards scheduled but left out of the indicator's reference rate: their value when they next come due cannot be worked out.",
+          "items": {
+            "$ref": "#/$defs/CardProblem"
+          },
+          "type": "array"
+        },
         "conflicts_dropped": {
           "format": "uint64",
           "minimum": 0,
@@ -4370,6 +4377,7 @@
         "reviews",
         "reviews_scripted",
         "cards_excluded",
+        "cards_unreferenced",
         "notices",
         "events_unknown",
         "events_unreadable",

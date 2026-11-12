@@ -339,6 +339,9 @@ export function homeNotices(status: Status): string[] {
   for (const problem of status.cards_excluded) {
     lines.push(`Card ${problem.card_id} is left out of scheduling: ${problem.reason}`);
   }
+  for (const problem of status.cards_unreferenced) {
+    lines.push(`Card ${problem.card_id} is scheduled, but left out of the indicator's typical card: ${problem.reason}`);
+  }
   if (status.outlook.kind !== "unavailable") {
     for (const anomaly of status.outlook.anomalies) {
       lines.push(`Card ${anomaly.card_id}: ${anomalyText(anomaly.kind)} after now; a clock may have stepped back.`);

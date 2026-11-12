@@ -546,6 +546,14 @@ fn status_of(
                 reason: problem.reason,
             })
             .collect(),
+        cards_unreferenced: status
+            .cards_unreferenced
+            .into_iter()
+            .map(|problem| CardProblem {
+                card_id: card_id_anki(problem.card_id),
+                reason: problem.reason,
+            })
+            .collect(),
         notices: status
             .notices
             .into_iter()

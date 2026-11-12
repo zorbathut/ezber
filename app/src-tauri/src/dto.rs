@@ -704,6 +704,8 @@ pub struct Status {
     pub reviews: u64,
     pub reviews_scripted: u64,
     pub cards_excluded: Vec<CardProblem>,
+    /// Cards scheduled but left out of the indicator's reference rate: their value when they next come due cannot be worked out.
+    pub cards_unreferenced: Vec<CardProblem>,
     pub notices: Vec<CardNotice>,
     pub events_unknown: u64,
     pub events_unreadable: Vec<EventUnreadable>,
