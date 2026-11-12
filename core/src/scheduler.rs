@@ -174,13 +174,9 @@ impl SchedulerThreshold {
         card: &SchedulerCard<S>,
     ) -> Option<i64> {
         let memory = card.memory.as_ref()?;
-        let crossing_ms = match recall.crossing(&memory.state, self.recall_threshold) {
-            ModelCrossing::AlreadyBelow => memory.last_review_ms,
-            ModelCrossing::At { elapsed_ms } => {
-                memory.last_review_ms.saturating_add_unsigned(elapsed_ms)
-            }
-            ModelCrossing::NotWithin { .. } => return None,
-        };
+        let crossing_ms = recall
+            .crossing(&memory.state, self.recall_threshold)
+            .moment_ms(memory.last_review_ms)?;
         Some(
             self.reshow_at(card)
                 .map_or(crossing_ms, |reshow_ms| crossing_ms.max(reshow_ms)),

@@ -784,13 +784,7 @@ impl Session {
                     stability_fast: state.stability_fast(),
                     recall_now: model.model.recall(&state, elapsed_ms),
                     crossing,
-                    crossing_at_ms: match crossing {
-                        ModelCrossing::AlreadyBelow => Some(memory.last_review_ms),
-                        ModelCrossing::At { elapsed_ms } => {
-                            Some(memory.last_review_ms.saturating_add_unsigned(elapsed_ms))
-                        }
-                        ModelCrossing::NotWithin { .. } => None,
-                    },
+                    crossing_at_ms: crossing.moment_ms(memory.last_review_ms),
                 });
             }
         }

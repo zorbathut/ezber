@@ -437,6 +437,17 @@ impl ModelCrossing {
         }
         ModelCrossing::At { elapsed_ms: below }
     }
+
+    /// The moment of the crossing for a card last reviewed at `last_review_ms`: the review itself when recall is below the threshold from it on, saturating at the end of time; None if not within the horizon.
+    pub fn moment_ms(self, last_review_ms: i64) -> Option<i64> {
+        match self {
+            ModelCrossing::AlreadyBelow => Some(last_review_ms),
+            ModelCrossing::At { elapsed_ms } => {
+                Some(last_review_ms.saturating_add_unsigned(elapsed_ms))
+            }
+            ModelCrossing::NotWithin { .. } => None,
+        }
+    }
 }
 
 /// FSRS-7 with one set of parameters.

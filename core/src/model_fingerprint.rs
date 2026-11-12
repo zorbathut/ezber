@@ -175,13 +175,9 @@ fn due_at(
     threshold: f32,
     now_ms: i64,
 ) -> Option<i64> {
-    let due_ms = match model.crossing_time(state, threshold) {
-        ModelCrossing::AlreadyBelow => history.last_review_ms(),
-        ModelCrossing::At { elapsed_ms } => {
-            history.last_review_ms().saturating_add_unsigned(elapsed_ms)
-        }
-        ModelCrossing::NotWithin { .. } => return None,
-    };
+    let due_ms = model
+        .crossing_time(state, threshold)
+        .moment_ms(history.last_review_ms())?;
     Some(due_ms.max(now_ms))
 }
 

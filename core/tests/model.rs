@@ -265,6 +265,29 @@ fn crossing_already_below_and_never_within_the_horizon() {
 }
 
 #[test]
+fn a_crossing_s_moment_counts_from_the_last_review() {
+    assert_eq!(ModelCrossing::AlreadyBelow.moment_ms(-7), Some(-7));
+    assert_eq!(
+        ModelCrossing::At { elapsed_ms: 1001 }.moment_ms(5_000),
+        Some(6_001)
+    );
+    assert_eq!(
+        ModelCrossing::At {
+            elapsed_ms: MODEL_CROSSING_HORIZON_MS
+        }
+        .moment_ms(i64::MAX - 1),
+        Some(i64::MAX)
+    );
+    assert_eq!(
+        ModelCrossing::NotWithin {
+            horizon_ms: MODEL_CROSSING_HORIZON_MS
+        }
+        .moment_ms(0),
+        None
+    );
+}
+
+#[test]
 fn model_crossing_brackets_the_threshold() {
     let model = default_model();
     let state = model
