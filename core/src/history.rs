@@ -7,6 +7,8 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
+use crate::model::MODEL_DAY_MS;
+
 /// How long after the previous review of its run an Ezber failure must come to be a lapse rather than relearning in the same sitting (`HistoryCard::lapses`), and an Anki Learning row's pass to end the card's first day (`HistoryCard::learning`). Above the same-sitting spacings Ezber plans (ten minutes at most) and below its twelve-hour hold; on the owner's Anki rows, counting failures at least this far apart matches Anki's lapse count on 737 of 775 cards (4,231 against 4,241 in all).
 pub const HISTORY_LAPSE_GAP_MIN_MS: i64 = 4 * 3_600_000;
 
@@ -124,6 +126,14 @@ impl HistoryInstance {
     /// Whether the run opened with a first exposure: its first review is not a pass (Again, which a stuck press and a guess are too). The card was being shown, not failing to recall, so a first exposure is never a lapse.
     pub fn first_exposure(&self) -> bool {
         self.reviews[0].grade == Grade::Again
+    }
+
+    /// Whether the run holds a failure on a later day: a review not recalled (Again, which a stuck press and a guess are too) at least `MODEL_DAY_MS` after the review before it. A first exposure, and failures within the sitting after one, are not.
+    pub fn failure_later_day(&self) -> bool {
+        self.reviews.windows(2).any(|pair| {
+            pair[1].grade == Grade::Again
+                && pair[1].time_ms.saturating_sub(pair[0].time_ms) >= MODEL_DAY_MS
+        })
     }
 
     pub fn last_review_ms(&self) -> i64 {

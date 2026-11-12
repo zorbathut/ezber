@@ -24,6 +24,9 @@ pub const MODEL_CROSSING_HORIZON_MS: u64 = 100 * 365 * MODEL_DAY_MS as u64;
 /// The retention `Model::state_after` passes the library, which uses it only for the intervals it returns beside the states, never read here; any valid value gives the same states.
 const MODEL_STEP_RETENTION: f32 = 0.9;
 
+/// The range the library holds a state's difficulty to, both ends included: fsrs-rs's `D_MIN` and `D_MAX`, crate-private at this revision; a test holds the two together.
+pub const MODEL_DIFFICULTY_RANGE: [f32; 2] = [1.0, 10.0];
+
 /// The library's default FSRS-7 parameters, for a collection that has no fit yet.
 pub const MODEL_DEFAULT_PARAMETERS: [f32; 34] = fsrs::DEFAULT_PARAMETERS;
 
@@ -51,6 +54,17 @@ pub struct ModelState {
 }
 
 impl ModelState {
+    /// A state stored outside a model's walk, such as a state of the efficiency table's grid read back from the index (`efficiency::EfficiencyTable`).
+    pub fn new(stability: f32, difficulty: f32, stability_fast: f32) -> ModelState {
+        ModelState {
+            inner: MemoryState {
+                stability,
+                difficulty,
+                stability_fast,
+            },
+        }
+    }
+
     pub fn stability(&self) -> f32 {
         self.inner.stability
     }

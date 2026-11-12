@@ -10,10 +10,10 @@ use ezber_core::history::{
 use std::num::NonZeroUsize;
 
 use ezber_core::model::{
-    MODEL_CROSSING_HORIZON_MS, MODEL_DAY_MS, MODEL_DEFAULT_PARAMETERS, MODEL_FIT_SEEDS_MAX,
-    MODEL_FIT_THREADS_MAX, Model, ModelCrossing, ModelError, ModelFallback, ModelFit, ModelFitBest,
-    ModelItems, ModelSeedOutcome, ModelTarget, model_days, model_fit, model_fit_best,
-    model_fit_seeds, model_fit_threads, model_loss,
+    MODEL_CROSSING_HORIZON_MS, MODEL_DAY_MS, MODEL_DEFAULT_PARAMETERS, MODEL_DIFFICULTY_RANGE,
+    MODEL_FIT_SEEDS_MAX, MODEL_FIT_THREADS_MAX, Model, ModelCrossing, ModelError, ModelFallback,
+    ModelFit, ModelFitBest, ModelItems, ModelSeedOutcome, ModelState, ModelTarget, model_days,
+    model_fit, model_fit_best, model_fit_seeds, model_fit_threads, model_loss,
 };
 use ezber_core::model_fingerprint::model_fit_kind;
 
@@ -189,6 +189,29 @@ fn one_more_review_from_a_state_is_the_run_extended_bit_for_bit() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn difficulty_is_held_to_the_range_the_model_states() {
+    let model = default_model();
+    let step = |difficulty: f32| {
+        model
+            .state_after(
+                &ModelState::new(5.0, difficulty, 5.0),
+                DAY_MS as u64,
+                Grade::Good,
+            )
+            .unwrap()
+    };
+    // A difficulty beyond either end steps as the end itself does, and one just inside does not: the library clamps to exactly this range.
+    for (bound, outward) in [
+        (MODEL_DIFFICULTY_RANGE[0], -1.0),
+        (MODEL_DIFFICULTY_RANGE[1], 1.0),
+    ] {
+        assert_eq!(step(bound + 0.01 * outward), step(bound), "{bound}");
+        assert_eq!(step(bound + 40.0 * outward), step(bound), "{bound}");
+        assert_ne!(step(bound - 0.01 * outward), step(bound), "{bound}");
     }
 }
 
