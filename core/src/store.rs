@@ -12,9 +12,11 @@
 //!
 //! The directory is always given by the caller; nothing here knows a default location. Every file is written to `tmp/` first and renamed into place, and the directory is synced after the rename, so a crash leaves either the old file or the new one.
 
+use std::cell::RefCell;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use rusqlite::backup::{Backup, StepResult};
@@ -219,6 +221,8 @@ pub struct Store {
     random: Box<dyn Random>,
     client: EventClient,
     dir_created: bool,
+    /// The ledger last read (`Store::ledger`), with the log's highest `seq` when it was read.
+    ledger: RefCell<Option<(i64, Arc<EventLedger>)>>,
     // Last, so the lock is released only after everything else is closed.
     lock: File,
 }
@@ -513,6 +517,7 @@ impl Store {
             random,
             client,
             dir_created,
+            ledger: RefCell::new(None),
             lock,
         })
     }
@@ -632,8 +637,21 @@ impl Store {
     }
 
     /// The whole log, typed; an event this version cannot read is listed in the ledger, not an error.
-    pub fn ledger(&self) -> Result<EventLedger, Error> {
-        Ok(EventLedger::read(&self.events()?))
+    ///
+    /// Read once and kept while the log is unchanged: a status reads it several times, and reading a long log takes most of a second. The log only grows (a trigger refuses any change or deletion of an event, and only the holder of the store's exclusive lock writes to it), so its highest `seq` names its content; it is asked for on every call, a single indexed query, and a ledger read at another is read again. So the ledger kept cannot differ from the log, whoever appended to it.
+    pub fn ledger(&self) -> Result<Arc<EventLedger>, Error> {
+        let seq_max = event_seq_max(&self.log)?;
+        if let Some((read_at, ledger)) = &*self.ledger.borrow()
+            && *read_at == seq_max
+        {
+            return Ok(Arc::clone(ledger));
+        }
+        let events = self.events()?;
+        // Keyed by what was read, not by the query above, so that the key names exactly the events the ledger holds.
+        let read_at = events.last().map_or(0, |event| event.seq);
+        let ledger = Arc::new(EventLedger::read(&events));
+        *self.ledger.borrow_mut() = Some((read_at, Arc::clone(&ledger)));
+        Ok(ledger)
     }
 
     /// The stored file a media name stands for in the latest import; None for a name it holds no file for.

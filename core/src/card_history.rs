@@ -9,6 +9,7 @@
 //! **Guesses.** A review's guess mark (absent meaning not marked) and a correction's go to the history rule, which counts a guessed answer as not recalled (`history::HistoryInForce::model_grade`); the pressed grade stays in the log. A mark another writer put on a stuck press, which our writer never does, changes nothing (a stuck press is not recalled either way) and is reported.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::Error;
 use crate::anki_read::{AnkiCard, AnkiRevlog};
@@ -378,7 +379,7 @@ pub fn fit_instances(
 /// The latest import and the log, read into what histories, scheduling and reports are built from.
 #[derive(Clone, Debug)]
 pub struct CollectionInputs {
-    pub ledger: EventLedger,
+    pub ledger: Arc<EventLedger>,
     /// Cards of the latest import, by id.
     pub cards: Vec<AnkiCard>,
     pub seen: HashMap<(i64, i64), DeckSeen>,

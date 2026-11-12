@@ -1533,7 +1533,7 @@ impl Session {
     }
 
     pub fn settings(&mut self) -> Result<Settings, Error> {
-        Ok(Settings::current(&self.store.ledger()?))
+        Ok(Settings::current(&*self.store.ledger()?))
     }
 
     /// Records new settings, all of them stated: a value not given keeps the one in force.
@@ -2361,7 +2361,7 @@ impl Session {
     ) -> Result<SessionWritten, Error> {
         let card_id = match self.live.as_ref() {
             Some(live) => live.review_cards.get(review_event_id).copied(),
-            None => reviews_card(&self.store.ledger()?)
+            None => reviews_card(&*self.store.ledger()?)
                 .get(review_event_id)
                 .copied(),
         }

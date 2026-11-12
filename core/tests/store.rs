@@ -522,3 +522,40 @@ fn store_fixture_v1_write() {
     }
     std::fs::write(out.join("events.jsonl"), exported).unwrap();
 }
+
+#[test]
+fn store_ledger_kept_is_the_log_s_after_each_append_and_after_a_write_past_the_store() {
+    use ezber_core::event_ledger::EventLedger;
+    use ezber_core::settings::SettingsChange;
+    let scene = support::SessionScene::with_fixture(&support::AnkiFixture::review_deck_wide(3));
+    let mut session = scene.session();
+    let fresh = |session: &mut ezber_core::session::Session| {
+        EventLedger::read(&session.store().events().unwrap())
+    };
+    let before = session.store().ledger().unwrap();
+    assert_eq!(*before, fresh(&mut session));
+    assert!(
+        std::sync::Arc::ptr_eq(&before, &session.store().ledger().unwrap()),
+        "kept while the log is unchanged"
+    );
+    session
+        .settings_set(&SettingsChange {
+            daily_target_minutes: Some(3.0),
+            ..Default::default()
+        })
+        .unwrap();
+    let after = session.store().ledger().unwrap();
+    assert_ne!(*after, *before);
+    assert_eq!(*after, fresh(&mut session));
+    // A row another connection appends, as no writer of ours can while the store is open, is read all the same.
+    Connection::open(scene.scene.data.join("ezber.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO event (event_id, device_id, format_version, time_ms, utc_offset_minutes, kind, payload) SELECT 'outside', device_id, format_version, time_ms + 1, utc_offset_minutes, kind, payload FROM event ORDER BY seq DESC LIMIT 1",
+            [],
+        )
+        .unwrap();
+    let outside = session.store().ledger().unwrap();
+    assert_ne!(*outside, *after);
+    assert_eq!(*outside, fresh(&mut session));
+}

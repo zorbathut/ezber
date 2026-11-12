@@ -293,7 +293,7 @@ fn a_settings_event_another_writer_made_unusable_keeps_the_previous_values_of_th
     // Before the last event, the indicator's values came from the event before the refused one.
     let mut session = scene.session_bare();
     let ledger = session.store().ledger().unwrap();
-    let mut earlier = ledger.clone();
+    let mut earlier = (*ledger).clone();
     earlier.settings.pop();
     let settings = ezber_core::settings::Settings::current(&earlier);
     assert_eq!(
