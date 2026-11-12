@@ -4,6 +4,8 @@
 //!
 //! Revlog rows are kept for every id ever seen, each in the latest version seen, with the import at which it was first seen, last changed (ignoring `usn`) and last seen. The current revlog is the rows of the latest snapshot; a row last seen earlier has vanished (undone or deleted in Anki), and is current again if it reappears. Cards, notes, decks and note types are those of the latest snapshot.
 //!
+//! It also caches the efficiency table (`efficiency`), which depends on no import: it is kept across imports, and a rebuild leaves it to be built again.
+//!
 //! Also derived per import: which cards of its snapshot cannot be rendered (and why), and, from its media manifest, which media names stood for which blob, which were missing and which folder entries were skipped; these too are the latest import's. For every card and every deck it has had as its home deck, the import in which it was first seen there and whether Anki had it suspended then.
 
 use std::collections::{HashMap, HashSet};
@@ -18,6 +20,7 @@ use crate::anki_read::{
 };
 use crate::anki_render::{AnkiCardsRendered, anki_cards_render};
 use crate::anki_snapshot::snapshot_open;
+use crate::efficiency::EfficiencyStored;
 use crate::error::io_error;
 use crate::media::{
     MediaManifest, MediaManifestEntry, MediaSkipKind, MediaSkipped, media_manifest_read,
@@ -25,7 +28,7 @@ use crate::media::{
 use crate::store::{StorePaths, file_persist, file_temp, sqlite_busy_timeout_set};
 
 /// Bump whenever the index's tables or what is derived into them change; an index built by another version is rebuilt.
-pub const INDEX_VERSION: i64 = 4;
+pub const INDEX_VERSION: i64 = 5;
 
 const INDEX_SCHEMA: &str = "
 CREATE TABLE index_meta (key TEXT PRIMARY KEY NOT NULL, value ANY NOT NULL) STRICT;
@@ -54,6 +57,8 @@ CREATE TABLE card_deck_first_seen (card_id INTEGER NOT NULL, deck_id INTEGER NOT
 CREATE TABLE media (name TEXT PRIMARY KEY NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL) STRICT;
 CREATE TABLE media_missing (name TEXT PRIMARY KEY NOT NULL) STRICT;
 CREATE TABLE media_skipped (name TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL) STRICT;
+-- The latest efficiency table built (`efficiency::EfficiencyStored`), at most one.
+CREATE TABLE efficiency_table (id INTEGER PRIMARY KEY CHECK (id = 1), key TEXT NOT NULL, entries TEXT NOT NULL) STRICT;
 ";
 
 /// One import as the index knows it: the import event and the files it names.
@@ -271,8 +276,13 @@ impl AnkiIndex {
                         found,
                         expected: INDEX_VERSION,
                     },
-                    Some(_) if index.imports()? != imports => IndexRebuildReason::Imports,
-                    Some(_) => return Ok((index, None)),
+                    Some(_) => match index.table_missing()? {
+                        Some(table) => IndexRebuildReason::Unreadable {
+                            detail: format!("it has no {table} table"),
+                        },
+                        None if index.imports()? != imports => IndexRebuildReason::Imports,
+                        None => return Ok((index, None)),
+                    },
                 }
             }
         };
@@ -302,6 +312,25 @@ impl AnkiIndex {
             }
             Err(error) => Err(error.into()),
         }
+    }
+
+    /// The first table `INDEX_SCHEMA` creates that the index lacks, if any: an index recording this version can still lack one, as a development build of the version can leave it.
+    fn table_missing(&self) -> Result<Option<&'static str>, Error> {
+        for table in INDEX_SCHEMA.lines().filter_map(|line| {
+            line.strip_prefix("CREATE TABLE ")?
+                .split_whitespace()
+                .next()
+        }) {
+            let found: i64 = self.connection.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [table],
+                |row| row.get(0),
+            )?;
+            if found == 0 {
+                return Ok(Some(table));
+            }
+        }
+        Ok(None)
     }
 
     fn connection_open(path: &std::path::Path) -> Result<Connection, Error> {
@@ -590,6 +619,32 @@ impl AnkiIndex {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(imports)
+    }
+
+    /// The efficiency table stored, if one is.
+    pub fn efficiency_table_read(&self) -> Result<Option<EfficiencyStored>, Error> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT key, entries FROM efficiency_table WHERE id = 1",
+                [],
+                |row| {
+                    Ok(EfficiencyStored {
+                        key: row.get(0)?,
+                        entries: row.get(1)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Stores an efficiency table in place of any there was.
+    pub fn efficiency_table_write(&self, stored: &EfficiencyStored) -> Result<(), Error> {
+        self.connection.execute(
+            "INSERT OR REPLACE INTO efficiency_table (id, key, entries) VALUES (1, ?1, ?2)",
+            params![stored.key, stored.entries],
+        )?;
+        Ok(())
     }
 
     /// The latest import applied, if any.

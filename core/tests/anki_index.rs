@@ -357,6 +357,52 @@ fn index_version_mismatch_forces_rebuild() {
 }
 
 #[test]
+fn index_lacking_a_table_of_its_version_is_rebuilt() {
+    let scene = Scene::new();
+    let mut store = store_open(&scene.data);
+    store.anki_import(&scene.collection).unwrap();
+    let before = answers(store.index().unwrap());
+    drop(store);
+    let index_path = StorePaths::new(&scene.data).index;
+    let tables: Vec<String> = {
+        let connection = Connection::open(&index_path).unwrap();
+        let mut statement = connection
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'index_meta' ORDER BY name")
+            .unwrap();
+        statement
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert!(
+        tables.contains(&"efficiency_table".to_string()),
+        "{tables:?}"
+    );
+    for table in &tables {
+        {
+            // An index recording this version with one of its tables gone, as a development build of this version could leave it.
+            let connection = Connection::open(&index_path).unwrap();
+            connection
+                .execute(&format!("DROP TABLE {table}"), [])
+                .unwrap();
+        }
+        let mut store = store_open(&scene.data);
+        assert_eq!(answers(store.index().unwrap()), before, "{table}");
+        assert_eq!(
+            store.index().unwrap().efficiency_table_read().unwrap(),
+            None
+        );
+        assert_eq!(
+            store.index_rebuilt(),
+            Some(&IndexRebuildReason::Unreadable {
+                detail: format!("it has no {table} table")
+            })
+        );
+    }
+}
+
+#[test]
 fn index_fresh_index_is_reused() {
     let scene = Scene::new();
     let mut store = store_open(&scene.data);
