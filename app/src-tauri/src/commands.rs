@@ -51,15 +51,15 @@ use crate::dto::{
     EfficiencyNotReadyWhy, ErrorReport, EventSkipped, EventUnreadable, EventWritten, FocusLapse,
     ImportRun, ImportRunRequest, ImportSnapshot, ImportSummary, Indicator, IndicatorAnswerSeconds,
     IndicatorBand, IndicatorDeck, IndicatorEfficiency as DtoEfficiency, IndicatorFinishing,
-    IndicatorLevel, IndicatorReference, IndicatorReturning, LearningConfirm, MediaSkipKind,
-    MediaSkipped, MediaSound, ModelDue, ModelKind, ModelSource, OutlookIntake, OutlookLearners,
-    ReferenceOver, ReferenceUnknownWhy, RevealButton, ReviewAbandonRequest, ReviewAbandoned,
-    ReviewAnswer, ReviewCard, ReviewContinueRequest, ReviewCorrectRequest, ReviewGradeRequest,
-    ReviewNext, ReviewPick, ReviewPrevious, ReviewPreviousCard, ReviewReason, ReviewRevealRequest,
-    ReviewShownRequest, SchedulerAnomaly, SchedulerAnomalyKind as AnomalyKind, SettingsSetRequest,
-    Status, StatusCardLeft, StatusDeck, StatusMedia, StatusModel, StatusModelComparison,
-    StatusModelFingerprint, StatusModelKept, StatusModelReplaced, StatusOutlook, StatusSettings,
-    StatusUnsupported,
+    IndicatorLevel, IndicatorMinimum, IndicatorReference, IndicatorReturning, LearningConfirm,
+    MediaSkipKind, MediaSkipped, MediaSound, ModelDue, ModelKind, ModelSource, OutlookIntake,
+    OutlookLearners, ReferenceOver, ReferenceUnknownWhy, RevealButton, ReviewAbandonRequest,
+    ReviewAbandoned, ReviewAnswer, ReviewCard, ReviewContinueRequest, ReviewCorrectRequest,
+    ReviewGradeRequest, ReviewNext, ReviewPick, ReviewPrevious, ReviewPreviousCard, ReviewReason,
+    ReviewRevealRequest, ReviewShownRequest, SchedulerAnomaly, SchedulerAnomalyKind as AnomalyKind,
+    SettingsSetRequest, Status, StatusCardLeft, StatusDeck, StatusMedia, StatusModel,
+    StatusModelComparison, StatusModelFingerprint, StatusModelKept, StatusModelReplaced,
+    StatusOutlook, StatusSettings, StatusUnsupported,
 };
 
 pub fn app_info(state: &AppState) -> Result<AppInfo, ErrorReport> {
@@ -227,6 +227,10 @@ fn indicator_dto(indicator: &CoreIndicator) -> Result<Indicator, Error> {
         memory_saving_cards: indicator.memory_saving_cards as u64,
         amount_min_minutes: indicator.amount_min_minutes,
         amount_max_minutes: indicator.amount_max_minutes,
+        minimum: match indicator.minimum {
+            CoreMinimum::Setting => IndicatorMinimum::Setting,
+            CoreMinimum::Zero => IndicatorMinimum::Zero,
+        },
         urgent_minutes: amounts.urgent_minutes,
         urgent_cards: indicator.urgent_cards as u64,
         urgent_minutes_min: INDICATOR_URGENT_MINUTES_MIN,
@@ -727,7 +731,7 @@ pub fn guarded<T>(
     })
 }
 
-/// Reads the status even after a panic poisoned the session's lock: reading changes nothing, and the home screen is where the user learns to restart.
+/// Reads the status even after a panic poisoned the session's lock: reading changes nothing, and the home screen is where the user learns to restart. The indicator is Home's: read to decide whether to start, against the setting's minimum.
 pub fn status(state: &AppState) -> Result<Status, ErrorReport> {
     let efficiency_build = state.efficiency_kick();
     let mut locked = state.lock_recovered();

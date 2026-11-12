@@ -113,7 +113,11 @@ on_offer_cards: number,
 /**
  * The cards on offer for the scheduler's own choice that are not yet due, which it offers after all of those.
  */
-not_due_cards: number, memory_saving_minutes: number, memory_saving_cards: number, amount_min_minutes: number, amount_max_minutes: number, urgent_minutes: number, urgent_cards: number, 
+not_due_cards: number, memory_saving_minutes: number, memory_saving_cards: number, 
+/**
+ * The setting's minimum, whatever `minimum` says the level was read against.
+ */
+amount_min_minutes: number, amount_max_minutes: number, minimum: IndicatorMinimum, urgent_minutes: number, urgent_cards: number, 
 /**
  * At least this much urgent work makes it time to work now.
  */
@@ -177,6 +181,11 @@ export type IndicatorFinishing = { cards: number, minutes: number, };
  * The usefulness indicator's level (`ezber_core::indicator::IndicatorLevel`): the owner's five, and `below-good` while the three lowest cannot be told apart (the efficiency of work not due is not estimated). A closed set: the core computes it now.
  */
 export type IndicatorLevel = "work-now" | "good-time" | "take-it-or-leave-it" | "time-to-burn" | "stop" | "below-good";
+
+/**
+ * The minimum amount of work a level below work now was read against (`ezber_core::indicator::IndicatorMinimum`): the setting's (`Indicator::amount_min_minutes`), to decide whether to start, as Home reads it; or none, while reviewing, as each card and the nothing-due screen carry it. A closed set: the core computes it now.
+ */
+export type IndicatorMinimum = "setting" | "zero";
 
 /**
  * The reference rate the urgent cut-off is a multiple of: the median over `cards` cards (or grid states, as `over` says), with the cut-off it gives (the rate at or above which a due card is urgent), or unknown and why.

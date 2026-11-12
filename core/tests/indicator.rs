@@ -1273,13 +1273,16 @@ struct SittingEnd {
     on_offer: bool,
 }
 
-/// One sitting by the owner's rule: the scheduler's picks until the reading before one is below a good time with nothing being finished, or nothing is on offer for a while; each answer drawn against the card's predicted recall. The session puts up a card whatever the reading, so the rule is the sitter's, read from `peek` before each pick.
+/// One sitting by the owner's rule: the scheduler's picks until the reading before one is below a good time with nothing being finished, or nothing is on offer for a while; each answer drawn against the card's predicted recall. The session puts up a card whatever the reading, so the rule is the sitter's, read from `peek` before each pick: before the first, as when deciding whether to start, against the setting's minimum; after it, as while reviewing, against none.
 fn sitting(session: &mut Session, clock: &ClockManual, answers: &mut u64) -> SittingEnd {
     let mut levels = Vec::new();
     loop {
-        let outlook = session
-            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
-            .unwrap();
+        let minimum = if levels.is_empty() {
+            IndicatorMinimum::Setting
+        } else {
+            IndicatorMinimum::Zero
+        };
+        let outlook = session.peek(SchedulerAsk::Next, minimum).unwrap();
         let indicator = outlook.indicator.unwrap();
         let on_offer = matches!(outlook.decision.choice, SchedulerChoice::Card(_));
         if on_offer && !indicator.level.good_or_better() && indicator.finishing.is_none() {
@@ -1305,10 +1308,15 @@ fn sitting(session: &mut Session, clock: &ClockManual, answers: &mut u64) -> Sit
                 }
             },
         };
-        assert_eq!(card.indicator, indicator);
+        // The card comes with the reading while reviewing, which is the sitter's own after the first.
+        if minimum == IndicatorMinimum::Zero {
+            assert_eq!(card.indicator, indicator);
+        }
+        assert_eq!(card.indicator.minimum, IndicatorMinimum::Zero);
         levels.push(card.indicator.level);
         *answers += 1;
-        let recall = f64::from(card.scheduler.predicted_recall.unwrap());
+        // A new card, with no recall to draw against, is passed.
+        let recall = card.scheduler.predicted_recall.map_or(1.0, f64::from);
         let grade = if draw(*answers) < recall {
             Grade::Good
         } else {

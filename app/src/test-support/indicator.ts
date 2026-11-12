@@ -17,7 +17,7 @@ export function efficiencyReadyFixture(): Extract<IndicatorEfficiency, { kind: "
   };
 }
 
-/** A good time to work: 3 minutes of memory-saving work, none of it urgent, the reference known, the cards not yet due on offer after it (those the estimate counts and some more), the owner's own answer seconds. */
+/** A good time to work, read as Home reads it (against the setting's minimum): 3 minutes of memory-saving work, none of it urgent, the reference known, the cards not yet due on offer after it (those the estimate counts and some more), the owner's own answer seconds. */
 export function indicatorFixture(overrides: Partial<Indicator> = {}): Indicator {
   return {
     now_ms: 1_800_000_000_000,
@@ -28,6 +28,7 @@ export function indicatorFixture(overrides: Partial<Indicator> = {}): Indicator 
     memory_saving_cards: 30,
     amount_min_minutes: 2,
     amount_max_minutes: 30,
+    minimum: "setting",
     urgent_minutes: 0,
     urgent_cards: 0,
     urgent_minutes_min: 1,
@@ -46,4 +47,9 @@ export function indicatorFixture(overrides: Partial<Indicator> = {}): Indicator 
     caveat_long_range: false,
     ...overrides,
   };
+}
+
+/** `indicatorFixture` read as a card put up carries it, while reviewing (against no minimum). */
+export function indicatorReviewingFixture(overrides: Partial<Indicator> = {}): Indicator {
+  return indicatorFixture({ minimum: "zero", ...overrides });
 }

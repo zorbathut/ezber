@@ -1,9 +1,11 @@
-//! The usefulness indicator in the session: what `peek` and each pick carry, what every review and abandonment records, the reference rate following each of the model, the threshold, the re-show gap and the answer times, and the display states of a sitting.
+//! The usefulness indicator in the session: what `peek` and each pick carry, under the reading for deciding whether to start and the one while reviewing, what every review and abandonment records, the reference rate following each of the model, the threshold, the re-show gap and the answer times, and the display states of a sitting.
 
 mod support;
 
 use ezber_core::answer_time::AnswerSecondsSource;
-use ezber_core::event::{EventBody, EventIndicatorLevel, EventRevealButton, EventSchedulerReason};
+use ezber_core::event::{
+    EventBody, EventIndicatorLevel, EventIndicatorMinimum, EventRevealButton, EventSchedulerReason,
+};
 use ezber_core::history::Grade;
 use ezber_core::indicator::{Indicator, IndicatorLevel, IndicatorMinimum, IndicatorReference};
 use ezber_core::scheduler::{SchedulerAsk, SchedulerChoice};
@@ -11,9 +13,19 @@ use ezber_core::session::{Session, SessionNext, SessionPhase, SessionPresented, 
 use ezber_core::settings::SettingsChange;
 use support::{AnkiFixture, FIT_FLAT_PARAMETERS, FIXTURE_DECK_TURKISH, SessionScene, revlog_kind};
 
+/// The reading for deciding whether to start, as Home and `status` show it.
 fn indicator_now(session: &mut Session) -> Indicator {
+    indicator_under(session, IndicatorMinimum::Setting)
+}
+
+/// The reading while reviewing, as each pick carries it.
+fn indicator_reviewing(session: &mut Session) -> Indicator {
+    indicator_under(session, IndicatorMinimum::Zero)
+}
+
+fn indicator_under(session: &mut Session, minimum: IndicatorMinimum) -> Indicator {
     session
-        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+        .peek(SchedulerAsk::Next, minimum)
         .unwrap()
         .indicator
         .unwrap()
@@ -85,10 +97,15 @@ fn every_review_and_abandonment_records_what_the_indicator_said_for_the_schedule
     );
     assert_eq!(indicator.due.len(), 41);
     assert_eq!(indicator.answer.source, AnswerSecondsSource::Default);
-    // A due pick: the record keeps the presented reading and the card's own rate.
+    // A due pick: the record keeps the presented reading, the one while reviewing, and the card's own rate. Here every card is urgent, so both readings say work now.
+    let reviewing = indicator_reviewing(&mut session);
+    assert_eq!(
+        (indicator.level, reviewing.level),
+        (IndicatorLevel::WorkNow, IndicatorLevel::WorkNow)
+    );
     let card = presented(session.review_next().unwrap());
     assert_eq!(card.scheduler.pick_reason, Some(EventSchedulerReason::Due));
-    assert_eq!(card.indicator, indicator);
+    assert_eq!(card.indicator, reviewing);
     let SchedulerChoice::Card(pick) = session
         .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
         .unwrap()
@@ -106,7 +123,7 @@ fn every_review_and_abandonment_records_what_the_indicator_said_for_the_schedule
     answer(&mut session, Grade::Good);
     // A new card asked for: the reading for the scheduler's own choice at that moment.
     let new = presented(session.review_new().unwrap());
-    assert_eq!(new.indicator, indicator_now(&mut session));
+    assert_eq!(new.indicator, indicator_reviewing(&mut session));
     assert_eq!(new.scheduler.indicator.as_ref().unwrap().u, None);
     session.review_abandon(None, Vec::new()).unwrap();
     let events = session.store().events().unwrap();
@@ -121,6 +138,7 @@ fn every_review_and_abandonment_records_what_the_indicator_said_for_the_schedule
             .indicator
             .unwrap_or_else(|| panic!("seq {} records the indicator", event.seq));
         assert!(indicator.level.is_some() && indicator.memory_saving_minutes.is_some());
+        assert_eq!(indicator.amount_min, Some(EventIndicatorMinimum::Zero));
         records += 1;
     }
     assert_eq!(records, 2);
@@ -207,11 +225,16 @@ fn a_first_day_in_a_sitting_reads_as_finishing_and_returning_cards_as_coming_bac
     let soon = finishing.returning_soon.unwrap();
     assert_eq!(soon.cards, 1);
     assert!(soon.first_at_ms > finishing.now_ms);
-    // The record says so on a pick made then.
+    // While reviewing, the learned card due and the other new card are work enough, however little: a good time, which the record says on a pick made then.
+    let reviewing = indicator_reviewing(&mut session);
+    assert_eq!(
+        (reviewing.level, reviewing.finishing),
+        (IndicatorLevel::GoodTime, None)
+    );
     let next = presented(session.review_next().unwrap());
     assert_eq!(
         next.scheduler.indicator.unwrap().level,
-        Some(EventIndicatorLevel::Finishing)
+        Some(EventIndicatorLevel::GoodTime)
     );
     session.review_abandon(None, Vec::new()).unwrap();
     // The deck's intake: one card introduced this week, one left.
@@ -242,9 +265,9 @@ fn a_first_day_in_a_sitting_reads_as_finishing_and_returning_cards_as_coming_bac
 }
 
 #[test]
-fn below_a_good_time_the_step_still_puts_the_scheduler_s_pick_up_with_the_reading_of_its_own_survey()
+fn below_a_good_time_to_start_the_step_still_puts_the_scheduler_s_pick_up_with_the_reading_of_its_own_survey_while_reviewing()
  {
-    // The plain review deck: below a good time, with the learned card due and two new cards on offer.
+    // The plain review deck: below a good time to start, with the learned card due and two new cards on offer.
     let scene = SessionScene::new();
     let mut session = scene.session();
     scene.clock.step_set(0);
@@ -261,10 +284,239 @@ fn below_a_good_time_the_step_still_puts_the_scheduler_s_pick_up_with_the_readin
     else {
         panic!("a card is on offer")
     };
+    let reviewing = indicator_reviewing(&mut session);
     let card = presented(session.review_next().unwrap());
     assert_eq!(
         (card.card_id.as_str(), &card.indicator),
-        (pick.card_id.as_str(), &before)
+        (pick.card_id.as_str(), &reviewing)
+    );
+    // The same cards on offer, read while reviewing: a good time.
+    assert_eq!(card.indicator.level, IndicatorLevel::GoodTime);
+    assert_eq!(
+        (card.indicator.amounts, card.indicator.on_offer_cards),
+        (before.amounts, before.on_offer_cards)
     );
     assert_eq!(session.phase(), SessionPhase::Presented);
+}
+
+fn recipe_small() -> ezber_core::efficiency::EfficiencyRecipe {
+    ezber_core::efficiency::EfficiencyRecipe {
+        deck_cards: 40,
+        deck_days: 30,
+        deck_new_per_day: 10,
+        deck_new_days: 4,
+        deck_seed: 777,
+        sample_days: vec![1, 5, 12, 29],
+        cell_states_max: 2,
+        cell_draw_seed: 6,
+        cell_draw_share: 0.5,
+        replicates: 2,
+        replicate_seed: 11,
+        horizon_days: 40,
+    }
+}
+
+/// The level the early work alone gives while reviewing: a good time with any card at the good cut-off on offer, and so on down.
+fn level_of_early(indicator: &Indicator) -> IndicatorLevel {
+    let early = indicator.amounts.early.unwrap();
+    if early.good.cards > 0 {
+        IndicatorLevel::GoodTime
+    } else if early.fair.cards > 0 {
+        IndicatorLevel::TakeItOrLeaveIt
+    } else if early.low.cards > 0 {
+        IndicatorLevel::TimeToBurn
+    } else {
+        IndicatorLevel::Stop
+    }
+}
+
+/// The record's level as the indicator's.
+fn level_recorded(card: &SessionPresented) -> EventIndicatorLevel {
+    card.scheduler
+        .indicator
+        .as_ref()
+        .unwrap()
+        .level
+        .clone()
+        .unwrap()
+}
+
+#[test]
+fn a_sitting_reads_a_good_time_through_its_last_due_card_under_the_minimum_then_drops_by_the_early_cards_efficiency()
+ {
+    use ezber_core::event::EventIndicatorLevel::{GoodTime, Stop, TakeItOrLeaveIt, TimeToBurn};
+    let scene = SessionScene::with_fixture(&support::minimum_sitting_fixture());
+    let mut session = scene.session();
+    support::minimum_sitting_prepare(&scene, &mut session, recipe_small());
+    let sitting_from = session.store().events().unwrap().len();
+    let picks = support::minimum_sitting(&scene, &mut session);
+    let due = picks
+        .iter()
+        .take_while(|pick| pick.card.scheduler.pick_reason == Some(EventSchedulerReason::Due))
+        .count();
+    assert!(due >= 2, "{due}");
+    for (place, pick) in picks.iter().enumerate() {
+        let card = &pick.card;
+        // Each card carries the reading while reviewing, and its record says so.
+        assert_eq!(card.indicator.minimum, IndicatorMinimum::Zero);
+        assert_eq!(
+            card.scheduler.indicator.as_ref().unwrap().amount_min,
+            Some(EventIndicatorMinimum::Zero)
+        );
+        // Deciding whether to start, every moment of the sitting is under the minimum of two minutes: below a good time.
+        assert_eq!(pick.starting.minimum, IndicatorMinimum::Setting);
+        assert!(
+            !pick.starting.level.good_or_better(),
+            "{place}: {:?}",
+            pick.starting.level
+        );
+        if place < due {
+            // A due card on offer, however little, is a good time while reviewing, down to the last.
+            assert!(card.indicator.amounts.memory_saving_minutes > 0.0);
+            assert!(card.indicator.amounts.memory_saving_minutes < 2.0);
+            assert_eq!(level_recorded(card), GoodTime, "{place}");
+        } else {
+            // Then only cards not yet due: the level is the best of them, by efficiency.
+            assert_eq!(
+                card.scheduler.pick_reason,
+                Some(EventSchedulerReason::Early),
+                "{place}"
+            );
+            assert_eq!(card.indicator.amounts.memory_saving_minutes, 0.0);
+            assert_eq!(
+                card.indicator.level,
+                level_of_early(&card.indicator),
+                "{place}"
+            );
+        }
+    }
+    let levels: Vec<EventIndicatorLevel> = picks[due..]
+        .iter()
+        .map(|pick| level_recorded(&pick.card))
+        .collect();
+    assert_eq!(levels.first(), Some(&GoodTime), "{levels:?}");
+    assert_eq!(levels.last(), Some(&Stop), "{levels:?}");
+    for level in [TakeItOrLeaveIt, TimeToBurn] {
+        assert!(levels.contains(&level), "{level:?} in {levels:?}");
+    }
+    assert_eq!(session.live_verify().unwrap(), Vec::<String>::new());
+    // Every record is worked out again, its reading under the minimum it states.
+    let events = session.store().events().unwrap();
+    drop(session);
+    let checked = support::records_rebuilt_check(
+        &scene.scene.data,
+        &events,
+        Some(recipe_small()),
+        &mut Default::default(),
+    );
+    assert!(
+        checked
+            .iter()
+            .all(|checked| checked.minimum == IndicatorMinimum::Zero)
+    );
+    // The last due card's record, read again to decide whether to start: below a good time.
+    let last_due = events[sitting_from..]
+        .iter()
+        .rfind(|event| matches!(event.body(), Ok(EventBody::Review(review)) if review.scheduler.pick_reason == Some(EventSchedulerReason::Due)))
+        .unwrap();
+    let EventBody::Review(review) = last_due.body().unwrap() else {
+        panic!("a review")
+    };
+    let before = tempfile::tempdir().unwrap();
+    support::store_copy_before(&scene.scene.data, last_due.seq, &before.path().join("data"));
+    let clock = support::ClockManual::new(review.scheduler.decided_ms, 0);
+    let mut again = Session::new(
+        support::store_open_clock(&before.path().join("data"), &clock, 9),
+        ezber_core::template::MediaBase::new(support::SESSION_MEDIA_BASE).unwrap(),
+    );
+    again.efficiency_recipe_set(recipe_small());
+    again
+        .efficiency_build(std::num::NonZeroUsize::new(2).unwrap())
+        .unwrap();
+    let reviewing = indicator_reviewing(&mut again);
+    let starting = indicator_now(&mut again);
+    assert_eq!(reviewing.level, IndicatorLevel::GoodTime);
+    assert!(!starting.level.good_or_better(), "{:?}", starting.level);
+}
+
+#[test]
+fn records_of_the_rule_before_read_against_the_setting_s_minimum_and_without_it_stated_are_worked_out_under_it()
+ {
+    let mut runs = Vec::new();
+    for minimum in [IndicatorMinimum::Zero, IndicatorMinimum::Setting] {
+        let scene = SessionScene::with_fixture(&support::minimum_sitting_fixture());
+        let mut session = scene.session();
+        session.review_minimum_set(minimum);
+        support::minimum_sitting_prepare(&scene, &mut session, recipe_small());
+        let picks = support::minimum_sitting(&scene, &mut session);
+        let words = match minimum {
+            IndicatorMinimum::Zero => EventIndicatorMinimum::Zero,
+            IndicatorMinimum::Setting => EventIndicatorMinimum::Setting,
+        };
+        for pick in &picks {
+            assert_eq!(pick.card.indicator.minimum, minimum);
+        }
+        let events = session.store().events().unwrap();
+        // Each rule's records say which it is.
+        for event in &events {
+            let EventBody::Review(review) = event.body().unwrap() else {
+                continue;
+            };
+            assert_eq!(
+                review.scheduler.indicator.unwrap().amount_min,
+                Some(words.clone())
+            );
+        }
+        drop(session);
+        let checked = support::records_rebuilt_check(
+            &scene.scene.data,
+            &events,
+            Some(recipe_small()),
+            &mut Default::default(),
+        );
+        assert!(checked.iter().all(|checked| checked.minimum == minimum));
+        let levels: Vec<EventIndicatorLevel> = picks
+            .iter()
+            .map(|pick| level_recorded(&pick.card))
+            .collect();
+        runs.push((scene, levels));
+    }
+    // The same picks, read differently: the due cards a good time while reviewing, below it under the setting's minimum.
+    assert_eq!(runs[0].1.len(), runs[1].1.len());
+    assert_ne!(runs[0].1, runs[1].1);
+    assert_eq!(runs[0].1.first(), Some(&EventIndicatorLevel::GoodTime));
+    assert_eq!(runs[1].1.first(), Some(&EventIndicatorLevel::Stop));
+    // The rule before with the minimum left out, as records written before the field existed: worked out again against the setting's, and found again.
+    let (scene, _) = &runs[1];
+    let unstated = tempfile::tempdir().unwrap();
+    let unstated_data = unstated.path().join("data");
+    support::store_copy_before(&scene.scene.data, i64::MAX, &unstated_data);
+    let connection = rusqlite::Connection::open(unstated_data.join("ezber.db")).unwrap();
+    connection
+        .execute_batch(
+            "DROP TRIGGER event_append_only_update;
+             UPDATE event SET payload = json_remove(payload, '$.scheduler.indicator.amount_min') WHERE kind IN ('review', 'review-abandoned');",
+        )
+        .unwrap();
+    drop(connection);
+    let events = support::store_open(&unstated_data).events().unwrap();
+    let mut reviews = 0;
+    for event in &events {
+        if let Ok(EventBody::Review(review)) = event.body() {
+            assert_eq!(review.scheduler.indicator.unwrap().amount_min, None);
+            reviews += 1;
+        }
+    }
+    let checked = support::records_rebuilt_check(
+        &unstated_data,
+        &events,
+        Some(recipe_small()),
+        &mut Default::default(),
+    );
+    assert_eq!(checked.len(), reviews);
+    assert!(
+        checked
+            .iter()
+            .all(|checked| checked.minimum == IndicatorMinimum::Setting)
+    );
 }

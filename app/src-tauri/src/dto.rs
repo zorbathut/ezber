@@ -532,6 +532,14 @@ pub enum IndicatorLevel {
     BelowGood,
 }
 
+/// The minimum amount of work a level below work now was read against (`ezber_core::indicator::IndicatorMinimum`): the setting's (`Indicator::amount_min_minutes`), to decide whether to start, as Home reads it; or none, while reviewing, as each card and the nothing-due screen carry it. A closed set: the core computes it now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum IndicatorMinimum {
+    Setting,
+    Zero,
+}
+
 /// Cards in their first day being finished in a sitting, which the display shows in place of a level below a good time.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -696,8 +704,10 @@ pub struct Indicator {
     pub not_due_cards: u64,
     pub memory_saving_minutes: f64,
     pub memory_saving_cards: u64,
+    /// The setting's minimum, whatever `minimum` says the level was read against.
     pub amount_min_minutes: f64,
     pub amount_max_minutes: f64,
+    pub minimum: IndicatorMinimum,
     pub urgent_minutes: f64,
     pub urgent_cards: u64,
     /// At least this much urgent work makes it time to work now.

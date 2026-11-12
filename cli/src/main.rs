@@ -922,7 +922,7 @@ fn model_status_text(out: &mut String, model: &SessionModelStatus, threshold: f3
     }
 }
 
-/// What `status` says of the usefulness indicator: its reading for the scheduler's own choice now, or why there is none.
+/// What `status` says of the usefulness indicator: its reading for the scheduler's own choice now, to decide whether to start (against the setting's minimum), or why there is none.
 fn status_indicator_text(out: &mut String, session: &mut Session) -> Result<(), Failure> {
     match session.peek(SchedulerAsk::Next, IndicatorMinimum::Setting) {
         Ok(outlook) => {
@@ -931,7 +931,7 @@ fn status_indicator_text(out: &mut String, session: &mut Session) -> Result<(), 
                     "the scheduler's own choice came with no indicator".to_string(),
                 ))
             })?;
-            indicator_text(out, &indicator, &outlook.settings);
+            indicator_text(out, &indicator);
         }
         // Nothing to schedule (no import or no model): status says why above.
         Err(Error::User(error)) => out_line!(out, "indicator: unavailable: {error}"),
@@ -1680,7 +1680,7 @@ fn efficiency_status_text(out: &mut String, efficiency: &SessionEfficiency) {
 }
 
 /// The efficiency of work not due: minutes at each of the settings' cut-offs of the cards not of the guessable kind, and those of the guessable kind left out; or why it is not estimated.
-fn efficiency_text(out: &mut String, indicator: &Indicator, settings: &Settings) {
+fn efficiency_text(out: &mut String, indicator: &Indicator) {
     match &indicator.efficiency {
         IndicatorEfficiency::NotReady(EfficiencyNotReady::Unsupported { reason }) => out_line!(
             out,
@@ -1752,7 +1752,7 @@ fn efficiency_text(out: &mut String, indicator: &Indicator, settings: &Settings)
                     out,
                     "    not due at {} or better: {} minutes ({}), the model's estimate",
                     percent_text(band.cutoff),
-                    figure_beside(band.minutes, 1, &[settings.amount_min_minutes]),
+                    figure_beside(band.minutes, 1, &[indicator.minimum_minutes()]),
                     cards_text(band.cards)
                 );
             }
@@ -1772,29 +1772,41 @@ fn efficiency_text(out: &mut String, indicator: &Indicator, settings: &Settings)
     }
 }
 
-/// What the usefulness indicator says, and the numbers behind it.
-fn indicator_text(out: &mut String, indicator: &Indicator, settings: &Settings) {
+/// What the usefulness indicator says, and the numbers behind it. A reading while reviewing says so, as its level can be higher than the reading to decide whether to start at the same moment.
+fn indicator_text(out: &mut String, indicator: &Indicator) {
     let amounts = &indicator.amounts;
+    let (name, minimum) = match indicator.minimum {
+        IndicatorMinimum::Setting => (
+            "indicator",
+            format!("a minimum of {}", indicator.amount_min_minutes),
+        ),
+        IndicatorMinimum::Zero => (
+            "indicator while reviewing",
+            format!(
+                "no minimum while reviewing (to start, {})",
+                indicator.amount_min_minutes
+            ),
+        ),
+    };
     match indicator.finishing {
         Some(finishing) => out_line!(
             out,
-            "indicator: finishing {} (in their first day or returning after a lapse), about {:.1} minutes (below a good time: {})",
+            "{name}: finishing {} (in their first day or returning after a lapse), about {:.1} minutes (below a good time: {})",
             cards_text(finishing.cards),
             finishing.minutes,
             level_numbered_text(indicator.level)
         ),
-        None => out_line!(out, "indicator: {}", level_numbered_text(indicator.level)),
+        None => out_line!(out, "{name}: {}", level_numbered_text(indicator.level)),
     }
     out_line!(
         out,
-        "  memory-saving work: {} minutes ({}) against a minimum of {} and a maximum of {}",
+        "  memory-saving work: {} minutes ({}) against {minimum} and a maximum of {}",
         figure_beside(
             amounts.memory_saving_minutes,
             1,
-            &[indicator.amount_min_minutes, indicator.amount_max_minutes]
+            &[indicator.minimum_minutes(), indicator.amount_max_minutes]
         ),
         cards_text(indicator.memory_saving_cards),
-        indicator.amount_min_minutes,
         indicator.amount_max_minutes
     );
     match indicator.reference {
@@ -1825,7 +1837,7 @@ fn indicator_text(out: &mut String, indicator: &Indicator, settings: &Settings) 
         out,
         "  new cards that fit: {}, {} minutes",
         indicator.new_fit_cards,
-        figure_beside(amounts.new_fit_minutes, 1, &[indicator.amount_min_minutes])
+        figure_beside(amounts.new_fit_minutes, 1, &[indicator.minimum_minutes()])
     );
     if let Some(returning) = indicator.returning_soon {
         out_line!(
@@ -1901,7 +1913,7 @@ fn indicator_text(out: &mut String, indicator: &Indicator, settings: &Settings) 
             ),
         }
     );
-    efficiency_text(out, indicator, settings);
+    efficiency_text(out, indicator);
     if indicator.caveat_long_range {
         out_line!(
             out,
@@ -1934,15 +1946,21 @@ fn efficiency_build_run(data: &DataDir) -> Result<(), Failure> {
 
 fn next_run(data: &DataDir) -> Result<(), Failure> {
     let mut session = session_open(data, StoreOpenMode::ReadOnly)?;
-    let outlook = session.peek(SchedulerAsk::Next, IndicatorMinimum::Setting)?;
-    let indicator = outlook.indicator.clone().ok_or_else(|| {
-        Error::Internal("the scheduler's own choice has no indicator".to_string())
-    })?;
+    let (outlook, indicator) = next_outlook(&mut session)?;
     stdout_write(&next_text(
         &outlook,
         "the scheduler's own choice",
         &indicator,
     ))
+}
+
+/// The scheduler's own choice now, as `next` shows it: with the indicator read as while reviewing, as the card put up will carry it.
+fn next_outlook(session: &mut Session) -> Result<(SessionOutlook, Indicator), Error> {
+    let outlook = session.peek(SchedulerAsk::Next, IndicatorMinimum::Zero)?;
+    let indicator = outlook.indicator.clone().ok_or_else(|| {
+        Error::Internal("the scheduler's own choice has no indicator".to_string())
+    })?;
+    Ok((outlook, indicator))
 }
 
 /// What `next` prints for a decision, with what was asked and the indicator at its moment.
@@ -1973,7 +1991,7 @@ fn next_text(outlook: &SessionOutlook, asked: &str, indicator: &Indicator) -> St
             nothing.any_at_ms().map_or("never".to_string(), time_text)
         ),
     }
-    indicator_text(&mut out, indicator, &outlook.settings);
+    indicator_text(&mut out, indicator);
     out_line!(
         out,
         "lapse returns pending: {}",
@@ -2642,11 +2660,11 @@ mod tests {
         // A new card failed: a learner, waiting for its re-show; `next` says so.
         review_once_run(&data, RevealArg::Show, Some(1), SchedulerAsk::New, false)
             .unwrap_or_else(|_| panic!("review-once"));
-        let outlook = session_open(&data, StoreOpenMode::ReadOnly)
-            .unwrap_or_else(|_| panic!("open"))
-            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
-            .unwrap_or_else(|_| panic!("peek"));
-        let text = next_text(&outlook, "", outlook.indicator.as_ref().unwrap());
+        let (outlook, indicator) = next_outlook(
+            &mut session_open(&data, StoreOpenMode::ReadOnly).unwrap_or_else(|_| panic!("open")),
+        )
+        .unwrap_or_else(|_| panic!("next"));
+        let text = next_text(&outlook, "", &indicator);
         assert_eq!(outlook.decision.survey.learners().waiting, 1);
         for needle in ["learners:", "study:", "new cards that fit:"] {
             assert!(text.contains(needle), "{needle} in {text}");
@@ -2721,13 +2739,10 @@ mod tests {
             session_open(&data, StoreOpenMode::ReadOnly).unwrap_or_else(|_| panic!("open"));
         let mut status = String::new();
         status_indicator_text(&mut status, &mut session).unwrap_or_else(|_| panic!("status"));
-        let outlook = session
-            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
-            .unwrap_or_else(|_| panic!("peek"));
-        let next = next_text(&outlook, "", outlook.indicator.as_ref().unwrap());
+        let (outlook, indicator) = next_outlook(&mut session).unwrap_or_else(|_| panic!("next"));
+        let next = next_text(&outlook, "", &indicator);
         for text in [&status, &next] {
             for needle in [
-                "indicator: ",
                 "memory-saving work:",
                 "urgent:",
                 "cost of waiting another day:",
@@ -2736,6 +2751,92 @@ mod tests {
             ] {
                 assert!(text.contains(needle), "{needle} in {text}");
             }
+        }
+    }
+
+    #[test]
+    fn status_reads_the_indicator_to_start_and_next_and_review_once_as_while_reviewing() {
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir {
+            data_dir: root.path().join("data"),
+        };
+        fixture_copy(&data.data_dir);
+        handover_run(&data, 1_700_000_000_001).unwrap_or_else(|_| panic!("handover"));
+        model_default_run(&data).unwrap_or_else(|_| panic!("model-default"));
+        let mut session =
+            session_open(&data, StoreOpenMode::ReadOnly).unwrap_or_else(|_| panic!("open"));
+        // The learned card due and two new cards: far under the minimum to start, work enough while reviewing.
+        let mut status = String::new();
+        status_indicator_text(&mut status, &mut session).unwrap_or_else(|_| panic!("status"));
+        let (outlook, indicator) = next_outlook(&mut session).unwrap_or_else(|_| panic!("next"));
+        let next = next_text(&outlook, "", &indicator);
+        let starting = session
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+            .unwrap_or_else(|_| panic!("peek"))
+            .indicator
+            .unwrap();
+        assert_eq!(
+            (starting.level, indicator.level, indicator.minimum),
+            (
+                IndicatorLevel::BelowGood,
+                IndicatorLevel::GoodTime,
+                IndicatorMinimum::Zero
+            )
+        );
+        let line = |text: &str, prefix: &str| {
+            text.lines()
+                .find(|line| line.starts_with(prefix))
+                .unwrap_or_else(|| panic!("{prefix} in {text}"))
+                .to_string()
+        };
+        // Each names its own reading, and the two lines read differently.
+        assert!(status.starts_with("indicator: "), "{status}");
+        assert!(next.contains("\nindicator while reviewing: "), "{next}");
+        assert_ne!(
+            line(&status, "  memory-saving work:"),
+            line(&next, "  memory-saving work:")
+        );
+        assert!(status.contains(&level_numbered_text(IndicatorLevel::BelowGood)));
+        assert!(next.contains(&level_numbered_text(IndicatorLevel::GoodTime)));
+        drop(session);
+        // The review `review-once` writes records the reading while reviewing.
+        review_once_run(&data, RevealArg::Show, Some(3), SchedulerAsk::Next, false)
+            .unwrap_or_else(|_| panic!("review-once"));
+        let store = store_open(&data, StoreOpenMode::ReadOnly).unwrap_or_else(|_| panic!("open"));
+        let last: serde_json::Value =
+            serde_json::from_str(&store.events().unwrap().last().unwrap().payload).unwrap();
+        assert_eq!(
+            (
+                &last["scheduler"]["indicator"]["level"],
+                &last["scheduler"]["indicator"]["amount_min"]
+            ),
+            (&serde_json::json!("good-time"), &serde_json::json!("zero"))
+        );
+    }
+
+    #[test]
+    fn work_near_none_while_reviewing_never_reads_as_none() {
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir {
+            data_dir: root.path().join("data"),
+        };
+        fixture_copy(&data.data_dir);
+        handover_run(&data, 1_700_000_000_001).unwrap_or_else(|_| panic!("handover"));
+        model_default_run(&data).unwrap_or_else(|_| panic!("model-default"));
+        let mut session =
+            session_open(&data, StoreOpenMode::ReadOnly).unwrap_or_else(|_| panic!("open"));
+        let (_, mut indicator) = next_outlook(&mut session).unwrap_or_else(|_| panic!("next"));
+        // A few seconds of work: against no minimum it is a level's worth, and shown as more than none.
+        indicator.amounts.memory_saving_minutes = 0.04;
+        indicator.amounts.new_fit_minutes = 0.04;
+        let mut out = String::new();
+        indicator_text(&mut out, &indicator);
+        for prefix in ["  memory-saving work: ", "  new cards that fit: "] {
+            let line = out
+                .lines()
+                .find(|line| line.starts_with(prefix))
+                .unwrap_or_else(|| panic!("{prefix} in {out}"));
+            assert!(line.contains("0.04 minutes"), "{line}");
         }
     }
 

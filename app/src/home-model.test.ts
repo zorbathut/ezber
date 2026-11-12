@@ -20,6 +20,7 @@ import {
   homeWakeAtMs,
   INDICATOR_ESTIMATE_MARK,
   INDICATOR_NOTE,
+  INDICATOR_REVIEW_BELOW_GOOD,
   importPathInitial,
   indicatorCompactText,
   indicatorEfficiencyLines,
@@ -27,6 +28,7 @@ import {
   indicatorHeadline,
   indicatorLevelText,
   indicatorLines,
+  indicatorMinimumMinutes,
   indicatorOfferText,
   indicatorReturningText,
   intakeText,
@@ -46,7 +48,7 @@ import {
   shellQuote,
   timeLocalText,
 } from "./home-model";
-import { efficiencyReadyFixture, indicatorFixture } from "./test-support/indicator";
+import { efficiencyReadyFixture, indicatorFixture, indicatorReviewingFixture } from "./test-support/indicator";
 import { settingsFixture, statusFixture } from "./test-support/status";
 
 const SETTINGS: StatusSettings = settingsFixture();
@@ -455,6 +457,29 @@ describe("what Home says of the indicator", () => {
     const one = indicatorReturningText(indicatorFixture({ returning_soon: { cards: 1, first_at_ms: now + 9 * 60_000 } }), now);
     expect(new Set([soon, later, one]).size).toBe(3);
     expect(later).toContain(durationText(9 * 60_000));
+  });
+
+  it("reads the review screen's line against the minimum in force, which while reviewing is none, and names no minimum", () => {
+    const reviewing = indicatorReviewingFixture({ memory_saving_minutes: 0.02, memory_saving_cards: 1 });
+    expect(indicatorMinimumMinutes(reviewing)).toBe(0);
+    expect(indicatorMinimumMinutes(indicatorFixture())).toBe(2);
+    // Any work left never reads as none.
+    expect(indicatorCompactText(reviewing, now)).toContain("0.02");
+    expect(indicatorCompactText(indicatorReviewingFixture({ memory_saving_minutes: 0, memory_saving_cards: 0 }), now)).toContain("0.0");
+    expect(indicatorCompactText(reviewing, now)).not.toContain("minimum");
+  });
+
+  it("says below a good time differently to someone already reviewing than Home does", () => {
+    const untold = indicatorReviewingFixture({ level: "below-good", memory_saving_minutes: 0, memory_saving_cards: 0 });
+    const compact = indicatorCompactText(untold, now);
+    expect(compact).not.toContain(indicatorHeadline(untold));
+    expect(compact).toContain(INDICATOR_REVIEW_BELOW_GOOD);
+    // Every other level, and finishing, reads as on Home.
+    for (const level of ["work-now", "good-time", "take-it-or-leave-it", "time-to-burn", "stop"] as const) {
+      expect(indicatorCompactText(indicatorReviewingFixture({ level }), now)).toContain(indicatorLevelText(level));
+    }
+    const finishing = indicatorReviewingFixture({ level: "below-good", finishing: { cards: 2, minutes: 0.8 } });
+    expect(indicatorCompactText(finishing, now)).toContain(indicatorHeadline(finishing));
   });
 
   it("puts the level, the work left and the cards coming back on one compact line", () => {

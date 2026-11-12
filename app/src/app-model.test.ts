@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { type AppDeps, appModelCreate } from "./app-model.svelte";
 import type { CommandName, Commands, ReviewNext, Status } from "./generated/ipc";
-import { indicatorFixture } from "./test-support/indicator";
+import { reviewStateIndicator } from "./review-screen";
+import { indicatorReviewingFixture } from "./test-support/indicator";
 import { statusFixture } from "./test-support/status";
 
 const MINUTE_MS = 60_000;
@@ -81,7 +82,7 @@ function nothingNow(): ReviewNext {
     lapse_returns_pending: 0,
     learners: { on_offer: 0, waiting: 0 },
     intake: { study_minutes: 0, target_minutes: 20, learning_cards: 0, learning_minutes: 0, admitted: true, new_fit: 0 },
-    indicator: indicatorFixture({ level: "below-good" }),
+    indicator: indicatorReviewingFixture({ level: "below-good" }),
   };
 }
 
@@ -142,5 +143,36 @@ describe("Home's status", () => {
     s.app.focusChanged(false, s.nowMs());
     await s.settle();
     expect(s.statuses()).toBe(1);
+  });
+});
+
+describe("the indicator's readings", () => {
+  /** The reading Home shows. */
+  const homeIndicator = (status: Status | undefined) => (status === undefined || status.outlook.kind === "unavailable" ? undefined : status.outlook.indicator);
+
+  it("are the review screen's own while it is up, and Home's from a status read afresh once the sitting ends", async () => {
+    const s = scene(statusReady());
+    await s.app.start();
+    // The review screen shows what the review step sent: here nothing due, read while reviewing.
+    await s.app.reviewStart(false);
+    const review = s.app.model.review;
+    const reviewing = review === undefined ? undefined : reviewStateIndicator(review.state);
+    expect(reviewing?.minimum).toBe("zero");
+    // Meanwhile the core's reading to start has changed; Home, back, shows it, not the review screen's nor its own from before.
+    const before = homeIndicator(s.app.model.status);
+    const after = statusReady();
+    if (after.outlook.kind === "unavailable") {
+      throw new Error("the fixture has an outlook");
+    }
+    after.outlook.indicator = { ...after.outlook.indicator, level: "stop", memory_saving_minutes: 0.3 };
+    s.statusSet(after);
+    await s.app.reviewController()?.act({ kind: "back" }, s.nowMs());
+    await s.settle();
+    expect(s.app.model.screen).toBe("home");
+    const home = homeIndicator(s.app.model.status);
+    expect(home).toEqual(after.outlook.indicator);
+    expect(home?.minimum).toBe("setting");
+    expect(home).not.toEqual(before);
+    expect(home).not.toEqual(reviewing);
   });
 });

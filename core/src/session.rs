@@ -38,13 +38,14 @@ use crate::efficiency::{
 use crate::event::{
     EVENT_CANDIDATES_TIER_MAX, EVENT_NEW_NEXT_MAX, EventAssignmentArm, EventAssignmentExperiment,
     EventCardContent, EventEfficiencyReference, EventFocusLapse, EventImport, EventIndicatorLevel,
-    EventIndicatorReference, EventLearningConfirm, EventModelFit, EventModelFitKept, EventPayload,
-    EventResponseMode, EventRevealButton, EventReview, EventReviewAbandoned, EventReviewCorrection,
-    EventSchedulerAnomaly, EventSchedulerAnomalyKind, EventSchedulerAssignment,
-    EventSchedulerCandidate, EventSchedulerDueOrder, EventSchedulerEfficiency,
-    EventSchedulerExcluded, EventSchedulerIndicator, EventSchedulerIntakeStudy,
-    EventSchedulerNewCard, EventSchedulerOfferedCounts, EventSchedulerPick, EventSchedulerReason,
-    EventSchedulerRecord, card_id_anki, card_id_anki_parse,
+    EventIndicatorMinimum, EventIndicatorReference, EventLearningConfirm, EventModelFit,
+    EventModelFitKept, EventPayload, EventResponseMode, EventRevealButton, EventReview,
+    EventReviewAbandoned, EventReviewCorrection, EventSchedulerAnomaly, EventSchedulerAnomalyKind,
+    EventSchedulerAssignment, EventSchedulerCandidate, EventSchedulerDueOrder,
+    EventSchedulerEfficiency, EventSchedulerExcluded, EventSchedulerIndicator,
+    EventSchedulerIntakeStudy, EventSchedulerNewCard, EventSchedulerOfferedCounts,
+    EventSchedulerPick, EventSchedulerReason, EventSchedulerRecord, card_id_anki,
+    card_id_anki_parse,
 };
 use crate::event_ledger::{EventLedger, LedgerEntry, LedgerUnreadable};
 use crate::history::{Grade, HistoryInForce, HistoryInstance, HistoryLearning};
@@ -987,7 +988,7 @@ impl Live {
     }
 }
 
-/// What a record keeps of the indicator at a pick: the level (or the display state in its place), the amounts, the reference rate, the early work at each cut-off, and, for a due pick, the card's own rate, for a card not due with an efficiency, its efficiency.
+/// What a record keeps of the indicator at a pick: the level (or the display state in its place) and the minimum it was read against, the amounts, the reference rate, the early work at each cut-off, and, for a due pick, the card's own rate, for a card not due with an efficiency, its efficiency.
 pub fn indicator_record(
     indicator: &Indicator,
     pick: &SchedulerPick,
@@ -1018,6 +1019,10 @@ pub fn indicator_record(
     };
     Ok(EventSchedulerIndicator {
         level: Some(level),
+        amount_min: Some(match indicator.minimum {
+            IndicatorMinimum::Setting => EventIndicatorMinimum::Setting,
+            IndicatorMinimum::Zero => EventIndicatorMinimum::Zero,
+        }),
         memory_saving_minutes: Some(indicator.amounts.memory_saving_minutes),
         urgent_minutes: Some(indicator.amounts.urgent_minutes),
         new_fit_minutes: Some(indicator.amounts.new_fit_minutes),
@@ -1088,6 +1093,23 @@ pub fn session_record_study_counted(record: &EventSchedulerRecord) -> Result<Stu
         Some(EventSchedulerIntakeStudy::ExceptEarly) => Ok(StudyCounted::ExceptEarly),
         Some(EventSchedulerIntakeStudy::Other(word)) => Err(format!(
             "the record's intake counted study by the rule {word:?}, which this version does not know"
+        )),
+    }
+}
+
+/// The minimum a record's indicator was read against (`EventSchedulerIndicator::amount_min`), so that it can be read again the same way: the setting's for `setting`, for a record that states none, as before the field existed, and for a record with no indicator; why not, for a minimum this version does not know.
+pub fn session_record_indicator_minimum(
+    record: &EventSchedulerRecord,
+) -> Result<IndicatorMinimum, String> {
+    match record
+        .indicator
+        .as_ref()
+        .and_then(|indicator| indicator.amount_min.as_ref())
+    {
+        None | Some(EventIndicatorMinimum::Setting) => Ok(IndicatorMinimum::Setting),
+        Some(EventIndicatorMinimum::Zero) => Ok(IndicatorMinimum::Zero),
+        Some(EventIndicatorMinimum::Other(word)) => Err(format!(
+            "the record's indicator was read against the minimum {word:?}, which this version does not know"
         )),
     }
 }
@@ -1222,7 +1244,7 @@ pub struct SessionPresented {
     pub question_sounds: Vec<String>,
     /// The decision, as the review will record it.
     pub scheduler: EventSchedulerRecord,
-    /// What the usefulness indicator said for the scheduler's own choice at the decision, as the record keeps it in brief.
+    /// What the usefulness indicator said for the scheduler's own choice at the decision, read as while reviewing, as the record keeps it in brief.
     pub indicator: Indicator,
 }
 
@@ -1260,7 +1282,7 @@ pub struct SessionNothing {
     pub anomalies: Vec<SchedulerAnomaly>,
     /// Eligible cards left out because their history cannot be used.
     pub cards_excluded: Vec<CardProblem>,
-    /// What the usefulness indicator says for the scheduler's own choice now.
+    /// What the usefulness indicator says for the scheduler's own choice now, read as while reviewing.
     pub indicator: Indicator,
 }
 
@@ -1280,7 +1302,7 @@ pub struct SessionOutlook {
     pub eligible: usize,
     pub decision: SchedulerDecision,
     pub cards_excluded: Vec<CardProblem>,
-    /// What the usefulness indicator says, from the decision's own survey; only for the scheduler's own choice (`SchedulerAsk::Next`).
+    /// What the usefulness indicator says, from the decision's own survey, read against the minimum asked for; only for the scheduler's own choice (`SchedulerAsk::Next`).
     pub indicator: Option<Indicator>,
 }
 
@@ -1416,6 +1438,8 @@ pub struct Session {
     efficiency_recipe: EfficiencyRecipe,
     /// Which study counts against the day's target: `StudyCounted::ExceptEarly` but where a decision is worked out again under the rule its record states.
     study_counted: StudyCounted,
+    /// The minimum the reading a review step presents and records is read against: `IndicatorMinimum::Zero`, as while reviewing, but where records of the rule before are written (`Session::review_minimum_set`).
+    review_minimum: IndicatorMinimum,
     live: Option<Live>,
     media_resolver: Option<MediaResolver>,
     showing: Option<Showing>,
@@ -1432,6 +1456,7 @@ impl Session {
             media_base,
             efficiency_recipe: efficiency_recipe(),
             study_counted: StudyCounted::ExceptEarly,
+            review_minimum: IndicatorMinimum::Zero,
             live: None,
             media_resolver: None,
             showing: None,
@@ -1484,6 +1509,12 @@ impl Session {
     pub fn study_counted_set(&mut self, counted: StudyCounted) {
         self.study_counted = counted;
         self.live = None;
+    }
+
+    /// Makes the readings review steps present and record from now on read against `minimum` in place of none, as under the rule before readings while reviewing had no minimum (`IndicatorMinimum::Setting`), so that records of that rule can be written and checked to be worked out again under it. Reviews written meanwhile record the minimum they were read against.
+    #[doc(hidden)]
+    pub fn review_minimum_set(&mut self, minimum: IndicatorMinimum) {
+        self.review_minimum = minimum;
     }
 
     /// Makes the next update of the live state after a write fail, as a test seam for that path.
@@ -1787,7 +1818,7 @@ impl Session {
 
     // Queries.
 
-    /// The decision the review step for `ask` (`review_next` or `review_new`) would make now, and for `SchedulerAsk::Next` the indicator read against `minimum`; changes nothing. For `SchedulerAsk::New` there is no indicator, and `minimum` is not read.
+    /// The decision the review step for `ask` (`review_next` or `review_new`) would make now, and for `SchedulerAsk::Next` the indicator read against `minimum`: the setting's, to decide whether to start, or none, as while reviewing; changes nothing. For `SchedulerAsk::New` there is no indicator, and `minimum` is not read.
     pub fn peek(
         &mut self,
         ask: SchedulerAsk,
@@ -2024,7 +2055,7 @@ impl Session {
         }
     }
 
-    /// The card the scheduler picks now, put up; or when there will be one. Every card that may be shown is on offer, the cards not yet due after everything else; the indicator only reads how useful the work is.
+    /// The card the scheduler picks now, put up; or when there will be one. Every card that may be shown is on offer, the cards not yet due after everything else; the indicator only reads how useful the work is, read as while reviewing, against no minimum.
     pub fn review_next(&mut self) -> Result<SessionNext, Error> {
         self.present("review_next", SchedulerAsk::Next)
     }
@@ -2039,9 +2070,9 @@ impl Session {
             return Err(self.transition_error(action));
         }
         let now_ms = self.store.now().time_ms;
+        let minimum = self.review_minimum;
         let live = self.live()?;
-        let (decision, indicator) =
-            live.decide_with_indicator(now_ms, ask, IndicatorMinimum::Setting)?;
+        let (decision, indicator) = live.decide_with_indicator(now_ms, ask, minimum)?;
         let excluded = live.excluded();
         let pick = match decision.choice {
             SchedulerChoice::Nothing(nothing) => {

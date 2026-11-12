@@ -973,6 +973,16 @@ event_vocabulary!(
 );
 
 event_vocabulary!(
+    /// The minimum amount of work an indicator's levels below work now were read against (`indicator::IndicatorMinimum`). A record without one was read against the setting's, as `setting` says.
+    EventIndicatorMinimum {
+        /// The setting's `amount_min_minutes` in force at the decision: the reading for deciding whether to start, and the rule of records written before this field existed, which leave it out.
+        Setting = "setting",
+        /// None: the reading while reviewing, where any work more than none reaches it.
+        Zero = "zero",
+    }
+);
+
+event_vocabulary!(
     /// How an indicator's reference rate was taken.
     EventIndicatorReference {
         /// The median over the collection's cards past their first day of the rate at the moment each comes due (`indicator::indicator_reference`).
@@ -997,6 +1007,9 @@ event_vocabulary!(
 pub struct EventSchedulerIndicator {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<EventIndicatorLevel>,
+    /// The minimum the level was read against, as `EventIndicatorMinimum` says; required in a record this version writes. Absent from records written before it existed, read against the setting's (`setting`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount_min: Option<EventIndicatorMinimum>,
     /// Due cards and returning cards on offer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_saving_minutes: Option<f64>,
@@ -1136,7 +1149,7 @@ fn scheduler_efficiency_check(
     }
 }
 
-/// A record's indicator: a level this version knows, every amount stated, every number finite, minutes and the reference rate not negative, the reference rate's kind known and stated exactly with it, and the card's own rate exactly on a due pick.
+/// A record's indicator: a level this version knows, the minimum it was read against stated and known, every amount stated, every number finite, minutes and the reference rate not negative, the reference rate's kind known and stated exactly with it, and the card's own rate exactly on a due pick.
 fn scheduler_indicator_check(
     record: &EventSchedulerRecord,
     indicator: &EventSchedulerIndicator,
@@ -1145,6 +1158,11 @@ fn scheduler_indicator_check(
         .level
         .as_ref()
         .ok_or("an indicator states its level")?
+        .known()?;
+    indicator
+        .amount_min
+        .as_ref()
+        .ok_or("an indicator states the minimum its level was read against")?
         .known()?;
     let stated = [
         ("memory-saving minutes", indicator.memory_saving_minutes),

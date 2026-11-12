@@ -292,7 +292,19 @@ export function indicatorReturningText(indicator: Indicator, nowMs: number): str
   return `${cardsText(returning.cards)} ${returning.cards === 1 ? "comes" : "come"} back ${when}.`;
 }
 
-/** The numbers behind the level, one line each. */
+/** The minimum in force for the reading's level, in minutes: the setting's to decide whether to start, as Home reads it; none while reviewing, as the review screen reads it. */
+export function indicatorMinimumMinutes(indicator: Indicator): number {
+  switch (indicator.minimum) {
+    case "setting":
+      return indicator.amount_min_minutes;
+    case "zero":
+      return 0;
+    default:
+      return unreachable(indicator.minimum);
+  }
+}
+
+/** The numbers behind the level, one line each, for Home: its reading is the one to decide whether to start, read against the setting's minimum. */
 export function indicatorLines(indicator: Indicator, nowMs: number): string[] {
   const lines = [
     `${minutesText(indicator.memory_saving_minutes, [indicator.amount_min_minutes, indicator.amount_max_minutes])} of memory-saving work (${cardsText(indicator.memory_saving_cards)}), against your minimum of ${indicator.amount_min_minutes} and maximum of ${indicator.amount_max_minutes}.`,
@@ -411,12 +423,15 @@ export function homeBuildWakeAtMs(status: Status, nowMs: number): number | undef
   return indicatorEstimating(outlook.indicator.efficiency, status.efficiency_build) ? nowMs + HOME_BUILD_POLL_MS : undefined;
 }
 
-/** The review screen's compact line: the level, the memory-saving work left and the cards coming back. */
+/** What the review screen says below a good time while the three lowest levels cannot be told apart: to someone already reviewing, that how far below needs the estimate, not that nothing is worth sitting down for. */
+export const INDICATOR_REVIEW_BELOW_GOOD = "Below a good time; how far needs the efficiency estimate";
+
+/** The review screen's compact line: the level, the memory-saving work left (beside the minimum in force, so that any work left never reads as none) and the cards coming back. */
 export function indicatorCompactText(indicator: Indicator, nowMs: number): string {
   const returning = indicatorReturningText(indicator, nowMs);
   return [
-    indicatorHeadline(indicator),
-    `${minutesText(indicator.memory_saving_minutes)} of memory-saving work left`,
+    indicator.finishing === undefined && indicator.level === "below-good" ? INDICATOR_REVIEW_BELOW_GOOD : indicatorHeadline(indicator),
+    `${minutesText(indicator.memory_saving_minutes, [indicatorMinimumMinutes(indicator)])} of memory-saving work left`,
     ...(returning === undefined ? [] : [returning.replace(/\.$/, "")]),
   ].join(" · ");
 }

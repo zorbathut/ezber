@@ -22,7 +22,9 @@ use ezber_core::event::{EventBody, EventModelSource, EventRevealButton};
 use ezber_core::history::Grade;
 use ezber_core::indicator::IndicatorMinimum;
 use ezber_core::scheduler::SchedulerAsk;
-use ezber_core::session::{Session, SessionNext, session_record_study_counted};
+use ezber_core::session::{
+    Session, SessionNext, session_record_indicator_minimum, session_record_study_counted,
+};
 use ezber_core::store::{StoreOpenMode, StorePaths};
 use ezber_core::store_event::event_export_jsonl;
 use ezber_core::template::MediaBase;
@@ -1378,11 +1380,29 @@ fn store_fixture_v1_session7_loads() {
         else {
             panic!("seq {}: the pick is made again", events[*index].seq)
         };
+        // Written before the minimum was recorded: read against the setting's.
+        let minimum = session_record_indicator_minimum(record).unwrap();
+        assert_eq!(minimum, IndicatorMinimum::Setting);
         let indicator = session
-            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+            .peek(SchedulerAsk::Next, minimum)
             .unwrap()
             .indicator
             .unwrap();
+        // The new card asked for under a minimum of ten, with forty due cards on offer: below a good time against the setting's minimum, a good time against none, so that the record is found again only under its own rule.
+        if record.pick_reason == Some(EventSchedulerReason::New) {
+            let reviewing = session
+                .peek(SchedulerAsk::Next, IndicatorMinimum::Zero)
+                .unwrap()
+                .indicator
+                .unwrap();
+            assert_eq!(
+                (indicator.level, reviewing.level),
+                (
+                    ezber_core::indicator::IndicatorLevel::BelowGood,
+                    ezber_core::indicator::IndicatorLevel::GoodTime
+                )
+            );
+        }
         let again = ezber_core::session::indicator_record(&indicator, &pick).unwrap();
         let read = record.indicator.as_ref().unwrap();
         // Worked out again the numbers may differ in their last bits from the build that wrote them; what is read back is compared exactly below.

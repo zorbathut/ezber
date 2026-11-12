@@ -1,10 +1,10 @@
 //! The persisted event kinds: each round trips through its typed view, keeps fields and vocabulary values it does not know (at the top and in nested objects) as their exact text, and treats only the fields added later as optional. Rules across fields and ranges of values are the writer's to enforce (`event_write_check`); the reader takes whatever has the right types, so a later writer's data always loads.
 
 use ezber_core::event::{
-    EventBody, EventDeckHandover, EventIndicatorLevel, EventIndicatorReference, EventModelFit,
-    EventModelFitKept, EventPayload, EventRevealButton, EventReview, EventReviewAbandoned,
-    EventReviewCorrection, EventSchedulerReason, EventSettings, card_id_anki, card_id_anki_parse,
-    event_payload_parse, event_payload_write, event_write_check,
+    EventBody, EventDeckHandover, EventIndicatorLevel, EventIndicatorMinimum,
+    EventIndicatorReference, EventModelFit, EventModelFitKept, EventPayload, EventRevealButton,
+    EventReview, EventReviewAbandoned, EventReviewCorrection, EventSchedulerReason, EventSettings,
+    card_id_anki, card_id_anki_parse, event_payload_parse, event_payload_write, event_write_check,
 };
 use serde_json::{Value, json};
 
@@ -267,10 +267,11 @@ fn review_confirm_json() -> Value {
     json
 }
 
-/// What the indicator said: every amount, the reference rate, and the card's own rate if given.
+/// What the indicator said: the minimum it was read against, every amount, the reference rate, and the card's own rate if given.
 fn indicator_json(level: &str, u: Option<f64>) -> Value {
     let mut indicator = json!({
         "level": level,
+        "amount_min": "zero",
         "memory_saving_minutes": 1.25,
         "urgent_minutes": 0.0,
         "new_fit_minutes": 0.65,
@@ -1985,6 +1986,60 @@ fn the_indicator_s_record_round_trips_keeping_what_a_later_version_adds() {
         parsed.scheduler.indicator.unwrap().u_ref_kind,
         Some(EventIndicatorReference::Other("deck-median".to_string()))
     );
+}
+
+#[test]
+fn the_indicator_names_the_minimum_it_was_read_against_and_a_record_without_one_loads() {
+    assert_eq!(EventIndicatorMinimum::WORDS, ["setting", "zero"]);
+    let parsed_minimum = |json: &Value| {
+        let EventBody::Review(parsed) =
+            EventBody::parse(EventReview::KIND, &json.to_string()).unwrap()
+        else {
+            panic!("a review")
+        };
+        parsed.scheduler.indicator.unwrap().amount_min
+    };
+    // Each word round trips, and the writer takes it.
+    for (word, minimum) in [
+        ("setting", EventIndicatorMinimum::Setting),
+        ("zero", EventIndicatorMinimum::Zero),
+    ] {
+        let mut review = review_due_json();
+        review["scheduler"]["indicator"]["amount_min"] = json!(word);
+        let text = review.to_string();
+        assert_eq!(
+            serde_json::from_str::<Value>(&rewrite(EventReview::KIND, &text)).unwrap(),
+            review
+        );
+        assert_eq!(parsed_minimum(&review), Some(minimum));
+        assert!(written_ok(EventReview::KIND, &review), "{word}");
+    }
+    // Absent, as in records written before it existed: it loads, and is written back absent; this version's writer states it.
+    let mut absent = review_due_json();
+    absent["scheduler"]["indicator"]
+        .as_object_mut()
+        .unwrap()
+        .remove("amount_min");
+    let text = absent.to_string();
+    assert_eq!(
+        serde_json::from_str::<Value>(&rewrite(EventReview::KIND, &text)).unwrap(),
+        absent
+    );
+    assert_eq!(parsed_minimum(&absent), None);
+    writer_refuses(EventReview::KIND, absent);
+    // A minimum a later version wrote: it loads and is kept as written; the writer refuses it.
+    let mut later = review_due_json();
+    later["scheduler"]["indicator"]["amount_min"] = json!("half");
+    let text = later.to_string();
+    assert_eq!(
+        serde_json::from_str::<Value>(&rewrite(EventReview::KIND, &text)).unwrap(),
+        later
+    );
+    assert_eq!(
+        parsed_minimum(&later),
+        Some(EventIndicatorMinimum::Other("half".to_string()))
+    );
+    writer_refuses(EventReview::KIND, later);
 }
 
 #[test]

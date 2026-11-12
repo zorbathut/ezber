@@ -471,6 +471,7 @@
               "type": "number"
             },
             "amount_min_minutes": {
+              "description": "The setting's minimum, whatever `minimum` says the level was read against.",
               "format": "double",
               "type": "number"
             },
@@ -532,6 +533,9 @@
             "memory_saving_minutes": {
               "format": "double",
               "type": "number"
+            },
+            "minimum": {
+              "$ref": "#/$defs/IndicatorMinimum"
             },
             "new_fit_cards": {
               "description": "New cards the day's target admits now, at a new card's first-day minutes each.",
@@ -595,6 +599,7 @@
             "memory_saving_cards",
             "amount_min_minutes",
             "amount_max_minutes",
+            "minimum",
             "urgent_minutes",
             "urgent_cards",
             "urgent_minutes_min",
@@ -853,6 +858,14 @@
             "time-to-burn",
             "stop",
             "below-good"
+          ],
+          "type": "string"
+        },
+        "IndicatorMinimum": {
+          "description": "The minimum amount of work a level below work now was read against (`ezber_core::indicator::IndicatorMinimum`): the setting's (`Indicator::amount_min_minutes`), to decide whether to start, as Home reads it; or none, while reviewing, as each card and the nothing-due screen carry it. A closed set: the core computes it now.",
+          "enum": [
+            "setting",
+            "zero"
           ],
           "type": "string"
         },
@@ -1355,6 +1368,7 @@
               "type": "number"
             },
             "amount_min_minutes": {
+              "description": "The setting's minimum, whatever `minimum` says the level was read against.",
               "format": "double",
               "type": "number"
             },
@@ -1416,6 +1430,9 @@
             "memory_saving_minutes": {
               "format": "double",
               "type": "number"
+            },
+            "minimum": {
+              "$ref": "#/$defs/IndicatorMinimum"
             },
             "new_fit_cards": {
               "description": "New cards the day's target admits now, at a new card's first-day minutes each.",
@@ -1479,6 +1496,7 @@
             "memory_saving_cards",
             "amount_min_minutes",
             "amount_max_minutes",
+            "minimum",
             "urgent_minutes",
             "urgent_cards",
             "urgent_minutes_min",
@@ -1737,6 +1755,14 @@
             "time-to-burn",
             "stop",
             "below-good"
+          ],
+          "type": "string"
+        },
+        "IndicatorMinimum": {
+          "description": "The minimum amount of work a level below work now was read against (`ezber_core::indicator::IndicatorMinimum`): the setting's (`Indicator::amount_min_minutes`), to decide whether to start, as Home reads it; or none, while reviewing, as each card and the nothing-due screen carry it. A closed set: the core computes it now.",
+          "enum": [
+            "setting",
+            "zero"
           ],
           "type": "string"
         },
@@ -2725,6 +2751,7 @@
               "type": "number"
             },
             "amount_min_minutes": {
+              "description": "The setting's minimum, whatever `minimum` says the level was read against.",
               "format": "double",
               "type": "number"
             },
@@ -2786,6 +2813,9 @@
             "memory_saving_minutes": {
               "format": "double",
               "type": "number"
+            },
+            "minimum": {
+              "$ref": "#/$defs/IndicatorMinimum"
             },
             "new_fit_cards": {
               "description": "New cards the day's target admits now, at a new card's first-day minutes each.",
@@ -2849,6 +2879,7 @@
             "memory_saving_cards",
             "amount_min_minutes",
             "amount_max_minutes",
+            "minimum",
             "urgent_minutes",
             "urgent_cards",
             "urgent_minutes_min",
@@ -3107,6 +3138,14 @@
             "time-to-burn",
             "stop",
             "below-good"
+          ],
+          "type": "string"
+        },
+        "IndicatorMinimum": {
+          "description": "The minimum amount of work a level below work now was read against (`ezber_core::indicator::IndicatorMinimum`): the setting's (`Indicator::amount_min_minutes`), to decide whether to start, as Home reads it; or none, while reviewing, as each card and the nothing-due screen carry it. A closed set: the core computes it now.",
+          "enum": [
+            "setting",
+            "zero"
           ],
           "type": "string"
         },

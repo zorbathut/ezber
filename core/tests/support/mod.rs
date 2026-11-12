@@ -1112,9 +1112,11 @@ pub struct RecordRebuilt {
     pub efficiency: ezber_core::session::SessionRecordEfficiency,
     /// The rule it was worked out under.
     pub counted: ezber_core::study::StudyCounted,
+    /// The minimum its indicator was read against.
+    pub minimum: ezber_core::indicator::IndicatorMinimum,
 }
 
-/// Works every review's decision in `events` (the log of the store at `data`) out again from the log before it, under the rule its record states for the study counted against the day's target, and checks that the record says what that gives: the pick, its place and recall, the counts, the first cards of each reason with their efficiencies, the confirmation delay and assignment, the indicator, and the efficiency estimate. The table, which lives in the index, is built again (with `recipe`, the one the session looked for) when the record names one, or taken from `tables` when one of its key was built before (and kept there when built here); a record that names none is worked out with no table. A record naming a table of another key than the one built here cannot have its efficiencies checked, and the check fails, since here the same code wrote it.
+/// Works every review's decision in `events` (the log of the store at `data`) out again from the log before it, under the rule its record states for the study counted against the day's target, its indicator read against the minimum the record states, and checks that the record says what that gives: the pick, its place and recall, the counts, the first cards of each reason with their efficiencies, the confirmation delay and assignment, the indicator, and the efficiency estimate. The table, which lives in the index, is built again (with `recipe`, the one the session looked for) when the record names one, or taken from `tables` when one of its key was built before (and kept there when built here); a record that names none is worked out with no table. A record naming a table of another key than the one built here cannot have its efficiencies checked, and the check fails, since here the same code wrote it.
 ///
 /// The log before a review is everything before it less what was appended while its card was up (`session` allows imports, handovers, settings and models then, and corrections), which the decision did not see. The log does not say when a card was put up, so each cut through the run of such events just before the review is tried, the latest first; the record must be worked out exactly at one of them.
 pub fn records_rebuilt_check(
@@ -1295,21 +1297,25 @@ fn record_rebuilt(
         ),
         "the pick"
     );
-    // What the indicator said, for the scheduler's own choice at that moment whatever was asked.
+    // What the indicator said, for the scheduler's own choice at that moment whatever was asked, read against the minimum the record states.
+    let minimum = ezber_core::session::session_record_indicator_minimum(record)
+        .map_err(|why| format!("seq {seq}: {why}"))?;
     clock.set(record.decided_ms);
     let indicator = again
-        .peek(
-            SchedulerAsk::Next,
-            ezber_core::indicator::IndicatorMinimum::Setting,
-        )
+        .peek(SchedulerAsk::Next, minimum)
         .unwrap()
         .indicator
         .unwrap();
-    same!(
-        record.indicator,
-        Some(ezber_core::session::indicator_record(&indicator, pick).unwrap()),
-        "the indicator"
-    );
+    let mut rebuilt = ezber_core::session::indicator_record(&indicator, pick).unwrap();
+    // A record written before the minimum was recorded states none: it was read against the setting's, as here.
+    if record
+        .indicator
+        .as_ref()
+        .is_some_and(|indicator| indicator.amount_min.is_none())
+    {
+        rebuilt.amount_min = None;
+    }
+    same!(record.indicator, Some(rebuilt), "the indicator");
     match record
         .efficiency
         .as_ref()
@@ -1381,6 +1387,7 @@ fn record_rebuilt(
         user_override: record.user_override,
         efficiency: check,
         counted,
+        minimum,
     })
 }
 
@@ -1524,4 +1531,161 @@ pub fn early_sitting(
         }
     }
     reasons
+}
+
+/// A review of the card `next` put up, passed after `think_ms`: the presented card.
+fn minimum_sitting_review(
+    scene: &SessionScene,
+    session: &mut ezber_core::session::Session,
+    next: ezber_core::session::SessionNext,
+    grade: ezber_core::history::Grade,
+) -> ezber_core::session::SessionPresented {
+    let ezber_core::session::SessionNext::Presented(card) = next else {
+        panic!("a card is up")
+    };
+    session.review_shown(1_800_000_100_000).unwrap();
+    scene.clock.advance(3_000);
+    session
+        .review_reveal(
+            ezber_core::event::EventRevealButton::Show,
+            1_800_000_101_000,
+            vec![],
+        )
+        .unwrap();
+    session
+        .review_grade(grade, false, 1_800_000_101_200, 1_800_000_102_000, vec![])
+        .unwrap();
+    scene.clock.advance(2_000);
+    *card
+}
+
+/// The scene of the minimum sitting: the review deck with twelve more learned cards.
+pub fn minimum_sitting_fixture() -> AnkiFixture {
+    AnkiFixture::review_deck_wide(12)
+}
+
+/// Before the minimum sitting, with no new cards by themselves and the efficiency table of `recipe` built: every learned card, long overdue, reviewed, all but three failed (so that they are not of the guessable kind) and their returns passed; then, an hour at a time from two days later, until two or more cards are due, and the efficiency cut-offs set between the four highest efficiencies of the cards not yet due that count, so that each early card reviewed moves the level down a step.
+pub fn minimum_sitting_prepare(
+    scene: &SessionScene,
+    session: &mut ezber_core::session::Session,
+    recipe: ezber_core::efficiency::EfficiencyRecipe,
+) {
+    use ezber_core::history::Grade;
+    use ezber_core::indicator::IndicatorMinimum;
+    use ezber_core::scheduler::{SchedulerAsk, SchedulerChoice, SchedulerReason};
+    use ezber_core::settings::SettingsChange;
+    session.efficiency_recipe_set(recipe);
+    session
+        .settings_set(&SettingsChange {
+            daily_target_minutes: Some(0.0),
+            ..Default::default()
+        })
+        .unwrap();
+    session
+        .efficiency_build(std::num::NonZeroUsize::new(2).unwrap())
+        .unwrap();
+    for index in 0..13 {
+        let next = session.review_next().unwrap();
+        let card = minimum_sitting_review(
+            scene,
+            session,
+            next,
+            if index < 3 { Grade::Good } else { Grade::Again },
+        );
+        assert_eq!(
+            card.scheduler.pick_reason,
+            Some(ezber_core::event::EventSchedulerReason::Due)
+        );
+    }
+    let clear = |session: &mut ezber_core::session::Session| loop {
+        let outlook = session
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+            .unwrap();
+        let SchedulerChoice::Card(pick) = &outlook.decision.choice else {
+            return;
+        };
+        if !pick.offer.reason().ready() {
+            return;
+        }
+        let next = session.review_next().unwrap();
+        minimum_sitting_review(scene, session, next, Grade::Good);
+    };
+    let start = scene.clock.peek();
+    for at_ms in [11 * 60_000, 12 * 3_600_000 + 15 * 60_000, 48 * 3_600_000] {
+        scene.clock.set(start + at_ms);
+        clear(session);
+    }
+    let due = |session: &mut ezber_core::session::Session| {
+        session
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+            .unwrap()
+            .decision
+            .survey
+            .offered_count(SchedulerReason::Due)
+    };
+    let mut hours = 0;
+    while due(session) < 2 {
+        hours += 1;
+        assert!(hours < 30 * 24, "no two cards due within a month");
+        scene.clock.advance(3_600_000);
+    }
+    let indicator = session
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+        .unwrap()
+        .indicator
+        .unwrap();
+    let mut values: Vec<f64> = indicator
+        .efficient()
+        .unwrap()
+        .cards
+        .iter()
+        .filter(|card| !card.guessable)
+        .filter_map(|card| card.efficiency)
+        .collect();
+    values.sort_by(|a, b| b.total_cmp(a));
+    values.dedup();
+    assert!(values.len() >= 4, "{values:?}");
+    let between = |index: usize| (values[index] + values[index + 1]) / 2.0;
+    assert!(between(2) > 0.0, "{values:?}");
+    session
+        .settings_set(&SettingsChange {
+            efficiency_good: Some(between(0)),
+            efficiency_fair: Some(between(1)),
+            efficiency_low: Some(between(2)),
+            ..Default::default()
+        })
+        .unwrap();
+}
+
+/// A pick of the minimum sitting: the card put up, and the reading for deciding whether to start, read just before it.
+pub struct MinimumPick {
+    pub card: ezber_core::session::SessionPresented,
+    pub starting: ezber_core::indicator::Indicator,
+}
+
+/// The minimum sitting, after `minimum_sitting_prepare`: the scheduler's picks, each passed, from the due cards through the cards not yet due, up to and including the first pick at which neither a due card nor one not yet due at the low cut-off or better is on offer. What is picked does not depend on the readings.
+pub fn minimum_sitting(
+    scene: &SessionScene,
+    session: &mut ezber_core::session::Session,
+) -> Vec<MinimumPick> {
+    use ezber_core::history::Grade;
+    use ezber_core::indicator::IndicatorMinimum;
+    use ezber_core::scheduler::SchedulerAsk;
+    let mut picks = Vec::new();
+    loop {
+        assert!(picks.len() < 40, "the sitting does not end");
+        let starting = session
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+            .unwrap()
+            .indicator
+            .unwrap();
+        let next = session.review_next().unwrap();
+        let card = minimum_sitting_review(scene, session, next, Grade::Good);
+        let amounts = card.indicator.amounts;
+        let last = amounts.memory_saving_minutes == 0.0 && amounts.early.unwrap().low.cards == 0;
+        picks.push(MinimumPick { card, starting });
+        if last {
+            return picks;
+        }
+    }
 }

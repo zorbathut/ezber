@@ -17,13 +17,13 @@ import {
   reviewStateIndicator,
   timerDue,
 } from "./review-screen";
-import { indicatorFixture } from "./test-support/indicator";
+import { indicatorReviewingFixture } from "./test-support/indicator";
 
 type Call = { readonly name: CommandName; readonly request: unknown };
 
 const NOTHING_LEARNERS = { on_offer: 0, waiting: 0 };
 const NOTHING_INTAKE = { study_minutes: 0, target_minutes: 20, learning_cards: 0, learning_minutes: 0, admitted: true, new_fit: 0 };
-const NOTHING_INDICATOR = indicatorFixture({ level: "below-good", memory_saving_minutes: 0, memory_saving_cards: 0 });
+const NOTHING_INDICATOR = indicatorReviewingFixture({ level: "below-good", memory_saving_minutes: 0, memory_saving_cards: 0 });
 type Responder = (request: unknown) => unknown;
 
 /** A fake core: answers each command from a queue the test fills (or a default), and records every call. */
@@ -76,7 +76,7 @@ function card(id: number, newOther = 0): ReviewCard {
     ready: 2,
     user_override: false,
     new_available_other: newOther,
-    indicator: indicatorFixture(),
+    indicator: indicatorReviewingFixture(),
   };
 }
 
@@ -224,7 +224,7 @@ describe("review actions", () => {
     expect(reviewKeyEventAction(allowed(stuck, false), key("Enter", 0))).toEqual({ kind: "continue" });
     expect(
       allowed(
-        { kind: "nothing", nextAtMs: undefined, newAvailable: 0, learners: NOTHING_LEARNERS, intake: NOTHING_INTAKE, indicator: indicatorFixture() },
+        { kind: "nothing", nextAtMs: undefined, newAvailable: 0, learners: NOTHING_LEARNERS, intake: NOTHING_INTAKE, indicator: indicatorReviewingFixture() },
         true,
       ).map(reviewActionId),
     ).toEqual(["undo", "back"]);
@@ -832,7 +832,7 @@ describe("the review screen's words for why a card is up", () => {
 
 describe("after a review", () => {
   const presentedWith =
-    (id: number, indicator: ReturnType<typeof indicatorFixture>): Responder =>
+    (id: number, indicator: ReturnType<typeof indicatorReviewingFixture>): Responder =>
     (): ReviewNext => ({ kind: "presented", card: { ...card(id), indicator } });
 
   /** Reviews the card up (shown at `at`) Good, with the core answering the next step by `next`. */
@@ -849,11 +849,11 @@ describe("after a review", () => {
     const s = scene();
     s.core.queue("review_next", presented(1));
     await s.controller.start({ newCard: false });
-    const stop = indicatorFixture({ level: "stop", memory_saving_minutes: 0, memory_saving_cards: 0, on_offer_cards: 0 });
+    const stop = indicatorReviewingFixture({ level: "stop", memory_saving_minutes: 0, memory_saving_cards: 0, on_offer_cards: 0 });
     await graded(s, 10, presentedWith(2, stop));
     expect(state(s.controller).kind).toBe("question");
     expect(reviewStateIndicator(state(s.controller))).toEqual(stop);
-    const untold = indicatorFixture({ level: "below-good", memory_saving_minutes: 0.4, memory_saving_cards: 4, on_offer_cards: 4 });
+    const untold = indicatorReviewingFixture({ level: "below-good", memory_saving_minutes: 0.4, memory_saving_cards: 4, on_offer_cards: 4 });
     await graded(s, 100, presentedWith(3, untold));
     expect(reviewStateIndicator(state(s.controller))).toEqual(untold);
     expect(s.core.named("review_next")).toEqual([null, null, null]);
