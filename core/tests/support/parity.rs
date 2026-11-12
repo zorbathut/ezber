@@ -91,6 +91,8 @@ pub fn card_histories(export: &ParityExport) -> Vec<ParityCardHistory> {
                     kind,
                     ease,
                     factor,
+                    // The export has no interval: a Learning row is taken as a learning step, never as a graduation.
+                    ivl: 0,
                 })
                 .collect();
             ParityCardHistory {

@@ -3,20 +3,22 @@
 use ezber_core::history::{
     ANKI_KIND_FILTERED, ANKI_KIND_LEARNING, ANKI_KIND_MANUAL, ANKI_KIND_RELEARNING,
     ANKI_KIND_RESCHEDULED, ANKI_KIND_REVIEW, Grade, HISTORY_LAPSE_GAP_MIN_MS, HistoryAnkiRow,
-    HistoryCard, HistoryCorrection, HistoryError, HistoryEzberReview, HistoryResponse,
-    HistoryReview,
+    HistoryCard, HistoryCorrection, HistoryError, HistoryEzberReview, HistoryLearning,
+    HistoryResponse, HistoryReview,
 };
 
 const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
 const DAY_MS: i64 = 24 * HOUR_MS;
 
+/// A row as Anki logs it, its interval a learning step (a negative number of seconds) for a Learning row and a day otherwise.
 fn row(time_ms: i64, kind: i64, ease: i64, factor: i64) -> HistoryAnkiRow {
     HistoryAnkiRow {
         time_ms,
         kind,
         ease,
         factor,
+        ivl: if kind == ANKI_KIND_LEARNING { -600 } else { 1 },
     }
 }
 
@@ -892,26 +894,42 @@ fn an_ezber_lapse_is_a_failure_hours_after_the_last_review_of_a_run_that_has_bee
             .unwrap()
             .lapses()
     };
+    // A first recall ten minutes before "a": "a" is its confirmation, so the card is past its first day.
+    let first = ezber("p", -10 * MINUTE_MS, Grade::Good);
     // Failures before the first successful recall are learning, however far apart.
     assert_eq!(
         lapses(&[stuck("a", 0), stuck("b", MINUTE_MS), stuck("c", DAY_MS)]),
         0
     );
-    // After a recall: a failure within the gap is the same sitting's relearning; one at or past it is a lapse.
+    // So is a failed confirmation, however late it comes.
     assert_eq!(
         lapses(&[
+            ezber("a", 0, Grade::Good),
+            ezber("b", 2 * DAY_MS, Grade::Again)
+        ]),
+        0
+    );
+    // After a passed confirmation: a failure within the gap is the same sitting's relearning; one at or past it is a lapse.
+    assert_eq!(
+        lapses(&[
+            first.clone(),
             ezber("a", 0, Grade::Good),
             ezber("b", gap - 1, Grade::Again)
         ]),
         0
     );
     assert_eq!(
-        lapses(&[ezber("a", 0, Grade::Good), ezber("b", gap, Grade::Again)]),
+        lapses(&[
+            first.clone(),
+            ezber("a", 0, Grade::Good),
+            ezber("b", gap, Grade::Again)
+        ]),
         1
     );
     // Stuck and guessed answers count as failures; the gap runs from the previous review of the run, whichever it was.
     assert_eq!(
         lapses(&[
+            first.clone(),
             ezber("a", 0, Grade::Good),
             stuck("b", DAY_MS),
             guessed("c", DAY_MS + MINUTE_MS, Grade::Good),
@@ -936,9 +954,15 @@ fn a_failure_since_a_lapse_is_the_latest_until_the_card_is_recalled() {
             .unwrap()
             .failure_since_lapse()
     };
+    // A first recall ten minutes before "a": "a" is its confirmation, so the card is past its first day and can lapse.
+    let first = ezber("p", -10 * MINUTE_MS, Grade::Good);
     let lapse = ezber_at("b", 7, gap, Grade::Again);
     assert_eq!(
-        failure(&[], &[ezber("a", 0, Grade::Good), lapse.clone()], &[]),
+        failure(
+            &[],
+            &[first.clone(), ezber("a", 0, Grade::Good), lapse.clone()],
+            &[]
+        ),
         Some(HistoryFailure {
             time_ms: gap,
             seq: 7
@@ -949,7 +973,12 @@ fn a_failure_since_a_lapse_is_the_latest_until_the_card_is_recalled() {
     assert_eq!(
         failure(
             &[],
-            &[ezber("a", 0, Grade::Good), lapse.clone(), again.clone()],
+            &[
+                first.clone(),
+                ezber("a", 0, Grade::Good),
+                lapse.clone(),
+                again.clone()
+            ],
             &[]
         ),
         Some(HistoryFailure {
@@ -961,7 +990,12 @@ fn a_failure_since_a_lapse_is_the_latest_until_the_card_is_recalled() {
     assert!(
         failure(
             &[],
-            &[ezber("a", 0, Grade::Good), lapse.clone(), stuck_again],
+            &[
+                first.clone(),
+                ezber("a", 0, Grade::Good),
+                lapse.clone(),
+                stuck_again
+            ],
             &[]
         )
         .is_some()
@@ -971,7 +1005,12 @@ fn a_failure_since_a_lapse_is_the_latest_until_the_card_is_recalled() {
     assert_eq!(
         failure(
             &[],
-            &[ezber("a", 0, Grade::Good), lapse.clone(), recalled.clone()],
+            &[
+                first.clone(),
+                ezber("a", 0, Grade::Good),
+                lapse.clone(),
+                recalled.clone()
+            ],
             &[]
         ),
         None
@@ -980,6 +1019,7 @@ fn a_failure_since_a_lapse_is_the_latest_until_the_card_is_recalled() {
         failure(
             &[],
             &[
+                first.clone(),
                 ezber("a", 0, Grade::Good),
                 lapse.clone(),
                 recalled,
@@ -994,6 +1034,7 @@ fn a_failure_since_a_lapse_is_the_latest_until_the_card_is_recalled() {
         failure(
             &[],
             &[
+                first.clone(),
                 ezber("a", 0, Grade::Good),
                 ezber_at("b", 7, MINUTE_MS, Grade::Again)
             ],
@@ -1016,8 +1057,12 @@ fn a_failure_since_a_lapse_is_the_latest_until_the_card_is_recalled() {
         ),
         None
     );
-    // A first exposure, and failures before the first recall, are no lapse.
+    // A first exposure, failures before the first recall, and a failed confirmation are no lapse.
     assert_eq!(failure(&[], &[stuck("a", 0)], &[]), None);
+    assert_eq!(
+        failure(&[], &[ezber("a", 0, Grade::Good), lapse.clone()], &[]),
+        None
+    );
     assert_eq!(
         failure(&[], &[stuck("a", 0), stuck("b", DAY_MS)], &[]),
         None
@@ -1026,7 +1071,11 @@ fn a_failure_since_a_lapse_is_the_latest_until_the_card_is_recalled() {
     assert_eq!(
         failure(
             &[],
-            &[ezber("a", 0, Grade::Good), guessed("b", gap, Grade::Good)],
+            &[
+                first.clone(),
+                ezber("a", 0, Grade::Good),
+                guessed("b", gap, Grade::Good)
+            ],
             &[]
         ),
         Some(HistoryFailure {
@@ -1043,7 +1092,12 @@ fn a_failure_since_a_lapse_is_the_latest_until_the_card_is_recalled() {
     assert_eq!(
         failure(
             &[],
-            &[ezber("a", 0, Grade::Good), lapse.clone(), again.clone()],
+            &[
+                first.clone(),
+                ezber("a", 0, Grade::Good),
+                lapse.clone(),
+                again.clone()
+            ],
             &[correction(Grade::Good)]
         ),
         None,
@@ -1053,6 +1107,7 @@ fn a_failure_since_a_lapse_is_the_latest_until_the_card_is_recalled() {
         failure(
             &[],
             &[
+                first.clone(),
                 ezber("a", 0, Grade::Good),
                 ezber_at("b", 7, gap, Grade::Good)
             ],
@@ -1063,7 +1118,7 @@ fn a_failure_since_a_lapse_is_the_latest_until_the_card_is_recalled() {
             seq: 7
         })
     );
-    // A correction of the run's first pass to a failure leaves nothing recalled before the last failure: no lapse.
+    // A correction of the confirmation to a failure puts the card back in its first day, where a failure is learning: no lapse.
     let unrecalled = HistoryCorrection {
         review_id: "a".to_string(),
         seq: 20,
@@ -1071,7 +1126,295 @@ fn a_failure_since_a_lapse_is_the_latest_until_the_card_is_recalled() {
         guessed: None,
     };
     assert_eq!(
-        failure(&[], &[ezber("a", 0, Grade::Good), lapse], &[unrecalled]),
+        failure(
+            &[],
+            &[first.clone(), ezber("a", 0, Grade::Good), lapse],
+            &[unrecalled]
+        ),
         None
     );
+}
+
+fn learning(anki: &[HistoryAnkiRow], reviews: &[HistoryEzberReview]) -> Option<HistoryLearning> {
+    HistoryCard::from_reviews(anki, reviews, &[])
+        .unwrap()
+        .learning()
+}
+
+#[test]
+fn a_first_day_in_ezber_runs_unrecalled_then_confirming_then_held_then_done() {
+    use HistoryLearning::{Confirming, Held, Unrecalled};
+    assert_eq!(learning(&[], &[]), None, "a new card has no run");
+    // Shown and failed, failed again: still unrecalled.
+    assert_eq!(learning(&[], &[stuck("a", 0)]), Some(Unrecalled));
+    assert_eq!(
+        learning(&[], &[stuck("a", 0), ezber("b", MINUTE_MS, Grade::Again)]),
+        Some(Unrecalled)
+    );
+    // The first successful recall starts the confirmation, timed from that recall.
+    let recalled = [stuck("a", 0), ezber("b", MINUTE_MS, Grade::Hard)];
+    assert_eq!(
+        learning(&[], &recalled),
+        Some(Confirming {
+            recalled_ms: MINUTE_MS
+        })
+    );
+    // Passed on its very first showing: straight to the confirmation.
+    assert_eq!(
+        learning(&[], &[ezber("a", 0, Grade::Easy)]),
+        Some(Confirming { recalled_ms: 0 })
+    );
+    // A passed confirmation holds the card, timed from the confirmation.
+    let confirmed = [
+        stuck("a", 0),
+        ezber("b", MINUTE_MS, Grade::Good),
+        ezber("c", 11 * MINUTE_MS, Grade::Good),
+    ];
+    assert_eq!(
+        learning(&[], &confirmed),
+        Some(Held {
+            confirmed_ms: 11 * MINUTE_MS
+        })
+    );
+    // A failed confirmation goes back to the start, and the next recall starts a new confirmation.
+    let failed = [
+        stuck("a", 0),
+        ezber("b", MINUTE_MS, Grade::Good),
+        ezber("c", 11 * MINUTE_MS, Grade::Again),
+    ];
+    assert_eq!(learning(&[], &failed), Some(Unrecalled));
+    let mut again = failed.to_vec();
+    again.push(ezber("d", 12 * MINUTE_MS, Grade::Good));
+    assert_eq!(
+        learning(&[], &again),
+        Some(Confirming {
+            recalled_ms: 12 * MINUTE_MS
+        })
+    );
+    // Any review after the confirmation ends the first day, a failure too.
+    for grade in [Grade::Again, Grade::Good] {
+        let mut later = confirmed.to_vec();
+        later.push(ezber("d", 2 * DAY_MS, grade));
+        assert_eq!(learning(&[], &later), None, "{grade:?}");
+    }
+    // A reset closes the run: no first day to be in.
+    assert_eq!(learning(&[learn(0), reset(DAY_MS)], &[]), None);
+    // After a reset, the next Ezber review starts a new first day.
+    assert_eq!(
+        learning(
+            &[learn(0), rev(DAY_MS), reset(2 * DAY_MS)],
+            &[stuck("a", 3 * DAY_MS)]
+        ),
+        Some(Unrecalled)
+    );
+}
+
+#[test]
+fn a_guess_or_a_stuck_press_is_no_recall_in_a_first_day() {
+    use HistoryLearning::{Confirming, Unrecalled};
+    // A guessed pass is not recalled: the card stays unrecalled, and a guessed confirmation fails it.
+    assert_eq!(
+        learning(&[], &[stuck("a", 0), guessed("b", MINUTE_MS, Grade::Good)]),
+        Some(Unrecalled)
+    );
+    assert_eq!(
+        learning(
+            &[],
+            &[
+                ezber("a", 0, Grade::Good),
+                guessed("b", 10 * MINUTE_MS, Grade::Easy)
+            ]
+        ),
+        Some(Unrecalled)
+    );
+    assert_eq!(
+        learning(
+            &[],
+            &[ezber("a", 0, Grade::Good), stuck("b", 10 * MINUTE_MS)]
+        ),
+        Some(Unrecalled)
+    );
+    // A correction that clears the mark makes it a recall.
+    let card = HistoryCard::from_reviews(
+        &[],
+        &[stuck("a", 0), guessed("b", MINUTE_MS, Grade::Good)],
+        &[mark("b", 100, false)],
+    )
+    .unwrap();
+    assert_eq!(
+        card.learning(),
+        Some(Confirming {
+            recalled_ms: MINUTE_MS
+        })
+    );
+}
+
+#[test]
+fn an_anki_run_is_past_its_first_day_after_a_review_row_or_a_pass_hours_after_the_review_before() {
+    use HistoryLearning::{Confirming, Held, Unrecalled};
+    let fail_learning = |time_ms| row(time_ms, ANKI_KIND_LEARNING, 1, 0);
+    // Graduated in Anki: any graded row of a kind other than Learning ends the first day.
+    assert_eq!(learning(&[learn(0), rev(DAY_MS)], &[]), None);
+    assert_eq!(learning(&[fail_learning(0), relearn(MINUTE_MS)], &[]), None);
+    assert_eq!(learning(&[learn(0), early(HOUR_MS)], &[]), None);
+    // A pass at least four hours after the review before it, Learning row or not (a day-long learning step).
+    assert_eq!(
+        learning(&[learn(0), learn(HISTORY_LAPSE_GAP_MIN_MS)], &[]),
+        None
+    );
+    assert_eq!(
+        learning(&[fail_learning(0), learn(HISTORY_LAPSE_GAP_MIN_MS)], &[]),
+        None
+    );
+    // Otherwise its Learning rows go through the same steps: handed over mid-learning, the card carries on where Anki left it.
+    assert_eq!(learning(&[fail_learning(0)], &[]), Some(Unrecalled));
+    assert_eq!(
+        learning(&[fail_learning(0), learn(MINUTE_MS)], &[]),
+        Some(Confirming {
+            recalled_ms: MINUTE_MS
+        })
+    );
+    assert_eq!(
+        learning(&[learn(0), learn(HISTORY_LAPSE_GAP_MIN_MS - 1)], &[]),
+        Some(Held {
+            confirmed_ms: HISTORY_LAPSE_GAP_MIN_MS - 1
+        })
+    );
+    // A cram row is no review, so it changes nothing.
+    assert_eq!(
+        learning(&[fail_learning(0), cram(MINUTE_MS)], &[]),
+        Some(Unrecalled)
+    );
+    // Continued in Ezber: its reviews take the steps from there; a recall days later ends the first day.
+    assert_eq!(
+        learning(&[learn(0)], &[ezber("a", 10 * MINUTE_MS, Grade::Good)]),
+        Some(Held {
+            confirmed_ms: 10 * MINUTE_MS
+        })
+    );
+    assert_eq!(
+        learning(&[fail_learning(0)], &[ezber("a", MINUTE_MS, Grade::Good)]),
+        Some(Confirming {
+            recalled_ms: MINUTE_MS
+        })
+    );
+    assert_eq!(
+        learning(&[learn(0)], &[ezber("a", 3 * DAY_MS, Grade::Good)]),
+        None
+    );
+    // A failure while Anki's run is still learning is learning too: no lapse, nothing returning.
+    let card = HistoryCard::from_reviews(&[learn(0)], &[ezber("a", 3 * DAY_MS, Grade::Again)], &[])
+        .unwrap();
+    assert_eq!(
+        (card.learning(), card.lapses(), card.failure_since_lapse()),
+        (Some(Unrecalled), 0, None)
+    );
+    // A graduated card's failure is a lapse, as before.
+    let card = HistoryCard::from_reviews(
+        &[learn(0), rev(DAY_MS)],
+        &[ezber("a", 10 * DAY_MS, Grade::Again)],
+        &[],
+    )
+    .unwrap();
+    assert_eq!((card.learning(), card.lapses()), (None, 1));
+}
+
+#[test]
+fn a_recall_hours_after_the_review_before_it_ends_the_first_day_with_no_hold() {
+    use HistoryLearning::{Held, Unrecalled};
+    let gap = HISTORY_LAPSE_GAP_MIN_MS;
+    // A confirmation passed three days late: the gap did the follow-up's job, so the first day is over.
+    assert_eq!(
+        learning(
+            &[],
+            &[
+                ezber("a", 0, Grade::Good),
+                ezber("b", 3 * DAY_MS, Grade::Good)
+            ]
+        ),
+        None
+    );
+    // Passed ten minutes late: held, then its follow-up.
+    assert_eq!(
+        learning(
+            &[],
+            &[
+                ezber("a", 0, Grade::Good),
+                ezber("b", 20 * MINUTE_MS, Grade::Good)
+            ]
+        ),
+        Some(Held {
+            confirmed_ms: 20 * MINUTE_MS
+        })
+    );
+    // A first recall hours after a failure ends it too; just under the gap it does not.
+    assert_eq!(
+        learning(&[], &[stuck("a", 0), ezber("b", gap, Grade::Good)]),
+        None
+    );
+    assert!(matches!(
+        learning(&[], &[stuck("a", 0), ezber("b", gap - 1, Grade::Good)]),
+        Some(HistoryLearning::Confirming { .. })
+    ));
+    // A failure at that gap is still learning: back to unrecalled, no lapse.
+    let card = HistoryCard::from_reviews(
+        &[],
+        &[ezber("a", 0, Grade::Good), ezber("b", gap, Grade::Again)],
+        &[],
+    )
+    .unwrap();
+    assert_eq!((card.learning(), card.lapses()), (Some(Unrecalled), 0));
+    // The same rule for Anki's rows.
+    assert_eq!(learning(&[learn(0), learn(gap)], &[]), None);
+}
+
+#[test]
+fn a_correction_re_derives_the_first_day_from_the_start() {
+    // A pass, its confirmation, and a follow-up thirteen hours later.
+    let reviews = [
+        ezber("a", 0, Grade::Good),
+        ezber("b", 10 * MINUTE_MS, Grade::Good),
+        ezber("c", 13 * HOUR_MS, Grade::Good),
+    ];
+    let card = HistoryCard::from_reviews(&[], &reviews, &[]).unwrap();
+    assert_eq!((card.learning(), card.lapses()), (None, 0));
+    // The confirmation corrected to a failure: the follow-up is now a recall hours after a failure, which ends the first day; nothing is a lapse.
+    let corrected =
+        HistoryCard::from_reviews(&[], &reviews, &[correction("b", 100, Grade::Again)]).unwrap();
+    assert_eq!((corrected.learning(), corrected.lapses()), (None, 0));
+    // A failed follow-up after a passed confirmation is a lapse.
+    let failed = HistoryCard::from_reviews(
+        &[],
+        &[
+            ezber("a", 0, Grade::Good),
+            ezber("b", 10 * MINUTE_MS, Grade::Good),
+            ezber("c", 13 * HOUR_MS, Grade::Again),
+        ],
+        &[],
+    )
+    .unwrap();
+    assert_eq!((failed.learning(), failed.lapses()), (None, 1));
+    assert!(failed.failure_since_lapse().is_some());
+}
+
+#[test]
+fn an_anki_learning_row_that_graduated_the_card_ends_its_first_day() {
+    let graduated = |time_ms: i64, ease: i64, ivl: i64| HistoryAnkiRow {
+        time_ms,
+        kind: ANKI_KIND_LEARNING,
+        ease,
+        factor: 0,
+        ivl,
+    };
+    // Easy on the first showing graduates the card in Anki: a positive interval in days.
+    assert_eq!(learning(&[graduated(0, 4, 4)], &[]), None);
+    // A single learning step: the second pass graduates it.
+    assert_eq!(
+        learning(&[graduated(0, 1, -60), graduated(MINUTE_MS, 3, 1)], &[]),
+        None
+    );
+    // A learning step (negative seconds) does not.
+    assert!(learning(&[graduated(0, 3, -600)], &[]).is_some());
+    // An interval of nothing is no graduation either.
+    assert!(learning(&[graduated(0, 3, 0)], &[]).is_some());
 }

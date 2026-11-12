@@ -7,7 +7,7 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-/// How long after the previous review of its run an Ezber failure must come to be a lapse rather than relearning in the same sitting (`HistoryCard::lapses`). Above the same-sitting spacings Ezber plans (ten minutes at most) and below its twelve-hour hold; on the owner's Anki rows, counting failures at least this far apart matches Anki's lapse count on 737 of 775 cards (4,231 against 4,241 in all).
+/// How long after the previous review of its run an Ezber failure must come to be a lapse rather than relearning in the same sitting (`HistoryCard::lapses`), and an Anki Learning row's pass to end the card's first day (`HistoryCard::learning`). Above the same-sitting spacings Ezber plans (ten minutes at most) and below its twelve-hour hold; on the owner's Anki rows, counting failures at least this far apart matches Anki's lapse count on 737 of 775 cards (4,231 against 4,241 in all).
 pub const HISTORY_LAPSE_GAP_MIN_MS: i64 = 4 * 3_600_000;
 
 /// Values of Anki's revlog `type` column (RevlogReviewKind) that the rule distinguishes.
@@ -60,6 +60,8 @@ pub struct HistoryAnkiRow {
     pub ease: i64,
     /// The revlog `factor` column. Only whether it is zero matters: with kind Filtered it marks a cram review, with kind Manual a reset.
     pub factor: i64,
+    /// The revlog `ivl` column: the interval Anki set, in days if positive and in seconds if negative (a learning step). On a Learning row a positive one means Anki graduated the card.
+    pub ivl: i64,
 }
 
 /// How the user answered an Ezber review.
@@ -195,6 +197,43 @@ pub struct HistoryFailure {
     pub seq: i64,
 }
 
+/// Where a card's open run stands in its first day (`HistoryCard::learning`). Times are as the history has them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryLearning {
+    /// Shown, and not recalled since its first showing or since its latest failure.
+    Unrecalled,
+    /// Recalled at `recalled_ms` (the first successful recall since its first showing or latest failure): its one confirmation is to come.
+    Confirming { recalled_ms: i64 },
+    /// Its confirmation was passed at `confirmed_ms`: held, then on offer for its follow-up (`scheduler::SchedulerPhase::LearningHold`); the next review, whatever it is, ends the first day.
+    Held { confirmed_ms: i64 },
+}
+
+impl HistoryLearning {
+    /// The step after a review the model counts as `recalled` or not; None once the first day is over.
+    fn after(self, recalled: bool, time_ms: i64) -> Option<HistoryLearning> {
+        match self {
+            HistoryLearning::Held { .. } => None,
+            HistoryLearning::Unrecalled | HistoryLearning::Confirming { .. } if !recalled => {
+                Some(HistoryLearning::Unrecalled)
+            }
+            HistoryLearning::Unrecalled => Some(HistoryLearning::Confirming {
+                recalled_ms: time_ms,
+            }),
+            HistoryLearning::Confirming { .. } => Some(HistoryLearning::Held {
+                confirmed_ms: time_ms,
+            }),
+        }
+    }
+
+    /// Whether a failure now is part of learning the card, never a lapse: before its confirmation is passed.
+    fn learning_failure(state: Option<HistoryLearning>) -> bool {
+        matches!(
+            state,
+            Some(HistoryLearning::Unrecalled | HistoryLearning::Confirming { .. })
+        )
+    }
+}
+
 /// Every learning run of one card, oldest first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryCard {
@@ -203,6 +242,7 @@ pub struct HistoryCard {
     open: bool,
     lapses: usize,
     failure_since_lapse: Option<HistoryFailure>,
+    learning: Option<HistoryLearning>,
 }
 
 impl HistoryCard {
@@ -218,7 +258,7 @@ impl HistoryCard {
             .count()
     }
 
-    /// The card's lapses, the one definition of them: each Anki row Again on a Review row (as Anki counts its own lapses), and each Ezber review the model counts as not recalled (Again, a stuck press or a guess) made at least `HISTORY_LAPSE_GAP_MIN_MS` after the previous review of its run, in a run already holding a successful recall. Failures before a run's first recall, its first exposure among them, are learning; failures within the gap are relearning in the same sitting.
+    /// The card's lapses, the one definition of them: each Anki row Again on a Review row (as Anki counts its own lapses), and each Ezber review the model counts as not recalled (Again, a stuck press or a guess) made at least `HISTORY_LAPSE_GAP_MIN_MS` after the previous review of its run, in a run past the learning part of its first day (`learning`: its confirmation passed). Failures before that, its first exposure and a failed confirmation among them, are learning, however long after the review before; failures within the gap are relearning in the same sitting.
     pub fn lapses(&self) -> usize {
         self.lapses
     }
@@ -226,6 +266,15 @@ impl HistoryCard {
     /// The card's latest review, while the card has lapsed in Ezber (`lapses`) and not been recalled since: that lapse or a failure after it, in the open run. The scheduler brings such a card back after a spacing (`scheduler::SchedulerPhase::LapseReturn`). It ends at the first successful recall, at any Anki review (Anki's rows after a handover are conflicts the user is told of) and at a reset.
     pub fn failure_since_lapse(&self) -> Option<HistoryFailure> {
         self.failure_since_lapse
+    }
+
+    /// Where the open run stands in its first day; None when there is no open run or its first day is over. Every run starts its first day at its first review and takes one step per review (`HistoryLearning`): a failure (a review the model counts as not recalled: Again, a stuck press or a guess) makes it unrecalled; a recall moves an unrecalled run to its confirmation, and a confirming one to held; any review of a held run (its follow-up) ends its first day.
+    ///
+    /// One rule for a late recall, whichever source: a recall at least `HISTORY_LAPSE_GAP_MIN_MS` after the run's review before it ends the first day at once, with no hold and no follow-up, since the gap has already tested what they test (a confirmation passed three days late ends it; passed ten minutes late, it is held). A failure at that gap is still learning: back to unrecalled. A learner left for days stays a learner until it is recalled.
+    ///
+    /// A run Anki started may be past its first day already: at its first graded row of a kind other than Learning (Review, Relearning, a filtered-deck review with rescheduling and the like), or a Learning row with a positive interval (Anki graduated the card, as Easy or the last learning step does). Otherwise Anki's Learning rows take the same steps, so a card handed over mid-learning carries on where Anki left it.
+    pub fn learning(&self) -> Option<HistoryLearning> {
+        self.learning
     }
 
     /// Build a card's history from its Anki rows, its Ezber reviews and the corrections of those reviews. The result does not depend on the order of any of the three lists.
@@ -280,6 +329,8 @@ impl HistoryCard {
         // Whether the open run has lapsed in Ezber since its last successful recall, and its latest review if that is a failure since then.
         let mut lapsed = false;
         let mut failure_since_lapse = None;
+        // Where the open run stands in its first day; None once it is over, or with no run open.
+        let mut learning: Option<HistoryLearning> = None;
         // Whether an Anki Learning row here would continue the run rather than start one.
         let mut learning_continues = false;
         for entry in entries {
@@ -292,6 +343,7 @@ impl HistoryCard {
                             learning_continues = false;
                             lapsed = false;
                             failure_since_lapse = None;
+                            learning = None;
                             continue;
                         }
                         HistoryRowRole::Review | HistoryRowRole::Ungraded => {}
@@ -303,10 +355,17 @@ impl HistoryCard {
                             reviews: Vec::new(),
                         });
                         open = true;
+                        learning = Some(HistoryLearning::Unrecalled);
                     }
                     if let Some(grade) = grade
                         && open
                     {
+                        let graduated = row.kind != ANKI_KIND_LEARNING || row.ivl > 0;
+                        learning = if graduated {
+                            None
+                        } else {
+                            learning_step(learning, &instances, grade, row.time_ms)
+                        };
                         instance_last(&mut instances).reviews.push(HistoryReview {
                             time_ms: row.time_ms,
                             grade,
@@ -327,6 +386,7 @@ impl HistoryCard {
                         let last_ms = run.last().expect("an open instance has a review").time_ms;
                         if grade == Grade::Again
                             && recalled
+                            && !HistoryLearning::learning_failure(learning)
                             && time_ms.saturating_sub(last_ms) >= HISTORY_LAPSE_GAP_MIN_MS
                         {
                             lapses += 1;
@@ -338,7 +398,9 @@ impl HistoryCard {
                             reviews: Vec::new(),
                         });
                         open = true;
+                        learning = Some(HistoryLearning::Unrecalled);
                     }
+                    learning = learning_step(learning, &instances, grade, time_ms);
                     instance_last(&mut instances)
                         .reviews
                         .push(HistoryReview { time_ms, grade });
@@ -356,6 +418,7 @@ impl HistoryCard {
             open,
             lapses,
             failure_since_lapse,
+            learning: if open { learning } else { None },
         })
     }
 
@@ -394,6 +457,24 @@ pub fn history_row_role(row: &HistoryAnkiRow) -> HistoryRowRole {
     } else {
         HistoryRowRole::Ungraded
     }
+}
+
+/// The first day's step for a review of the open run (the last instance, the review not yet in it): a recall at least `HISTORY_LAPSE_GAP_MIN_MS` after the run's review before it ends the first day, as the gap has done what the confirmation and the follow-up are for; otherwise one step of `HistoryLearning::after`.
+fn learning_step(
+    learning: Option<HistoryLearning>,
+    instances: &[HistoryInstance],
+    grade: Grade,
+    time_ms: i64,
+) -> Option<HistoryLearning> {
+    let recalled = grade != Grade::Again;
+    let hours_after = instances
+        .last()
+        .and_then(|instance| instance.reviews.last())
+        .is_some_and(|last| time_ms.saturating_sub(last.time_ms) >= HISTORY_LAPSE_GAP_MIN_MS);
+    if recalled && hours_after {
+        return None;
+    }
+    learning.and_then(|state| state.after(recalled, time_ms))
 }
 
 fn instance_last(instances: &mut [HistoryInstance]) -> &mut HistoryInstance {

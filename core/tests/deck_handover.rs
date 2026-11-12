@@ -537,12 +537,14 @@ fn merged_anki_and_ezber_histories_match_the_rule_applied_by_hand() {
             kind: 0,
             ease: 3,
             factor: 2500,
+            ivl: 0,
         },
         HistoryAnkiRow {
             time_ms: REVIEW_LEARNED_SECOND_MS,
             kind: 1,
             ease: 3,
             factor: 2500,
+            ivl: 0,
         },
     ];
     let ezber: Vec<HistoryEzberReview> = answered

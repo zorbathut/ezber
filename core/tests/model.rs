@@ -746,12 +746,14 @@ fn anki_and_ezber_halves_of_one_history_give_one_state() {
                 kind: ANKI_KIND_LEARNING,
                 ease: 3,
                 factor: 0,
+                ivl: 0,
             },
             HistoryAnkiRow {
                 time_ms: 2 * DAY_MS,
                 kind: ANKI_KIND_REVIEW,
                 ease: 1,
                 factor: 2500,
+                ivl: 2,
             },
         ],
         &[],
@@ -764,6 +766,7 @@ fn anki_and_ezber_halves_of_one_history_give_one_state() {
             kind: ANKI_KIND_LEARNING,
             ease: 3,
             factor: 0,
+            ivl: 0,
         }],
         &[HistoryEzberReview {
             review_id: "a".to_string(),

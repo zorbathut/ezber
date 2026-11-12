@@ -42,6 +42,7 @@ pub fn conflict_kind(row: &AnkiRevlog) -> ConflictKind {
         kind: row.kind,
         ease: row.ease,
         factor: row.factor,
+        ivl: row.ivl,
     };
     match history_row_role(&row) {
         HistoryRowRole::Review => ConflictKind::Kept,

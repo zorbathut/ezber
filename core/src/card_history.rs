@@ -255,6 +255,7 @@ pub fn cards_inputs(
                 kind: row.kind,
                 ease: row.ease,
                 factor: row.factor,
+                ivl: row.ivl,
             });
     }
     let review_cards = reviews_card(ledger);
