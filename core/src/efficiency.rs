@@ -601,7 +601,7 @@ pub fn efficiency_reference<'a>(
     }
 }
 
-/// A card's efficiency: its slope over the reference minute; None when its slope cannot be taken.
+/// A card's efficiency: its slope over the reference minute; None when its slope cannot be taken, or the quotient is not a finite number (a reference minute so small that it overflows), as a value that is not one orders no card and cannot be recorded.
 pub fn efficiency_of(
     table: &EfficiencyTable,
     reference: &EfficiencyReference,
@@ -612,6 +612,7 @@ pub fn efficiency_of(
         .slope_parts(state, recall)
         .slope()
         .map(|slope| slope / reference.card_days_per_minute)
+        .filter(|efficiency| efficiency.is_finite())
 }
 
 /// **[measured]** on the owner's data (stage 0): a card passed at its first showing that has never failed on a later day in its open run. All 12 such cards in his pool of 90%-efficient work answered with the deck's usual answer: they look efficient because they are guessed, not known, and an early review of one teaches nothing.
@@ -1109,6 +1110,21 @@ mod tests {
             }
             assert_eq!(table.slope_parts(&state, 0.9), expected, "{state:?}");
         }
+    }
+
+    #[test]
+    fn an_efficiency_that_overflows_is_none() {
+        let table = table_tied();
+        let state = ModelState::new(2.0, 4.0, 2.0);
+        let reference = |card_days_per_minute| EfficiencyReference {
+            card_days_per_minute,
+            states: 1,
+        };
+        assert!(efficiency_of(&table, &reference(1.0), &state, 0.9).is_some_and(f64::is_finite));
+        assert_eq!(
+            efficiency_of(&table, &reference(f64::MIN_POSITIVE / 1e10), &state, 0.9),
+            None
+        );
     }
 
     #[test]
