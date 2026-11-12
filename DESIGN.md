@@ -434,3 +434,51 @@ Each headline result was rerun under three parameter sets: the frozen one, the b
 
 A page of charts of these measurements exists as a private artifact; it is not part of the repository.
 
+## 16. The indicator build: what exists, what changed on the way, what is left (2026-11-12)
+
+The plan is `~/.claude/plans/delightful-snacking-parnas.md` on the owner's machine. Its stages 0 to 4a are built, reviewed and committed. This section records what differs from section 15 and from the plan, so that nothing rests on memory.
+
+### Built
+
+- **Model footing.** Fitting tries 40 seeds and keeps the lowest training loss (seed 30, loss 0.5243, on the 2026-11-10 data). A fit is labelled by kind: long-range recall keeps falling, or levels off, by whether recall a year after two passes is below 0.67 **[guess]**. A new fit replaces the one in use only if better by 0.001 for the same kind or 0.003 for the other kind **[guess]**; otherwise the attempt is logged as kept. Status and Home show the fit's fingerprint and flag a change of kind, of projected workload by more than a quarter, or of a first-sight pass's due time by more than twofold. A second frozen file, `research/frozen/owner-2026-11-10-best40.json`, is marked as added after analysis; the pre-registered file is untouched.
+- **Recording.** Guess marks; why each card was picked; a per-card experiment assignment; the indicator's reading with each review. The candidate list is bounded (every returning card, the first 100 due, the first 10 new and 10 early) with counts of everything on offer; the full list can be rebuilt from the log, and a test does so.
+- **Scheduler ("paced").** One survey answers for every card whether it is on offer and why, or when it next will be; the pick, the log and the indicator all read it.
+- **Indicator, top two levels**, on Home, in the review screen and in the command-line tool.
+
+### Rules as built, where they differ from section 15
+
+- **Due order is lowest predicted recall first, always.** A rule that switched order under a backlog was measured and lost.
+- **A lapsed card keeps its spacing until recalled.** Ten minutes or thirty other showings after each failure, not only the first; otherwise a failed return fell back to a one-minute drill and, with lowest-first order, jumped the queue each minute.
+- **Nothing waits.** A learning re-show, confirmation or lapse return not taken before the owner stops is on offer whenever a later moment finds its time has come. There are no sittings in the code; study time is counted over a rolling 24 hours, each showing at its own time.
+- **First day of a new card: show; back after a minute until first recalled; one confirmation after the card's delay; held 12 hours; then one follow-up review whatever the model predicts.** The follow-up was added in review: without it, cards passed on first sight had no next-day check at all (the model sent them out 6 to 28 days), and the two arms of the experiment were tested at different delays. It costs one extra review per new card and mirrors Anki's one-day graduation step. A successful recall four hours or more after the previous review ends the first day outright, with no hold or follow-up.
+- **The experiment.** A card's arm (confirmation after 1 minute or 10) is drawn from the device and card ids, taken from its first recorded assignment when one exists, and recorded on every learning pick and on the follow-up. Analysis should be by assigned arm, split by first-showing outcome, using the actual confirmation gap from the timestamps, and excluding cards whose first day saw a settings change. A setting fixes the delay and turns the experiment off.
+- **Lapses.** For Anki's rows, an Again on a review-phase card. For this program's reviews, an answer not recalled at least four hours after the previous review, on a card that has passed its first-day confirmation. A failure before that is learning, never a lapse.
+- **Intake.** Automatic new cards stop when study in the last 24 hours, plus what cards already in their first day still need (0.50, 0.15 or 0.10 minutes by phase, **[guess]**), leaves less than 0.65 minutes (**[measured]** in simulation) under the target daily work. The target is 0 (no automatic new cards) or at least 0.65. The "New card" button overrides.
+- **Working ahead** is on request only, soonest due first, never within the re-show gap and never above 0.97 predicted recall **[guess]**. A held card is never offered.
+- **Urgency is relative.** A due card's memory saved per minute is the one-day cost of waiting, corrected for stability with the correction capped below one day, divided by its expected minutes. It is urgent at 1.5 times the reference, which is the median of that figure over the collection's cards at the moment each comes due. An absolute cut-off could not serve more than one kind of fit. On the owner's data the top level first appears 4.2 days after a cleared queue. **[measured]**
+- **Levels as built.** 5: a minute or more of urgent due work, or more memory-saving work than the maximum. 4: at least the minimum of memory-saving work (due cards plus returning cards on offer), or new cards that fit worth at least the minimum. Below that, for now, "nothing worth sitting down for yet". Two display states stand in for a level: "finishing N cards in learning", and "N cards come back in M minutes" beside any level.
+- **Answer times** are the owner's medians on review-phase answers: 3.2 seconds recalled, 6.2 not recalled.
+
+### Known weaknesses
+
+- **The caveat about long-range predictions is on almost always.** Working down to "good time" leaves up to the minimum (about 1.9 minutes, 19 cards) of due work behind after each sitting; those cards age past a week and trigger it. Either a sitting should finish what is due, or the caveat needs another trigger.
+- **Raising the recall threshold moves the level sharply.** At 0.85 the owner's collection read "good time" with 6.8 minutes waiting; at 0.90, "work right now" with 17.8.
+- **Under the flat kind of fit a deck being learned reads urgent within half a day.** That is the model's belief, not a tuning error; the damping exists to keep the app from landing there by chance.
+- **A marked guess is as harsh as a lapse.** A half-known card marked as a guess takes the model's full penalty.
+- **Status takes about 0.6 seconds** on the owner's collection, and Home re-reads it whenever it regains focus.
+- **Not seen in real use:** real key presses, audible sound, behaviour across sleep, a release build. The 12-hour hold and the follow-up were shown by a test's timeline, not in real time.
+- Running the test suite leaves the app binary without its front end; `CLAUDE.md` says how to build it for a run.
+
+### Left to build
+
+- **Efficiency (plan stage 4b).** A per-card efficiency table from a per-card simulation, built when the model is fitted; the three lower levels at 90%, 70% and 40%; efficient cards offered before they are due; "Keep going" walking down through the bands; a model-derived urgency reference for small collections. The recipe measured for the table: a grid of about 200 card states generated from the model alone, 64 repetitions, a year's horizon, lookup by nearest neighbours in stability and difficulty; it builds in 5 to 70 seconds with threads. It reproduced whole-collection results within 10% under the frozen fit and within about 40% under the others. Cards passed on first sight that have never failed on a later day should be left out of early review: on the owner's data every such card was a guessable one.
+- **Bring section 15 and the chart page up to date** with this section.
+- Setting cards aside under overload, export to Anki, answer sets and a guessing floor, and the withheld-cards experiment remain as in section 15.
+
+### Questions waiting for the owner
+
+1. Whether the follow-up review at the end of the hold is worth its extra review per new card.
+2. Whether a marked guess should stay as harsh as a lapse.
+3. Whether a sitting should finish all due cards instead of stopping under the minimum.
+4. Four commits (`2acfca9`, `49f6d69`, `43ea1d0`, `4cf64e2`) name the wrong co-author; rewriting them is a history rewrite and has not been done.
+
