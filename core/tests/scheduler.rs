@@ -144,6 +144,8 @@ fn nothing_at(next_at_ms: Option<i64>) -> SchedulerNothing {
             admits_at_ms: None,
             learning_cards: 0,
             learning_minutes: 0.0,
+            learning_active_cards: 0,
+            learning_active_minutes: 0.0,
         },
     }
 }
@@ -1286,6 +1288,8 @@ fn the_real_model_schedules_a_failed_new_card_after_the_gap() {
             intake: SchedulerIntakeState {
                 learning_cards: 1,
                 learning_minutes: 0.5,
+                learning_active_cards: 1,
+                learning_active_minutes: 0.5,
                 ..nothing_at(None).intake
             },
             ..nothing_at(None)
@@ -1761,6 +1765,40 @@ fn cards_in_their_first_day_count_against_the_target_by_what_their_day_still_cos
     released.push(held("f", 1_000, SCHEDULER_LEARNING_HOLD_MS));
     let with_follow_up = intake(&released);
     assert!((with_follow_up.learning_minutes - 2.35).abs() < 1e-9);
+}
+
+#[test]
+fn cards_in_their_first_day_not_held_are_counted_apart() {
+    // Two learners unrecalled (one inside its gap), one confirming, one held, one whose hold has ended (its follow-up on offer), and a card past its first day.
+    let cards = [
+        learner("l1", 1_000, 1),
+        learner("l2", 1_000, GAP_MS + 1),
+        confirming("c1", 1_000, 1, 600_000),
+        held("h1", 1_000, 1),
+        held("f1", 1_000, SCHEDULER_LEARNING_HOLD_MS),
+        reviewed("r", 1_000, 1),
+    ];
+    for ask in ASKS {
+        let intake = decide(&cards, ask).survey.intake;
+        assert_eq!(intake.learning_cards, 5, "{ask:?}");
+        assert_eq!(intake.learning_active_cards, 4, "{ask:?}");
+        // 2 × 0.50 + 0.15 + 0.10 for the follow-up on offer; the held card's 0.10 is left out.
+        assert!(
+            (intake.learning_active_minutes - 1.25).abs() < 1e-9,
+            "{ask:?}: {intake:?}"
+        );
+        assert!(
+            (intake.learning_minutes - 1.35).abs() < 1e-9,
+            "{ask:?}: {intake:?}"
+        );
+    }
+    let none = decide(&[reviewed("r", 1_000, 1)], SchedulerAsk::Next)
+        .survey
+        .intake;
+    assert_eq!(
+        (none.learning_active_cards, none.learning_active_minutes),
+        (0, 0.0)
+    );
 }
 
 #[test]

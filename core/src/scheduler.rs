@@ -407,6 +407,9 @@ pub struct SchedulerIntakeState {
     /// The cards in their first day, and the study minutes their first days still cost (`scheduler_first_day_rest_minutes`), which the intake counts as already spent.
     pub learning_cards: usize,
     pub learning_minutes: f64,
+    /// The same, of those not held after their confirmation: every card in its first day but those held whose follow-up is not yet on offer.
+    pub learning_active_cards: usize,
+    pub learning_active_minutes: f64,
 }
 
 /// Learners not yet reviewed: re-shows, confirmations and follow-ups on offer, and re-shows and confirmations waiting for their time (not cards held after their confirmation).
@@ -699,6 +702,7 @@ impl SchedulerPaced {
         };
         let new_admitted = admitted || ask == SchedulerAsk::New;
         let mut new_free = 0;
+        let (mut active_cards, mut active_ms) = (0, 0_i64);
         let mut seen = BTreeSet::new();
         let mut anomalies = Vec::new();
         let mut offered = Vec::new();
@@ -731,7 +735,18 @@ impl SchedulerPaced {
             if card.memory.is_none() && self.reshow_at(card).is_none_or(|at_ms| at_ms <= now_ms) {
                 new_free += 1;
             }
-            match self.standing(recall, now_ms, card, ahead, new_admitted, admits_at_ms) {
+            let standing = self.standing(recall, now_ms, card, ahead, new_admitted, admits_at_ms);
+            if let Some(memory) = &card.memory
+                && let Some(minutes) = scheduler_first_day_rest_minutes(memory.phase)
+                && !matches!(
+                    (&standing, memory.phase),
+                    (Err(_), SchedulerPhase::LearningHold { .. })
+                )
+            {
+                active_cards += 1;
+                active_ms += (minutes * 60_000.0).round() as i64;
+            }
+            match standing {
                 Ok(offer) => offered.push(SchedulerOffered {
                     card_id: card.card_id.clone(),
                     offer,
@@ -756,6 +771,8 @@ impl SchedulerPaced {
                 learning_cards: learning_rest.len(),
                 // From the whole milliseconds, so that it does not depend on the order of the cards.
                 learning_minutes: committed_ms as f64 / 60_000.0,
+                learning_active_cards: active_cards,
+                learning_active_minutes: active_ms as f64 / 60_000.0,
             },
         })
     }
