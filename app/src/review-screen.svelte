@@ -1,7 +1,7 @@
 <script lang="ts">
 import type { AppModel } from "./app-model.svelte";
 import CardFrame from "./card-frame.svelte";
-import { intakeText, learnersText, timeLocalText } from "./home-model";
+import { indicatorCompactText, indicatorHeadline, indicatorLines, intakeText, learnersText, timeLocalText } from "./home-model";
 import {
   type ReviewAction,
   type ReviewView,
@@ -11,6 +11,7 @@ import {
   reviewKeyEventAction,
   reviewPreviousText,
   reviewReasonText,
+  reviewStateIndicator,
 } from "./review-screen";
 
 let { app, view }: { app: AppModel; view: ReviewView } = $props();
@@ -18,6 +19,7 @@ let { app, view }: { app: AppModel; view: ReviewView } = $props();
 const state = $derived(view.state);
 const back = $derived(view.actions.find((action) => action.kind === "back"));
 const actions = $derived(view.actions.filter((action) => action.kind !== "back"));
+const indicator = $derived(reviewStateIndicator(state));
 
 function report(error: unknown): void {
   console.error(error);
@@ -60,6 +62,9 @@ function frameLoaded(generation: number, timeMs: number): void {
         <span data-undo-recorded>Undo for {state.previous.card_id}: {reviewPreviousText(state.previous)} Choose the grade it should have, or leave it as it is.</span>
       {/if}
     </span>
+    {#if indicator !== undefined && state.kind !== "undo"}
+      <span class="indicator" data-indicator-compact={indicator.finishing === undefined ? indicator.level : "finishing"}>{indicatorCompactText(indicator, app.model.nowMs)}</span>
+    {/if}
   </header>
 
   {#if state.kind === "question" || state.kind === "answer" || state.kind === "undo"}
@@ -77,6 +82,16 @@ function frameLoaded(generation: number, timeMs: number): void {
       {#if learnersText(state.learners, app.model.nowMs) !== undefined}<p data-learners-waiting>{learnersText(state.learners, app.model.nowMs)}</p>{/if}
       {#if intakeText(state.intake, state.newAvailable, app.model.nowMs) !== undefined}<p data-intake>{intakeText(state.intake, state.newAvailable, app.model.nowMs)}</p>{/if}
     </div>
+  {:else if state.kind === "below-good"}
+    <div class="message" data-below-good>
+      <p><strong>{indicatorHeadline(state.indicator)}</strong></p>
+      <p>Nothing left now is worth sitting down for. Keep going to work ahead, or stop here.</p>
+      <ul>
+        {#each indicatorLines(state.indicator, app.model.nowMs) as line, index (index)}
+          <li>{line}</li>
+        {/each}
+      </ul>
+    </div>
   {:else if state.kind === "failed"}
     <div class="message"><p>That did not work; the message above says why. Try again, or go back.</p></div>
   {:else}
@@ -87,7 +102,7 @@ function frameLoaded(generation: number, timeMs: number): void {
     {#each actions as action (reviewActionId(action))}
       <button
         type="button"
-        class:primary={action.kind === "reveal" && action.button === "show"}
+        class:primary={(action.kind === "reveal" && action.button === "show") || action.kind === "done"}
         class:pressed={action.kind === "guess" && "guessed" in state && state.guessed}
         aria-pressed={action.kind === "guess" ? "guessed" in state && state.guessed : undefined}
         data-action={reviewActionId(action)}
@@ -123,6 +138,10 @@ function frameLoaded(generation: number, timeMs: number): void {
   header button {
     flex-shrink: 0;
     white-space: nowrap;
+  }
+  .indicator {
+    margin-left: auto;
+    text-align: right;
   }
   footer {
     border-top: 1px solid var(--border);

@@ -2,9 +2,11 @@
 import type { AppModel } from "./app-model.svelte";
 import {
   homeNotices,
+  INDICATOR_NOTE,
   importPathInitial,
+  indicatorHeadline,
+  indicatorLines,
   intakeText,
-  learnersText,
   lossAgainstText,
   modelChoiceText,
   modelComparisonText,
@@ -59,12 +61,12 @@ const SETTINGS_GROUPS: readonly { readonly group: SettingsGroup; readonly headin
   {
     group: "indicator",
     heading: "When to work",
-    note: "These are for the usefulness indicator, which is not built yet; only the target daily work is used now, to bound how many new cards come by themselves.",
+    note: "The usefulness indicator's minimum, maximum and urgent cut-off; the target daily work also bounds how many new cards come by themselves.",
   },
   {
     group: "efficiency",
     heading: "Efficiency cut-offs (the model's estimate, relative to a review at the threshold)",
-    note: "Nothing uses these yet.",
+    note: "Not used yet: they wait for the model's estimate of efficiency.",
   },
 ];
 
@@ -104,40 +106,32 @@ function count(value: number | undefined): string {
       <p class="muted">{model.statusLoading ? "Loading…" : "No status."}</p>
     {:else if status.outlook.kind === "unavailable"}
       <p data-outlook="unavailable">{status.outlook.error.message}</p>
-    {:else if status.outlook.kind === "ready"}
-      <p data-outlook="ready">
-        {#if status.outlook.ready > 0}
-          <strong>{status.outlook.ready} cards ready</strong>
-        {:else}
-          <strong>No reviews due</strong>; a new card is ready.
-        {/if}
-        <span class="muted">({status.outlook.eligible} cards scheduled by Ezber)</span>
-      </p>
-      {@const learnersReady = learnersText(status.outlook.learners, nowMs)}
-      {@const intakeReady = intakeText(status.outlook.intake, status.outlook.new_available, nowMs)}
-      {#if learnersReady !== undefined}<p data-learners-waiting>{learnersReady}</p>{/if}
-      {#if intakeReady !== undefined}<p data-intake>{intakeReady}</p>{/if}
-      <button type="button" class="primary" data-action="start" disabled={busy} onclick={() => run(app.reviewStart(false))}>Start</button>
-      {#if status.outlook.new_available > 0 && status.outlook.ready > 0}
-        <button type="button" data-action="new-card" disabled={busy} onclick={() => run(app.reviewStart(true))}>New card ({status.outlook.new_available} available)</button>
-      {/if}
     {:else}
-      <p data-outlook="nothing">
-        <strong>Nothing due</strong>
-        {#if status.outlook.next_at_ms !== undefined}
-          — next card at {timeLocalText(status.outlook.next_at_ms, nowMs)}
-        {:else}
-          — no card is scheduled to come due.
-        {/if}
-        <span class="muted">({status.outlook.eligible} cards scheduled by Ezber)</span>
-      </p>
-      {@const learners = learnersText(status.outlook.learners, nowMs)}
-      {@const intake = intakeText(status.outlook.intake, status.outlook.new_available, nowMs)}
-      {#if learners !== undefined}<p data-learners-waiting>{learners}</p>{/if}
+      {@const outlook = status.outlook}
+      {@const indicator = outlook.indicator}
+      {@const intake = intakeText(outlook.intake, outlook.new_available, nowMs)}
+      <p class="level" data-indicator-level={indicator.finishing === undefined ? indicator.level : "finishing"}><strong>{indicatorHeadline(indicator)}</strong></p>
+      <ul class="numbers" data-indicator>
+        {#each indicatorLines(indicator, nowMs) as line, index (index)}
+          <li>{line}</li>
+        {/each}
+      </ul>
       {#if intake !== undefined}<p data-intake>{intake}</p>{/if}
-      {#if status.outlook.new_available > 0}
-        <button type="button" data-action="new-card" disabled={busy} onclick={() => run(app.reviewStart(true))}>New card ({status.outlook.new_available} available)</button>
+      {#if outlook.kind === "ready"}
+        <p class="muted" data-outlook="ready">{outlook.eligible} cards scheduled by Ezber.</p>
+        <button type="button" class="primary" data-action="start" disabled={busy} onclick={() => run(app.reviewStart(false))}>Start</button>
+        {#if outlook.new_available > 0 && outlook.ready > 0}
+          <button type="button" data-action="new-card" disabled={busy} onclick={() => run(app.reviewStart(true))}>New card ({outlook.new_available} available)</button>
+        {/if}
+      {:else}
+        <p class="muted" data-outlook="nothing">
+          Nothing on offer now{outlook.next_at_ms !== undefined ? `; the next card at ${timeLocalText(outlook.next_at_ms, nowMs)}` : "; no card is scheduled to come due"}. {outlook.eligible} cards scheduled by Ezber.
+        </p>
+        {#if outlook.new_available > 0}
+          <button type="button" data-action="new-card" disabled={busy} onclick={() => run(app.reviewStart(true))}>New card ({outlook.new_available} available)</button>
+        {/if}
       {/if}
+      <p class="muted" data-indicator-note>{INDICATOR_NOTE}</p>
     {/if}
     {#if notices.length > 0}
       <details class="notices">
@@ -386,5 +380,13 @@ function count(value: number | undefined): string {
   }
   .notices {
     margin-top: 0.6em;
+  }
+  .level {
+    font-size: 1.15em;
+    margin-bottom: 0.3em;
+  }
+  .numbers {
+    margin: 0 0 0.6em;
+    padding-left: 1.2em;
   }
 </style>

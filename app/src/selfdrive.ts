@@ -2,6 +2,10 @@
 //
 // Script `stage4[:threshold=<t>][:handover=<deck id>][:hold=yes][:learn=yes][:import=<absolute path>]`: home; with `import=`, import the collection at that path (only then: the self-drive never imports from a path it was not given, and the app suggests none while self-driving); start; show answer; mark it a guess (`g`); Good, then (standing for the window being away, which the script cannot really do) the next card comes up while away and the window comes back after a while; I'm stuck; continue; undo, leave it; undo, correct the stuck press to Good; undo again to see the correction; leave it; show answer, mark a guess, Good; undo to see the mark, toggle it, leave it; if a new card is offered, ask for one to see its "New to me" button; (with `learn=yes`, see below); back; the settings form. With `hold=yes`, the first card stays up for two minutes first, for a signal to interrupt. With `learn=yes`, before going back, fail every card put up until nothing is due, to see the nothing-due screen with learners waiting, then wait (in real time: a minute or more) for a learner or a confirmation to come back on its own, failing any other card that comes first. Then, if given, set the recall threshold and hand over the deck through the home screen, start again, show the answer, and close the window with the card up.
 //
+// Since the indicator, a review screen that stops below a good time to ask is told to keep going, so the steps follow one another as before.
+//
+// Script `indicator`: the usefulness indicator's states, on the scene `selfdrive_scene_indicator_write` writes (many cards long overdue). Home at work now; the urgent cut-off raised through the settings form, Home at a good time; the minimum raised, Home below a good time; start, show the answer, Good, and the review screen's below-good prompt; Keep going (`k`), the card worked ahead; back, ask for a new card, fail it, and the next card's header while finishing it in learning; back, Home finishing. Each settings change is written to the store, so run it on a scratch copy.
+//
 // The scene: the collection `selfdrive_scene_write` writes (`app/src-tauri/tests/selfdrive_scene.rs`), its Turkish deck handed over and a model loaded. Where the script needs the next question at once, after a guessed card, a card never shown must be on offer, since a failed card comes back only after its re-show gap and a lapse later still; the script checks that before it relies on it.
 
 import type { AppModel } from "./app-model.svelte";
@@ -33,6 +37,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 export type SelfdriveScript = {
+  readonly name: "stage4" | "indicator";
   readonly threshold: string | undefined;
   readonly handover: string | undefined;
   readonly hold: boolean;
@@ -43,7 +48,7 @@ export type SelfdriveScript = {
 
 export function selfdriveScriptParse(text: string): SelfdriveScript {
   const [name, ...options] = text.split(":");
-  if (name !== "stage4") {
+  if (name !== "stage4" && name !== "indicator") {
     throw new Error(`unknown self-drive script ${name}`);
   }
   const values = new Map<string, string>();
@@ -63,6 +68,7 @@ export function selfdriveScriptParse(text: string): SelfdriveScript {
     throw new Error(`self-drive option import=${importPath}: give the collection's absolute path`);
   }
   return {
+    name,
     threshold: values.get("threshold"),
     handover: values.get("handover"),
     hold: values.get("hold") === "yes",
@@ -177,11 +183,78 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     return idle() && (at?.kind === "answer" || at?.kind === "undo") && at.guessed;
   };
 
+  /** `done`, pressing Keep going first if the review screen stops below a good time to ask (in `stage4`, whose scene is mostly below a good time, the script keeps going so that its steps follow one another as before). */
+  const orKeepGoing = (done: () => boolean) => (): boolean => {
+    if (idle() && review()?.kind === "below-good") {
+      log("below a good time after the review: keep going");
+      key("k");
+      return false;
+    }
+    return done();
+  };
+  const level = () => document.querySelector("[data-indicator-level]")?.getAttribute("data-indicator-level") ?? "none";
+  const compact = () => document.querySelector("[data-indicator-compact]")?.textContent?.trim() ?? "(no compact line)";
+
+  /** Saves one setting through the form and waits for Home to show the level it gives. */
+  async function settingSave(field: string, value: string, expected: string): Promise<void> {
+    element(`[data-field="${field}"]`).scrollIntoView();
+    fill(field, value);
+    await click("settings-save");
+    await waitFor(`Home at ${expected}`, () => homeReady() && level() === expected);
+    element("[data-indicator-level]").scrollIntoView();
+  }
+
+  async function indicatorRun(): Promise<void> {
+    await waitFor("the home screen at work now", () => homeReady() && level() === "work-now");
+    log(`home: ${document.querySelector("[data-indicator]")?.textContent ?? ""}`);
+    await snap("home-work-now");
+    await settingSave("urgent-reference-multiple", "100", "good-time");
+    await snap("home-good-time");
+    await settingSave("amount-min-minutes", "30", "below-good");
+    await snap("home-below-good");
+    await click("start");
+    await waitFor("a question on screen", questionShown);
+    log(`header: ${compact()}`);
+    key(" ");
+    await waitFor("the answer on screen", answerLoaded("show"));
+    key("3");
+    await waitFor("the below-good prompt", () => idle() && review()?.kind === "below-good");
+    log(`prompt: ${document.querySelector("[data-below-good]")?.textContent?.trim() ?? ""}; buttons ${buttonTexts()}`);
+    await snap("review-below-good");
+    key("k");
+    await waitFor("a card worked ahead", questionShown);
+    log(`kept going: ${describe()}; header ${compact()}`);
+    await snap("review-keep-going");
+    await click("back");
+    await waitFor("the home screen again", homeReady);
+    await click("new-card");
+    await waitFor("a new card's question", () => {
+      const at = review();
+      return questionShown() && at?.kind === "question" && at.card.pick === "new";
+    });
+    const failed = frameGeneration();
+    key(" ");
+    await waitFor("the answer on screen", answerLoaded("show"));
+    key("1");
+    await waitFor("the next question, finishing the new card", () => questionShown() && frameGeneration() > failed + 1 && compact().startsWith("Finishing"));
+    log(`finishing: ${describe()}; header ${compact()}`);
+    await snap("review-finishing");
+    await click("back");
+    await waitFor("the home screen, finishing", () => homeReady() && level() === "finishing");
+    await snap("home-finishing");
+  }
+
   try {
     const script = selfdriveScriptParse(scriptText);
     log(`script ${scriptText}`);
     await waitFor("the home screen", homeReady);
     await snap("home");
+    if (script.name === "indicator") {
+      await indicatorRun();
+      log(`done; closing the window with ${describe()}`);
+      await deps.run("selfdrive_close", null);
+      return;
+    }
 
     if (script.import !== undefined) {
       fill("collection-path", script.import);
@@ -207,7 +280,10 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     const graded = cardId();
     key("3");
     away(true);
-    await waitFor("the next question", () => questionShown() && cardId() !== graded);
+    await waitFor(
+      "the next question",
+      orKeepGoing(() => questionShown() && cardId() !== graded),
+    );
     await snap("next-question-while-away");
     await sleep(AWAY_MS);
     away(false);
@@ -217,7 +293,10 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     await snap("stuck-answer");
     const stuck = cardId();
     key(" ");
-    await waitFor("the question after the stuck card", () => questionShown() && cardId() !== stuck);
+    await waitFor(
+      "the question after the stuck card",
+      orKeepGoing(() => questionShown() && cardId() !== stuck),
+    );
     const up = cardId();
     await snap("after-continue");
     key("u");
@@ -251,7 +330,10 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     const gradedFrame = frameGeneration();
     key("3");
     // A guessed pass is a failure, so the card itself comes back only after its gap: the next question is the card never shown.
-    await waitFor("the question after the guessed card", () => questionShown() && frameGeneration() > gradedFrame);
+    await waitFor(
+      "the question after the guessed card",
+      orKeepGoing(() => questionShown() && frameGeneration() > gradedFrame),
+    );
     key("u");
     await waitFor("the undo view", undoLoaded);
     log(`undo says: ${undoText()}; buttons ${buttonTexts()}`);
@@ -284,7 +366,10 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
         key(" ");
         await waitFor("the answer on screen", answerLoaded("show"));
         key("1");
-        await waitFor("the next screen", () => (questionShown() && frameGeneration() > failed + 1) || nothing());
+        await waitFor(
+          "the next screen",
+          orKeepGoing(() => (questionShown() && frameGeneration() > failed + 1) || nothing()),
+        );
       };
       while (!nothing()) {
         log(`failing ${describe()}`);

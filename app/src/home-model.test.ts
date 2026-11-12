@@ -1,10 +1,16 @@
 import { describe, expect, it } from "vitest";
-import type { Status, StatusModel, StatusModelComparison, StatusModelFingerprint, StatusSettings } from "./generated/ipc";
+import type { IndicatorLevel, Status, StatusModel, StatusModelComparison, StatusModelFingerprint, StatusSettings } from "./generated/ipc";
 import {
   durationText,
   homeNotices,
   homeWakeAtMs,
   importPathInitial,
+  indicatorBelowGood,
+  indicatorCompactText,
+  indicatorHeadline,
+  indicatorLevelText,
+  indicatorLines,
+  indicatorReturningText,
   intakeText,
   latestOnly,
   learnersText,
@@ -22,6 +28,7 @@ import {
   shellQuote,
   timeLocalText,
 } from "./home-model";
+import { indicatorFixture } from "./test-support/indicator";
 
 const SETTINGS: StatusSettings = {
   recall_threshold: 0.85,
@@ -62,6 +69,7 @@ const STATUS: Status = {
     intake: { study_minutes: 0, target_minutes: 20, learning_cards: 0, learning_minutes: 0, admitted: true, new_fit: 0 },
     anomalies: [],
     cards_excluded: 0,
+    indicator: indicatorFixture(),
   },
 };
 
@@ -166,6 +174,7 @@ describe("the home screen's figures", () => {
         intake: { study_minutes: 0, target_minutes: 20, learning_cards: 0, learning_minutes: 0, admitted: true, new_fit: 0 },
         cards_excluded: 0,
         anomalies: [{ card_id: "anki:3", kind: "review-after-now", time_ms: 2, now_ms: 1 }],
+        indicator: indicatorFixture(),
       },
     };
     const lines = homeNotices(noisy);
@@ -313,7 +322,16 @@ describe("what the outlook says about learners and the day's target", () => {
   });
 
   it("wakes Home when the next card comes, whether something is ready now or nothing is", () => {
-    const base = { now_ms: now, eligible: 3, new_available: 0, anomalies: [], cards_excluded: 0, learners: { on_offer: 0, waiting: 1 }, intake };
+    const base = {
+      now_ms: now,
+      eligible: 3,
+      new_available: 0,
+      anomalies: [],
+      cards_excluded: 0,
+      learners: { on_offer: 0, waiting: 1 },
+      intake,
+      indicator: indicatorFixture(),
+    };
     expect(homeWakeAtMs({ ...base, kind: "ready", ready: 1, returning_next_at_ms: now + 60_000 })).toBe(now + 60_000);
     expect(homeWakeAtMs({ ...base, kind: "ready", ready: 1 })).toBeUndefined();
     expect(homeWakeAtMs({ ...base, kind: "nothing", lapse_returns_pending: 0, next_at_ms: now + 5 })).toBe(now + 5);
@@ -329,3 +347,78 @@ function changedTarget(text: string) {
   const current = { ...STATUS.settings };
   return settingsParse({ ...settingsTexts(current), daily_target_minutes: text }, current);
 }
+
+describe("what Home says of the indicator", () => {
+  const now = 1_800_000_000_000;
+  const LEVELS: readonly IndicatorLevel[] = ["work-now", "good-time", "take-it-or-leave-it", "time-to-burn", "stop", "below-good"];
+
+  it("names every level differently, and only the top two are a good time or better", () => {
+    const names = LEVELS.map(indicatorLevelText);
+    expect(new Set(names).size).toBe(LEVELS.length);
+    expect(names.every((name) => name.length > 0)).toBe(true);
+    expect(LEVELS.filter((level) => !indicatorBelowGood(level))).toEqual(["work-now", "good-time"]);
+  });
+
+  it("leads with the level, or with the cards being finished in its place", () => {
+    const good = indicatorFixture();
+    const finishing = indicatorFixture({ level: "below-good", finishing: { cards: 3, minutes: 1.25 } });
+    expect(indicatorHeadline(good)).toBe(indicatorLevelText("good-time"));
+    expect(indicatorHeadline(finishing)).not.toBe(indicatorLevelText("below-good"));
+    expect(indicatorHeadline(finishing)).toContain("3");
+    expect(indicatorHeadline(indicatorFixture({ level: "work-now" }))).toBe(indicatorLevelText("work-now"));
+  });
+
+  it("gives the numbers behind each state, differently for each", () => {
+    const states = {
+      good: indicatorFixture(),
+      workNow: indicatorFixture({ level: "work-now", urgent_minutes: 2.5, urgent_cards: 25, caveat_long_range: true }),
+      belowGood: indicatorFixture({ level: "below-good", memory_saving_minutes: 0.6, memory_saving_cards: 6 }),
+      finishing: indicatorFixture({ level: "below-good", finishing: { cards: 2, minutes: 0.8 }, returning_soon: { cards: 2, first_at_ms: now + 40_000 } }),
+      unknown: indicatorFixture({ reference: { kind: "unknown", cards: 4, cards_min: 30 } }),
+      newCards: indicatorFixture({
+        new_fit_cards: 4,
+        new_fit_minutes: 2.6,
+        decks: [{ deck_id: 1, name: "Faces", cards_left: 40, introduced_recent: 14, rate_days: 7, days_left: 20 }],
+      }),
+      defaultSeconds: indicatorFixture({
+        answer: { recalled: 6, not_recalled: 6, source: "default", observations_recalled: 3, observations_not_recalled: 1, observations_min: 200 },
+      }),
+    };
+    const texts = Object.values(states).map((indicator) => indicatorLines(indicator, now).join("\n"));
+    expect(new Set(texts).size).toBe(texts.length);
+    for (const text of texts) {
+      expect(text.length).toBeGreaterThan(0);
+    }
+    // Below a good time it says when the next card comes, with a date only when it is not today.
+    const below = indicatorLines(states.belowGood, now);
+    expect(below.some((line) => line.includes(timeLocalText(states.belowGood.next_on_offer_ms ?? 0, now)))).toBe(true);
+    expect(indicatorLines(states.good, now).some((line) => line.includes(timeLocalText(states.good.next_on_offer_ms ?? 0, now)))).toBe(false);
+    // The caveat only when behind; the default answer seconds only when in use; a deck's days left.
+    const lineCount = (indicator: (typeof states)[keyof typeof states]) => indicatorLines(indicator, now).length;
+    expect(lineCount(states.workNow)).toBe(lineCount(states.good) + 1);
+    expect(lineCount(states.defaultSeconds)).toBe(lineCount(states.good) + 1);
+    expect(lineCount(states.newCards)).toBe(lineCount(states.good) + 2);
+    // Nothing held: no share of it to give.
+    expect(lineCount(indicatorFixture({ cost_day_share: undefined }))).toBe(lineCount(states.good) - 1);
+  });
+
+  it("says how many cards come back and how soon, and nothing when none waits", () => {
+    expect(indicatorReturningText(indicatorFixture(), now)).toBeUndefined();
+    const soon = indicatorReturningText(indicatorFixture({ returning_soon: { cards: 2, first_at_ms: now + 30_000 } }), now);
+    const later = indicatorReturningText(indicatorFixture({ returning_soon: { cards: 2, first_at_ms: now + 9 * 60_000 } }), now);
+    const one = indicatorReturningText(indicatorFixture({ returning_soon: { cards: 1, first_at_ms: now + 9 * 60_000 } }), now);
+    expect(new Set([soon, later, one]).size).toBe(3);
+    expect(later).toContain(durationText(9 * 60_000));
+  });
+
+  it("puts the level, the work left and the cards coming back on one compact line", () => {
+    const plain = indicatorCompactText(indicatorFixture(), now);
+    const returning = indicatorCompactText(indicatorFixture({ returning_soon: { cards: 2, first_at_ms: now + 9 * 60_000 } }), now);
+    const finishing = indicatorCompactText(indicatorFixture({ level: "below-good", finishing: { cards: 2, minutes: 0.8 } }), now);
+    expect(plain).toContain(indicatorLevelText("good-time"));
+    expect(returning.startsWith(plain)).toBe(true);
+    expect(returning.length).toBeGreaterThan(plain.length);
+    expect(finishing).toContain(indicatorHeadline(indicatorFixture({ level: "below-good", finishing: { cards: 2, minutes: 0.8 } })));
+    expect(plain.includes("\n")).toBe(false);
+  });
+});

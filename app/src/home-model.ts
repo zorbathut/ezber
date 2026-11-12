@@ -1,5 +1,7 @@
 import type {
   AppInfo,
+  Indicator,
+  IndicatorLevel,
   LearningConfirm,
   MediaSkipKind,
   ModelDue,
@@ -26,7 +28,7 @@ export type SettingsKey = Exclude<keyof StatusSettings, "scheduler_event_id" | "
 type SettingsKeyChoice = "learning_confirm";
 type SettingsKeyNumber = Exclude<SettingsKey, SettingsKeyChoice>;
 
-/** Where Home shows a setting: with the scheduler's, with the usefulness indicator's (which nothing uses yet), or with the efficiency cut-offs, which are the model's estimate. */
+/** Where Home shows a setting: with the scheduler's, with the usefulness indicator's, or with the efficiency cut-offs, which wait for the model's estimate of efficiency. */
 export type SettingsGroup = "scheduler" | "indicator" | "efficiency";
 
 export type SettingsField =
@@ -184,6 +186,123 @@ export function intakeText(intake: OutlookIntake, newAvailable: number, nowMs: n
     return `Today's target is used; new cards again at ${timeLocalText(intake.admits_at_ms, nowMs)}.`;
   }
   return "The target daily work is too small for a new card's first day; ask for one with New card.";
+}
+
+/** The owner's names for the levels, and what is said below a good time while the three lowest cannot be told apart. */
+export function indicatorLevelText(level: IndicatorLevel): string {
+  switch (level) {
+    case "work-now":
+      return "You should absolutely work right now";
+    case "good-time":
+      return "This is a good time to work";
+    case "take-it-or-leave-it":
+      return "Take it or leave it";
+    case "time-to-burn":
+      return "If you have time to burn";
+    case "stop":
+      return "Seriously, stop";
+    case "below-good":
+      return "Nothing worth sitting down for yet";
+    default:
+      return unreachable(level);
+  }
+}
+
+/** Whether a level is below a good time: the point to stop at. */
+export function indicatorBelowGood(level: IndicatorLevel): boolean {
+  return level !== "work-now" && level !== "good-time";
+}
+
+function minutesText(minutes: number): string {
+  return `${minutes.toFixed(1)} ${minutes.toFixed(1) === "1.0" ? "minute" : "minutes"}`;
+}
+
+function cardsText(cards: number): string {
+  return `${cards} ${cards === 1 ? "card" : "cards"}`;
+}
+
+/** The headline: the level, or the cards being finished that take its place. */
+export function indicatorHeadline(indicator: Indicator): string {
+  if (indicator.finishing !== undefined) {
+    return `Finishing ${cardsText(indicator.finishing.cards)} in learning, about ${minutesText(indicator.finishing.minutes)}`;
+  }
+  return indicatorLevelText(indicator.level);
+}
+
+/** "N cards come back in M": the returning cards waiting, with how long until the first. */
+export function indicatorReturningText(indicator: Indicator, nowMs: number): string | undefined {
+  const returning = indicator.returning_soon;
+  if (returning === undefined) {
+    return undefined;
+  }
+  const wait = Math.max(0, returning.first_at_ms - nowMs);
+  const minutes = Math.round(wait / MINUTE_MS);
+  const when = wait < MINUTE_MS ? "within a minute" : minutes < 60 ? `in ${minutes} ${minutes === 1 ? "minute" : "minutes"}` : `in ${durationText(wait)}`;
+  return `${cardsText(returning.cards)} ${returning.cards === 1 ? "comes" : "come"} back ${when}.`;
+}
+
+/** The numbers behind the level, one line each. */
+export function indicatorLines(indicator: Indicator, nowMs: number): string[] {
+  const lines = [
+    `${minutesText(indicator.memory_saving_minutes)} of memory-saving work (${cardsText(indicator.memory_saving_cards)}), against your minimum of ${indicator.amount_min_minutes} and maximum of ${indicator.amount_max_minutes}.`,
+  ];
+  const reference = indicator.reference;
+  if (reference.kind === "known") {
+    lines.push(
+      `${minutesText(indicator.urgent_minutes)} of it urgent: ${cardsText(indicator.urgent_cards)} saving at least ${reference.urgent_cutoff.toFixed(2)} card-days a minute, where a typical card saves ${reference.u_ref.toFixed(2)} when it comes due.`,
+    );
+  } else {
+    lines.push(`Urgency is not judged yet: it needs ${reference.cards_min} cards past their first day that come due, and there are ${reference.cards}.`);
+  }
+  const returning = indicatorReturningText(indicator, nowMs);
+  if (returning !== undefined) {
+    lines.push(returning);
+  }
+  if (indicator.new_fit_cards > 0) {
+    lines.push(
+      `${indicator.new_fit_cards} new ${indicator.new_fit_cards === 1 ? "card fits" : "cards fit"} today's target: ${minutesText(indicator.new_fit_minutes)}.`,
+    );
+  }
+  if (indicator.cost_day_share !== undefined) {
+    lines.push(
+      `Waiting another day costs ${indicator.cost_day_card_days.toFixed(2)} card-days, ${(100 * indicator.cost_day_share).toFixed(2)}% of the ${indicator.holdings_card_days.toFixed(0)} card-days you hold${indicator.cost_half_cards > 0 ? `; half of it is ${cardsText(indicator.cost_half_cards)}` : ""}.`,
+    );
+  }
+  if (indicatorBelowGood(indicator.level)) {
+    lines.push(
+      indicator.next_on_offer_ms === undefined
+        ? "No card is scheduled to come on offer."
+        : `The next card comes on offer at ${timeLocalText(indicator.next_on_offer_ms, nowMs)}.`,
+    );
+  }
+  for (const deck of indicator.decks) {
+    lines.push(
+      deck.days_left === undefined
+        ? `${deck.name}: ${cardsText(deck.cards_left)} not yet seen; none introduced in the last ${deck.rate_days} days.`
+        : `${deck.name}: ${cardsText(deck.cards_left)} not yet seen, about ${deck.days_left.toFixed(0)} days at the last ${deck.rate_days} days' rate.`,
+    );
+  }
+  if (indicator.answer.source === "default") {
+    lines.push(`Minutes are reckoned at ${indicator.answer.recalled} seconds a card until ${indicator.answer.observations_min} of your answers are on record.`);
+  }
+  if (indicator.caveat_long_range) {
+    lines.push("The cost of a backlog rests on the model's predictions over long gaps, which your history cannot confirm.");
+  }
+  return lines;
+}
+
+/** What Home says about the parts of the indicator not built yet. */
+export const INDICATOR_NOTE =
+  "The three levels below a good time, and the efficiency of reviewing cards before they are due, arrive with the model's estimate of efficiency; until then the efficiency cut-offs are not used.";
+
+/** The review screen's compact line: the level, the memory-saving work left and the cards coming back. */
+export function indicatorCompactText(indicator: Indicator, nowMs: number): string {
+  const returning = indicatorReturningText(indicator, nowMs);
+  return [
+    indicatorHeadline(indicator),
+    `${minutesText(indicator.memory_saving_minutes)} of memory-saving work left`,
+    ...(returning === undefined ? [] : [returning.replace(/\.$/, "")]),
+  ].join(" · ");
 }
 
 /** When Home reads the status again by itself: when the next card comes, if nothing is ready, or when the next returning card (a learner, a confirmation, a follow-up, a lapse return) comes, if something is. */

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { COMMAND_NAMES, type CommandName, type ReviewCard, type Status } from "./generated/ipc";
 import { ErrorBoundary, ErrorCommand, type Invoke, ipcCreate } from "./ipc";
+import { indicatorFixture } from "./test-support/indicator";
 
 function invokeReturning(value: unknown): Invoke {
   return async () => value;
@@ -23,6 +24,7 @@ const CARD: ReviewCard = {
   ready: 3,
   user_override: false,
   new_available_other: 0,
+  indicator: indicatorFixture(),
 };
 
 const STATUS: Status = {
@@ -115,6 +117,7 @@ describe("the IPC boundary", () => {
       lapse_return_first_at_ms: 5,
       learners: { on_offer: 0, waiting: 2, first_at_ms: 7 },
       intake: { study_minutes: 0, target_minutes: 20, learning_cards: 0, learning_minutes: 0, admitted: true, new_fit: 0 },
+      indicator: indicatorFixture(),
     };
     await expect(ipcCreate(invokeReturning(nothing))("review_next", null)).resolves.toEqual(nothing);
     const { lapse_returns_pending: _pending, ...withoutPending } = nothing;
@@ -162,6 +165,51 @@ describe("the IPC boundary", () => {
     for (const settings of [without, { ...STATUS.settings, learning_confirm: "5m" }]) {
       await expect(ipcCreate(invokeReturning({ ...STATUS, settings }))("status", null), JSON.stringify(settings)).rejects.toBeInstanceOf(ErrorBoundary);
     }
+  });
+
+  it("checks the indicator reading: its level, the reference's two shapes, and every number it states", async () => {
+    const indicator = indicatorFixture();
+    const run = (value: unknown) => ipcCreate(invokeReturning(value))("review_indicator", null);
+    const accepted = [
+      indicator,
+      indicatorFixture({ level: "work-now", caveat_long_range: true }),
+      indicatorFixture({ reference: { kind: "unknown", cards: 3, cards_min: 30 } }),
+      indicatorFixture({ finishing: { cards: 2, minutes: 0.6 }, returning_soon: { cards: 2, first_at_ms: 5 } }),
+      indicatorFixture({ cost_day_share: undefined, next_on_offer_ms: undefined }),
+      indicatorFixture({ decks: [{ deck_id: 1, name: "D", cards_left: 3, introduced_recent: 0, rate_days: 7 }] }),
+    ];
+    for (const value of accepted) {
+      await expect(run(value), JSON.stringify(value)).resolves.toEqual(value);
+    }
+    const { cost_day_card_days: _cost, ...withoutCost } = indicator;
+    const rejected = [
+      { ...indicator, level: "level-6" },
+      withoutCost,
+      { ...indicator, extra: 1 },
+      { ...indicator, reference: { kind: "known", u_ref: 1, cards: 3 } },
+      { ...indicator, reference: { kind: "unknown", cards: 3, cards_min: 30, u_ref: 1 } },
+      { ...indicator, cost_day_share: null },
+      { ...indicator, answer: { ...indicator.answer, source: "guessed" } },
+      { ...indicator, finishing: { cards: 2 } },
+    ];
+    for (const value of rejected) {
+      await expect(run(value), JSON.stringify(value)).rejects.toBeInstanceOf(ErrorBoundary);
+    }
+    // Every outlook that can schedule carries one.
+    const { indicator: _indicator, ...nothingWithout } = {
+      kind: "nothing",
+      now_ms: 0,
+      eligible: 0,
+      new_available: 0,
+      lapse_returns_pending: 0,
+      learners: { on_offer: 0, waiting: 0 },
+      intake: { study_minutes: 0, target_minutes: 20, learning_cards: 0, learning_minutes: 0, admitted: true, new_fit: 0 },
+      anomalies: [],
+      cards_excluded: 0,
+      indicator,
+    };
+    await expect(ipcCreate(invokeReturning({ ...STATUS, outlook: { ...nothingWithout, indicator } }))("status", null)).resolves.toBeDefined();
+    await expect(ipcCreate(invokeReturning({ ...STATUS, outlook: nothingWithout }))("status", null)).rejects.toBeInstanceOf(ErrorBoundary);
   });
 
   it("turns an error report into a typed error and anything else into a boundary error", async () => {

@@ -1,6 +1,11 @@
 // Generated from the Rust DTOs in app/src-tauri (src/generate.rs); do not edit. Regenerate with `EZBER_GENERATE=1 cargo test -p ezber-app generated`.
 
 /**
+ * Where the expected answer seconds come from: the owner's medians, or a default with too few answers.
+ */
+export type AnswerSecondsSource = "measured" | "default";
+
+/**
  * Facts about the running app that the front end needs at start.
  */
 export type AppInfo = { version: string, 
@@ -78,6 +83,78 @@ export type ImportSnapshot = "new" | "existing" | "replaced";
  * One import as its event recorded it. The media and later fields are absent from imports made by versions that did not record them.
  */
 export type ImportSummary = { event_id: string, time_ms: number, source_path: string, snapshot_sha256: string, rows_cards: number, rows_notes: number, rows_revlog: number, revlog_new: number, revlog_changed: number, revlog_vanished: number, revlog_reappeared: number, media_dir?: string, media_dir_present?: boolean, media_files?: number, media_referenced?: number, media_missing?: number, media_skipped?: number, media_stored_new?: number, cards_unsupported?: number, conflicts_kept?: number, conflicts_dropped?: number, handover_cards_left?: number, handover_decks_missing?: number, };
+
+/**
+ * What the usefulness indicator says for the scheduler's own choice now (`ezber_core::indicator::Indicator`), with the numbers behind it. Minutes are of work at the expected minutes per card; rates are card-days per minute.
+ */
+export type Indicator = { now_ms: number, level: IndicatorLevel, 
+/**
+ * When present, shown in place of the level.
+ */
+finishing?: IndicatorFinishing, 
+/**
+ * Shown beside whatever level applies.
+ */
+returning_soon?: IndicatorReturning, memory_saving_minutes: number, memory_saving_cards: number, amount_min_minutes: number, amount_max_minutes: number, urgent_minutes: number, urgent_cards: number, reference: IndicatorReference, 
+/**
+ * New cards the day's target admits now, at a new card's first-day minutes each.
+ */
+new_fit_cards: number, new_fit_minutes: number, 
+/**
+ * Whether the efficiency of work not due is estimated; it is not yet, so the three lowest levels are not told apart.
+ */
+efficiency_estimated: boolean, 
+/**
+ * Card-days lost by waiting one more day, and what is held (recall now over every card with a memory); the share is absent when nothing is held.
+ */
+cost_day_card_days: number, holdings_card_days: number, cost_day_share?: number, 
+/**
+ * The fewest cards carrying half of that cost, and the first of them.
+ */
+cost_half_cards: number, cost_half_card_ids: Array<string>, 
+/**
+ * When the next card not on offer now comes on offer; absent if none ever does.
+ */
+next_on_offer_ms?: number, 
+/**
+ * Handed-over decks with cards not yet seen, by deck id.
+ */
+decks: Array<IndicatorDeck>, answer: IndicatorAnswerSeconds, 
+/**
+ * Behind: the cost of the backlog rests on long-range predictions the history cannot confirm.
+ */
+caveat_long_range: boolean, };
+
+export type IndicatorAnswerSeconds = { recalled: number, not_recalled: number, source: AnswerSecondsSource, observations_recalled: number, observations_not_recalled: number, 
+/**
+ * Fewer observations than this, and the default is used.
+ */
+observations_min: number, };
+
+/**
+ * A deck's cards not yet seen, and how long they last at the last `rate_days` days' intake (absent when none were introduced then).
+ */
+export type IndicatorDeck = { deck_id: number, name: string, cards_left: number, introduced_recent: number, rate_days: number, days_left?: number, };
+
+/**
+ * Cards in their first day being finished in a sitting, which the display shows in place of a level below a good time.
+ */
+export type IndicatorFinishing = { cards: number, minutes: number, };
+
+/**
+ * The usefulness indicator's level (`ezber_core::indicator::IndicatorLevel`): the owner's five, and `below-good` until the three lowest can be told apart. A closed set: the core computes it now.
+ */
+export type IndicatorLevel = "work-now" | "good-time" | "take-it-or-leave-it" | "time-to-burn" | "stop" | "below-good";
+
+/**
+ * The reference rate the urgent cut-off is a multiple of: the median over `cards` cards, with the cut-off it gives (the rate at or above which a due card is urgent), or unknown with too few.
+ */
+export type IndicatorReference = { "kind": "known", u_ref: number, cards: number, urgent_cutoff: number, } | { "kind": "unknown", cards: number, cards_min: number, };
+
+/**
+ * Returning cards waiting (lapse returns, re-shows, confirmations), and when the first comes back.
+ */
+export type IndicatorReturning = { cards: number, first_at_ms: number, };
 
 /**
  * How a new card's confirmation delay is chosen (`ezber_core::event::EventLearningConfirm`): randomised per card, or fixed at a minute or ten. A closed set: the settings in force hold only words this version knows.
@@ -166,7 +243,11 @@ user_override: boolean,
 /**
  * New cards other than this one that could be shown now.
  */
-new_available_other: number, };
+new_available_other: number, 
+/**
+ * What the usefulness indicator said for the scheduler's own choice at the decision.
+ */
+indicator: Indicator, };
 
 export type ReviewContinueRequest = { answer_shown_ms: number, 
 /**
@@ -197,7 +278,7 @@ answered_ms: number,
  */
 guessed: boolean, focus_lapses: Array<FocusLapse>, };
 
-export type ReviewNext = { "kind": "presented", card: ReviewCard, } | { "kind": "nothing", next_at_ms?: number, new_available: number, lapse_returns_pending: number, lapse_return_first_at_ms?: number, learners: OutlookLearners, intake: OutlookIntake, };
+export type ReviewNext = { "kind": "presented", card: ReviewCard, } | { "kind": "nothing", next_at_ms?: number, new_available: number, lapse_returns_pending: number, lapse_return_first_at_ms?: number, learners: OutlookLearners, intake: OutlookIntake, indicator: Indicator, };
 
 /**
  * Whether the scheduler picked a card to review or a new one.
@@ -403,11 +484,11 @@ export type StatusOutlook = { "kind": "unavailable", error: ErrorReport, } | { "
 /**
  * When the next returning card not yet on offer comes (a learner, a confirmation, a follow-up, a lapse return): Home reads the status again then.
  */
-returning_next_at_ms?: number, anomalies: Array<SchedulerAnomaly>, cards_excluded: number, } | { "kind": "nothing", now_ms: number, eligible: number, new_available: number, next_at_ms?: number, lapse_returns_pending: number, lapse_return_first_at_ms?: number, learners: OutlookLearners, intake: OutlookIntake, anomalies: Array<SchedulerAnomaly>, cards_excluded: number, };
+returning_next_at_ms?: number, anomalies: Array<SchedulerAnomaly>, cards_excluded: number, indicator: Indicator, } | { "kind": "nothing", now_ms: number, eligible: number, new_available: number, next_at_ms?: number, lapse_returns_pending: number, lapse_return_first_at_ms?: number, learners: OutlookLearners, intake: OutlookIntake, anomalies: Array<SchedulerAnomaly>, cards_excluded: number, indicator: Indicator, };
 
 export type StatusSettings = { recall_threshold: number, reshow_gap_ms: number, learning_confirm: LearningConfirm, 
 /**
- * The usefulness indicator's settings (see `ezber_core::settings::Settings`); of them only the target daily work is used yet, to bound how many new cards come by themselves.
+ * The usefulness indicator's settings (see `ezber_core::settings::Settings`); the efficiency cut-offs are not used yet, as efficiency is not yet estimated.
  */
 amount_min_minutes: number, amount_max_minutes: number, 
 /**
@@ -429,6 +510,7 @@ export type Commands = {
   review_ahead: { request: null; response: ReviewNext };
   review_new: { request: null; response: ReviewNext };
   review_previous: { request: null; response: ReviewPrevious };
+  review_indicator: { request: null; response: Indicator };
   import_run: { request: ImportRunRequest; response: ImportRun };
   deck_handover: { request: DeckHandoverRequest; response: EventWritten };
   settings_set: { request: SettingsSetRequest; response: EventWritten };
@@ -451,6 +533,7 @@ export const COMMAND_NAMES: readonly CommandName[] = [
   "review_ahead",
   "review_new",
   "review_previous",
+  "review_indicator",
   "import_run",
   "deck_handover",
   "settings_set",

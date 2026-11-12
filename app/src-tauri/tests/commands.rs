@@ -1451,3 +1451,80 @@ fn the_target_is_zero_or_at_least_a_first_day() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn the_indicator_crosses_with_the_status_each_card_and_its_own_command_and_agrees_with_the_record()
+{
+    use ezber_app::dto::{IndicatorLevel, IndicatorReference};
+    let scene = SessionScene::with_fixture(&AnkiFixture::review_deck_wide(40));
+    let state = state_ready(&scene);
+    scene.clock.step_set(0);
+    let StatusOutlook::Ready {
+        indicator: home, ..
+    } = commands::status(&state).unwrap().outlook
+    else {
+        panic!("cards are ready")
+    };
+    // Years after the deck's reviews: every learned card is due, and urgent.
+    assert_eq!(home.level, IndicatorLevel::WorkNow);
+    assert!(matches!(
+        home.reference,
+        IndicatorReference::Known { cards: 41, .. }
+    ));
+    assert!(home.urgent_minutes >= 1.0 && home.caveat_long_range);
+    assert!(!home.efficiency_estimated);
+    assert_eq!(commands::review_indicator(&state).unwrap(), home);
+    let up = card(commands::review_next(&state).unwrap());
+    assert_eq!(up.indicator, home);
+    grade_up(&state, 3);
+    let recorded = review_of(events(&state).last().unwrap())
+        .scheduler
+        .indicator
+        .unwrap();
+    assert_eq!(
+        recorded.memory_saving_minutes,
+        Some(home.memory_saving_minutes)
+    );
+    let IndicatorReference::Known { u_ref, .. } = home.reference else {
+        panic!("the reference is known")
+    };
+    assert_eq!(recorded.u_ref, Some(u_ref));
+    assert!(recorded.u.is_some());
+    // After the review: one card fewer.
+    let after = commands::review_indicator(&state).unwrap();
+    assert_eq!(after.memory_saving_cards, home.memory_saving_cards - 1);
+}
+
+#[test]
+fn nothing_due_carries_the_indicator_below_a_good_time_and_finishing_with_a_learner_back_soon() {
+    use ezber_app::dto::IndicatorLevel;
+    let scene = scene_learned_only();
+    let state = state_ready(&scene);
+    scene.clock.step_set(0);
+    card(commands::review_next(&state).unwrap());
+    grade_up(&state, 3);
+    let ReviewNext::Nothing { indicator, .. } = commands::review_next(&state).unwrap() else {
+        panic!("nothing is due")
+    };
+    assert_eq!(
+        (indicator.level, indicator.finishing.clone()),
+        (IndicatorLevel::BelowGood, None)
+    );
+    assert_eq!(indicator.memory_saving_minutes, 0.0);
+    // The plain review deck: a new card failed comes back within the gap, which reads as finishing.
+    let scene = SessionScene::new();
+    let state = state_ready(&scene);
+    scene.clock.step_set(0);
+    card(commands::review_new(&state).unwrap());
+    grade_up(&state, 1);
+    let indicator = commands::review_indicator(&state).unwrap();
+    assert_eq!(indicator.level, IndicatorLevel::BelowGood);
+    assert_eq!(
+        indicator.finishing.map(|finishing| finishing.cards),
+        Some(1)
+    );
+    assert_eq!(
+        indicator.returning_soon.map(|returning| returning.cards),
+        Some(1)
+    );
+}

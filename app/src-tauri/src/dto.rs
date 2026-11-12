@@ -412,7 +412,7 @@ pub struct StatusSettings {
     pub recall_threshold: f32,
     pub reshow_gap_ms: i64,
     pub learning_confirm: LearningConfirm,
-    /// The usefulness indicator's settings (see `ezber_core::settings::Settings`); of them only the target daily work is used yet, to bound how many new cards come by themselves.
+    /// The usefulness indicator's settings (see `ezber_core::settings::Settings`); the efficiency cut-offs are not used yet, as efficiency is not yet estimated.
     pub amount_min_minutes: f64,
     pub amount_max_minutes: f64,
     /// A multiple of the indicator's reference rate, not a rate.
@@ -520,6 +520,125 @@ pub struct OutlookIntake {
     pub admits_at_ms: Option<i64>,
 }
 
+/// The usefulness indicator's level (`ezber_core::indicator::IndicatorLevel`): the owner's five, and `below-good` until the three lowest can be told apart. A closed set: the core computes it now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum IndicatorLevel {
+    WorkNow,
+    GoodTime,
+    TakeItOrLeaveIt,
+    TimeToBurn,
+    Stop,
+    BelowGood,
+}
+
+/// Cards in their first day being finished in a sitting, which the display shows in place of a level below a good time.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IndicatorFinishing {
+    pub cards: u64,
+    pub minutes: f64,
+}
+
+/// Returning cards waiting (lapse returns, re-shows, confirmations), and when the first comes back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IndicatorReturning {
+    pub cards: u64,
+    pub first_at_ms: i64,
+}
+
+/// The reference rate the urgent cut-off is a multiple of: the median over `cards` cards, with the cut-off it gives (the rate at or above which a due card is urgent), or unknown with too few.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[schemars(deny_unknown_fields)]
+pub enum IndicatorReference {
+    Known {
+        u_ref: f64,
+        cards: u64,
+        urgent_cutoff: f64,
+    },
+    /// Fewer than `cards_min` cards: nothing is judged urgent.
+    Unknown { cards: u64, cards_min: u64 },
+}
+
+/// A deck's cards not yet seen, and how long they last at the last `rate_days` days' intake (absent when none were introduced then).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct IndicatorDeck {
+    pub deck_id: i64,
+    pub name: String,
+    pub cards_left: u64,
+    pub introduced_recent: u64,
+    pub rate_days: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days_left: Option<f64>,
+}
+
+/// Where the expected answer seconds come from: the owner's medians, or a default with too few answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum AnswerSecondsSource {
+    Measured,
+    Default,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IndicatorAnswerSeconds {
+    pub recalled: f64,
+    pub not_recalled: f64,
+    pub source: AnswerSecondsSource,
+    pub observations_recalled: u64,
+    pub observations_not_recalled: u64,
+    /// Fewer observations than this, and the default is used.
+    pub observations_min: u64,
+}
+
+/// What the usefulness indicator says for the scheduler's own choice now (`ezber_core::indicator::Indicator`), with the numbers behind it. Minutes are of work at the expected minutes per card; rates are card-days per minute.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct Indicator {
+    pub now_ms: i64,
+    pub level: IndicatorLevel,
+    /// When present, shown in place of the level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finishing: Option<IndicatorFinishing>,
+    /// Shown beside whatever level applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returning_soon: Option<IndicatorReturning>,
+    pub memory_saving_minutes: f64,
+    pub memory_saving_cards: u64,
+    pub amount_min_minutes: f64,
+    pub amount_max_minutes: f64,
+    pub urgent_minutes: f64,
+    pub urgent_cards: u64,
+    pub reference: IndicatorReference,
+    /// New cards the day's target admits now, at a new card's first-day minutes each.
+    pub new_fit_cards: u64,
+    pub new_fit_minutes: f64,
+    /// Whether the efficiency of work not due is estimated; it is not yet, so the three lowest levels are not told apart.
+    pub efficiency_estimated: bool,
+    /// Card-days lost by waiting one more day, and what is held (recall now over every card with a memory); the share is absent when nothing is held.
+    pub cost_day_card_days: f64,
+    pub holdings_card_days: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_day_share: Option<f64>,
+    /// The fewest cards carrying half of that cost, and the first of them.
+    pub cost_half_cards: u64,
+    pub cost_half_card_ids: Vec<String>,
+    /// When the next card not on offer now comes on offer; absent if none ever does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_on_offer_ms: Option<i64>,
+    /// Handed-over decks with cards not yet seen, by deck id.
+    pub decks: Vec<IndicatorDeck>,
+    pub answer: IndicatorAnswerSeconds,
+    /// Behind: the cost of the backlog rests on long-range predictions the history cannot confirm.
+    pub caveat_long_range: bool,
+}
+
 /// What the scheduler would do now.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -541,6 +660,7 @@ pub enum StatusOutlook {
         returning_next_at_ms: Option<i64>,
         anomalies: Vec<SchedulerAnomaly>,
         cards_excluded: u64,
+        indicator: Indicator,
     },
     /// Nothing to show now; `next_at_ms` is when there will be, a lapse return and a learner included, absent if never. `lapse_returns_pending` lapsed cards wait to come back, the first at `lapse_return_first_at_ms`; `learners` says how many cards in their first day wait and when the first comes; `intake` whether the day's target holds new cards back. `new_available` new cards can be asked for, whatever the target says.
     Nothing {
@@ -556,6 +676,7 @@ pub enum StatusOutlook {
         intake: OutlookIntake,
         anomalies: Vec<SchedulerAnomaly>,
         cards_excluded: u64,
+        indicator: Indicator,
     },
 }
 
@@ -692,6 +813,8 @@ pub struct ReviewCard {
     pub user_override: bool,
     /// New cards other than this one that could be shown now.
     pub new_available_other: u64,
+    /// What the usefulness indicator said for the scheduler's own choice at the decision.
+    pub indicator: Indicator,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -712,6 +835,7 @@ pub enum ReviewNext {
         lapse_return_first_at_ms: Option<i64>,
         learners: OutlookLearners,
         intake: OutlookIntake,
+        indicator: Indicator,
     },
 }
 

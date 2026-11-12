@@ -7,10 +7,12 @@
 // - On a new card's first showing (the scheduler picked a new card) the stuck button reads "New to me": the same stuck press, worded for a card never seen.
 // - A step the core refuses because it is in another state (a `transition` error: the front end out of step) goes to the failed state, whose Retry and Back take down whatever is up first; any other refusal leaves the screen as it was, so the same press can be tried again.
 // - Every time sent is the moment of the DOM event (a key or click's `timeStamp`; the frame's load, one animation frame later), not when the handler ran.
+// - After each review the screen asks the usefulness indicator before the next card. Below a good time, and not finishing cards in their first day, it says so and offers "Keep going" (work ahead: `review_ahead`) or "Done"; once the user keeps going it does not ask again in this sitting until the level is a good time or better again, and meanwhile takes the next card by working ahead.
 
 import { focusLapsesCreate } from "./focus-lapses";
 import type {
   EventWritten,
+  Indicator,
   MediaSound,
   OutlookIntake,
   OutlookLearners,
@@ -20,6 +22,7 @@ import type {
   ReviewPreviousCard,
   ReviewReason,
 } from "./generated/ipc";
+import { indicatorBelowGood } from "./home-model";
 import { type CommandRun, ErrorCommand } from "./ipc";
 import type { SoundPlayer } from "./sound-player";
 
@@ -50,13 +53,18 @@ export type ReviewStateNothing = {
   readonly newAvailable: number;
   readonly learners: OutlookLearners;
   readonly intake: OutlookIntake;
+  readonly indicator: Indicator;
 };
+
+/** After a review, below a good time and not finishing a first day: the screen says so and offers to keep going or stop. */
+export type ReviewStateBelowGood = { readonly kind: "below-good"; readonly indicator: Indicator };
 
 export type ReviewState =
   | { readonly kind: "loading" }
   /** The front end and the core disagree about what is up; retry or go back, both of which first take down whatever is. */
   | { readonly kind: "failed" }
   | ReviewStateNothing
+  | ReviewStateBelowGood
   | ReviewStateQuestion
   | ReviewStateAnswer
   | {
@@ -66,8 +74,8 @@ export type ReviewState =
       readonly loaded: boolean;
       /** The guess mark as the view now has it: the recorded one until toggled. */
       readonly guessed: boolean;
-      /** Where the screen returns to: the card up (still up in the core) or the nothing-due screen. */
-      readonly resume: ReviewStateQuestion | ReviewStateAnswer | ReviewStateNothing;
+      /** Where the screen returns to: the card up (still up in the core), the nothing-due screen or the below-good prompt. */
+      readonly resume: ReviewStateQuestion | ReviewStateAnswer | ReviewStateNothing | ReviewStateBelowGood;
     };
 
 export type ReviewAction =
@@ -84,6 +92,10 @@ export type ReviewAction =
   | { readonly kind: "undo-leave" }
   | { readonly kind: "replay" }
   | { readonly kind: "retry" }
+  /** Below a good time: go on, working ahead. */
+  | { readonly kind: "keep-going" }
+  /** Below a good time: stop, back to Home. */
+  | { readonly kind: "done" }
   | { readonly kind: "back" };
 
 export type ReviewView = {
@@ -121,7 +133,27 @@ export function reviewSounds(state: ReviewState): readonly MediaSound[] {
     case "loading":
     case "failed":
     case "nothing":
+    case "below-good":
       return [];
+    default:
+      return unreachable(state);
+  }
+}
+
+/** The indicator reading the screen shows for `state`: the card's decision's, or the one the state was entered with. */
+export function reviewStateIndicator(state: ReviewState): Indicator | undefined {
+  switch (state.kind) {
+    case "question":
+    case "answer":
+      return state.card.indicator;
+    case "nothing":
+    case "below-good":
+      return state.indicator;
+    case "undo":
+      return reviewStateIndicator(state.resume);
+    case "loading":
+    case "failed":
+      return undefined;
     default:
       return unreachable(state);
   }
@@ -139,6 +171,8 @@ export function reviewActions(state: ReviewState, undoAvailable: boolean): reado
       return [{ kind: "retry" }, back];
     case "nothing":
       return [...(state.newAvailable > 0 ? [{ kind: "new" } as const] : []), ...undo, back];
+    case "below-good":
+      return [{ kind: "keep-going" }, { kind: "done" }, ...undo, back];
     case "question":
       if (!state.shown) {
         return [back];
@@ -203,8 +237,11 @@ export function reviewActionKeys(action: ReviewAction): readonly string[] {
       return ["u"];
     case "replay":
       return ["r"];
+    case "keep-going":
+      return ["k"];
     case "undo-leave":
     case "retry":
+    case "done":
     case "back":
       return [];
     default:
@@ -236,6 +273,8 @@ export function reviewActionId(action: ReviewAction): string {
     case "undo-leave":
     case "replay":
     case "retry":
+    case "keep-going":
+    case "done":
     case "back":
       return action.kind;
     default:
@@ -277,6 +316,10 @@ export function reviewActionLabel(action: ReviewAction, state: ReviewState): str
       return "Replay sound";
     case "retry":
       return "Try again";
+    case "keep-going":
+      return "Keep going";
+    case "done":
+      return "Done";
     case "back":
       return "Back";
     default:
@@ -394,6 +437,8 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
   let timerCancel: (() => void) | undefined;
   let finished = false;
   let closing: Promise<void> | undefined;
+  /** The user chose to keep going below a good time; cleared when the level is a good time again. */
+  let keepGoing = false;
   const lapses = focusLapsesCreate(deps.away());
 
   function view(): ReviewView {
@@ -416,7 +461,7 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
       timerCancel = timerDue(deps, next.nextAtMs, () => {
         timerCancel = undefined;
         if (state === next) {
-          stepRun(() => next_(false)).catch(deps.onError);
+          stepRun(() => next_("next")).catch(deps.onError);
         }
       });
     }
@@ -464,20 +509,50 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
         newAvailable: next.new_available,
         learners: next.learners,
         intake: next.intake,
+        indicator: next.indicator,
       });
       return;
     }
     stateSet({ kind: "question", card: next.card, frame: frame(next.card.question_document), shown: false });
   }
 
-  async function next_(newCard: boolean): Promise<void> {
+  const ASK_COMMANDS = { next: "review_next", new: "review_new", ahead: "review_ahead" } as const;
+
+  async function next_(ask: keyof typeof ASK_COMMANDS): Promise<void> {
     stateSet({ kind: "loading" });
     try {
-      present(await deps.run(newCard ? "review_new" : "review_next", null));
+      present(await deps.run(ASK_COMMANDS[ask], null));
     } catch (error) {
       deps.onError(error);
       stateSet({ kind: "failed" });
     }
+  }
+
+  /** After a review: the next card, unless the indicator says it is below a good time (and no first day is being finished), when the user is asked first, unless they already chose to keep going. */
+  async function afterReview(): Promise<void> {
+    stateSet({ kind: "loading" });
+    let indicator: Indicator;
+    try {
+      indicator = await deps.run("review_indicator", null);
+    } catch (error) {
+      deps.onError(error);
+      stateSet({ kind: "failed" });
+      return;
+    }
+    if (!indicatorBelowGood(indicator.level)) {
+      keepGoing = false;
+      await next_("next");
+      return;
+    }
+    if (indicator.finishing !== undefined) {
+      await next_("next");
+      return;
+    }
+    if (keepGoing) {
+      await next_("ahead");
+      return;
+    }
+    stateSet({ kind: "below-good", indicator });
   }
 
   /** Takes down the card up, sending the lapses since the last step; throws if the core refused. */
@@ -528,7 +603,7 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
   /** Back from the undo view to what it covered, at `timeMs`, re-rendering the card's frame. */
   function undoReturn(at: Extract<ReviewState, { kind: "undo" }>, timeMs: number): void {
     const resume = at.resume;
-    if (resume.kind === "nothing") {
+    if (resume.kind === "nothing" || resume.kind === "below-good") {
       stateSet(resume);
       return;
     }
@@ -584,7 +659,7 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
           warningsReport(written);
         });
         if (done) {
-          await next_(false);
+          await afterReview();
         }
         return;
       }
@@ -597,11 +672,22 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
         if (at.kind === "question" && !(await attempt(at, () => abandon(undefined)))) {
           return;
         }
-        await next_(true);
+        await next_("new");
         return;
       }
+      case "keep-going":
+        if (at.kind === "below-good") {
+          keepGoing = true;
+          await next_("ahead");
+        }
+        return;
+      case "done":
+        if (at.kind === "below-good") {
+          leave();
+        }
+        return;
       case "undo": {
-        if (at.kind !== "question" && at.kind !== "answer" && at.kind !== "nothing") {
+        if (at.kind !== "question" && at.kind !== "answer" && at.kind !== "nothing" && at.kind !== "below-good") {
           return;
         }
         let previous: ReviewPreviousCard;
@@ -616,7 +702,7 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
           return;
         }
         deps.sounds.stop();
-        if (at.kind !== "nothing") {
+        if (at.kind === "question" || at.kind === "answer") {
           lapses.coveredSet(true, timeMs);
         }
         stateSet({ kind: "undo", previous, frame: frame(previous.answer_document), loaded: false, guessed: previous.guessed, resume: at });
@@ -658,7 +744,7 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
         return;
       case "retry":
         await abandonUnknown();
-        await next_(false);
+        await next_("next");
         return;
       case "back": {
         if (at.kind === "failed") {
@@ -755,7 +841,7 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
 
   return {
     view,
-    start: (newCard) => stepRun(() => next_(newCard)),
+    start: (newCard) => stepRun(() => next_(newCard ? "new" : "next")),
     key(event) {
       const action = reviewKeyEventAction(reviewActions(state, undoAvailable), event);
       return action === undefined ? Promise.resolve() : act(action, deps.eventTime(event.timeStamp));
@@ -766,7 +852,7 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
       lapses.awaySet(away, timeMs);
       // Coming back after a sleep: the next card may be due although no timer has fired yet.
       if (!away && state.kind === "nothing" && state.nextAtMs !== undefined && timerIsDue(deps, state.nextAtMs)) {
-        stepRun(() => next_(false)).catch(deps.onError);
+        stepRun(() => next_("next")).catch(deps.onError);
       }
     },
     close() {

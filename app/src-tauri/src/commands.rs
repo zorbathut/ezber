@@ -6,6 +6,9 @@ use std::path::Path;
 use ezber_core::Error;
 use ezber_core::anki_read::AnkiDeckKind;
 use ezber_core::anki_snapshot::SnapshotStored;
+use ezber_core::answer_time::{
+    ANSWER_TIME_OBSERVATIONS_MIN, AnswerSecondsSource as CoreAnswerSource,
+};
 use ezber_core::deck_handover::{CardLeftTo, ConflictKind};
 use ezber_core::event::{
     EventFocusLapse, EventImport, EventLearningConfirm, EventModelKind, EventModelSource,
@@ -13,6 +16,11 @@ use ezber_core::event::{
 };
 use ezber_core::event_ledger::LedgerEntry;
 use ezber_core::history::Grade;
+use ezber_core::indicator::{
+    INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_CARDS_MIN, Indicator as CoreIndicator,
+    IndicatorEfficiency, IndicatorLevel as CoreLevel, IndicatorReference as CoreReference,
+    indicator_urgent_cutoff,
+};
 use ezber_core::media::MediaSkipKind as CoreSkipKind;
 use ezber_core::model::ModelCrossing;
 use ezber_core::model_fingerprint::{
@@ -33,16 +41,18 @@ use ezber_core::template::MediaBase;
 
 use crate::app_state::{AppSession, AppState};
 use crate::dto::{
-    AppInfo, CardNotice, CardProblem, DeckHandoverRequest, ErrorReport, EventSkipped,
-    EventUnreadable, EventWritten, FocusLapse, ImportRun, ImportRunRequest, ImportSnapshot,
-    ImportSummary, LearningConfirm, MediaSkipKind, MediaSkipped, MediaSound, ModelDue, ModelKind,
-    ModelSource, OutlookIntake, OutlookLearners, RevealButton, ReviewAbandonRequest,
-    ReviewAbandoned, ReviewAnswer, ReviewCard, ReviewContinueRequest, ReviewCorrectRequest,
-    ReviewGradeRequest, ReviewNext, ReviewPick, ReviewPrevious, ReviewPreviousCard, ReviewReason,
-    ReviewRevealRequest, ReviewShownRequest, SchedulerAnomaly, SchedulerAnomalyKind as AnomalyKind,
-    SettingsSetRequest, Status, StatusCardLeft, StatusDeck, StatusMedia, StatusModel,
-    StatusModelComparison, StatusModelFingerprint, StatusModelKept, StatusModelReplaced,
-    StatusOutlook, StatusSettings, StatusUnsupported,
+    AnswerSecondsSource, AppInfo, CardNotice, CardProblem, DeckHandoverRequest, ErrorReport,
+    EventSkipped, EventUnreadable, EventWritten, FocusLapse, ImportRun, ImportRunRequest,
+    ImportSnapshot, ImportSummary, Indicator, IndicatorAnswerSeconds, IndicatorDeck,
+    IndicatorFinishing, IndicatorLevel, IndicatorReference, IndicatorReturning, LearningConfirm,
+    MediaSkipKind, MediaSkipped, MediaSound, ModelDue, ModelKind, ModelSource, OutlookIntake,
+    OutlookLearners, RevealButton, ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer, ReviewCard,
+    ReviewContinueRequest, ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPick,
+    ReviewPrevious, ReviewPreviousCard, ReviewReason, ReviewRevealRequest, ReviewShownRequest,
+    SchedulerAnomaly, SchedulerAnomalyKind as AnomalyKind, SettingsSetRequest, Status,
+    StatusCardLeft, StatusDeck, StatusMedia, StatusModel, StatusModelComparison,
+    StatusModelFingerprint, StatusModelKept, StatusModelReplaced, StatusOutlook, StatusSettings,
+    StatusUnsupported,
 };
 
 pub fn app_info(state: &AppState) -> Result<AppInfo, ErrorReport> {
@@ -182,8 +192,100 @@ fn outlook_intake(intake: SchedulerIntakeState) -> OutlookIntake {
     }
 }
 
+fn indicator_dto(indicator: &CoreIndicator) -> Indicator {
+    let amounts = &indicator.amounts;
+    Indicator {
+        now_ms: indicator.now_ms,
+        level: match indicator.level {
+            CoreLevel::WorkNow => IndicatorLevel::WorkNow,
+            CoreLevel::GoodTime => IndicatorLevel::GoodTime,
+            CoreLevel::TakeItOrLeaveIt => IndicatorLevel::TakeItOrLeaveIt,
+            CoreLevel::TimeToBurn => IndicatorLevel::TimeToBurn,
+            CoreLevel::Stop => IndicatorLevel::Stop,
+            CoreLevel::BelowGood => IndicatorLevel::BelowGood,
+        },
+        finishing: indicator.finishing.map(|finishing| IndicatorFinishing {
+            cards: finishing.cards as u64,
+            minutes: finishing.minutes,
+        }),
+        returning_soon: indicator
+            .returning_soon
+            .map(|returning| IndicatorReturning {
+                cards: returning.cards as u64,
+                first_at_ms: returning.first_at_ms,
+            }),
+        memory_saving_minutes: amounts.memory_saving_minutes,
+        memory_saving_cards: indicator.memory_saving_cards as u64,
+        amount_min_minutes: indicator.amount_min_minutes,
+        amount_max_minutes: indicator.amount_max_minutes,
+        urgent_minutes: amounts.urgent_minutes,
+        urgent_cards: indicator.urgent_cards as u64,
+        reference: match indicator.reference {
+            CoreReference::Known { u_ref, cards } => IndicatorReference::Known {
+                u_ref,
+                cards: cards as u64,
+                urgent_cutoff: indicator_urgent_cutoff(u_ref, indicator.urgent_reference_multiple),
+            },
+            CoreReference::Unknown { cards } => IndicatorReference::Unknown {
+                cards: cards as u64,
+                cards_min: INDICATOR_REFERENCE_CARDS_MIN as u64,
+            },
+        },
+        new_fit_cards: indicator.new_fit_cards as u64,
+        new_fit_minutes: amounts.new_fit_minutes,
+        efficiency_estimated: match indicator.efficiency {
+            IndicatorEfficiency::NotEstimated => false,
+        },
+        cost_day_card_days: indicator.cost_day_card_days,
+        holdings_card_days: indicator.holdings_card_days,
+        cost_day_share: indicator.cost_day_share(),
+        cost_half_cards: indicator.cost_half.cards as u64,
+        cost_half_card_ids: indicator.cost_half.card_ids.clone(),
+        next_on_offer_ms: indicator.next_on_offer_ms,
+        decks: indicator
+            .decks
+            .iter()
+            .map(|deck| IndicatorDeck {
+                deck_id: deck.deck_id,
+                name: deck.name.clone(),
+                cards_left: deck.cards_left as u64,
+                introduced_recent: deck.introduced_recent as u64,
+                rate_days: INDICATOR_DECK_RATE_DAYS as u64,
+                days_left: deck.days_left,
+            })
+            .collect(),
+        answer: IndicatorAnswerSeconds {
+            recalled: indicator.answer.recalled,
+            not_recalled: indicator.answer.not_recalled,
+            source: match indicator.answer.source {
+                CoreAnswerSource::Measured => AnswerSecondsSource::Measured,
+                CoreAnswerSource::Default => AnswerSecondsSource::Default,
+            },
+            observations_recalled: indicator.answer.observations_recalled as u64,
+            observations_not_recalled: indicator.answer.observations_not_recalled as u64,
+            observations_min: ANSWER_TIME_OBSERVATIONS_MIN as u64,
+        },
+        caveat_long_range: indicator.caveat_long_range,
+    }
+}
+
+/// The indicator of a decision for the scheduler's own choice, which always has one.
+fn outlook_indicator(outlook: &SessionOutlook) -> Result<Indicator, Error> {
+    outlook
+        .indicator
+        .as_ref()
+        .map(indicator_dto)
+        .ok_or_else(|| {
+            Error::Internal("the scheduler's own choice came with no indicator".to_string())
+        })
+}
+
 fn outlook(outlook: Result<(SessionOutlook, u64), Error>) -> StatusOutlook {
-    let (outlook, new_available) = match outlook {
+    let outlook = outlook.and_then(|(outlook, new_available)| {
+        let indicator = outlook_indicator(&outlook)?;
+        Ok((outlook, new_available, indicator))
+    });
+    let (outlook, new_available, indicator) = match outlook {
         Ok(outlook) => outlook,
         Err(error) => {
             return StatusOutlook::Unavailable {
@@ -206,6 +308,7 @@ fn outlook(outlook: Result<(SessionOutlook, u64), Error>) -> StatusOutlook {
             returning_next_at_ms: survey.returning_next_at_ms(),
             anomalies,
             cards_excluded,
+            indicator,
         },
         SchedulerChoice::Nothing(nothing) => StatusOutlook::Nothing {
             now_ms: outlook.now_ms,
@@ -218,6 +321,7 @@ fn outlook(outlook: Result<(SessionOutlook, u64), Error>) -> StatusOutlook {
             intake: outlook_intake(nothing.intake),
             anomalies,
             cards_excluded,
+            indicator,
         },
     }
 }
@@ -589,6 +693,7 @@ fn review_present(state: &AppState, ask: SchedulerAsk) -> Result<ReviewNext, Err
             lapse_return_first_at_ms: nothing.nothing.lapse_returns.first_at_ms,
             learners: outlook_learners(nothing.nothing.learners),
             intake: outlook_intake(nothing.nothing.intake),
+            indicator: indicator_dto(&nothing.indicator),
         },
         SessionNext::Presented(presented) => {
             let scheduler = &presented.scheduler;
@@ -642,10 +747,18 @@ fn review_present(state: &AppState, ask: SchedulerAsk) -> Result<ReviewNext, Err
                     } else {
                         new_available
                     },
+                    indicator: indicator_dto(&presented.indicator),
                 },
             }
         }
     })
+}
+
+/// What the usefulness indicator says now for the scheduler's own choice, without putting a card up: the review screen asks after each review whether to go on.
+pub fn review_indicator(state: &AppState) -> Result<Indicator, ErrorReport> {
+    let mut locked = state.lock()?;
+    let outlook = locked.session.peek(SchedulerAsk::Next)?;
+    Ok(outlook_indicator(&outlook)?)
 }
 
 pub fn review_next(state: &AppState) -> Result<ReviewNext, ErrorReport> {

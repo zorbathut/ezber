@@ -10,7 +10,7 @@ use crate::app_state::{AppStartup, AppState};
 use crate::commands;
 use crate::dto::{
     AppInfo, DeckHandoverRequest, ErrorReport, EventWritten, ImportRun, ImportRunRequest,
-    ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer, ReviewContinueRequest,
+    Indicator, ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer, ReviewContinueRequest,
     ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPrevious, ReviewRevealRequest,
     ReviewShownRequest, SelfdriveSnapshotRequest, SettingsSetRequest, Status,
 };
@@ -80,6 +80,7 @@ commands! {
         review_ahead => ReviewNext;
         review_new => ReviewNext;
         review_previous => ReviewPrevious;
+        review_indicator => Indicator;
     }
     request {
         import_run: ImportRunRequest => ImportRun;

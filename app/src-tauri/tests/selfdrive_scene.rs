@@ -1,4 +1,4 @@
-//! The scene the app's self-drive script runs on (`app/src/selfdrive.ts`), written on request: the review deck of the core's tests (a learned card due, two new cards, a suspended one) with one more new card, so that a card never shown is on offer where the script needs a question at once.
+//! The scenes the app's self-drive scripts run on (`app/src/selfdrive.ts`), written on request. For `stage4`: the review deck of the core's tests (a learned card due, two new cards, a suspended one) with one more new card, so that a card never shown is on offer where the script needs a question at once. For `indicator`: the same with 40 more learned cards, all long overdue, so that the indicator's reference rate is known and it is time to work now.
 
 use ezber_core::test_support::{AnkiFixture, card_turkish, note_basic};
 
@@ -6,7 +6,10 @@ use ezber_core::test_support::{AnkiFixture, card_turkish, note_basic};
 const SCENE_CARD_NEW_LAST: i64 = 1_710_000_000_007;
 
 fn selfdrive_scene() -> AnkiFixture {
-    let mut fixture = AnkiFixture::review_deck();
+    selfdrive_scene_on(AnkiFixture::review_deck())
+}
+
+fn selfdrive_scene_on(mut fixture: AnkiFixture) -> AnkiFixture {
     fixture
         .notes
         .push(note_basic(1_705_000_000_007, "kedi", "cat"));
@@ -35,4 +38,16 @@ fn selfdrive_scene_write() {
     );
     std::fs::create_dir_all(&out).unwrap();
     selfdrive_scene().write(&out.join("collection.anki2"));
+}
+
+/// Writes the `indicator` script's scene likewise: `EZBER_SELFDRIVE_SCENE_OUT=<dir> cargo test -p ezber-app --test selfdrive_scene -- --ignored selfdrive_scene_indicator_write`.
+#[test]
+#[ignore = "writes the self-drive scene where it is asked to"]
+fn selfdrive_scene_indicator_write() {
+    let out = std::path::PathBuf::from(
+        std::env::var("EZBER_SELFDRIVE_SCENE_OUT")
+            .expect("set EZBER_SELFDRIVE_SCENE_OUT to a directory"),
+    );
+    std::fs::create_dir_all(&out).unwrap();
+    selfdrive_scene_on(AnkiFixture::review_deck_wide(40)).write(&out.join("collection.anki2"));
 }

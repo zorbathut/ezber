@@ -12,13 +12,16 @@ import {
   reviewKeyEventAction,
   reviewPreviousText,
   reviewReasonText,
+  reviewStateIndicator,
   timerDue,
 } from "./review-screen";
+import { indicatorFixture } from "./test-support/indicator";
 
 type Call = { readonly name: CommandName; readonly request: unknown };
 
 const NOTHING_LEARNERS = { on_offer: 0, waiting: 0 };
 const NOTHING_INTAKE = { study_minutes: 0, target_minutes: 20, learning_cards: 0, learning_minutes: 0, admitted: true, new_fit: 0 };
+const NOTHING_INDICATOR = indicatorFixture({ level: "below-good", memory_saving_minutes: 0, memory_saving_cards: 0 });
 type Responder = (request: unknown) => unknown;
 
 /** A fake core: answers each command from a queue the test fills (or a default), and records every call. */
@@ -31,6 +34,8 @@ function fakeCore() {
     ["review_grade", () => written("review")],
     ["review_continue", () => written("review")],
     ["review_correct", () => written("review-correction")],
+    // A good time to work unless a test says otherwise: the next card follows each review.
+    ["review_indicator", () => indicatorFixture()],
   ]);
   return {
     calls,
@@ -71,6 +76,7 @@ function card(id: number, newOther = 0): ReviewCard {
     ready: 2,
     user_override: false,
     new_available_other: newOther,
+    indicator: indicatorFixture(),
   };
 }
 
@@ -86,6 +92,7 @@ function nothing(nextAtMs: number): Responder {
     lapse_returns_pending: 0,
     learners: { on_offer: 0, waiting: 0 },
     intake: { study_minutes: 0, target_minutes: 20, learning_cards: 0, learning_minutes: 0, admitted: true, new_fit: 0 },
+    indicator: NOTHING_INDICATOR,
   });
 }
 
@@ -216,8 +223,15 @@ describe("review actions", () => {
     expect(allowed(stuck, false).map(reviewActionId), "a stuck press cannot be a guess").toEqual(["continue", "replay", "back"]);
     expect(reviewKeyEventAction(allowed(stuck, false), key("Enter", 0))).toEqual({ kind: "continue" });
     expect(
-      allowed({ kind: "nothing", nextAtMs: undefined, newAvailable: 0, learners: NOTHING_LEARNERS, intake: NOTHING_INTAKE }, true).map(reviewActionId),
+      allowed(
+        { kind: "nothing", nextAtMs: undefined, newAvailable: 0, learners: NOTHING_LEARNERS, intake: NOTHING_INTAKE, indicator: indicatorFixture() },
+        true,
+      ).map(reviewActionId),
     ).toEqual(["undo", "back"]);
+    const below: ReviewState = { kind: "below-good", indicator: indicatorFixture({ level: "below-good" }) };
+    expect(allowed(below, false).map(reviewActionId)).toEqual(["keep-going", "done", "back"]);
+    expect(allowed(below, true).map(reviewActionId)).toEqual(["keep-going", "done", "undo", "back"]);
+    expect(reviewKeyEventAction(allowed(below, false), key("k", 0))).toEqual({ kind: "keep-going" });
   });
 
   it("ignore a held key's repeats and a key pressed with a modifier", () => {
@@ -558,7 +572,14 @@ describe("the review controller", () => {
     expect(s.live(), "no timer while the undo view is up").toHaveLength(0);
     await loaded(s, 4_100);
     await s.controller.key(key("2", 4_500));
-    expect(state(s.controller)).toEqual({ kind: "nothing", nextAtMs: 1_100_000, newAvailable: 0, learners: NOTHING_LEARNERS, intake: NOTHING_INTAKE });
+    expect(state(s.controller)).toEqual({
+      kind: "nothing",
+      nextAtMs: 1_100_000,
+      newAvailable: 0,
+      learners: NOTHING_LEARNERS,
+      intake: NOTHING_INTAKE,
+      indicator: NOTHING_INDICATOR,
+    });
     expect(s.live()).toHaveLength(1);
     expect(s.core.named("review_correct")).toEqual([{ review_event_id: "event-review", grade: 2 }]);
   });
@@ -575,7 +596,14 @@ describe("the review controller", () => {
     const s = scene();
     s.core.queue("review_next", nothing(1_010_000));
     await s.controller.start(false);
-    expect(state(s.controller)).toEqual({ kind: "nothing", nextAtMs: 1_010_000, newAvailable: 0, learners: NOTHING_LEARNERS, intake: NOTHING_INTAKE });
+    expect(state(s.controller)).toEqual({
+      kind: "nothing",
+      nextAtMs: 1_010_000,
+      newAvailable: 0,
+      learners: NOTHING_LEARNERS,
+      intake: NOTHING_INTAKE,
+      indicator: NOTHING_INDICATOR,
+    });
     s.live().at(-1)?.fire();
     await s.controller.idle();
     expect(s.core.named("review_next"), "the clock has not reached it: wait more").toHaveLength(1);
@@ -786,5 +814,114 @@ describe("the review screen's words for why a card is up", () => {
     s.live().at(-1)?.fire();
     await s.controller.idle();
     expect(state(s.controller).kind).toBe("question");
+  });
+});
+
+describe("below a good time after a review", () => {
+  const below = () => indicatorFixture({ level: "below-good", memory_saving_minutes: 0.4, memory_saving_cards: 4 });
+
+  /** Shows the first card, then grades it Good with the indicator answering `indicator` afterwards. */
+  async function gradedWith(s: Scene, indicator: () => unknown): Promise<void> {
+    await questionShown(s, 10);
+    s.core.queue("review_reveal", ANSWER);
+    await s.controller.key(key(" ", 20));
+    await loaded(s, 30);
+    s.core.queue("review_indicator", indicator);
+    await s.controller.key(key("3", 40));
+  }
+
+  it("asks before the next card, and Keep going works ahead", async () => {
+    const s = scene();
+    await gradedWith(s, below);
+    expect(state(s.controller).kind).toBe("below-good");
+    expect(s.core.named("review_next")).toHaveLength(1);
+    expect(s.controller.view().actions.map(reviewActionId)).toEqual(["keep-going", "done", "undo", "back"]);
+    s.core.queue("review_ahead", presented(2));
+    await s.controller.key(key("k", 50));
+    expect(s.core.names().slice(-1)).toEqual(["review_ahead"]);
+    expect(state(s.controller).kind).toBe("question");
+  });
+
+  it("once kept going, works ahead after each review without asking, until a good time again", async () => {
+    const s = scene();
+    await gradedWith(s, below);
+    s.core.queue("review_ahead", presented(2));
+    await s.controller.act({ kind: "keep-going" }, 50);
+    await loaded(s, 60);
+    // Still below: straight on, ahead.
+    s.core.queue("review_reveal", ANSWER);
+    await s.controller.key(key(" ", 70));
+    await loaded(s, 80);
+    s.core.queue("review_indicator", below);
+    s.core.queue("review_ahead", presented(3));
+    await s.controller.key(key("3", 90));
+    expect(state(s.controller).kind).toBe("question");
+    expect(s.core.named("review_ahead")).toHaveLength(2);
+    // A good time again: the scheduler's own pick, and below a good time later it asks again.
+    await loaded(s, 100);
+    s.core.queue("review_reveal", ANSWER);
+    await s.controller.key(key(" ", 110));
+    await loaded(s, 120);
+    s.core.queue("review_indicator", () => indicatorFixture({ level: "work-now" }));
+    s.core.queue("review_next", presented(4));
+    await s.controller.key(key("3", 130));
+    expect(s.core.named("review_next")).toHaveLength(2);
+    await loaded(s, 140);
+    s.core.queue("review_reveal", ANSWER);
+    await s.controller.key(key(" ", 150));
+    await loaded(s, 160);
+    s.core.queue("review_indicator", below);
+    await s.controller.key(key("3", 170));
+    expect(state(s.controller).kind).toBe("below-good");
+  });
+
+  it("Done goes back to Home with nothing up to take down", async () => {
+    const s = scene();
+    await gradedWith(s, below);
+    await s.controller.act({ kind: "done" }, 50);
+    expect(s.left()).toBe(true);
+    expect(s.core.named("review_abandon")).toHaveLength(0);
+  });
+
+  it("goes straight on while finishing cards in their first day, and at a good time", async () => {
+    for (const indicator of [indicatorFixture({ level: "below-good", finishing: { cards: 2, minutes: 0.6 } }), indicatorFixture({ level: "good-time" })]) {
+      const s = scene();
+      s.core.queue("review_next", presented(1), presented(2));
+      await s.controller.start(false);
+      await loaded(s, 10);
+      s.core.queue("review_reveal", ANSWER);
+      await s.controller.key(key(" ", 20));
+      await loaded(s, 30);
+      s.core.queue("review_indicator", () => indicator);
+      await s.controller.key(key("3", 40));
+      expect(state(s.controller).kind, indicator.level).toBe("question");
+      expect(s.core.named("review_next")).toHaveLength(2);
+    }
+  });
+
+  it("undo from the prompt comes back to it, and a failed indicator is a failure the user can retry", async () => {
+    const s = scene();
+    await gradedWith(s, below);
+    s.core.queue("review_previous", PREVIOUS_ANSWER);
+    await s.controller.key(key("u", 50));
+    expect(state(s.controller).kind).toBe("undo");
+    await s.controller.act({ kind: "undo-leave" }, 60);
+    expect(state(s.controller).kind).toBe("below-good");
+    const failing = scene();
+    await gradedWith(failing, () => {
+      throw new Error("the core is gone");
+    });
+    expect(state(failing.controller).kind).toBe("failed");
+    expect(failing.errors).toHaveLength(1);
+  });
+
+  it("carries the indicator of what is on screen, for the compact line", async () => {
+    const s = scene();
+    await gradedWith(s, below);
+    expect(reviewStateIndicator(state(s.controller))?.memory_saving_minutes).toBe(0.4);
+    s.core.queue("review_ahead", nothing(5_000_000));
+    await s.controller.key(key("k", 50));
+    expect(reviewStateIndicator(state(s.controller))?.level).toBe("below-good");
+    expect(reviewStateIndicator({ kind: "loading" })).toBeUndefined();
   });
 });
