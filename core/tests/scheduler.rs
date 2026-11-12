@@ -20,7 +20,7 @@ use ezber_core::scheduler::{
     SchedulerReason, SchedulerRecall, SchedulerSurvey, SchedulerTier, SchedulerWait,
     SchedulerWaiting, scheduler_confirm_draw,
 };
-use ezber_core::study::{STUDY_WINDOW_MS, StudyLog, StudyShowing};
+use ezber_core::study::{STUDY_WINDOW_MS, StudyCounted, StudyLog, StudyShowing};
 
 /// Recall falls linearly from 1 at the review to 0 after the state's length in milliseconds.
 struct CurveLinear;
@@ -86,6 +86,7 @@ fn open() -> SchedulerIntake<'static> {
     SchedulerIntake {
         target_minutes: TARGET_MINUTES,
         study: &STUDY,
+        counted: StudyCounted::ExceptEarly,
     }
 }
 
@@ -164,6 +165,7 @@ fn nothing_at(next_at_ms: Option<i64>) -> SchedulerNothing {
         },
         intake: SchedulerIntakeState {
             study_minutes: 0.0,
+            study_counted_minutes: 0.0,
             target_minutes: TARGET_MINUTES,
             admitted: true,
             new_fit: 0,
@@ -2101,18 +2103,28 @@ fn nothing_now_counts_the_learners_waiting_and_when_the_first_returns() {
     }
 }
 
-/// Study in the last 24 hours: one showing of `minutes`, ended `ago_ms` before now (split into whole-minute showings and a remainder, as no showing counts more than a minute).
+/// Study in the last 24 hours of cards not picked as not yet due: for each part, `minutes` of it ended `ago_ms` before now (split into whole-minute showings and a remainder, as no showing counts more than a minute).
 fn studied(parts: &[(f64, i64)]) -> StudyLog {
+    let parts: Vec<(f64, i64, bool)> = parts
+        .iter()
+        .map(|&(minutes, ago_ms)| (minutes, ago_ms, false))
+        .collect();
+    studied_early(&parts)
+}
+
+/// `studied`, each part of cards picked as not yet due or not as its flag says.
+fn studied_early(parts: &[(f64, i64, bool)]) -> StudyLog {
     let mut log = StudyLog::default();
     let mut ordered = parts.to_vec();
-    ordered.sort_by_key(|(_, ago_ms)| -ago_ms);
-    for (minutes, ago_ms) in ordered {
+    ordered.sort_by_key(|(_, ago_ms, _)| -ago_ms);
+    for (minutes, ago_ms, early) in ordered {
         let mut left_ms = (minutes * 60_000.0).round() as i64;
         while left_ms > 0 {
             let active_ms = left_ms.min(60_000);
             log.push(StudyShowing {
                 end_ms: NOW_MS - ago_ms,
                 active_ms,
+                early,
             });
             left_ms -= active_ms;
         }
@@ -2126,9 +2138,21 @@ fn decide_studied(
     study: &StudyLog,
     target_minutes: f64,
 ) -> SchedulerDecision {
+    decide_counted(cards, ask, study, target_minutes, StudyCounted::ExceptEarly)
+}
+
+/// `decide_studied` with the study counted against the target by `counted`.
+fn decide_counted(
+    cards: &[SchedulerCard<u64>],
+    ask: SchedulerAsk,
+    study: &StudyLog,
+    target_minutes: f64,
+    counted: StudyCounted,
+) -> SchedulerDecision {
     let intake = SchedulerIntake {
         target_minutes,
         study,
+        counted,
     };
     let decision = paced()
         .decide(&CurveLinear, NOW_MS, cards, ask, intake, None)
@@ -2264,6 +2288,7 @@ fn the_rolling_window_frees_room_as_study_ages_and_a_target_too_small_never_admi
             SchedulerIntake {
                 target_minutes: TARGET_MINUTES,
                 study: &study,
+                counted: StudyCounted::ExceptEarly,
             },
             None,
         )
@@ -2283,6 +2308,110 @@ fn the_rolling_window_frees_room_as_study_ages_and_a_target_too_small_never_admi
         )),
         "a"
     );
+}
+
+#[test]
+fn reviews_of_cards_not_yet_due_leave_the_intake_open_however_long_they_took() {
+    let cards = [new_card("a", 1), new_card("b", 2)];
+    // Thirty minutes of early reviews in the last hour, more than the whole target: nothing counted, room for every first day.
+    let early = studied_early(&[(30.0, 3_600_000, true)]);
+    let decision = decide_studied(&cards, SchedulerAsk::Next, &early, TARGET_MINUTES);
+    assert_eq!(picked(&decision), "a");
+    let intake = decision.survey.intake;
+    assert!(intake.admitted);
+    assert_eq!((intake.new_fit, intake.admits_at_ms), (2, None));
+    // The study shown is every showing; the study counted toward the target leaves them out.
+    assert!((intake.study_minutes - 30.0).abs() < 1e-9, "{intake:?}");
+    assert_eq!(intake.study_counted_minutes, 0.0);
+    // Under the rule of decisions recorded before this one, the same study closes the intake until it leaves the window.
+    let before = decide_counted(
+        &cards,
+        SchedulerAsk::Next,
+        &early,
+        TARGET_MINUTES,
+        StudyCounted::All,
+    );
+    let held_back = nothing(&before);
+    assert!(!held_back.intake.admitted);
+    assert!((held_back.intake.study_counted_minutes - 30.0).abs() < 1e-9);
+    assert_eq!(
+        held_back.intake.admits_at_ms,
+        Some(NOW_MS - 3_600_000 + STUDY_WINDOW_MS)
+    );
+}
+
+#[test]
+fn reviews_of_due_cards_still_close_the_intake() {
+    let cards = [new_card("a", 1)];
+    let due = studied(&[(20.0, 3_600_000)]);
+    for counted in [StudyCounted::ExceptEarly, StudyCounted::All] {
+        let decision = decide_counted(&cards, SchedulerAsk::Next, &due, TARGET_MINUTES, counted);
+        let held_back = nothing(&decision);
+        assert!(!held_back.intake.admitted, "{counted:?}");
+        assert_eq!(held_back.intake.new_fit, 0);
+        assert!((held_back.intake.study_counted_minutes - 20.0).abs() < 1e-9);
+        assert_eq!(waiting(&decision, "a").wait, SchedulerWait::Intake);
+    }
+}
+
+#[test]
+fn new_cards_held_back_come_again_when_the_counted_study_leaves_the_window_not_the_early() {
+    // Due work two hours ago fills the target; early work an hour ago, which counts nothing, leaves the window later.
+    let study = studied_early(&[(19.36, 7_200_000, false), (30.0, 3_600_000, true)]);
+    let decision = decide_studied(
+        &[new_card("a", 1)],
+        SchedulerAsk::Next,
+        &study,
+        TARGET_MINUTES,
+    );
+    assert_eq!(
+        nothing(&decision).intake.admits_at_ms,
+        Some(NOW_MS - 7_200_000 + STUDY_WINDOW_MS)
+    );
+    assert_eq!(
+        waiting(&decision, "a").until_ms,
+        Some(NOW_MS - 7_200_000 + STUDY_WINDOW_MS)
+    );
+}
+
+#[test]
+fn due_and_early_study_together_admit_by_the_due_study_alone_at_the_boundary() {
+    let cards = [new_card("a", 1), new_card("b", 2), new_card("c", 3)];
+    // 19.35 minutes of due work an hour ago and five of early work before it: 0.65 left of the target, exactly one first day.
+    let room = studied_early(&[(19.35, 3_600_000, false), (5.0, 7_200_000, true)]);
+    let decision = decide_studied(&cards, SchedulerAsk::Next, &room, TARGET_MINUTES);
+    assert_eq!(picked(&decision), "a");
+    let intake = decision.survey.intake;
+    assert!(intake.admitted);
+    assert_eq!(intake.new_fit, 1);
+    assert!((intake.study_counted_minutes - 19.35).abs() < 1e-9);
+    assert!((intake.study_minutes - 24.35).abs() < 1e-9);
+    // A hundredth of a minute more of due work and there is none: the new cards wait for the due work, not the early, to leave the window.
+    let full = studied_early(&[(19.36, 3_600_000, false), (5.0, 7_200_000, true)]);
+    let decision = decide_studied(&cards, SchedulerAsk::Next, &full, TARGET_MINUTES);
+    let held_back = nothing(&decision);
+    assert!(!held_back.intake.admitted);
+    assert_eq!(
+        held_back.intake.admits_at_ms,
+        Some(NOW_MS - 3_600_000 + STUDY_WINDOW_MS)
+    );
+    // The rule before this one counts the early work too: no room until it has left the window.
+    let decision = decide_counted(
+        &cards,
+        SchedulerAsk::Next,
+        &room,
+        TARGET_MINUTES,
+        StudyCounted::All,
+    );
+    assert_eq!(
+        nothing(&decision).intake.admits_at_ms,
+        Some(NOW_MS - 7_200_000 + STUDY_WINDOW_MS)
+    );
+    // And what the first days under way still cost counts as before: a learner's half minute takes the one first day there was room for.
+    let mut with_learner = cards.to_vec();
+    with_learner.push(learner("l", 1_000_000, 10_000));
+    let decision = decide_studied(&with_learner, SchedulerAsk::Next, &room, TARGET_MINUTES);
+    assert!(!decision.survey.intake.admitted);
 }
 
 #[test]

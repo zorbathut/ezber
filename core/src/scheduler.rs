@@ -14,7 +14,7 @@
 //!
 //! Stated plainly, as the design does: with the ten-minute confirmation this is Anki's learning steps with the gap enforced. Under Anki the owner's face cards got 6 to 8 showings on their first day and were passed 26% of the time the next day. The model's own preference, about four passes a minute apart, is not supported by his history either. Which confirmation delay is better is therefore tested rather than asserted: each card is assigned one of two delays, a minute or ten (`SchedulerConfirmArm`), by a draw from its id and the device's (`scheduler_confirm_draw`; the session takes a card's first recorded assignment instead when the log has one), recorded with every learning pick, unless a setting fixes one. The setting in force at each decision governs: a change between a card's recall and its confirmation changes that card's delay. Its records stay truthful (each states the delay that applied), but an analysis of the experiment must leave such cards out.
 //!
-//! **Intake.** For the scheduler's own choice, new cards are on offer, after everything due and before the cards not yet due, only while the study of the last rolling 24 hours (`study`) and what the cards in their first day still cost (`scheduler_first_day_rest_minutes`) leave room in the day's target for a new card's first day (`scheduler_intake_fit`); otherwise they wait, until the window frees enough if it ever can. A new card asked for is on offer regardless.
+//! **Intake.** For the scheduler's own choice, new cards are on offer, after everything due and before the cards not yet due, only while the study of the last rolling 24 hours that counts toward the day's target (`study`, under the rule `SchedulerIntake::counted`: in force, every showing but those of cards picked as not yet due) and what the cards in their first day still cost (`scheduler_first_day_rest_minutes`) leave room in the day's target for a new card's first day (`scheduler_intake_fit`); otherwise they wait, until the window frees enough if it ever can. A new card asked for is on offer regardless.
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -22,7 +22,7 @@ use std::collections::BTreeSet;
 use sha2::{Digest, Sha256};
 
 use crate::model::{MODEL_DAY_MS, Model, ModelCrossing, ModelState};
-use crate::study::StudyLog;
+use crate::study::{StudyCounted, StudyLog};
 
 /// The longest re-show gap `SchedulerPaced` accepts: a year.
 pub const SCHEDULER_RESHOW_GAP_MAX_MS: i64 = 365 * MODEL_DAY_MS;
@@ -384,7 +384,7 @@ pub enum SchedulerWait {
     LearningConfirm { recalled_ms: i64 },
     /// Held after its confirmation, passed at `confirmed_ms`; its follow-up comes when the hold ends.
     LearningHold { confirmed_ms: i64 },
-    /// A new card held back because the study of the last 24 hours leaves no room in the day's target for its first day.
+    /// A new card held back because the study of the last 24 hours that counts toward the day's target leaves no room in it for its first day.
     Intake,
     /// Inside the re-show gap of its last showing.
     ReshowGap,
@@ -440,9 +440,11 @@ pub struct SchedulerIntake<'a> {
     /// The target daily work, in study minutes per rolling 24 hours.
     pub target_minutes: f64,
     pub study: &'a StudyLog,
+    /// Which of `study`'s showings count against the target: `StudyCounted::ExceptEarly` for every decision but one worked out again under the rule its record states.
+    pub counted: StudyCounted,
 }
 
-/// How many new cards' first days fit in what `study_ms` of study in the last 24 hours (with what the first days under way still cost) leaves of a target of `target_minutes`: none past the target, otherwise the whole number of `SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES` in the rest. Worked out in whole milliseconds, so that a boundary falls exactly where the minutes say.
+/// How many new cards' first days fit in what `study_ms` of study counted in the last 24 hours (with what the first days under way still cost) leaves of a target of `target_minutes`: none past the target, otherwise the whole number of `SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES` in the rest. Worked out in whole milliseconds, so that a boundary falls exactly where the minutes say.
 pub fn scheduler_intake_fit(target_minutes: f64, study_ms: i64) -> u64 {
     let minute_ms = |minutes: f64| (minutes * 60_000.0).round() as i64;
     let rest_ms = minute_ms(target_minutes).saturating_sub(study_ms);
@@ -455,8 +457,10 @@ pub fn scheduler_intake_fit(target_minutes: f64, study_ms: i64) -> u64 {
 /// The intake at a decision.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SchedulerIntakeState {
-    /// Study minutes in the last 24 hours.
+    /// Study minutes in the last 24 hours, every showing.
     pub study_minutes: f64,
+    /// Of those, the minutes counted toward the day's target (`SchedulerIntake::counted`), which decide the intake.
+    pub study_counted_minutes: f64,
     pub target_minutes: f64,
     /// Whether new cards are on offer for the scheduler's own choice: while the rest of the target holds a new card's first day (`scheduler_intake_fit`); a new card asked for is on offer either way.
     pub admitted: bool,
@@ -735,7 +739,8 @@ impl SchedulerPaced {
         intake: SchedulerIntake,
         efficiency: Option<&dyn SchedulerEfficiency<State = S>>,
     ) -> Result<SchedulerSurvey, SchedulerError> {
-        let study_minutes = intake.study.minutes(now_ms);
+        let study_minutes = intake.study.minutes(now_ms, StudyCounted::All);
+        let study_counted_ms = intake.study.milliseconds(now_ms, intake.counted);
         let learning_rest: Vec<f64> = cards
             .iter()
             .filter_map(|card| scheduler_first_day_rest_minutes(card.memory.as_ref()?.phase))
@@ -746,10 +751,7 @@ impl SchedulerPaced {
             .sum();
         let fit = scheduler_intake_fit(
             intake.target_minutes,
-            intake
-                .study
-                .milliseconds(now_ms)
-                .saturating_add(committed_ms),
+            study_counted_ms.saturating_add(committed_ms),
         );
         let admits = |study_ms: i64| {
             scheduler_intake_fit(intake.target_minutes, study_ms.saturating_add(committed_ms)) > 0
@@ -758,7 +760,7 @@ impl SchedulerPaced {
         let admits_at_ms = if admitted {
             None
         } else {
-            intake.study.first_at(now_ms, admits)
+            intake.study.first_at(now_ms, intake.counted, admits)
         };
         let new_admitted = admitted || ask == SchedulerAsk::New;
         let mut new_free = 0;
@@ -825,6 +827,7 @@ impl SchedulerPaced {
             anomalies,
             intake: SchedulerIntakeState {
                 study_minutes,
+                study_counted_minutes: study_counted_ms as f64 / 60_000.0,
                 target_minutes: intake.target_minutes,
                 admitted,
                 new_fit: usize::try_from(fit).unwrap_or(usize::MAX).min(new_free),

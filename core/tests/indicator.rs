@@ -27,7 +27,7 @@ use ezber_core::scheduler::{
     SchedulerWaiting,
 };
 use ezber_core::session::{Session, SessionNext};
-use ezber_core::study::StudyLog;
+use ezber_core::study::{StudyCounted, StudyLog};
 use support::{AnkiFixture, ClockManual, SessionScene};
 
 const MINUTE_MS: i64 = 60_000;
@@ -88,6 +88,7 @@ fn settings() -> IndicatorSettings {
 fn intake() -> SchedulerIntakeState {
     SchedulerIntakeState {
         study_minutes: 0.0,
+        study_counted_minutes: 0.0,
         target_minutes: 20.0,
         admitted: true,
         new_fit: 0,
@@ -1228,6 +1229,7 @@ fn the_reading_does_not_depend_on_the_order_of_the_cards_or_the_memories() {
                 SchedulerIntake {
                     target_minutes: 20.0,
                     study: &study,
+                    counted: StudyCounted::ExceptEarly,
                 },
                 None,
             )

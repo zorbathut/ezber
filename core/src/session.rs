@@ -72,7 +72,7 @@ use crate::scheduler::{
 use crate::settings::{EventUnusable, Settings, SettingsChange};
 use crate::store::{AnkiImportPrepared, AnkiImported, Store};
 use crate::store_event::EventRecord;
-use crate::study::{StudyLog, StudyShowing};
+use crate::study::{StudyCounted, StudyLog, StudyShowing};
 use crate::template::{CardSide, MediaBase};
 use crate::{Error, ErrorUser};
 
@@ -808,6 +808,7 @@ impl Live {
                 SchedulerIntake {
                     target_minutes: self.settings.daily_target_minutes,
                     study: &self.study,
+                    counted: StudyCounted::All,
                 },
                 efficiency
                     .as_ref()

@@ -2,7 +2,9 @@
 
 use ezber_core::event::{EventReview, EventReviewAbandoned, event_payload_parse};
 use ezber_core::event_ledger::LedgerEntry;
-use ezber_core::study::{STUDY_SHOWING_MAX_MS, STUDY_WINDOW_MS, StudyLog, StudyShowing};
+use ezber_core::study::{
+    STUDY_SHOWING_MAX_MS, STUDY_WINDOW_MS, StudyCounted, StudyLog, StudyShowing,
+};
 
 const SECOND_MS: i64 = 1_000;
 const MINUTE_MS: i64 = 60 * SECOND_MS;
@@ -186,37 +188,60 @@ fn stuck_presses_and_abandoned_showings_count_and_scripted_ones_do_not() {
 }
 
 fn showing(end_ms: i64, active_ms: i64) -> StudyShowing {
-    StudyShowing { end_ms, active_ms }
+    StudyShowing {
+        end_ms,
+        active_ms,
+        early: false,
+    }
 }
 
 #[test]
 fn study_minutes_are_summed_over_the_last_rolling_24_hours() {
     assert_eq!(STUDY_WINDOW_MS, 24 * HOUR_MS);
     let mut log = StudyLog::default();
-    assert_eq!(log.minutes(T0), 0.0);
+    assert_eq!(log.minutes(T0, StudyCounted::All), 0.0);
     log.push(showing(T0, 30 * SECOND_MS));
     log.push(showing(T0 + HOUR_MS, 60 * SECOND_MS));
     log.push(showing(T0 + 2 * HOUR_MS, 15 * SECOND_MS));
-    assert_eq!(log.minutes(T0 + 2 * HOUR_MS), 1.75);
-    assert_eq!(log.milliseconds(T0 + 2 * HOUR_MS), 105 * SECOND_MS);
+    assert_eq!(log.minutes(T0 + 2 * HOUR_MS, StudyCounted::All), 1.75);
+    assert_eq!(
+        log.milliseconds(T0 + 2 * HOUR_MS, StudyCounted::All),
+        105 * SECOND_MS
+    );
     // A showing leaves the window 24 hours after it ended: the window is the 24 hours before now, now included.
-    assert_eq!(log.minutes(T0 + STUDY_WINDOW_MS - 1), 1.75);
-    assert_eq!(log.minutes(T0 + STUDY_WINDOW_MS), 1.25);
-    assert_eq!(log.minutes(T0 + 2 * HOUR_MS + STUDY_WINDOW_MS), 0.0);
+    assert_eq!(
+        log.minutes(T0 + STUDY_WINDOW_MS - 1, StudyCounted::All),
+        1.75
+    );
+    assert_eq!(log.minutes(T0 + STUDY_WINDOW_MS, StudyCounted::All), 1.25);
+    assert_eq!(
+        log.minutes(T0 + 2 * HOUR_MS + STUDY_WINDOW_MS, StudyCounted::All),
+        0.0
+    );
     // When the minutes first fall to a level, if no more study comes: now if they already have.
     let at_most = |minutes: f64| move |study_ms: i64| study_ms as f64 <= minutes * 60_000.0;
     let now = T0 + 3 * HOUR_MS;
-    assert_eq!(log.first_at(now, at_most(2.0)), Some(now));
-    assert_eq!(log.first_at(now, at_most(1.25)), Some(T0 + STUDY_WINDOW_MS));
     assert_eq!(
-        log.first_at(now, at_most(1.0)),
+        log.first_at(now, StudyCounted::All, at_most(2.0)),
+        Some(now)
+    );
+    assert_eq!(
+        log.first_at(now, StudyCounted::All, at_most(1.25)),
+        Some(T0 + STUDY_WINDOW_MS)
+    );
+    assert_eq!(
+        log.first_at(now, StudyCounted::All, at_most(1.0)),
         Some(T0 + HOUR_MS + STUDY_WINDOW_MS)
     );
     assert_eq!(
-        log.first_at(now, at_most(0.0)),
+        log.first_at(now, StudyCounted::All, at_most(0.0)),
         Some(T0 + 2 * HOUR_MS + STUDY_WINDOW_MS)
     );
-    assert_eq!(log.first_at(now, |_| false), None, "never");
+    assert_eq!(
+        log.first_at(now, StudyCounted::All, |_| false),
+        None,
+        "never"
+    );
 }
 
 #[test]
@@ -228,30 +253,47 @@ fn each_showing_counts_at_its_own_end_so_a_wrong_clock_affects_only_what_it_time
     log.push(showing(T0 + year, 60 * SECOND_MS));
     log.push(showing(T0 + HOUR_MS, 20 * SECOND_MS));
     // Now the study of the day is what was studied today: the year-ahead showing counts only within a day of its own time.
-    assert_eq!(log.milliseconds(T0 + HOUR_MS), 50 * SECOND_MS);
-    assert_eq!(log.milliseconds(T0 + HOUR_MS + STUDY_WINDOW_MS), 0);
-    assert_eq!(log.milliseconds(T0 + year), 60 * SECOND_MS);
+    assert_eq!(
+        log.milliseconds(T0 + HOUR_MS, StudyCounted::All),
+        50 * SECOND_MS
+    );
+    assert_eq!(
+        log.milliseconds(T0 + HOUR_MS + STUDY_WINDOW_MS, StudyCounted::All),
+        0
+    );
+    assert_eq!(
+        log.milliseconds(T0 + year, StudyCounted::All),
+        60 * SECOND_MS
+    );
     // And it never holds the window open: the minutes fall as today's study ages.
     assert_eq!(
-        log.first_at(T0 + 2 * HOUR_MS, |study_ms| study_ms <= 20 * SECOND_MS),
+        log.first_at(T0 + 2 * HOUR_MS, StudyCounted::All, |study_ms| study_ms
+            <= 20 * SECOND_MS),
         Some(T0 + STUDY_WINDOW_MS)
     );
     assert_eq!(
-        log.first_at(T0 + 2 * HOUR_MS, |study_ms| study_ms == 0),
+        log.first_at(T0 + 2 * HOUR_MS, StudyCounted::All, |study_ms| study_ms
+            == 0),
         Some(T0 + HOUR_MS + STUDY_WINDOW_MS)
     );
     // A clock a few hours slow: what it timed counts, at its own time, for the next day from there.
     let mut slow = StudyLog::default();
     slow.push(showing(T0, 30 * SECOND_MS));
     slow.push(showing(T0 - 2 * HOUR_MS, 20 * SECOND_MS));
-    assert_eq!(slow.milliseconds(T0), 50 * SECOND_MS);
+    assert_eq!(slow.milliseconds(T0, StudyCounted::All), 50 * SECOND_MS);
     assert_eq!(
-        slow.milliseconds(T0 + STUDY_WINDOW_MS - 2 * HOUR_MS),
+        slow.milliseconds(T0 + STUDY_WINDOW_MS - 2 * HOUR_MS, StudyCounted::All),
         30 * SECOND_MS
     );
     // Study up to a day after now counts too, as written under a clock somewhat fast.
-    assert_eq!(slow.milliseconds(T0 - STUDY_WINDOW_MS), 50 * SECOND_MS);
-    assert_eq!(slow.milliseconds(T0 - STUDY_WINDOW_MS - 1), 20 * SECOND_MS);
+    assert_eq!(
+        slow.milliseconds(T0 - STUDY_WINDOW_MS, StudyCounted::All),
+        50 * SECOND_MS
+    );
+    assert_eq!(
+        slow.milliseconds(T0 - STUDY_WINDOW_MS - 1, StudyCounted::All),
+        20 * SECOND_MS
+    );
     // A showing whose end the core received before its start (the clock stepped back while it was up) has no measurable time.
     let mut payload = graded(T0, T0 - MINUTE_MS, 0, serde_json::json!([]));
     payload["answered_ms"] = T0.into();
@@ -274,5 +316,105 @@ fn the_log_is_the_same_however_it_was_built() {
         two.push(item);
     }
     assert_eq!(one, two);
-    assert_eq!(one.milliseconds(T0 + HOUR_MS), 45 * SECOND_MS);
+    assert_eq!(
+        one.milliseconds(T0 + HOUR_MS, StudyCounted::All),
+        45 * SECOND_MS
+    );
+}
+
+/// A graded review of 20 seconds picked for `reason` (absent: a record written before reasons were recorded).
+fn picked_for(reason: Option<&str>) -> StudyShowing {
+    let mut payload = graded(T0, T0 + 20 * SECOND_MS, 0, serde_json::json!([]));
+    match reason {
+        Some(reason) => payload["scheduler"]["pick_reason"] = reason.into(),
+        None => {
+            payload["scheduler"]
+                .as_object_mut()
+                .unwrap()
+                .remove("pick_reason");
+        }
+    }
+    StudyShowing::of_review(&review(payload, 1, T0 + 20 * SECOND_MS)).unwrap()
+}
+
+#[test]
+fn a_showing_is_early_by_the_reason_its_card_was_picked_for() {
+    use ezber_core::event::EventSchedulerReason;
+    use ezber_core::scheduler::{SchedulerReason, SchedulerTier};
+    use ezber_core::study::study_reason_early;
+    for reason in ["early", "early-guessable", "early-unestimated", "ahead"] {
+        assert!(picked_for(Some(reason)).early, "{reason}");
+    }
+    // A later version's word, and a record with no reason, count as every showing did before.
+    for reason in [
+        Some("due"),
+        Some("new"),
+        Some("lapse-return"),
+        Some("learning"),
+        Some("learning-confirm"),
+        Some("learning-followup"),
+        Some("sooner"),
+        None,
+    ] {
+        assert!(!picked_for(reason).early, "{reason:?}");
+    }
+    // Of the reasons the scheduler picks for, exactly those of the tiers not yet due are early.
+    for reason in SchedulerReason::ALL {
+        assert_eq!(
+            study_reason_early(&EventSchedulerReason::from(reason)),
+            reason.tier() >= SchedulerTier::Early,
+            "{reason:?}"
+        );
+    }
+    // An abandoned showing too.
+    let mut shown = serde_json::json!({
+        "card_id": "anki:1", "content": content_json(), "shown_ms": T0, "shown_received_ms": T0,
+        "answer_shown": false, "abandoned_received_ms": T0 + 12 * SECOND_MS, "focus_lapses": [],
+        "scheduler": scheduler_json()
+    });
+    assert!(
+        !StudyShowing::of_abandoned(&abandoned(shown.clone(), 2))
+            .unwrap()
+            .early
+    );
+    shown["scheduler"]["pick_reason"] = "early".into();
+    assert!(
+        StudyShowing::of_abandoned(&abandoned(shown, 2))
+            .unwrap()
+            .early
+    );
+}
+
+#[test]
+fn the_study_counted_toward_the_target_leaves_out_early_showings_and_the_total_keeps_them() {
+    let early = |end_ms: i64, active_ms: i64| StudyShowing {
+        early: true,
+        ..showing(end_ms, active_ms)
+    };
+    let mut log = StudyLog::default();
+    log.push(showing(T0, 30 * SECOND_MS));
+    log.push(early(T0 + HOUR_MS, 60 * SECOND_MS));
+    log.push(early(T0 + 2 * HOUR_MS, 45 * SECOND_MS));
+    log.push(showing(T0 + 3 * HOUR_MS, 10 * SECOND_MS));
+    let now = T0 + 4 * HOUR_MS;
+    assert_eq!(log.milliseconds(now, StudyCounted::All), 145 * SECOND_MS);
+    assert_eq!(
+        log.milliseconds(now, StudyCounted::ExceptEarly),
+        40 * SECOND_MS
+    );
+    assert_eq!(log.minutes(now, StudyCounted::ExceptEarly), 40.0 / 60.0);
+    // When the counted study falls to a level: only the counted showings leaving the window move it.
+    let at_most = |seconds: i64| move |study_ms: i64| study_ms <= seconds * SECOND_MS;
+    assert_eq!(
+        log.first_at(now, StudyCounted::ExceptEarly, at_most(40)),
+        Some(now)
+    );
+    assert_eq!(
+        log.first_at(now, StudyCounted::ExceptEarly, at_most(10)),
+        Some(T0 + STUDY_WINDOW_MS)
+    );
+    assert_eq!(
+        log.first_at(now, StudyCounted::All, at_most(10)),
+        Some(T0 + 2 * HOUR_MS + STUDY_WINDOW_MS)
+    );
 }
