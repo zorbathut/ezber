@@ -458,14 +458,15 @@ The plan is `~/.claude/plans/delightful-snacking-parnas.md` on the owner's machi
 - **A sitting offers every card that may be shown, in one order, and never asks whether to go on** (owner, 2026-11-12: let the indicator change quietly). Returning learners and lapse returns whose time has come; due cards, lowest recall first; new cards while intake allows; cards not yet due by efficiency, highest first, with no cut-off; cards flagged as guessable, soonest due first; cards with no estimate, soonest due first. A card not yet due is never offered within the re-show gap, at 0.97 predicted recall or above **[guess]**, or while held. Without a usable table every card not yet due is in the last group. Working ahead on request no longer exists.
 - **Guessable cards.** A card passed on first sight that has never failed on a later day is flagged. Its efficiency is not trusted, it counts toward no level, and it is offered only after every unflagged card. On the owner's collection 117 of 538 cards not yet due carry the flag. **[measured]**
 - **Urgency is relative.** A due card's memory saved per minute is the one-day cost of waiting, corrected for stability with the correction capped below one day, divided by its expected minutes. It is urgent at 1.5 times the reference, which is the median of that figure over the collection's cards at the moment each comes due. An absolute cut-off could not serve more than one kind of fit. On the owner's data the top level first appears 4.2 days after a cleared queue. **[measured]**
-- **Levels as built.** 5: a minute or more of urgent due work, or more memory-saving work than the maximum. 4: memory-saving minutes plus unflagged early minutes at 90% efficiency or better reach the minimum, or new cards that fit are worth the minimum. 3: the same sum at 70%. 2: at 40%. 1: otherwise. While there is no efficiency estimate, levels 3 to 1 are not claimed and the display says why. "Finishing N cards" stands in while learners or lapse returns are on offer. The level is display only.
-- **Records.** Each review record names the table by a digest of its key and carries the reference minute, its kind and the card's efficiency, so a verifier rebuilds the same table and must reach the same decision. Recorded candidates are capped at 10 per group, with counts of everything on offer.
+- **Levels as built.** 5: a minute or more of urgent due work, or more memory-saving work than the maximum. 4: memory-saving minutes plus unflagged early minutes at 90% efficiency or better reach the minimum, or new cards that fit are worth the minimum. 3: the same sum at 70%. 2: at 40%. 1: otherwise. While there is no efficiency estimate, levels 3 to 1 are not claimed and the display says why. "Finishing N cards" stands in when learners or lapse returns are all that is left. The level is display only.
+- **Two readings of the level** (owner, 2026-11-12: while reviewing there is no cost to starting, so no minimum). Home and `status` read against the minimum setting, to answer whether to start. The review screen, and the reading recorded with each review, use no minimum: a level holds while any work of its quality is on offer. Level 5 is the same in both. On the owner's collection each level then holds 30 to 40 reviews longer in a sitting. **[measured]** A new card that fits keeps the review screen at "good time"; "finishing" shows there only while first-day cards wait out their re-show gap and nothing else qualifies.
+- **Records.** Each review record names the table by a digest of its key and carries the reference minute, its kind and the card's efficiency, so a verifier rebuilds the same table and must reach the same decision. Recorded candidates are capped at 10 per group, with counts of everything on offer. Each also states the intake rule (`intake_study`) and the minimum its level was read against (`amount_min`); a record without them was written before the rule existed and is re-derived under the old one.
 - **Small collections.** Below 50 contributing cards **[guess]** the urgency reference and the reference minute come from the table's grid instead of the collection, and the display says so.
 - **Answer times** are the owner's medians on review-phase answers: 3.2 seconds recalled, 6.2 not recalled.
 
 ### Known weaknesses
 
-- **The caveat about long-range predictions is on almost always.** Working down to "good time" leaves up to the minimum (about 1.9 minutes, 19 cards) of due work behind after each sitting; those cards age past a week and trigger it. Either a sitting should finish what is due, or the caveat needs another trigger.
+- **The caveat about long-range predictions** was on almost always while a sitting stopped under the minimum and left about 1.9 minutes of due work to age. With no minimum while reviewing, a sitting worked to the end of "good time" leaves no due card behind; whether the caveat still shows too often has not been re-measured.
 - **Raising the recall threshold moves the level sharply.** At 0.85 the owner's collection read "good time" with 6.8 minutes waiting; at 0.90, "work right now" with 17.8.
 - **Under the flat kind of fit a deck being learned reads urgent within half a day.** That is the model's belief, not a tuning error; the damping exists to keep the app from landing there by chance.
 - **A marked guess is as harsh as a lapse.** A half-known card marked as a guess takes the model's full penalty.
@@ -474,7 +475,6 @@ The plan is `~/.claude/plans/delightful-snacking-parnas.md` on the owner's machi
 - Running the test suite leaves the app binary without its front end; `CLAUDE.md` says how to build it for a run.
 - **Efficiency depends on the kind of fit**, and is an estimate wherever it appears. On the owner's collection under the fit in use: 3.6 minutes of unflagged early work at 90% or better, 5.0 at 70%, 13.8 at 40%. Earlier text quoting 16 to 19 minutes came from an older recipe on a simulated collection and is wrong.
 - **Most of the best early cards score above 100%**, up to 280%: efficiency is measured against an average minute at the threshold, and young cards beat that average before they are due. One threshold for every card is not the model's optimum.
-- **The minimum applies to what is left.** The last two minutes or so of good work, due or early, leave the level below "good time" before they are done.
 - **The reference minute drifts** about 0.1% per review, since it is pooled over the whole collection; a card's efficiency moves slightly with unrelated reviews.
 - **The event log is copied whole as a backup on each open after it has grown, and old copies are never removed.** Six hundred command-line runs left 1.5 GB. No pruning rule exists; the owner has said not to worry about it for now (2026-11-12).
 - **Status reads the whole log once per call**: 0.19 s after 400 reviews, 0.68 s at 1,500.
@@ -491,6 +491,16 @@ The owner asked whether ordering every card by value per minute, instead of by g
 - Returning cards stay on their timers: the model is unreliable within a day, and deferring confirmations would spoil the experiment.
 - **Intake mattered more than order.** With early reviews counted toward the daily target, a learner who fills the target every day admits 110 new cards in 120 days where 195 would otherwise enter.
 
+### New cards and the model's confidence (2026-11-12)
+
+The owner suspected the model trusts new cards too much. Checked on the history: each card's first review on a later day (1,632 cards), predicted against actual, with fits that had not seen the card or the period as well as the fit in use. **[measured]**
+
+- Overall 42% predicted against 38% recalled.
+- **Cards that struggled on day one are over-rated.** Seven or more showings on the first day: 28% predicted, 17% recalled (782 cards); faces failed on first sight: 34% against 25% (444). Cards failed first but settled in two or three showings are under-rated: 42% against 58% (163). The model does not penalise first-day failures enough. Per-deck starting values do not fix this; a rough correction by first-day showings and failures does (faces with 7 or more showings: a gap of 15 points down to 2).
+- **A first-sight pass is a compromise between two kinds of card.** Its starting stability is 3.6 days in the fit in use; refitted separately, about 9 days for guessable cards and under 1 day for the rest. Non-guessable first-sight passes: 89% predicted, 77% recalled (102 cards, thin). Guessable ones: 89% against 97%, under-rated because the model has no guessing floor.
+- **The first interval after a first-sight pass has no support.** It is about 6 days under the fit in use (the "6 to 28 days" elsewhere in this section spans different fits). No first-sight pass in the history was first re-tested at 6 days or more; the only evidence near that interval is guessable cards.
+- **Consequences.** The follow-up review at the end of the hold stays. The remedy worth designing is a first-day correction to a card's starting state from its first-day showings and failures, with a proper backtest; not yet decided by the owner. This program's own log will not repeat the inflation, since a marked guess counts as not recalled.
+
 ### Left to build
 
 - **The chart page** still shows measurements from before the build.
@@ -498,5 +508,5 @@ The owner asked whether ordering every card by value per minute, instead of by g
 
 ### Questions waiting for the owner
 
-1. Whether the follow-up review at the end of the hold is worth its extra review per new card.
+1. Whether to design and backtest a first-day correction to the model (see "New cards and the model's confidence"). The follow-up review stays until then.
 2. Whether a marked guess should stay as harsh as a lapse.
