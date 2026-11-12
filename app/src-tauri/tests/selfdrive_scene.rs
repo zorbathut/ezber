@@ -28,7 +28,7 @@ fn the_scene_holds_one_more_new_card_than_the_review_deck() {
     assert_eq!(new(&scene), new(&AnkiFixture::review_deck()) + 1);
 }
 
-/// Writes the scene's collection to `collection.anki2` in `EZBER_SELFDRIVE_SCENE_OUT`: `EZBER_SELFDRIVE_SCENE_OUT=<dir> cargo test -p ezber-app --test selfdrive_scene -- --ignored`. Then import it with `ezber-cli`, hand over deck 1700000000001 and load a model.
+/// Writes the scene's collection to `collection.anki2` in `EZBER_SELFDRIVE_SCENE_OUT`: `EZBER_SELFDRIVE_SCENE_OUT=<dir> cargo test -p ezber-app --test selfdrive_scene -- --ignored`. Then import it with `ezber-cli`, hand over deck 1700000000001 and load a model (which may build the efficiency table into the index; the scripts do not depend on it).
 #[test]
 #[ignore = "writes the self-drive scene where it is asked to"]
 fn selfdrive_scene_write() {

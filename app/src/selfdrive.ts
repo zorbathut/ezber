@@ -2,9 +2,9 @@
 //
 // Script `stage4[:threshold=<t>][:handover=<deck id>][:hold=yes][:learn=yes][:import=<absolute path>]`: home; with `import=`, import the collection at that path (only then: the self-drive never imports from a path it was not given, and the app suggests none while self-driving); start; show answer; mark it a guess (`g`); Good, then (standing for the window being away, which the script cannot really do) the next card comes up while away and the window comes back after a while; I'm stuck; continue; undo, leave it; undo, correct the stuck press to Good; undo again to see the correction; leave it; show answer, mark a guess, Good; undo to see the mark, toggle it, leave it; if a new card is offered, ask for one to see its "New to me" button; (with `learn=yes`, see below); back; the settings form. With `hold=yes`, the first card stays up for two minutes first, for a signal to interrupt. With `learn=yes`, before going back, fail every card put up until nothing at all is on offer (cards not yet due included), to see the nothing-due screen with learners waiting, then wait (in real time: a minute or more) for a learner or a confirmation to come back on its own, failing any other card that comes first. Then, if given, set the recall threshold and hand over the deck through the home screen, start again, show the answer, and close the window with the card up.
 //
-// Script `efficiency`: the levels below a good time and the efficiency estimate, on a scratch copy of a store with a model and no efficiency table. Home estimating while the app builds the table; Home with the estimate; the maximum set under the memory-saving work, Home at work now; back to 30, a good time; the minimum set past the work above each of the three lowest levels, Home at take it or leave it, time to burn and stop; the minimum just under the memory-saving work, start, Good, and the next card, the level in the header now below a good time. Each settings change is written to the store, so run it on a scratch copy. It is the one script under which the app builds the table by itself (`efficiency_builds_on` in `app/src-tauri/src/lib.rs`), and it waits for the build; under the others what is offered does not depend on when a build lands.
+// Script `efficiency`: the levels below a good time and the efficiency estimate, on a scratch copy of a store with a model and at least 2.5 minutes of memory-saving work, such as `stage9/fresh` (any copy of the owner's store with cards due). Home estimating while the app builds the table, or, if the table for the model and settings is already in the index, Home with it at once; Home with the estimate; the urgent cut-off raised out of reach, so that no card is urgent however long it has waited; the maximum set under the memory-saving work, Home at work now; back to 30, a good time; the minimum set past the work above each of the three lowest levels, Home at take it or leave it, time to burn and stop; the minimum just under the memory-saving work and the early work at the good cut-off, start, Good, and the next card, the level in the header now below a good time. Each settings change is written to the store, so run it on a scratch copy. It is the one script under which the app builds the table by itself (`efficiency_builds_on` in `app/src-tauri/src/lib.rs`), and it waits for the build; under the others what is offered does not depend on when a build lands.
 //
-// Script `indicator`: the usefulness indicator's states, on the scene `selfdrive_scene_indicator_write` writes (many cards long overdue). Home at work now; the urgent cut-off raised through the settings form, Home at a good time; a minimum or maximum just past the memory-saving work, Home with the figure kept to its side of it; the minimum just under the work, Home at a good time; start, show the answer, Good, and the next card, the level in the header now below a good time; back, Home below a good time; ask for a new card, fail it, and the next card's header while finishing it in learning; back, Home finishing. Each settings change is written to the store, so run it on a scratch copy.
+// Script `indicator`: the usefulness indicator's states read from the memory-saving work alone, on a scratch copy of a store with a model and cards due: the scene `selfdrive_scene_indicator_write` writes (many cards long overdue), or a copy of the owner's store such as `stage9/fresh`. What it reads is set through the settings form, not found in the data: the efficiency cut-offs out of reach of any card, so that no card not yet due counts whether or not a table is in the index (below a good time, Home then reads stop with a table and below good without one, and the script takes either); the urgent cut-off far under every due card's rate, Home at work now; far over it, Home at a good time. Then a minimum or maximum just past the memory-saving work, Home with the figure kept to its side of it; the minimum just under the work, Home at a good time; start, show the answer, Good, and the next card, the level in the header now below a good time; back, Home below a good time; then, if a new card can be asked for (the scene has some; the owner's store may have none, and the script says so and ends), ask for one, fail it, and the next card's header while finishing it in learning; back, Home finishing. Each settings change is written to the store, so run it on a scratch copy.
 //
 // The scene: the collection `selfdrive_scene_write` writes (`app/src-tauri/tests/selfdrive_scene.rs`), its Turkish deck handed over and a model loaded. Where the script needs the next question at once, after a guessed card, a card never shown must be on offer, since a failed card comes back only after its re-show gap and a lapse later still; the script checks that before it relies on it.
 
@@ -197,12 +197,18 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
   };
   const compact = () => document.querySelector("[data-indicator-compact]")?.textContent?.trim() ?? "(no compact line)";
 
-  /** Saves one setting through the form and waits for Home to show the level it gives. */
-  async function settingSave(field: string, value: string, expected: string): Promise<void> {
+  /** A level Home can show for a reading below a good time: the three lowest when the efficiency is estimated, or the three as one when it is not. The scripts do not depend on whether a table happens to be in the index. */
+  const BELOW_GOOD: readonly string[] = ["take-it-or-leave-it", "time-to-burn", "stop", "below-good"];
+  const belowGood = { what: "below a good time", is: (shown: string) => BELOW_GOOD.includes(shown) };
+  const exactly = (expected: string) => ({ what: expected, is: (shown: string) => shown === expected });
+
+  /** Saves one setting through the form and waits for Home to show a level `expected` takes (a level's name, or a test on it). */
+  async function settingSave(field: string, value: string, expected: string | { what: string; is: (shown: string) => boolean }): Promise<void> {
+    const want = typeof expected === "string" ? exactly(expected) : expected;
     element(`[data-field="${field}"]`).scrollIntoView();
     fill(field, value);
     await click("settings-save");
-    await waitFor(`Home at ${expected}`, () => homeReady() && level() === expected);
+    await waitFor(`Home at ${want.what}`, () => homeReady() && want.is(level()));
     element("[data-indicator-level]").scrollIntoView();
   }
 
@@ -222,17 +228,33 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     log(`after the review: ${describe()}; header ${compact()}`);
   }
 
+  /** Sets the urgent cut-off far above any card's rate, so that no card is urgent however long it has waited: what a script reads then does not drift with the clock. */
+  async function urgencyOff(expected: string | { what: string; is: (shown: string) => boolean }): Promise<void> {
+    await settingSave("urgent-reference-multiple", "100", expected);
+  }
+
   async function efficiencyRun(): Promise<void> {
-    await waitFor("the home screen estimating", () => homeReady() && efficiencyState() === "estimating");
-    log(`home: ${level()}; ${efficiencyText()}`);
-    element("[data-indicator-level]").scrollIntoView();
-    await snap("home-estimating");
+    await waitFor(
+      "the home screen, estimating or with the estimate",
+      () => homeReady() && (efficiencyState() === "estimating" || efficiencyState() === "ready"),
+    );
+    if (efficiencyState() === "estimating") {
+      log(`home: ${level()}; ${efficiencyText()}`);
+      element("[data-indicator-level]").scrollIntoView();
+      await snap("home-estimating");
+    } else {
+      log("the estimate was already in the index: no build to wait for");
+    }
     await waitUntil("the estimate", () => homeReady() && efficiencyState() === "ready", EFFICIENCY_BUILD_WAIT_MS);
     log(`home: ${level()}; ${homeText()}; ${efficiencyText()}`);
     element("[data-indicator-level]").scrollIntoView();
     await snap(`home-${level()}`);
+    await urgencyOff({ what: "anything but work now", is: (shown) => shown !== "work-now" });
     // The levels by the minimum and maximum, around the memory-saving work and the early work at each cut-off as they stand now.
     const minutes = homeMinutes();
+    if (minutes - 0.5 < 2) {
+      throw new Error(`the script needs at least 2.5 minutes of memory-saving work, to set a maximum under it above the minimum of 2; there are ${minutes}`);
+    }
     await settingSave("amount-max-minutes", (minutes - 0.5).toFixed(2), "work-now");
     await snap("home-work-now");
     await settingSave("amount-max-minutes", "30", "good-time");
@@ -243,7 +265,7 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
       await snap(`home-${target}`);
     }
     // A minimum just under the memory-saving work and the early work at the good cut-off together: a good time, and after one review the next card, the level in the header below it.
-    await settingSave("amount-min-minutes", (minutes + efficiencyGoodMinutes() - 0.03).toFixed(2), "good-time");
+    await settingSave("amount-min-minutes", (homeMinutes() + efficiencyGoodMinutes() - 0.03).toFixed(2), "good-time");
     await reviewOneGood();
     await snap("review-below-good-time");
     await click("back");
@@ -281,15 +303,23 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
   }
 
   async function indicatorRun(): Promise<void> {
-    await waitFor("the home screen at work now", () => homeReady() && level() === "work-now");
-    log(`home: ${document.querySelector("[data-indicator]")?.textContent ?? ""}`);
+    await waitFor("the home screen", homeReady);
+    log(`home: ${level()}; ${homeText()}`);
+    // The script reads the memory-saving work alone: cut-offs out of reach of any card's efficiency, so that no card not yet due counts toward a level whether or not a table is in the index. Set from the top down, each step keeping them in order.
+    const anyLevel = { what: "any level", is: () => true };
+    await settingSave("efficiency-good", "1000", anyLevel);
+    await settingSave("efficiency-fair", "999", anyLevel);
+    await settingSave("efficiency-low", "998", anyLevel);
+    // Urgency is set rather than found, as it drifts with the clock: a cut-off far under every due card's rate, work now; far over it, a good time.
+    await settingSave("urgent-reference-multiple", "0.001", "work-now");
+    log(`home: ${homeText()}`);
     await snap("home-work-now");
-    await settingSave("urgent-reference-multiple", "100", "good-time");
+    await urgencyOff("good-time");
     await snap("home-good-time");
     // A limit just past the memory-saving work, on the side its rounding to a decimal would reach: the figure keeps to its side.
     const minutes = homeMinutes();
     if (Number(minutes.toFixed(1)) > minutes) {
-      await settingSave("amount-min-minutes", (minutes + 0.001).toFixed(3), "below-good");
+      await settingSave("amount-min-minutes", (minutes + 0.001).toFixed(3), belowGood);
       log(`rounding: ${homeText()}`);
       await snap("home-rounding");
     } else {
@@ -303,9 +333,14 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     await reviewOneGood();
     await snap("review-below-good");
     await click("back");
-    await waitFor("the home screen below a good time", () => homeReady() && level() === "below-good");
-    log(`home: ${homeText()}`);
+    await waitFor("the home screen below a good time", () => homeReady() && belowGood.is(level()));
+    log(`home: ${level()}; ${homeText()}`);
     await snap("home-below-good");
+    const outlook = app.model.status?.outlook;
+    if (outlook === undefined || outlook.kind === "unavailable" || outlook.new_available === 0) {
+      log("no new card can be asked for: the script ends without one");
+      return;
+    }
     await click("new-card");
     await waitFor("a new card's question", () => {
       const at = review();
