@@ -15,7 +15,7 @@ use ezber_core::event::{
     EventBody, EventClient, EventImport, EventModelSource, EventRevealButton, card_id_anki,
     card_id_anki_parse,
 };
-use ezber_core::history::Grade;
+use ezber_core::history::{Grade, HISTORY_LAPSE_GAP_MIN_MS};
 use ezber_core::model::{
     MODEL_DAY_MS, MODEL_FIT_SEEDS_DEFAULT, MODEL_FIT_SEEDS_MAX, ModelCrossing, ModelSeedOutcome,
     model_fit_seeds, model_fit_threads,
@@ -30,7 +30,7 @@ use ezber_core::scheduler::{SchedulerChoice, SchedulerPickKind};
 use ezber_core::session::{
     Session, SessionFitted, SessionModelStatus, SessionNext, SessionStatus, SessionWritten,
 };
-use ezber_core::settings::Settings;
+use ezber_core::settings::{Settings, SettingsChange};
 use ezber_core::store::{Store, StoreBackup, StoreOpenMode};
 use ezber_core::store_event::{EventRecord, event_export_jsonl};
 use ezber_core::template::MediaBase;
@@ -93,16 +93,12 @@ enum Command {
         #[arg(long)]
         deck: i64,
     },
-    /// Show the scheduler's settings, or record new ones (a value not given keeps its current one).
+    /// Show the settings, or record new ones (a value not given keeps its current one).
     Settings {
         #[command(flatten)]
         data: DataDir,
-        /// Recall below which a card is due, strictly between 0 and 1.
-        #[arg(long)]
-        recall_threshold: Option<f32>,
-        /// The least time before a card is shown again, in milliseconds.
-        #[arg(long)]
-        reshow_gap_ms: Option<i64>,
+        #[command(flatten)]
+        change: SettingsArgs,
     },
     /// Make condition C4 of a research frozen file (e.g. `research/frozen/owner-2026-11-10.json`) the model in use.
     ModelLoad {
@@ -149,16 +145,68 @@ enum Command {
         /// Ask for a new card, whatever is due.
         #[arg(long)]
         new: bool,
+        /// Mark the grade as a guess; refused with --reveal stuck.
+        #[arg(long)]
+        guessed: bool,
     },
-    /// Replace the grade of a review, by its event id.
+    /// Replace the grade of a review, its guess mark, or both, by its event id; at least one is needed.
     Correct {
         #[command(flatten)]
         data: DataDir,
         #[arg(long)]
         review: String,
         #[arg(long, value_parser = clap::value_parser!(u8).range(1..=4))]
-        grade: u8,
+        grade: Option<u8>,
+        /// Whether the grade was a guess.
+        #[arg(long, value_parser = clap::value_parser!(bool))]
+        guessed: Option<bool>,
     },
+}
+
+/// The settings `settings` can change, each kept when not given.
+#[derive(Args)]
+struct SettingsArgs {
+    /// Recall below which a card is due, strictly between 0 and 1.
+    #[arg(long)]
+    recall_threshold: Option<f32>,
+    /// The least time before a card is shown again, in milliseconds.
+    #[arg(long)]
+    reshow_gap_ms: Option<i64>,
+    /// The least amount of work worth sitting down for, in minutes.
+    #[arg(long)]
+    amount_min_minutes: Option<f64>,
+    /// More memory-saving work than this waiting, in minutes, means work now.
+    #[arg(long)]
+    amount_max_minutes: Option<f64>,
+    /// The urgent cut-off, as a multiple of the indicator's reference rate of memory saved per minute.
+    #[arg(long)]
+    urgent_reference_multiple: Option<f64>,
+    /// Target study minutes per rolling 24 hours.
+    #[arg(long)]
+    daily_target_minutes: Option<f64>,
+    /// The cut-offs of the model's estimate of work efficiency, relative to a review at the threshold: good above fair above low.
+    #[arg(long)]
+    efficiency_good: Option<f64>,
+    #[arg(long)]
+    efficiency_fair: Option<f64>,
+    #[arg(long)]
+    efficiency_low: Option<f64>,
+}
+
+impl SettingsArgs {
+    fn change(&self) -> SettingsChange {
+        SettingsChange {
+            recall_threshold: self.recall_threshold,
+            reshow_gap_ms: self.reshow_gap_ms,
+            amount_min_minutes: self.amount_min_minutes,
+            amount_max_minutes: self.amount_max_minutes,
+            urgent_reference_multiple: self.urgent_reference_multiple,
+            daily_target_minutes: self.daily_target_minutes,
+            efficiency_good: self.efficiency_good,
+            efficiency_fair: self.efficiency_fair,
+            efficiency_low: self.efficiency_low,
+        }
+    }
 }
 
 /// Appends one formatted line to a `String`.
@@ -410,14 +458,20 @@ fn import_run(data: &DataDir, collection: &Path) -> Result<(), Failure> {
 }
 
 fn settings_text(settings: &Settings) -> String {
+    let source = |event_id: &Option<String>| match event_id {
+        Some(event_id) => format!("settings event {event_id}"),
+        None => "the defaults".to_string(),
+    };
+    let values: Vec<String> = settings
+        .values()
+        .into_iter()
+        .map(|(name, value)| format!("{name} {value}"))
+        .collect();
     format!(
-        "recall threshold {}, re-show gap {} ms ({})",
-        settings.recall_threshold,
-        settings.reshow_gap_ms,
-        match &settings.event_id {
-            Some(event_id) => format!("settings event {event_id}"),
-            None => "the defaults".to_string(),
-        }
+        "{} (the scheduler's from {}, the indicator's from {}; the indicator's are not used yet, and the efficiency cut-offs are for the model's estimate)",
+        values.join(", "),
+        source(&settings.scheduler_event_id),
+        source(&settings.indicator_event_id)
     )
 }
 
@@ -558,6 +612,11 @@ fn status_detail_text(out: &mut String, status: &SessionStatus) {
     for notice in &status.notices {
         out_line!(out, "  event {}: {}", notice.event_id, notice.reason);
     }
+    out_line!(
+        out,
+        "reviews marked as guesses (the model counts them as not recalled): {}",
+        status.reviews_guessed
+    );
     match &status.model {
         None => out_line!(out, "model: none (run fit or model-load)"),
         Some(model) => model_status_text(out, model, status.settings.recall_threshold),
@@ -574,7 +633,7 @@ fn status_detail_text(out: &mut String, status: &SessionStatus) {
     for unusable in &status.settings_unusable {
         out_line!(
             out,
-            "  settings event {} skipped: {}",
+            "  settings event {}: {}",
             unusable.event_id,
             unusable.reason
         );
@@ -780,7 +839,7 @@ fn model_status_text(out: &mut String, model: &SessionModelStatus, threshold: f3
     }
     out_line!(
         out,
-        "  data cutoff {}; {} graded reviews since",
+        "  data cutoff {}; {} reviews since (stuck presses and guesses included)",
         fit.data_cutoff_ms.map_or("none".to_string(), time_text),
         model.reviews_after_cutoff
     );
@@ -972,18 +1031,14 @@ fn handover_run(data: &DataDir, deck: i64) -> Result<(), Failure> {
     ))
 }
 
-fn settings_run(
-    data: &DataDir,
-    recall_threshold: Option<f32>,
-    reshow_gap_ms: Option<i64>,
-) -> Result<(), Failure> {
-    if recall_threshold.is_none() && reshow_gap_ms.is_none() {
+fn settings_run(data: &DataDir, change: &SettingsChange) -> Result<(), Failure> {
+    if change.is_empty() {
         let mut session = session_open(data, StoreOpenMode::ReadOnly)?;
         let settings = session.settings()?;
         return stdout_write(&format!("settings: {}\n", settings_text(&settings)));
     }
     let mut session = session_open(data, StoreOpenMode::Existing)?;
-    session.settings_set(recall_threshold, reshow_gap_ms)?;
+    session.settings_set(change)?;
     let settings = session.settings()?;
     stdout_write(&format!("settings now: {}\n", settings_text(&settings)))
 }
@@ -1308,6 +1363,18 @@ fn predict_run(data: &DataDir, card: &str) -> Result<(), Failure> {
     out_line!(out, "learning runs: {}", prediction.instances);
     out_line!(
         out,
+        "lapses: {} (as Anki counts them for its rows; for Ezber's, an answer not recalled at least {} after the run's previous review, once the run has been recalled); first exposures: {}",
+        prediction.lapses,
+        duration_text(HISTORY_LAPSE_GAP_MIN_MS.unsigned_abs()),
+        prediction.first_exposures
+    );
+    out_line!(
+        out,
+        "reviews marked as guesses (the model counts them as not recalled): {}",
+        prediction.reviews_guessed
+    );
+    out_line!(
+        out,
         "last shown in Ezber: {}",
         prediction
             .last_shown_ms
@@ -1350,12 +1417,19 @@ fn predict_run(data: &DataDir, card: &str) -> Result<(), Failure> {
     stdout_write(&out)
 }
 
-/// The grade `review-once` gives: required with show, refused with stuck.
-fn review_once_grade(reveal: RevealArg, grade: Option<u8>) -> Result<Option<Grade>, Failure> {
+/// The grade `review-once` gives: required with show, refused with stuck, as a guess mark is.
+fn review_once_grade(
+    reveal: RevealArg,
+    grade: Option<u8>,
+    guessed: bool,
+) -> Result<Option<Grade>, Failure> {
+    if guessed && reveal == RevealArg::Stuck {
+        return Err(Failure::User(
+            "--reveal stuck cannot be a guess; leave out --guessed".to_string(),
+        ));
+    }
     match (reveal, grade) {
-        (RevealArg::Show, Some(grade)) => Grade::from_rating(i64::from(grade))
-            .map(Some)
-            .ok_or_else(|| Failure::User(format!("--grade {grade} is not 1 to 4"))),
+        (RevealArg::Show, Some(grade)) => grade_arg(grade).map(Some),
         (RevealArg::Show, None) => Err(Failure::User(
             "--reveal show needs a --grade (1 to 4)".to_string(),
         )),
@@ -1366,13 +1440,19 @@ fn review_once_grade(reveal: RevealArg, grade: Option<u8>) -> Result<Option<Grad
     }
 }
 
+fn grade_arg(grade: u8) -> Result<Grade, Failure> {
+    Grade::from_rating(i64::from(grade))
+        .ok_or_else(|| Failure::User(format!("--grade {grade} is not 1 to 4")))
+}
+
 fn review_once_run(
     data: &DataDir,
     reveal: RevealArg,
     grade: Option<u8>,
     new: bool,
+    guessed: bool,
 ) -> Result<(), Failure> {
-    let grade = review_once_grade(reveal, grade)?;
+    let grade = review_once_grade(reveal, grade, guessed)?;
     let mut session = session_open(data, StoreOpenMode::Existing)?;
     session.scripted_set(true);
     let before = session.store().events()?.len();
@@ -1408,6 +1488,7 @@ fn review_once_run(
             let answer_shown_ms = clock.now().time_ms;
             refresh_report(&session.review_grade(
                 grade,
+                guessed,
                 answer_shown_ms,
                 clock.now().time_ms,
                 Vec::new(),
@@ -1418,11 +1499,20 @@ fn review_once_run(
     events_print(&events[before..])
 }
 
-fn correct_run(data: &DataDir, review: &str, grade: u8) -> Result<(), Failure> {
-    let grade = Grade::from_rating(i64::from(grade))
-        .ok_or_else(|| Failure::User(format!("--grade {grade} is not 1 to 4")))?;
+fn correct_run(
+    data: &DataDir,
+    review: &str,
+    grade: Option<u8>,
+    guessed: Option<bool>,
+) -> Result<(), Failure> {
+    if grade.is_none() && guessed.is_none() {
+        return Err(Failure::User(
+            "give a --grade, a --guessed true|false, or both".to_string(),
+        ));
+    }
+    let grade = grade.map(grade_arg).transpose()?;
     let mut session = session_open(data, StoreOpenMode::Existing)?;
-    let written = session.review_correct(review, grade)?;
+    let written = session.review_correct(review, grade, guessed)?;
     refresh_report(&written);
     events_print(&[written.event])
 }
@@ -1434,11 +1524,7 @@ fn run(command: &Command) -> Result<(), Failure> {
         Command::ExportEvents { data } => export_events_run(data),
         Command::Decks { data } => decks_run(data),
         Command::Handover { data, deck } => handover_run(data, *deck),
-        Command::Settings {
-            data,
-            recall_threshold,
-            reshow_gap_ms,
-        } => settings_run(data, *recall_threshold, *reshow_gap_ms),
+        Command::Settings { data, change } => settings_run(data, &change.change()),
         Command::ModelLoad { data, frozen } => model_load_run(data, frozen),
         Command::Fit { data, seeds } => fit_run(data, *seeds),
         Command::ModelDefault { data } => model_default_run(data),
@@ -1449,12 +1535,14 @@ fn run(command: &Command) -> Result<(), Failure> {
             reveal,
             grade,
             new,
-        } => review_once_run(data, *reveal, *grade, *new),
+            guessed,
+        } => review_once_run(data, *reveal, *grade, *new, *guessed),
         Command::Correct {
             data,
             review,
             grade,
-        } => correct_run(data, review, *grade),
+            guessed,
+        } => correct_run(data, review, *grade, *guessed),
     }
 }
 
@@ -1474,6 +1562,7 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use ezber_core::ErrorUser;
+    use ezber_core::settings::SETTINGS_NAMES;
 
     #[test]
     fn user_errors_are_reported_and_others_are_bugs() {
@@ -1545,29 +1634,82 @@ mod tests {
             &["fit", "--seeds", "1001"],
             &["fit", "--seed", "1"],
             &["settings", "--recall-threshold", "high"],
+            &["settings", "--efficiency-good", "most"],
+            &["correct", "--review", "r", "--guessed", "maybe"],
+            &["correct", "--review", "r", "--guessed"],
+            &[
+                "review-once",
+                "--reveal",
+                "show",
+                "--grade",
+                "3",
+                "--guessed",
+                "true",
+            ],
         ] {
             assert!(parse(args).is_err(), "{args:?}");
         }
-        assert!(parse(&["review-once", "--reveal", "stuck", "--new"]).is_ok());
+        for args in [
+            &["review-once", "--reveal", "stuck", "--new"][..],
+            &[
+                "review-once",
+                "--reveal",
+                "show",
+                "--grade",
+                "3",
+                "--guessed",
+            ],
+            &["correct", "--review", "r", "--guessed", "false"],
+            &["correct", "--review", "r", "--grade", "2"],
+            &[
+                "settings",
+                "--daily-target-minutes",
+                "25",
+                "--amount-min-minutes",
+                "2.5",
+            ],
+        ] {
+            assert!(parse(args).is_ok(), "{args:?}");
+        }
     }
 
     #[test]
     fn review_once_needs_a_grade_exactly_when_the_answer_is_shown() {
         assert!(matches!(
-            review_once_grade(RevealArg::Show, None),
+            review_once_grade(RevealArg::Show, None, false),
             Err(Failure::User(_))
         ));
         assert!(matches!(
-            review_once_grade(RevealArg::Stuck, Some(3)),
+            review_once_grade(RevealArg::Stuck, Some(3), false),
             Err(Failure::User(_))
         ));
         assert!(matches!(
-            review_once_grade(RevealArg::Show, Some(3)),
+            review_once_grade(RevealArg::Show, Some(3), false),
             Ok(Some(Grade::Good))
         ));
         assert!(matches!(
-            review_once_grade(RevealArg::Stuck, None),
+            review_once_grade(RevealArg::Stuck, None, false),
             Ok(None)
+        ));
+        // A guess marks a grade, never a stuck press.
+        assert!(matches!(
+            review_once_grade(RevealArg::Show, Some(1), true),
+            Ok(Some(Grade::Again))
+        ));
+        assert!(matches!(
+            review_once_grade(RevealArg::Stuck, None, true),
+            Err(Failure::User(_))
+        ));
+    }
+
+    #[test]
+    fn a_correction_needs_a_grade_or_a_mark() {
+        let data = DataDir {
+            data_dir: PathBuf::from("/nowhere"),
+        };
+        assert!(matches!(
+            correct_run(&data, "r", None, None),
+            Err(Failure::User(_))
         ));
     }
 
@@ -1624,6 +1766,50 @@ mod tests {
         copy(&from, to);
     }
 
+    /// Every setting, from its flag to the settings in force: a value one flag or mapping drops fails here.
+    #[test]
+    fn every_setting_goes_from_its_flag_to_the_settings_in_force() {
+        // Each valid on its own, and none the default.
+        let samples = [
+            ("recall_threshold", "0.8"),
+            ("reshow_gap_ms", "30000"),
+            ("amount_min_minutes", "3.5"),
+            ("amount_max_minutes", "45"),
+            ("urgent_reference_multiple", "2.5"),
+            ("daily_target_minutes", "25"),
+            ("efficiency_good", "0.95"),
+            ("efficiency_fair", "0.75"),
+            ("efficiency_low", "0.45"),
+        ];
+        let names: Vec<&str> = samples.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, SETTINGS_NAMES);
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir {
+            data_dir: root.path().join("data"),
+        };
+        fixture_copy(&data.data_dir);
+        for (name, value) in samples {
+            let flag = format!("--{}", name.replace('_', "-"));
+            let cli = parse(&["settings", &flag, value])
+                .unwrap_or_else(|error| panic!("{flag}: {error}"));
+            let Command::Settings { change, .. } = &cli.command else {
+                panic!("not the settings command")
+            };
+            let mut session =
+                session_open(&data, StoreOpenMode::Existing).unwrap_or_else(|_| panic!("open"));
+            session
+                .settings_set(&change.change())
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let settings = session.settings().unwrap_or_else(|_| panic!("settings"));
+            let shown = settings
+                .values()
+                .into_iter()
+                .find(|(shown, _)| *shown == name)
+                .map(|(_, value)| value);
+            assert_eq!(shown.as_deref(), Some(value), "{name}");
+        }
+    }
+
     #[test]
     fn next_writes_nothing() {
         let root = tempfile::tempdir().unwrap();
@@ -1651,7 +1837,7 @@ mod tests {
         fixture_copy(&data.data_dir);
         handover_run(&data, 1_700_000_000_001).unwrap_or_else(|_| panic!("handover"));
         model_default_run(&data).unwrap_or_else(|_| panic!("model-default"));
-        review_once_run(&data, RevealArg::Stuck, None, true)
+        review_once_run(&data, RevealArg::Stuck, None, true, false)
             .unwrap_or_else(|_| panic!("review-once"));
         let store = store_open(&data, StoreOpenMode::ReadOnly).unwrap_or_else(|_| panic!("open"));
         let events = store.events().unwrap();

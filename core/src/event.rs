@@ -2,7 +2,7 @@
 //!
 //! **The reader takes anything of the right types; the rules are the writer's.** A rule across fields (a stuck press has no grade) or a range of values (a grade is 1 to 4, a threshold below 1) is checked by `EventFields::write_check` when an event is appended (`store_event::event_append`), never when one is read: a later version may relax a rule or widen a range, and its events must still load here. Whoever interprets a typed view decides what to do with a payload our writer would not have produced (see `card_history`). The one exception is a duplicate key, refused on read because which value counts would be a guess; our writer cannot produce one, nor a lone UTF-16 surrogate, which a typed `String` field refuses but `extra` keeps as text.
 //!
-//! **Times.** Every field named `…_ms` is a moment in Unix epoch milliseconds (UTC), except the durations `reshow_gap_ms` and those spelled as such. Which clock made it: a `…_received_ms` field, `decided_ms`, `abandoned_received_ms`, and the event envelope's `time_ms` are the core's injected clock when the step reached it; every other moment in a review event (`shown_ms`, `reveal_ms`, `answer_shown_ms`, `answered_ms`, `continued_ms`, the focus lapses) is the front end's own stamp of when the user saw or did the thing; a revlog-derived or `data_cutoff_ms` time is Anki's (the device that reviewed). Ezber orders its own events by their place in the log (`seq`), never by these times (see `card_history`).
+//! **Times.** Every field named `…_ms` is a moment in Unix epoch milliseconds (UTC), except the durations `reshow_gap_ms`, the scheduler record's `lapse_return_ms`, `learning_reshow_ms`, `learning_confirm_ms` and `learning_hold_ms`, and those spelled as such. Which clock made it: a `…_received_ms` field, `decided_ms`, `abandoned_received_ms`, and the event envelope's `time_ms` are the core's injected clock when the step reached it; every other moment in a review event (`shown_ms`, `reveal_ms`, `answer_shown_ms`, `answered_ms`, `continued_ms`, the focus lapses) is the front end's own stamp of when the user saw or did the thing; a revlog-derived or `data_cutoff_ms` time is Anki's (the device that reviewed). Ezber orders its own events by their place in the log (`seq`), never by these times (see `card_history`).
 //!
 //! The stored payload text is the truth; a typed view is a reading of it. Rows are append-only, so a typed view is never written back over a row; `event_payload_write` exists for new rows and to show that a view reproduces what it read.
 //!
@@ -15,7 +15,7 @@ use serde::de::{DeserializeOwned, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 
-use crate::scheduler::SchedulerThreshold;
+use crate::settings::Settings;
 
 /// Fields an object carries that this version does not know: each name with its value's JSON text exactly as stored, in stored order.
 #[derive(Clone, Debug, Default)]
@@ -341,12 +341,31 @@ pub struct EventHandoverCard {
     pub extra: EventExtra,
 }
 
-/// The scheduler's settings from now on, both stated in full.
+/// The settings from now on, stated in full. The fields after `reshow_gap_ms` were added later: absent from events written before them, where absence means this version's default (`settings`); this version's writer states every one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EventSettings {
     pub recall_threshold: f32,
     /// A duration in milliseconds.
     pub reshow_gap_ms: i64,
+    /// The least amount of work, in minutes, worth sitting down for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount_min_minutes: Option<f64>,
+    /// More memory-saving work than this, in minutes, waiting means work now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount_max_minutes: Option<f64>,
+    /// The urgent cut-off for memory saved per minute, as a multiple of the indicator's reference rate: a ratio, not a rate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urgent_reference_multiple: Option<f64>,
+    /// Study minutes per rolling 24 hours that automatic new cards stop at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_target_minutes: Option<f64>,
+    /// The three cut-offs of the model's estimate of work efficiency (relative to a review at the threshold), highest first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub efficiency_good: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub efficiency_fair: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub efficiency_low: Option<f64>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -358,9 +377,14 @@ pub struct EventSettings {
 }
 
 event_fields_checked!(EventSettings, |settings| {
-    SchedulerThreshold::new(settings.recall_threshold, settings.reshow_gap_ms)
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+    // Stated in full: exactly what the settings it states would write, which leaves nothing to a default.
+    let mut full = Settings::from_event_written(settings)?.event();
+    full.client.clone_from(&settings.client);
+    full.extra = settings.extra.clone();
+    if full != *settings {
+        return Err("settings are stated in full".to_string());
+    }
+    Ok(())
 });
 
 event_vocabulary!(
@@ -717,13 +741,44 @@ event_vocabulary!(
     }
 );
 
+event_vocabulary!(
+    /// Why a card was on offer, or picked.
+    EventSchedulerReason {
+        /// Its predicted recall is below the threshold: the one reason ranked by recall.
+        Due = "due",
+        /// A review card failed in the sitting, back after its lapse-return spacing.
+        LapseReturn = "lapse-return",
+        /// A card in its first day, back after the re-show gap until its first successful recall.
+        Learning = "learning",
+        /// A learning card's one confirmation after a delay.
+        LearningConfirm = "learning-confirm",
+        /// A card with no model history.
+        New = "new",
+        /// A card not yet due, reviewed ahead of time.
+        Ahead = "ahead",
+    }
+);
+
+event_vocabulary!(
+    /// The order due cards are offered in, by predicted recall.
+    EventSchedulerDueOrder {
+        HighestFirst = "highest-first",
+        LowestFirst = "lowest-first",
+    }
+);
+
 /// A candidate of a decision.
 ///
 /// Every candidate is recorded, lossless over small: on the owner's collection (324 cards handed over, 31 to 34 candidates) a review event was about 3 KB, a candidate about 60 bytes, so a full collection of 775 cards all overdue would add some 47 KB to one event.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EventSchedulerCandidate {
     pub card_id: String,
-    pub predicted_recall: f32,
+    /// Absent for a new card, which has no history to predict from; present in every candidate written before new cards were listed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub predicted_recall: Option<f32>,
+    /// Why it was on offer; absent from events written before the field existed, whose candidates were all due.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<EventSchedulerReason>,
     #[serde(skip)]
     pub extra: EventExtra,
 }
@@ -765,6 +820,39 @@ pub struct EventSchedulerAnomaly {
     pub extra: EventExtra,
 }
 
+event_vocabulary!(
+    /// An experiment a card can be assigned to an arm of.
+    EventAssignmentExperiment {
+        /// How long after a new card's first successful recall its confirmation comes.
+        LearningConfirmDelay = "learning-confirm-delay",
+    }
+);
+
+event_vocabulary!(
+    /// An arm of an experiment.
+    EventAssignmentArm {
+        /// Of `learning-confirm-delay`: the confirmation a minute later.
+        Confirm1m = "confirm-1m",
+        /// Of `learning-confirm-delay`: the confirmation ten minutes later.
+        Confirm10m = "confirm-10m",
+    }
+);
+
+/// A card's assignment to an arm of an experiment by a random draw: the draw, uniform in [0, 1), and the probability with which it put the card in this arm. All four fields are stated together; each is optional only so that a record missing one still loads.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EventSchedulerAssignment {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experiment: Option<EventAssignmentExperiment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arm: Option<EventAssignmentArm>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probability: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draw: Option<f64>,
+    #[serde(skip)]
+    pub extra: EventExtra,
+}
+
 /// The new cards a new-card pick chose among: at most this many, first in order, are recorded.
 pub const EVENT_NEW_NEXT_MAX: usize = 10;
 
@@ -781,22 +869,49 @@ pub struct EventSchedulerRecord {
     /// The core clock at the decision.
     pub decided_ms: i64,
     pub pick: EventSchedulerPick,
+    /// Why the card was picked; absent from events written before the field existed (whose picks were due cards and new ones, as `pick` says).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pick_reason: Option<EventSchedulerReason>,
     /// The picked card's predicted recall; absent for a new card.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub predicted_recall: Option<f32>,
-    /// The picked card's 0-based place among the candidates; absent for a new card.
+    /// The picked card's 0-based place among the candidates, which a due pick is ranked by recall among; absent for a new card and for a pick not ranked by recall.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rank: Option<u64>,
-    /// Every candidate, ranked as the scheduler ranked them.
+    /// Every card on offer, in the scheduler's order, each with why. Records written before the reasons existed list only the cards due, ranked by recall.
     #[serde(with = "event_parts")]
     pub candidates: Vec<EventSchedulerCandidate>,
+    /// Whether this pick, the choice of which card to put up, was randomised. A card's assignment to an arm of an experiment is not this: it is in `assignment`.
     pub randomised: bool,
-    /// The probability with which a randomised choice picked this card; absent when nothing was randomised.
+    /// The probability with which the randomised pick chose this card; absent when the pick was not randomised.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub randomisation_probability: Option<f64>,
-    /// Whether the card came from the user's request for a new card rather than the scheduler's own choice.
+    /// The card's assignment to an arm of an experiment, written when the card is assigned and repeated on each later pick of it; absent for a card in no experiment.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "event_part_option"
+    )]
+    pub assignment: Option<EventSchedulerAssignment>,
+    /// Whether the card came from the user's request (for a new card, or to work ahead) rather than the scheduler's own choice.
     pub user_override: bool,
-    /// For a new-card pick: how many new cards could be shown then, and the first of them in order (at most `EVENT_NEW_NEXT_MAX`, the pick first).
+    /// The paced scheduler's constants, each absent from a record whose scheduler had no such rule. Durations in milliseconds: how long after a lapse in the sitting a review card returns, or after how many other showings, whichever comes first; how long a learning card waits before it is shown again, before its confirmation, and how long it is held after a passed confirmation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lapse_return_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lapse_return_showings: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub learning_reshow_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub learning_confirm_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub learning_hold_ms: Option<i64>,
+    /// The predicted recall above which no card is reviewed ahead of time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ahead_recall_max: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_order: Option<EventSchedulerDueOrder>,
+    /// How many new cards could be shown then, and the first of them in order (at most `EVENT_NEW_NEXT_MAX`); stated for every new-card pick (the pick first), and allowed on any other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_available: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty", with = "event_parts")]
@@ -811,6 +926,77 @@ pub struct EventSchedulerRecord {
     pub extra: EventExtra,
 }
 
+fn duration_check(what: &str, duration_ms: Option<i64>) -> Result<(), String> {
+    match duration_ms {
+        Some(duration_ms) if duration_ms < 0 => {
+            Err(format!("{what} of {duration_ms} ms is not a duration"))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn assignment_check(assignment: &EventSchedulerAssignment) -> Result<(), String> {
+    let (Some(experiment), Some(arm), Some(probability), Some(draw)) = (
+        &assignment.experiment,
+        &assignment.arm,
+        assignment.probability,
+        assignment.draw,
+    ) else {
+        return Err("an assignment states its experiment, arm, probability and draw".to_string());
+    };
+    experiment.known()?;
+    arm.known()?;
+    if !(probability > 0.0 && probability <= 1.0) {
+        return Err(format!(
+            "an assignment's probability of {probability} is not above 0 and at most 1"
+        ));
+    }
+    if !(0.0..1.0).contains(&draw) {
+        return Err(format!(
+            "an assignment's draw of {draw} is not from 0 up to 1"
+        ));
+    }
+    Ok(())
+}
+
+/// A pick ranked by recall names, at its rank, the card it put up with the recall it records.
+fn scheduler_ranked_check(record: &EventSchedulerRecord, card_id: &str) -> Result<(), String> {
+    if let (Some(EventSchedulerReason::Due), Some(rank)) = (&record.pick_reason, record.rank) {
+        let ranked = usize::try_from(rank)
+            .ok()
+            .and_then(|rank| record.candidates.get(rank))
+            .ok_or_else(|| format!("rank {rank} is not a candidate's place"))?;
+        if ranked.card_id != card_id || ranked.predicted_recall != record.predicted_recall {
+            return Err(format!(
+                "the candidate at rank {rank} is the card put up, {card_id}, with the predicted recall the pick records"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The paced scheduler's constants, where given, are in range.
+fn scheduler_constants_check(record: &EventSchedulerRecord) -> Result<(), String> {
+    duration_check("a lapse return", record.lapse_return_ms)?;
+    duration_check("a learning re-show", record.learning_reshow_ms)?;
+    duration_check("a learning confirmation", record.learning_confirm_ms)?;
+    duration_check("a learning hold", record.learning_hold_ms)?;
+    if record.lapse_return_showings == Some(0) {
+        return Err("a lapse returns after at least one other showing".to_string());
+    }
+    if let Some(recall) = record.ahead_recall_max
+        && !(recall > 0.0 && recall <= 1.0)
+    {
+        return Err(format!(
+            "an ahead-of-time recall limit of {recall} is not above 0 and at most 1"
+        ));
+    }
+    if let Some(order) = &record.due_order {
+        order.known()?;
+    }
+    Ok(())
+}
+
 event_fields_checked!(EventSchedulerRecord, |record| {
     record.pick.known()?;
     for anomaly in &record.anomalies {
@@ -821,23 +1007,83 @@ event_fields_checked!(EventSchedulerRecord, |record| {
             "a randomisation probability is given exactly when the pick was randomised".to_string(),
         );
     }
-    match (&record.pick, record.predicted_recall, record.rank) {
-        (EventSchedulerPick::Review, Some(_), Some(_))
-            if record.new_available.is_none() && record.new_next.is_empty() =>
-        {
+    scheduler_constants_check(record)?;
+    for candidate in &record.candidates {
+        let reason = candidate
+            .reason
+            .as_ref()
+            .ok_or_else(|| format!("candidate {} states why it was on offer", candidate.card_id))?;
+        reason.known()?;
+        // A new card has no history to predict from; every other card on offer has one.
+        if (*reason == EventSchedulerReason::New) == candidate.predicted_recall.is_some() {
+            return Err(format!(
+                "candidate {} has a predicted recall exactly when it is not new",
+                candidate.card_id
+            ));
+        }
+    }
+    if let Some(assignment) = &record.assignment {
+        assignment_check(assignment)?;
+    }
+    let reason = record
+        .pick_reason
+        .as_ref()
+        .ok_or("the pick states its reason")?;
+    reason.known()?;
+    match reason {
+        EventSchedulerReason::New => {
+            if record.pick != EventSchedulerPick::New {
+                return Err("a pick for a new card is a new-card pick".to_string());
+            }
+            if record.predicted_recall.is_some()
+                || record.rank.is_some()
+                || record.new_available.is_none()
+                || record.new_next.is_empty()
+            {
+                return Err(
+                    "a new-card pick has no predicted recall or rank, and lists the new cards"
+                        .to_string(),
+                );
+            }
+            return Ok(());
+        }
+        // A user may ask for a new card or to work ahead; every other pick is the scheduler's own.
+        EventSchedulerReason::Ahead => {}
+        _ if record.user_override => {
+            return Err(format!(
+                "a pick for {:?} is the scheduler's own, not the user's request",
+                reason.as_str()
+            ));
+        }
+        _ => {}
+    }
+    if record.pick != EventSchedulerPick::Review {
+        return Err(format!("a pick for {:?} is a review pick", reason.as_str()));
+    }
+    if record.predicted_recall.is_none() {
+        return Err("a review pick has a predicted recall".to_string());
+    }
+    match (reason, record.rank) {
+        (EventSchedulerReason::Due, Some(rank)) => {
+            let ranked = usize::try_from(rank)
+                .ok()
+                .and_then(|rank| record.candidates.get(rank))
+                .ok_or_else(|| format!("rank {rank} is not a candidate's place"))?;
+            if ranked.reason != Some(EventSchedulerReason::Due) {
+                return Err(format!(
+                    "a due pick's rank {rank} names a candidate that is not due"
+                ));
+            }
             Ok(())
         }
-        (EventSchedulerPick::New, None, None)
-            if record.new_available.is_some() && !record.new_next.is_empty() =>
-        {
-            Ok(())
+        (EventSchedulerReason::Due, None) => {
+            Err("a due pick has its rank among the candidates by recall".to_string())
         }
-        (EventSchedulerPick::Review, _, _) => {
-            Err("a review pick has a predicted recall and a rank, and no new-card list".to_string())
-        }
-        _ => Err(
-            "a new-card pick has no predicted recall or rank, and lists the new cards".to_string(),
-        ),
+        (_, Some(_)) => Err(format!(
+            "a pick for {:?} is not ranked by recall, so it has no rank",
+            reason.as_str()
+        )),
+        (_, None) => Ok(()),
     }
 });
 
@@ -865,6 +1111,9 @@ pub struct EventReview {
     /// 1 (Again) to 4 (Easy); absent for a stuck press.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grade: Option<u8>,
+    /// Whether the user marked the grade as a guess, which the model counts as not recalled whatever was pressed (`history::HistoryInForce::model_grade`). Absent means not marked: from a stuck press, which cannot be a guess, and from reviews written before the mark existed; this version states it on every graded review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guessed: Option<bool>,
     /// After a stuck press: when the user moved on. Absent, with `continued_received_ms`, if the card was abandoned instead, and for a graded review.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continued_ms: Option<i64>,
@@ -892,6 +1141,7 @@ event_fields_checked!(EventReview, |review| {
     card_id_anki_parse(&review.card_id)?;
     review.response_mode.known()?;
     review.scheduler.write_check()?;
+    scheduler_ranked_check(&review.scheduler, &review.card_id)?;
     let answered = [
         review.answered_ms.is_some(),
         review.answered_received_ms.is_some(),
@@ -908,6 +1158,9 @@ event_fields_checked!(EventReview, |review| {
                     "a shown answer has its display time, its answer times and a grade".to_string(),
                 );
             }
+            if review.guessed.is_none() {
+                return Err("a graded review states whether it was marked a guess".to_string());
+            }
             if continued.iter().any(|&present| present) {
                 return Err("only a stuck press is continued from".to_string());
             }
@@ -917,18 +1170,25 @@ event_fields_checked!(EventReview, |review| {
             if answered.iter().any(|&present| present) {
                 return Err("a stuck press has no answer times or grade".to_string());
             }
+            if review.guessed.is_some() {
+                return Err("a stuck press cannot be a guess, so it has no guess mark".to_string());
+            }
             present_together("the continue times", &continued)
         }
         other => other.known(),
     }
 });
 
-/// A later replacement of a review's grade; the latest correction of a review in the log wins.
+/// A later change to a review's grade, its guess mark, or both: each field present replaces what was in force, each absent leaves it as it was. For each of the two, the latest correction of a review in the log that carries it wins.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EventReviewCorrection {
     /// The `review` event corrected.
     pub review_event_id: String,
-    pub grade: u8,
+    /// Present in every correction written before the guess mark existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grade: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guessed: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -939,9 +1199,12 @@ pub struct EventReviewCorrection {
     pub extra: EventExtra,
 }
 
-event_fields_checked!(EventReviewCorrection, |correction| grade_check(
-    correction.grade
-));
+event_fields_checked!(EventReviewCorrection, |correction| {
+    if correction.grade.is_none() && correction.guessed.is_none() {
+        return Err("a correction changes the grade, the guess mark or both".to_string());
+    }
+    correction.grade.map_or(Ok(()), grade_check)
+});
 
 /// A card that was put up and left without an answer. Not a review; a showing, if it was shown.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -984,6 +1247,7 @@ pub struct EventReviewAbandoned {
 event_fields_checked!(EventReviewAbandoned, |abandoned| {
     card_id_anki_parse(&abandoned.card_id)?;
     abandoned.scheduler.write_check()?;
+    scheduler_ranked_check(&abandoned.scheduler, &abandoned.card_id)?;
     present_together(
         "the shown times",
         &[
@@ -1027,6 +1291,7 @@ event_fields_plain!(
     EventSchedulerNewCard,
     EventSchedulerExcluded,
     EventSchedulerAnomaly,
+    EventSchedulerAssignment,
 );
 
 /// The typed view of an event's kind and payload.

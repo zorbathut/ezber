@@ -267,7 +267,7 @@ pub struct StatusModel {
     pub frozen_condition: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_cutoff_ms: Option<i64>,
-    /// Graded reviews answered after its data cutoff.
+    /// Reviews answered after its data cutoff, stuck presses and guesses included.
     pub reviews_after_cutoff: u64,
     /// The training seed; of several tried, the one chosen. Absent for the defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -411,9 +411,20 @@ pub enum ModelSource {
 pub struct StatusSettings {
     pub recall_threshold: f32,
     pub reshow_gap_ms: i64,
-    /// The settings event in force; absent for the defaults.
+    /// The usefulness indicator's settings (see `ezber_core::settings::Settings`); nothing uses them yet.
+    pub amount_min_minutes: f64,
+    pub amount_max_minutes: f64,
+    /// A multiple of the indicator's reference rate, not a rate.
+    pub urgent_reference_multiple: f64,
+    pub daily_target_minutes: f64,
+    pub efficiency_good: f64,
+    pub efficiency_fair: f64,
+    pub efficiency_low: f64,
+    /// The settings events the scheduler's and the indicator's values come from; absent for the defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub event_id: Option<String>,
+    pub scheduler_event_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indicator_event_id: Option<String>,
 }
 
 /// An event of the log this version skips, and why.
@@ -543,7 +554,7 @@ pub struct DeckHandoverRequest {
 }
 
 /// New settings; a value left out keeps its current one.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[ts(optional_fields)]
 pub struct SettingsSetRequest {
@@ -551,6 +562,20 @@ pub struct SettingsSetRequest {
     pub recall_threshold: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reshow_gap_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount_min_minutes: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount_max_minutes: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urgent_reference_multiple: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_target_minutes: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub efficiency_good: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub efficiency_fair: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub efficiency_low: Option<f64>,
 }
 
 // Review
@@ -656,6 +681,8 @@ pub struct ReviewGradeRequest {
     pub answer_shown_ms: i64,
     /// When the grade was given, Unix ms.
     pub answered_ms: i64,
+    /// Whether the user marked the grade as a guess.
+    pub guessed: bool,
     pub focus_lapses: Vec<FocusLapse>,
 }
 
@@ -706,6 +733,8 @@ pub struct ReviewPreviousCard {
     #[ts(type = "1 | 2 | 3 | 4")]
     #[schemars(range(min = 1, max = 4))]
     pub grade: Option<u8>,
+    /// The guess mark in force for it, likewise; a stuck press is never one.
+    pub guessed: bool,
 }
 
 /// The previous card, or nothing before the session's first review (in particular after a restart).
@@ -717,13 +746,18 @@ pub enum ReviewPrevious {
     Nothing,
 }
 
+/// A new grade, a new guess mark, or both, for a review; what is left out stays as it was.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
 pub struct ReviewCorrectRequest {
     pub review_event_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(type = "1 | 2 | 3 | 4")]
     #[schemars(range(min = 1, max = 4))]
-    pub grade: u8,
+    pub grade: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guessed: Option<bool>,
 }
 
 // Self-drive (development builds only)

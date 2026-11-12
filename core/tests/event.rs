@@ -2,8 +2,9 @@
 
 use ezber_core::event::{
     EventBody, EventDeckHandover, EventModelFit, EventModelFitKept, EventPayload,
-    EventRevealButton, EventReview, EventReviewAbandoned, EventReviewCorrection, EventSettings,
-    card_id_anki, card_id_anki_parse, event_payload_parse, event_payload_write, event_write_check,
+    EventRevealButton, EventReview, EventReviewAbandoned, EventReviewCorrection,
+    EventSchedulerReason, EventSettings, card_id_anki, card_id_anki_parse, event_payload_parse,
+    event_payload_write, event_write_check,
 };
 use serde_json::{Value, json};
 
@@ -15,11 +16,12 @@ fn scheduler_json() -> Value {
         "model_fit_event_id": "m1",
         "decided_ms": 1_800_000_000_000_i64,
         "pick": "review",
+        "pick_reason": "due",
         "predicted_recall": 0.8123,
         "rank": 0,
         "candidates": [
-            {"card_id": "anki:2", "predicted_recall": 0.8123},
-            {"card_id": "anki:1", "predicted_recall": 0.5}
+            {"card_id": "anki:2", "predicted_recall": 0.8123, "reason": "due"},
+            {"card_id": "anki:1", "predicted_recall": 0.5, "reason": "due"}
         ],
         "randomised": false,
         "user_override": false,
@@ -55,6 +57,7 @@ fn review_json() -> Value {
         "answered_ms": 300,
         "answered_received_ms": 301,
         "grade": 3,
+        "guessed": false,
         "focus_lapses": [{"lost_ms": 120, "regained_ms": 130}, {"lost_ms": 290}],
         "scheduler": scheduler_json(),
         "client": {"name": "ezber-cli", "version": "0.1.0"},
@@ -65,7 +68,7 @@ fn review_json() -> Value {
 fn review_stuck_json() -> Value {
     let mut json = review_json();
     let object = json.as_object_mut().unwrap();
-    for field in ["answered_ms", "answered_received_ms", "grade"] {
+    for field in ["answered_ms", "answered_received_ms", "grade", "guessed"] {
         object.remove(field);
     }
     object.insert("reveal_button".to_string(), json!("stuck"));
@@ -74,6 +77,7 @@ fn review_stuck_json() -> Value {
     // A new card on request, with the new cards it was chosen among.
     let scheduler = json["scheduler"].as_object_mut().unwrap();
     scheduler.insert("pick".to_string(), json!("new"));
+    scheduler.insert("pick_reason".to_string(), json!("new"));
     scheduler.insert("user_override".to_string(), json!(true));
     scheduler.remove("predicted_recall");
     scheduler.remove("rank");
@@ -113,8 +117,58 @@ fn handover_json() -> Value {
     })
 }
 
+/// Settings as this version writes them, every field stated.
 fn settings_json() -> Value {
+    json!({
+        "recall_threshold": 0.9, "reshow_gap_ms": 30000,
+        "amount_min_minutes": 2.5, "amount_max_minutes": 30.0, "urgent_reference_multiple": 1.5,
+        "daily_target_minutes": 20.0, "efficiency_good": 0.9, "efficiency_fair": 0.7, "efficiency_low": 0.4
+    })
+}
+
+/// Settings as the first version wrote them: the scheduler's two only.
+fn settings_first_json() -> Value {
     json!({"recall_threshold": 0.9, "reshow_gap_ms": 30000})
+}
+
+/// A review of the paced scheduler as a later stage will write it: a learning card's confirmation, the card assigned to an arm of an experiment, every card on offer listed (a new one among them), with every one of the scheduler's constants.
+fn review_paced_json() -> Value {
+    let mut json = review_json();
+    let scheduler = json["scheduler"].as_object_mut().unwrap();
+    scheduler.insert("name".to_string(), json!("paced"));
+    scheduler.insert("pick_reason".to_string(), json!("learning-confirm"));
+    scheduler.remove("rank");
+    scheduler.insert(
+        "candidates".to_string(),
+        json!([
+            {"card_id": "anki:2", "predicted_recall": 0.8123, "reason": "learning-confirm"},
+            {"card_id": "anki:1", "predicted_recall": 0.5, "reason": "due"},
+            {"card_id": "anki:3", "predicted_recall": 0.95, "reason": "ahead"},
+            {"card_id": "anki:7", "reason": "new"}
+        ]),
+    );
+    scheduler.insert("new_available".to_string(), json!(1));
+    scheduler.insert(
+        "new_next".to_string(),
+        json!([{"card_id": "anki:7", "order": 3}]),
+    );
+    scheduler.insert(
+        "assignment".to_string(),
+        json!({"experiment": "learning-confirm-delay", "arm": "confirm-1m", "probability": 0.5, "draw": 0.3125}),
+    );
+    for (field, value) in [
+        ("lapse_return_ms", json!(600_000)),
+        ("lapse_return_showings", json!(30)),
+        ("learning_reshow_ms", json!(60_000)),
+        ("learning_confirm_ms", json!(60_000)),
+        ("learning_hold_ms", json!(43_200_000)),
+        ("ahead_recall_max", json!(0.97)),
+        ("due_order", json!("lowest-first")),
+    ] {
+        scheduler.insert(field.to_string(), value);
+    }
+    json["guessed"] = json!(true);
+    json
 }
 
 fn model_fit_json() -> Value {
@@ -196,11 +250,18 @@ fn correction_json() -> Value {
     json!({"review_event_id": "r1", "grade": 1})
 }
 
+/// A correction of the guess mark alone.
+fn correction_mark_json() -> Value {
+    json!({"review_event_id": "r1", "guessed": true})
+}
+
 /// Every kind this version knows, with a full example payload.
 fn every_kind() -> Vec<(&'static str, Value)> {
     vec![
         (EventDeckHandover::KIND, handover_json()),
         (EventSettings::KIND, settings_json()),
+        (EventReview::KIND, review_paced_json()),
+        (EventReviewCorrection::KIND, correction_mark_json()),
         (EventModelFit::KIND, model_fit_json()),
         (EventModelFit::KIND, model_fit_fitted_json()),
         (EventModelFitKept::KIND, model_fit_kept_json()),
@@ -352,6 +413,24 @@ fn every_field_of_the_first_version_is_required_unless_absence_means_something()
         "kind",
         "replaced",
         "frozen_added_after_analysis",
+        "pick_reason",
+        "reason",
+        "guessed",
+        "assignment",
+        "lapse_return_ms",
+        "lapse_return_showings",
+        "learning_reshow_ms",
+        "learning_confirm_ms",
+        "learning_hold_ms",
+        "ahead_recall_max",
+        "due_order",
+        "amount_min_minutes",
+        "amount_max_minutes",
+        "urgent_reference_multiple",
+        "daily_target_minutes",
+        "efficiency_good",
+        "efficiency_fair",
+        "efficiency_low",
     ];
     for (kind, json) in every_kind() {
         for field in json.as_object().unwrap().keys() {
@@ -468,6 +547,8 @@ fn review_rules_are_the_writers_and_the_reader_loads_what_breaks_them() {
     writer_refuses(EventReview::KIND, bad_card);
     let mut new_with_rank = review_json();
     new_with_rank["scheduler"]["pick"] = json!("new");
+    writer_refuses(EventReview::KIND, new_with_rank.clone());
+    new_with_rank["scheduler"]["pick_reason"] = json!("new");
     writer_refuses(EventReview::KIND, new_with_rank.clone());
     let object = new_with_rank["scheduler"].as_object_mut().unwrap();
     object.remove("rank");
@@ -586,10 +667,10 @@ fn other_rules_are_the_writers_and_the_reader_loads_what_breaks_them() {
     }
     // A settings value out of today's range may be fine for a later version: it loads, and only the writer refuses it.
     for (threshold, gap) in [(1.0, 0), (0.0, 0), (0.5, -1), (0.5, 400 * 86_400_000_i64)] {
-        writer_refuses(
-            EventSettings::KIND,
-            json!({"recall_threshold": threshold, "reshow_gap_ms": gap}),
-        );
+        let mut settings = settings_json();
+        settings["recall_threshold"] = json!(threshold);
+        settings["reshow_gap_ms"] = json!(gap);
+        writer_refuses(EventSettings::KIND, settings);
     }
     writer_refuses(
         EventReviewCorrection::KIND,
@@ -625,6 +706,9 @@ fn vocabulary_a_later_version_adds_loads_and_is_written_back_unchanged() {
     review["response_mode"] = json!("typed");
     review["reveal_button"] = json!("hint");
     review["scheduler"]["pick"] = json!("probe");
+    review["scheduler"]["pick_reason"] = json!("probe-due");
+    review["scheduler"]["candidates"][1]["reason"] = json!("withheld");
+    review["scheduler"]["due_order"] = json!("random");
     review["scheduler"]["anomalies"][0]["kind"] = json!("device-clock-skew");
     let mut fit = model_fit_json();
     fit["source"] = json!("remote");
@@ -654,6 +738,19 @@ fn vocabulary_a_later_version_adds_loads_and_is_written_back_unchanged() {
         parsed.reveal_button,
         EventRevealButton::Other("hint".to_string())
     );
+    assert_eq!(
+        parsed.scheduler.pick_reason,
+        Some(EventSchedulerReason::Other("probe-due".to_string()))
+    );
+    // Each word alone is enough for our writer to refuse.
+    for (field, word) in [("pick_reason", "probe-due"), ("due_order", "random")] {
+        let mut one = record_for("due", "review", false);
+        one["scheduler"][field] = json!(word);
+        writer_refuses(EventReview::KIND, one);
+    }
+    let mut candidate = review_json();
+    candidate["scheduler"]["candidates"][1]["reason"] = json!("withheld");
+    writer_refuses(EventReview::KIND, candidate);
 }
 
 #[test]
@@ -666,7 +763,7 @@ fn settings_numbers_read_back_as_the_same_f32() {
     assert_eq!(settings.recall_threshold, 0.9f32);
     assert_eq!(
         event_payload_write(&settings).unwrap(),
-        r#"{"recall_threshold":0.9,"reshow_gap_ms":30000}"#
+        r#"{"recall_threshold":0.9,"reshow_gap_ms":30000,"amount_min_minutes":2.5,"amount_max_minutes":30.0,"urgent_reference_multiple":1.5,"daily_target_minutes":20.0,"efficiency_good":0.9,"efficiency_fair":0.7,"efficiency_low":0.4}"#
     );
     // Typed numbers are checked by type only: a gap no version would write still loads.
     assert!(
@@ -688,4 +785,326 @@ fn anki_card_ids_round_trip_only_in_canonical_form() {
     ] {
         assert!(card_id_anki_parse(text).is_err(), "{text}");
     }
+}
+
+#[test]
+fn events_written_before_the_reasons_marks_and_new_settings_load_with_them_absent() {
+    // As the first versions wrote them: no pick reason, candidates without reasons, no guess mark, a correction with a grade, settings of the scheduler only.
+    let mut old_review = review_json();
+    old_review.as_object_mut().unwrap().remove("guessed");
+    let scheduler = old_review["scheduler"].as_object_mut().unwrap();
+    scheduler.remove("pick_reason");
+    scheduler.insert(
+        "candidates".to_string(),
+        json!([{"card_id": "anki:2", "predicted_recall": 0.8123}]),
+    );
+    let EventBody::Review(review) =
+        EventBody::parse(EventReview::KIND, &old_review.to_string()).unwrap()
+    else {
+        panic!("a review")
+    };
+    assert_eq!(review.guessed, None);
+    assert_eq!(review.scheduler.pick_reason, None);
+    assert_eq!(review.scheduler.candidates[0].reason, None);
+    assert_eq!(review.scheduler.lapse_return_ms, None);
+    assert_eq!(review.scheduler.assignment, None);
+    assert!(review.extra.is_empty() && review.scheduler.extra.is_empty());
+    assert_eq!(
+        serde_json::from_str::<Value>(&rewrite(EventReview::KIND, &old_review.to_string()))
+            .unwrap(),
+        old_review,
+        "it writes back without them"
+    );
+    let EventBody::ReviewCorrection(correction) =
+        EventBody::parse(EventReviewCorrection::KIND, &correction_json().to_string()).unwrap()
+    else {
+        panic!("a correction")
+    };
+    assert_eq!((correction.grade, correction.guessed), (Some(1), None));
+    let EventBody::Settings(settings) =
+        EventBody::parse(EventSettings::KIND, &settings_first_json().to_string()).unwrap()
+    else {
+        panic!("settings")
+    };
+    assert_eq!(
+        (settings.amount_min_minutes, settings.efficiency_low),
+        (None, None)
+    );
+    assert!(settings.extra.is_empty());
+    // This version's writer states why it picked, why each candidate was on offer, the guess mark and every setting.
+    writer_refuses(EventReview::KIND, old_review);
+    let mut no_candidate_reason = review_json();
+    no_candidate_reason["scheduler"]["candidates"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("reason");
+    writer_refuses(EventReview::KIND, no_candidate_reason);
+    let mut unmarked = review_json();
+    unmarked.as_object_mut().unwrap().remove("guessed");
+    writer_refuses(EventReview::KIND, unmarked);
+    writer_refuses(EventSettings::KIND, settings_first_json());
+    for field in [
+        "amount_min_minutes",
+        "amount_max_minutes",
+        "urgent_reference_multiple",
+        "daily_target_minutes",
+        "efficiency_good",
+        "efficiency_fair",
+        "efficiency_low",
+    ] {
+        let mut partial = settings_json();
+        partial.as_object_mut().unwrap().remove(field);
+        writer_refuses(EventSettings::KIND, partial);
+    }
+}
+
+/// A scheduler record picking for `reason`, of `pick` kind, on the user's request or not, shaped as the rules want it for a pick of that kind and reason (so only the combination itself can be refused).
+fn record_for(reason: &str, pick: &str, user_override: bool) -> Value {
+    let mut review = review_json();
+    let scheduler = review["scheduler"].as_object_mut().unwrap();
+    scheduler.insert("pick".to_string(), json!(pick));
+    scheduler.insert("pick_reason".to_string(), json!(reason));
+    scheduler.insert("user_override".to_string(), json!(user_override));
+    if pick == "new" {
+        scheduler.remove("predicted_recall");
+        scheduler.remove("rank");
+        scheduler.insert("new_available".to_string(), json!(1));
+        scheduler.insert(
+            "new_next".to_string(),
+            json!([{"card_id": "anki:2", "order": 0}]),
+        );
+    } else if reason != "due" {
+        scheduler.remove("rank");
+    }
+    review
+}
+
+#[test]
+fn the_pick_reason_agrees_with_the_pick_and_the_override() {
+    let reasons = [
+        "due",
+        "lapse-return",
+        "learning",
+        "learning-confirm",
+        "new",
+        "ahead",
+    ];
+    for reason in reasons {
+        for pick in ["review", "new"] {
+            for user_override in [false, true] {
+                // A new card is new, on request or not; working ahead may be the scheduler's offer or the user's request; the rest are the scheduler's own picks of cards with a history.
+                let allowed = match reason {
+                    "new" => pick == "new",
+                    "ahead" => pick == "review",
+                    _ => pick == "review" && !user_override,
+                };
+                assert_eq!(
+                    written_ok(EventReview::KIND, &record_for(reason, pick, user_override)),
+                    allowed,
+                    "{reason} × {pick} × override {user_override}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn only_a_due_pick_is_ranked_by_recall_and_every_review_pick_has_a_prediction() {
+    for reason in ["lapse-return", "learning", "learning-confirm", "ahead"] {
+        let mut ranked = record_for(reason, "review", false);
+        ranked["scheduler"]["rank"] = json!(0);
+        writer_refuses(EventReview::KIND, ranked);
+        let mut unpredicted = record_for(reason, "review", false);
+        unpredicted["scheduler"]
+            .as_object_mut()
+            .unwrap()
+            .remove("predicted_recall");
+        writer_refuses(EventReview::KIND, unpredicted);
+    }
+    let mut unranked = record_for("due", "review", false);
+    unranked["scheduler"]
+        .as_object_mut()
+        .unwrap()
+        .remove("rank");
+    writer_refuses(EventReview::KIND, unranked);
+    // The rank names a candidate, and a due one.
+    let mut out_of_range = record_for("due", "review", false);
+    out_of_range["scheduler"]["rank"] = json!(2);
+    writer_refuses(EventReview::KIND, out_of_range);
+    let mut ranked_other = record_for("due", "review", false);
+    ranked_other["scheduler"]["candidates"][0]["reason"] = json!("ahead");
+    writer_refuses(EventReview::KIND, ranked_other);
+    // The ranked candidate is the card reviewed, with the recall the pick records.
+    let mut second = record_for("due", "review", false);
+    second["scheduler"]["rank"] = json!(1);
+    writer_refuses(EventReview::KIND, second.clone());
+    second["card_id"] = json!("anki:1");
+    second["scheduler"]["predicted_recall"] = json!(0.5);
+    assert!(written_ok(EventReview::KIND, &second));
+    let mut other_recall = record_for("due", "review", false);
+    other_recall["scheduler"]["predicted_recall"] = json!(0.8);
+    writer_refuses(EventReview::KIND, other_recall);
+    let mut abandoned = abandoned_json();
+    abandoned["card_id"] = json!("anki:1");
+    writer_refuses(EventReviewAbandoned::KIND, abandoned);
+}
+
+#[test]
+fn the_candidates_can_list_every_card_on_offer_new_ones_without_a_prediction() {
+    let mut new_candidate = review_json();
+    new_candidate["scheduler"]["candidates"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"card_id": "anki:7", "reason": "new"}));
+    assert!(written_ok(EventReview::KIND, &new_candidate));
+    // A new card has no prediction; every other candidate has one.
+    let mut predicted_new = new_candidate.clone();
+    predicted_new["scheduler"]["candidates"][2]["predicted_recall"] = json!(0.3);
+    writer_refuses(EventReview::KIND, predicted_new);
+    let mut unpredicted = review_json();
+    unpredicted["scheduler"]["candidates"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("predicted_recall");
+    writer_refuses(EventReview::KIND, unpredicted.clone());
+    // The reader takes a candidate without a prediction whatever its reason.
+    assert!(EventBody::parse(EventReview::KIND, &unpredicted.to_string()).is_ok());
+    // A review pick may list the new cards on offer too.
+    let mut with_new_list = review_json();
+    with_new_list["scheduler"]["new_available"] = json!(1);
+    with_new_list["scheduler"]["new_next"] = json!([{"card_id": "anki:7", "order": 3}]);
+    assert!(written_ok(EventReview::KIND, &with_new_list));
+}
+
+#[test]
+fn an_assignment_states_its_experiment_arm_probability_and_draw_in_range() {
+    for field in ["experiment", "arm", "probability", "draw"] {
+        let mut partial = review_paced_json();
+        partial["scheduler"]["assignment"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        assert!(EventBody::parse(EventReview::KIND, &partial.to_string()).is_ok());
+        writer_refuses(EventReview::KIND, partial);
+    }
+    for (field, value, allowed) in [
+        ("probability", json!(1.0), true),
+        ("probability", json!(0.0), false),
+        ("probability", json!(1.5), false),
+        ("draw", json!(0.0), true),
+        ("draw", json!(1.0), false),
+        ("draw", json!(-0.1), false),
+        ("experiment", json!("hint-timing"), false),
+        ("arm", json!("confirm-3m"), false),
+    ] {
+        let mut review = review_paced_json();
+        review["scheduler"]["assignment"][field] = value;
+        assert_eq!(
+            written_ok(EventReview::KIND, &review),
+            allowed,
+            "{field}: {review}"
+        );
+    }
+    // Words a later version adds, and fields it adds to the assignment, are kept.
+    let mut later = review_paced_json();
+    later["scheduler"]["assignment"]["experiment"] = json!("hint-timing");
+    later["scheduler"]["assignment"]["arm"] = json!("hint-late");
+    later["scheduler"]["assignment"]["stratum"] = json!("deck-3");
+    let text = later.to_string();
+    assert_eq!(
+        serde_json::from_str::<Value>(&rewrite(EventReview::KIND, &text)).unwrap(),
+        later
+    );
+}
+
+#[test]
+fn the_paced_constants_are_in_range() {
+    for (field, value) in [
+        ("lapse_return_ms", json!(-1)),
+        ("lapse_return_showings", json!(0)),
+        ("learning_reshow_ms", json!(-1)),
+        ("learning_confirm_ms", json!(-60_000)),
+        ("learning_hold_ms", json!(-1)),
+        ("ahead_recall_max", json!(0.0)),
+        ("ahead_recall_max", json!(1.5)),
+    ] {
+        let mut review = review_paced_json();
+        review["scheduler"][field] = value;
+        writer_refuses(EventReview::KIND, review);
+    }
+    let mut zero = review_paced_json();
+    zero["scheduler"]["learning_reshow_ms"] = json!(0);
+    zero["scheduler"]["ahead_recall_max"] = json!(1.0);
+    assert!(written_ok(EventReview::KIND, &zero));
+}
+
+#[test]
+fn a_guess_marks_a_grade_of_any_value_and_never_a_stuck_press() {
+    for grade in 1..=4 {
+        let mut review = review_json();
+        review["grade"] = json!(grade);
+        review["guessed"] = json!(true);
+        assert!(written_ok(EventReview::KIND, &review), "grade {grade}");
+    }
+    for guessed in [true, false] {
+        let mut stuck = review_stuck_json();
+        stuck["guessed"] = json!(guessed);
+        writer_refuses(EventReview::KIND, stuck);
+    }
+    // A correction changes the grade, the mark or both, and not nothing.
+    for correction in [
+        json!({"review_event_id": "r", "guessed": false}),
+        json!({"review_event_id": "r", "grade": 3, "guessed": true}),
+    ] {
+        assert!(
+            written_ok(EventReviewCorrection::KIND, &correction),
+            "{correction}"
+        );
+    }
+    writer_refuses(EventReviewCorrection::KIND, json!({"review_event_id": "r"}));
+    writer_refuses(
+        EventReviewCorrection::KIND,
+        json!({"review_event_id": "r", "grade": 0, "guessed": true}),
+    );
+}
+
+#[test]
+fn settings_out_of_range_load_and_only_the_writer_refuses_them() {
+    for (field, value) in [
+        ("amount_min_minutes", json!(0.0)),
+        ("amount_min_minutes", json!(31.0)),
+        ("amount_max_minutes", json!(-1.0)),
+        ("amount_max_minutes", json!(1.0)),
+        ("urgent_reference_multiple", json!(0.0)),
+        ("daily_target_minutes", json!(0.0)),
+        ("efficiency_good", json!(0.7)),
+        ("efficiency_fair", json!(0.95)),
+        ("efficiency_low", json!(0.0)),
+        ("efficiency_low", json!(0.8)),
+    ] {
+        let mut settings = settings_json();
+        settings[field] = value;
+        writer_refuses(EventSettings::KIND, settings);
+    }
+    for field in [
+        "amount_min_minutes",
+        "amount_max_minutes",
+        "daily_target_minutes",
+    ] {
+        let mut settings = settings_json();
+        settings["amount_max_minutes"] = json!(1_440.0);
+        settings[field] = json!(1_440.0);
+        assert!(
+            written_ok(EventSettings::KIND, &settings),
+            "{field} at a day"
+        );
+        settings[field] = json!(1_441.0);
+        writer_refuses(EventSettings::KIND, settings);
+    }
+    let mut equal = settings_json();
+    equal["amount_min_minutes"] = json!(30.0);
+    assert!(
+        written_ok(EventSettings::KIND, &equal),
+        "the minimum may equal the maximum"
+    );
 }

@@ -1,6 +1,8 @@
 //! The adapter from the log to model histories: Ezber's own events in log order whatever the clock said, and every event the log may hold (from this writer or a later one) either used or reported, never a failure.
 
-use ezber_core::card_history::cards_inputs;
+mod support;
+
+use ezber_core::card_history::{cards_inputs, collection_inputs};
 use ezber_core::event_ledger::EventLedger;
 use ezber_core::history::{Grade, HistoryAnkiRow};
 use ezber_core::store_event::EventRecord;
@@ -173,4 +175,169 @@ fn a_card_whose_anki_rows_break_the_rule_is_one_problem_not_everyones() {
     let inputs = cards_inputs(&rows, &[], &ledger);
     assert!(inputs.cards[&CARD].history(CARD).is_err());
     let _: &HistoryAnkiRow = &inputs.cards[&CARD].anki_rows[0];
+}
+
+/// A graded review marked as a guess.
+fn graded_guessed(seq: i64, received_ms: i64, grade: u8) -> EventRecord {
+    let mut event = graded(seq, received_ms, grade);
+    let mut payload: Value = serde_json::from_str(&event.payload).unwrap();
+    payload["guessed"] = json!(true);
+    event.payload = payload.to_string();
+    event
+}
+
+fn correction_mark(seq: i64, review_seq: i64, guessed: bool) -> EventRecord {
+    record(
+        seq,
+        "review-correction",
+        0,
+        json!({"review_event_id": format!("e{review_seq}"), "guessed": guessed}),
+    )
+}
+
+#[test]
+fn a_guessed_answer_is_read_as_not_recalled_and_corrections_of_the_mark_follow() {
+    assert_eq!(
+        run(&[graded(1, 10_000, 3), graded_guessed(2, 20_000, 4)]).last(),
+        Some(&(20_000, Grade::Again))
+    );
+    let marked = [
+        graded(1, 10_000, 3),
+        graded(2, 20_000, 4),
+        correction_mark(3, 2, true),
+    ];
+    assert_eq!(run(&marked).last(), Some(&(20_000, Grade::Again)));
+    let cleared = [
+        graded(1, 10_000, 3),
+        graded(2, 20_000, 4),
+        correction_mark(3, 2, true),
+        correction_mark(4, 2, false),
+    ];
+    assert_eq!(run(&cleared).last(), Some(&(20_000, Grade::Easy)));
+    let inputs = cards_inputs(&learned(), &[], &EventLedger::read(&marked));
+    assert_eq!(inputs.cards[&CARD].reviews_guessed().unwrap(), 1);
+    assert!(inputs.notices.is_empty());
+}
+
+#[test]
+fn a_guess_on_a_new_cards_first_showing_is_an_exposure() {
+    let ledger = EventLedger::read(&[graded_guessed(1, 10_000, 3)]);
+    let history = cards_inputs(&[], &[], &ledger).cards[&CARD]
+        .history(CARD)
+        .unwrap();
+    assert_eq!(
+        history.instances()[0].reviews()[0].grade,
+        Grade::Again,
+        "no Anki rows: the guess opens the card's first run"
+    );
+    assert!(history.instances()[0].first_exposure());
+    assert_eq!(history.lapses(), 0);
+}
+
+#[test]
+fn marks_another_writer_put_on_a_stuck_press_and_an_empty_correction_are_reported() {
+    // A stuck press marked as a guess is a stuck press.
+    let mut stuck = graded(1, 10_000, 3);
+    let mut payload: Value = serde_json::from_str(&stuck.payload).unwrap();
+    let object = payload.as_object_mut().unwrap();
+    for field in ["grade", "answered_ms", "answered_received_ms"] {
+        object.remove(field);
+    }
+    object.insert("reveal_button".to_string(), json!("stuck"));
+    object.insert("guessed".to_string(), json!(true));
+    stuck.payload = payload.to_string();
+    assert_eq!(
+        run(std::slice::from_ref(&stuck)).last(),
+        Some(&(10_000, Grade::Again))
+    );
+    let notices = cards_inputs(&learned(), &[], &EventLedger::read(&[stuck])).notices;
+    assert_eq!(
+        notices.len(),
+        1,
+        "the mark is reported, not silently ignored"
+    );
+    assert_eq!(notices[0].event_id, "e1");
+    // So is one a correction puts on a stuck press.
+    let mut stuck_plain = graded(1, 10_000, 3);
+    let mut payload: Value = serde_json::from_str(&stuck_plain.payload).unwrap();
+    let object = payload.as_object_mut().unwrap();
+    for field in ["grade", "answered_ms", "answered_received_ms"] {
+        object.remove(field);
+    }
+    object.insert("reveal_button".to_string(), json!("stuck"));
+    stuck_plain.payload = payload.to_string();
+    let notices = cards_inputs(
+        &learned(),
+        &[],
+        &EventLedger::read(&[stuck_plain, correction_mark(2, 1, true)]),
+    )
+    .notices;
+    assert_eq!(notices.len(), 1);
+    // A correction carrying neither a grade nor a mark changes nothing and says so.
+    let events = [
+        graded(1, 10_000, 3),
+        record(2, "review-correction", 0, json!({"review_event_id": "e1"})),
+    ];
+    assert_eq!(run(&events).last(), Some(&(10_000, Grade::Good)));
+    let notices = cards_inputs(&learned(), &[], &EventLedger::read(&events)).notices;
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].event_id, "e2");
+}
+
+/// Prints, for a store (`EZBER_LAPSES_DATA_DIR`, opened read only), the history's lapse count against the `lapses` column Anki keeps for each card of the latest import. Anki's column counts only Anki's reviews, so cards with Ezber reviews are shown apart. A check by eye, for real data: `EZBER_LAPSES_DATA_DIR=<data dir> cargo test -p ezber-core --test card_history -- --ignored --nocapture report_lapses_against_anki`.
+#[test]
+#[ignore]
+fn report_lapses_against_anki() {
+    let dir = std::env::var("EZBER_LAPSES_DATA_DIR")
+        .expect("set EZBER_LAPSES_DATA_DIR to a data directory");
+    let mut store = support::store_open_mode(
+        std::path::Path::new(&dir),
+        ezber_core::store::StoreOpenMode::ReadOnly,
+    )
+    .expect("the store opens");
+    let collected = collection_inputs(&mut store).unwrap();
+    let (mut ours_total, mut anki_total, mut matching, mut compared) = (0, 0, 0, 0);
+    let mut mismatches = Vec::new();
+    let mut with_ezber = Vec::new();
+    for card in &collected.cards {
+        let inputs = collected
+            .inputs
+            .cards
+            .get(&card.id)
+            .cloned()
+            .unwrap_or_default();
+        let ours = match inputs.history(card.id) {
+            Ok(history) => history.lapses() as i64,
+            Err(problem) => {
+                println!("card {}: history unusable: {}", card.id, problem.reason);
+                continue;
+            }
+        };
+        if !inputs.reviews.is_empty() {
+            with_ezber.push((card.id, ours, card.lapses, inputs.reviews.len()));
+            continue;
+        }
+        compared += 1;
+        ours_total += ours;
+        anki_total += card.lapses;
+        if ours == card.lapses {
+            matching += 1;
+        } else {
+            mismatches.push((card.id, ours, card.lapses));
+        }
+    }
+    println!(
+        "cards with Anki reviews only: {compared}; lapse counts equal on {matching}; total {ours_total} here against Anki's {anki_total}"
+    );
+    mismatches.sort_by_key(|(_, ours, anki)| std::cmp::Reverse((ours - anki).abs()));
+    for (card_id, ours, anki) in mismatches.iter().take(15) {
+        println!("  card {card_id}: {ours} here, {anki} in Anki");
+    }
+    println!(
+        "cards with Ezber reviews (Anki's column cannot count those): {}",
+        with_ezber.len()
+    );
+    for (card_id, ours, anki, reviews) in &with_ezber {
+        println!("  card {card_id}: {ours} here, {anki} in Anki, {reviews} Ezber reviews");
+    }
 }

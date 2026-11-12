@@ -8,7 +8,11 @@ import {
   modelComparisonText,
   modelFingerprintLines,
   modelSourceText,
+  SETTINGS_FIELDS,
+  type SettingsGroup,
+  type SettingsKey,
   settingsParse,
+  settingsTexts,
   shellQuote,
   timeLocalText,
 } from "./home-model";
@@ -23,8 +27,7 @@ const dataDirQuoted = $derived(info === undefined ? "<data dir>" : shellQuote(in
 
 let collectionPath = $state("");
 let collectionPathTouched = false;
-let thresholdText = $state("");
-let reshowGapText = $state("");
+let texts = $state<Record<SettingsKey, string> | undefined>(undefined);
 let settingsShownFor: string | undefined;
 let settingsMessage = $state<string | undefined>(undefined);
 let confirmingDeck = $state<number | undefined>(undefined);
@@ -40,21 +43,34 @@ $effect(() => {
   if (status === undefined) {
     return;
   }
-  const key = `${status.settings.recall_threshold}/${status.settings.reshow_gap_ms}`;
+  const key = JSON.stringify(status.settings);
   if (key !== settingsShownFor) {
     settingsShownFor = key;
-    thresholdText = String(status.settings.recall_threshold);
-    reshowGapText = String(status.settings.reshow_gap_ms / 1000);
+    texts = { ...settingsTexts(status.settings) };
   }
 });
 
 const notices = $derived(status === undefined ? [] : homeNotices(status));
 
+const SETTINGS_GROUPS: readonly { readonly group: SettingsGroup; readonly heading: string | undefined; readonly note: string | undefined }[] = [
+  { group: "scheduler", heading: undefined, note: undefined },
+  {
+    group: "indicator",
+    heading: "When to work",
+    note: "Nothing uses these yet: they are for the usefulness indicator, which is not built yet.",
+  },
+  {
+    group: "efficiency",
+    heading: "Efficiency cut-offs (the model's estimate, relative to a review at the threshold)",
+    note: "Nothing uses these yet either.",
+  },
+];
+
 function settingsSave(): void {
-  if (status === undefined) {
+  if (status === undefined || texts === undefined) {
     return;
   }
-  const parsed = settingsParse(thresholdText, reshowGapText, status.settings);
+  const parsed = settingsParse(texts, status.settings);
   if (!parsed.ok) {
     settingsMessage = parsed.message;
     return;
@@ -232,7 +248,7 @@ function count(value: number | undefined): string {
         <p data-model>
           {modelSourceText(status.model.source)}{status.model.frozen_path !== undefined ? ` (${status.model.frozen_condition ?? "?"} from ${status.model.frozen_path})` : ""},
           loaded {timeLocalText(status.model.time_ms, nowMs)}{status.model.data_cutoff_ms !== undefined ? `; data up to ${timeLocalText(status.model.data_cutoff_ms, nowMs)}` : ""};
-          {status.model.reviews_after_cutoff} graded reviews since.
+          {status.model.reviews_after_cutoff} reviews since.
         </p>
         <p data-model-choice>{modelChoiceText(status.model)}</p>
         {#if status.model.added_after_analysis !== undefined}
@@ -277,16 +293,27 @@ function count(value: number | undefined): string {
     <section>
       <h2>Settings</h2>
       <form
-        class="settings"
         onsubmit={(event) => {
           event.preventDefault();
           settingsSave();
         }}
       >
-        <label>Recall threshold <input data-field="recall-threshold" bind:value={thresholdText} size="6" /></label>
-        <label>Re-show gap (seconds) <input data-field="reshow-gap" bind:value={reshowGapText} size="6" /></label>
-        <button type="submit" data-action="settings-save" disabled={busy}>Save</button>
-        <span class="muted">{status.settings.event_id === undefined ? "(the defaults)" : ""}</span>
+        {#if texts !== undefined}
+          {@const fieldTexts = texts}
+          {#each SETTINGS_GROUPS as group (group.group)}
+            {#if group.heading !== undefined}<h3>{group.heading}</h3>{/if}
+            {#if group.note !== undefined}<p class="muted">{group.note}</p>{/if}
+            <div class="settings">
+              {#each SETTINGS_FIELDS.filter((field) => field.group === group.group) as field (field.key)}
+                <label>{field.label} <input data-field={field.key.replaceAll("_", "-")} bind:value={fieldTexts[field.key]} size="6" /></label>
+              {/each}
+            </div>
+          {/each}
+        {/if}
+        <p class="settings">
+          <button type="submit" data-action="settings-save" disabled={busy}>Save</button>
+          <span class="muted">{status.settings.scheduler_event_id === undefined && status.settings.indicator_event_id === undefined ? "(the defaults)" : ""}</span>
+        </p>
       </form>
       {#if settingsMessage !== undefined}<p class="invalid">{settingsMessage}</p>{/if}
     </section>
@@ -309,6 +336,10 @@ function count(value: number | undefined): string {
   h2 {
     font-size: 1.1em;
     margin: 1.2em 0 0.4em;
+  }
+  h3 {
+    font-size: 1em;
+    margin: 0.9em 0 0.3em;
   }
   .path {
     width: min(60em, 80%);

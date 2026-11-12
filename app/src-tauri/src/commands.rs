@@ -8,7 +8,8 @@ use ezber_core::anki_read::AnkiDeckKind;
 use ezber_core::anki_snapshot::SnapshotStored;
 use ezber_core::deck_handover::{CardLeftTo, ConflictKind};
 use ezber_core::event::{
-    EventFocusLapse, EventImport, EventModelKind, EventModelSource, EventRevealButton, card_id_anki,
+    EventFocusLapse, EventImport, EventModelKind, EventModelSource, EventRevealButton,
+    EventSchedulerReason, card_id_anki,
 };
 use ezber_core::event_ledger::LedgerEntry;
 use ezber_core::history::Grade;
@@ -23,6 +24,7 @@ use ezber_core::session::{
     SessionModelComparison, SessionModelStatus, SessionNext, SessionOutlook, SessionStatus,
     SessionWritten,
 };
+use ezber_core::settings::SettingsChange;
 use ezber_core::store::anki_import_prepare;
 use ezber_core::template::MediaBase;
 
@@ -370,7 +372,15 @@ fn status_of(status: SessionStatus, outlook_now: Result<SessionOutlook, Error>) 
         settings: StatusSettings {
             recall_threshold: status.settings.recall_threshold,
             reshow_gap_ms: status.settings.reshow_gap_ms,
-            event_id: status.settings.event_id,
+            amount_min_minutes: status.settings.amount_min_minutes,
+            amount_max_minutes: status.settings.amount_max_minutes,
+            urgent_reference_multiple: status.settings.urgent_reference_multiple,
+            daily_target_minutes: status.settings.daily_target_minutes,
+            efficiency_good: status.settings.efficiency_good,
+            efficiency_fair: status.settings.efficiency_fair,
+            efficiency_low: status.settings.efficiency_low,
+            scheduler_event_id: status.settings.scheduler_event_id,
+            indicator_event_id: status.settings.indicator_event_id,
         },
         settings_unusable: status
             .settings_unusable
@@ -482,9 +492,17 @@ pub fn settings_set(
     request: SettingsSetRequest,
 ) -> Result<EventWritten, ErrorReport> {
     let mut locked = state.lock()?;
-    let outcome = locked
-        .session
-        .settings_set(request.recall_threshold, request.reshow_gap_ms)?;
+    let outcome = locked.session.settings_set(&SettingsChange {
+        recall_threshold: request.recall_threshold,
+        reshow_gap_ms: request.reshow_gap_ms,
+        amount_min_minutes: request.amount_min_minutes,
+        amount_max_minutes: request.amount_max_minutes,
+        urgent_reference_multiple: request.urgent_reference_multiple,
+        daily_target_minutes: request.daily_target_minutes,
+        efficiency_good: request.efficiency_good,
+        efficiency_fair: request.efficiency_fair,
+        efficiency_low: request.efficiency_low,
+    })?;
     Ok(written(&mut locked, outcome))
 }
 
@@ -521,7 +539,11 @@ fn review_present(state: &AppState, new: bool) -> Result<ReviewNext, ErrorReport
                     pick,
                     predicted_recall: scheduler.predicted_recall,
                     rank: scheduler.rank,
-                    candidates: scheduler.candidates.len() as u64,
+                    candidates: scheduler
+                        .candidates
+                        .iter()
+                        .filter(|candidate| candidate.reason == Some(EventSchedulerReason::Due))
+                        .count() as u64,
                     user_override: scheduler.user_override,
                     // The new card put up was among those counted.
                     new_available_other: if pick == ReviewPick::New {
@@ -575,6 +597,7 @@ pub fn review_grade(
     let mut locked = state.lock()?;
     let outcome = locked.session.review_grade(
         grade,
+        request.guessed,
         request.answer_shown_ms,
         request.answered_ms,
         lapses(request.focus_lapses),
@@ -635,6 +658,7 @@ pub fn review_previous(state: &AppState) -> Result<ReviewPrevious, ErrorReport> 
                     }
                 },
                 grade: previous.grade.map(|grade| grade.rating() as u8),
+                guessed: previous.guessed,
             },
         },
     })
@@ -644,11 +668,12 @@ pub fn review_correct(
     state: &AppState,
     request: ReviewCorrectRequest,
 ) -> Result<EventWritten, ErrorReport> {
-    let grade = grade(request.grade)?;
+    let grade = request.grade.map(grade).transpose()?;
     let mut locked = state.lock()?;
-    let outcome = locked
-        .session
-        .review_correct(&request.review_event_id, grade)?;
+    let outcome =
+        locked
+            .session
+            .review_correct(&request.review_event_id, grade, request.guessed)?;
     Ok(written(&mut locked, outcome))
 }
 

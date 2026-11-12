@@ -8,7 +8,7 @@
 //!
 //! **Times.** The front end passes its own stamps (`shown_ms` and so on); the core adds its clock's reading when each step arrives. The scheduler and the model use the core's clock only (see `card_history` for how a clock stepping back is handled).
 //!
-//! **Corrections.** Any review can be corrected, by its event id, graded or stuck, at any time and in any state; the latest correction in the log wins. `review_last` gives the latest review this session wrote, and `review_previous` what is needed to show that card again for an undo; both are in memory only, so after a restart there is none.
+//! **Corrections.** Any review's grade, guess mark or both can be corrected, by its event id, graded or stuck, at any time and in any state; the latest correction in the log wins. A stuck press is never a guess, so setting or clearing a mark needs a grade in force, given before or in the same correction. `review_last` gives the latest review this session wrote, and `review_previous` what is needed to show that card again for an undo; both are in memory only, so after a restart there is none.
 //!
 //! **Changes while a card is up** (an import, a handover, settings, a model): allowed. The card stays up and can be finished; its review records the decision as it was made and the content as it was shown; the next decision uses the change.
 //!
@@ -33,10 +33,10 @@ use crate::event::{
     EventModelFitKept, EventPayload, EventResponseMode, EventRevealButton, EventReview,
     EventReviewAbandoned, EventReviewCorrection, EventSchedulerAnomaly, EventSchedulerAnomalyKind,
     EventSchedulerCandidate, EventSchedulerExcluded, EventSchedulerNewCard, EventSchedulerPick,
-    EventSchedulerRecord, card_id_anki, card_id_anki_parse,
+    EventSchedulerReason, EventSchedulerRecord, card_id_anki, card_id_anki_parse,
 };
 use crate::event_ledger::{LedgerEntry, LedgerUnreadable};
-use crate::history::{Grade, HistoryInstance};
+use crate::history::{Grade, HistoryInForce, HistoryInstance};
 use crate::media::MediaResolver;
 use crate::model::{Model, ModelCrossing, ModelFitBest, ModelState, model_fit};
 use crate::model_fingerprint::{ModelChange, ModelFingerprint, model_change, model_fingerprint};
@@ -49,7 +49,7 @@ use crate::scheduler::{
     SchedulerChoice, SchedulerDecision, SchedulerMemory, SchedulerPickKind, SchedulerRecall,
     SchedulerThreshold,
 };
-use crate::settings::{EventUnusable, Settings};
+use crate::settings::{EventUnusable, Settings, SettingsChange};
 use crate::store::{AnkiImportPrepared, AnkiImported, Store};
 use crate::store_event::EventRecord;
 use crate::template::{CardSide, MediaBase};
@@ -363,6 +363,8 @@ pub struct SessionPrevious {
     pub reveal_button: EventRevealButton,
     /// The grade in force for it: its own, or that of the latest correction of it this session; None for a stuck press not corrected.
     pub grade: Option<Grade>,
+    /// The guess mark in force for it, likewise.
+    pub guessed: bool,
 }
 
 /// Nothing to show now.
@@ -406,6 +408,11 @@ pub struct SessionPrediction {
     /// Learning runs in the card's history; 0 when it cannot be used.
     pub instances: usize,
     pub last_shown_ms: Option<i64>,
+    /// Over all its learning runs, reviews graded Again (a stuck press included) other than first exposures, and the runs that opened with a first exposure (`history::HistoryInstance::first_exposure`); 0 when the history cannot be used.
+    pub lapses: usize,
+    pub first_exposures: usize,
+    /// Its reviews whose grade in force is marked as a guess, which the model counts as not recalled.
+    pub reviews_guessed: usize,
     /// None for a card with no open learning run, or whose history cannot be used.
     pub memory: Option<SessionPredictionMemory>,
     /// Why the card's history cannot be used, if it cannot.
@@ -430,7 +437,7 @@ pub struct SessionPredictionMemory {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionModelStatus {
     pub entry: LedgerEntry<EventModelFit>,
-    /// Graded reviews answered after its data cutoff (all of them for the defaults).
+    /// Reviews answered after its data cutoff, stuck presses and guesses included (all of them for the defaults).
     pub reviews_after_cutoff: u64,
     /// Its fingerprint with the settings' threshold over the eligible cards, now; why there is none if the model gives a fixed history no memory state.
     pub fingerprint: Result<ModelFingerprint, String>,
@@ -458,7 +465,7 @@ pub struct SessionStatus {
     /// Model-fit events this build cannot run.
     pub models_unusable: Vec<EventUnusable>,
     pub settings: Settings,
-    /// Settings events with values this version's scheduler refuses.
+    /// Settings events whose values for one group or both this version does not use, each with the group and why (one entry per group).
     pub settings_unusable: Vec<EventUnusable>,
     /// Review events, and of them those a script drove.
     pub reviews: u64,
@@ -467,6 +474,8 @@ pub struct SessionStatus {
     pub cards_excluded: Vec<CardProblem>,
     /// Review events left out of the histories.
     pub notices: Vec<CardNotice>,
+    /// Reviews whose grade in force is marked as a guess, which the model counts as not recalled.
+    pub reviews_guessed: u64,
     /// Events of kinds this version does not know.
     pub events_unknown: u64,
     /// Events of known kinds this version cannot read.
@@ -630,26 +639,18 @@ impl Session {
         Ok(Settings::current(&self.store.ledger()?))
     }
 
-    /// Records new settings; a value not given keeps its current one.
-    pub fn settings_set(
-        &mut self,
-        recall_threshold: Option<f32>,
-        reshow_gap_ms: Option<i64>,
-    ) -> Result<SessionWritten, Error> {
-        if recall_threshold.is_none() && reshow_gap_ms.is_none() {
+    /// Records new settings, all of them stated: a value not given keeps the one in force.
+    pub fn settings_set(&mut self, change: &SettingsChange) -> Result<SessionWritten, Error> {
+        if change.is_empty() {
             return Err(ErrorUser::SettingsInvalid {
-                detail: "give a recall threshold, a re-show gap or both".to_string(),
+                detail: "give at least one setting".to_string(),
             }
             .into());
         }
-        let mut settings = self.settings()?;
-        settings.recall_threshold = recall_threshold.unwrap_or(settings.recall_threshold);
-        settings.reshow_gap_ms = reshow_gap_ms.unwrap_or(settings.reshow_gap_ms);
-        SchedulerThreshold::new(settings.recall_threshold, settings.reshow_gap_ms).map_err(
-            |error| ErrorUser::SettingsInvalid {
-                detail: error.to_string(),
-            },
-        )?;
+        let settings = self.settings()?.changed(change);
+        settings
+            .write_check()
+            .map_err(|detail| ErrorUser::SettingsInvalid { detail })?;
         self.append_rebuilding(&settings.event())
     }
 
@@ -747,6 +748,9 @@ impl Session {
             recall_threshold: threshold,
             instances: 0,
             last_shown_ms: card.last_shown_ms,
+            lapses: 0,
+            first_exposures: 0,
+            reviews_guessed: 0,
             memory: None,
             problem: None,
         };
@@ -758,6 +762,11 @@ impl Session {
             }
         };
         prediction.instances = history.instances().len();
+        prediction.lapses = history.lapses();
+        prediction.first_exposures = history.first_exposures();
+        prediction.reviews_guessed = card
+            .reviews_guessed()
+            .map_err(|error| Error::Internal(format!("card {card_id}'s reviews: {error}")))?;
         match memory_of(&model.model, threshold, card_id, &card) {
             Err(reason) => prediction.problem = Some(reason),
             Ok(None) => {}
@@ -896,6 +905,14 @@ impl Session {
                 .count() as u64,
             cards_excluded,
             notices: collected.inputs.notices.clone(),
+            reviews_guessed: collected
+                .inputs
+                .cards
+                .values()
+                // Reviews that cannot be put together make a card's history unusable; an eligible one is reported among the excluded cards.
+                .filter_map(|inputs| inputs.reviews_guessed().ok())
+                .map(|count| count as u64)
+                .sum(),
             events_unknown: ledger.unknown,
             events_unreadable: ledger.unreadable.clone(),
             conflicts: collected.conflicts,
@@ -940,36 +957,56 @@ impl Session {
             }
             SchedulerChoice::Card(pick) => pick,
         };
-        let (pick_kind, predicted_recall, rank, new_available, new_next) = match pick.kind {
-            SchedulerPickKind::Review {
-                predicted_recall,
-                rank,
-            } => (
-                EventSchedulerPick::Review,
-                Some(predicted_recall),
-                Some(rank as u64),
-                None,
-                Vec::new(),
-            ),
-            SchedulerPickKind::New => {
-                let queue = live.scheduler.new_queue(now_ms, &cards);
-                (
-                    EventSchedulerPick::New,
+        // This scheduler's candidates are the cards below the threshold, ranked by recall; when it offers a new card, the new cards on offer follow them, in the order they are offered.
+        let mut candidates: Vec<EventSchedulerCandidate> = pick
+            .candidates
+            .iter()
+            .map(|candidate| EventSchedulerCandidate {
+                card_id: candidate.card_id.clone(),
+                predicted_recall: Some(candidate.predicted_recall),
+                reason: Some(EventSchedulerReason::Due),
+                extra: Default::default(),
+            })
+            .collect();
+        let (pick_kind, pick_reason, predicted_recall, rank, new_available, new_next) =
+            match pick.kind {
+                SchedulerPickKind::Review {
+                    predicted_recall,
+                    rank,
+                } => (
+                    EventSchedulerPick::Review,
+                    EventSchedulerReason::Due,
+                    Some(predicted_recall),
+                    Some(rank as u64),
                     None,
-                    None,
-                    Some(queue.len() as u64),
-                    queue
-                        .iter()
-                        .take(EVENT_NEW_NEXT_MAX)
-                        .map(|card| EventSchedulerNewCard {
-                            card_id: card.card_id.clone(),
-                            order: card.new_order,
-                            extra: Default::default(),
-                        })
-                        .collect(),
-                )
-            }
-        };
+                    Vec::new(),
+                ),
+                SchedulerPickKind::New => {
+                    let queue = live.scheduler.new_queue(now_ms, &cards);
+                    candidates.extend(queue.iter().map(|card| EventSchedulerCandidate {
+                        card_id: card.card_id.clone(),
+                        predicted_recall: None,
+                        reason: Some(EventSchedulerReason::New),
+                        extra: Default::default(),
+                    }));
+                    (
+                        EventSchedulerPick::New,
+                        EventSchedulerReason::New,
+                        None,
+                        None,
+                        Some(queue.len() as u64),
+                        queue
+                            .iter()
+                            .take(EVENT_NEW_NEXT_MAX)
+                            .map(|card| EventSchedulerNewCard {
+                                card_id: card.card_id.clone(),
+                                order: card.new_order,
+                                extra: Default::default(),
+                            })
+                            .collect(),
+                    )
+                }
+            };
         let scheduler = EventSchedulerRecord {
             name: SCHEDULER_THRESHOLD_NAME.to_string(),
             recall_threshold: live.settings.recall_threshold,
@@ -977,20 +1014,21 @@ impl Session {
             model_fit_event_id: live.model.entry.event_id.clone(),
             decided_ms: now_ms,
             pick: pick_kind,
+            pick_reason: Some(pick_reason),
             predicted_recall,
             rank,
-            candidates: pick
-                .candidates
-                .iter()
-                .map(|candidate| EventSchedulerCandidate {
-                    card_id: candidate.card_id.clone(),
-                    predicted_recall: candidate.predicted_recall,
-                    extra: Default::default(),
-                })
-                .collect(),
+            candidates,
             randomised: false,
             randomisation_probability: None,
+            assignment: None,
             user_override: new,
+            lapse_return_ms: None,
+            lapse_return_showings: None,
+            learning_reshow_ms: None,
+            learning_confirm_ms: None,
+            learning_hold_ms: None,
+            ahead_recall_max: None,
+            due_order: None,
             new_available,
             new_next,
             anomalies: decision.anomalies.iter().map(anomaly_record).collect(),
@@ -1105,10 +1143,11 @@ impl Session {
         })
     }
 
-    /// The revealed card was graded at `answered_ms`; its answer frame had loaded at `answer_shown_ms`.
+    /// The revealed card was graded at `answered_ms`, marked as a guess or not; its answer frame had loaded at `answer_shown_ms`.
     pub fn review_grade(
         &mut self,
         grade: Grade,
+        guessed: bool,
         answer_shown_ms: i64,
         answered_ms: i64,
         focus_lapses: Vec<EventFocusLapse>,
@@ -1122,7 +1161,12 @@ impl Session {
             focus_lapses,
             ReviewEnd {
                 answer_shown_ms: Some(answer_shown_ms),
-                answered: Some((grade, answered_ms, received_ms)),
+                answered: Some(ReviewAnswered {
+                    grade,
+                    guessed,
+                    answered_ms,
+                    received_ms,
+                }),
                 continued: None,
             },
         )
@@ -1180,9 +1224,10 @@ impl Session {
             reveal_ms,
             reveal_received_ms,
             answer_shown_ms: end.answer_shown_ms,
-            answered_ms: end.answered.map(|(_, answered_ms, _)| answered_ms),
-            answered_received_ms: end.answered.map(|(_, _, received_ms)| received_ms),
-            grade: end.answered.map(|(grade, _, _)| grade.rating() as u8),
+            answered_ms: end.answered.map(|answered| answered.answered_ms),
+            answered_received_ms: end.answered.map(|answered| answered.received_ms),
+            grade: end.answered.map(|answered| answered.grade.rating() as u8),
+            guessed: end.answered.map(|answered| answered.guessed),
             continued_ms: end.continued.map(|(continued_ms, _)| continued_ms),
             continued_received_ms: end.continued.map(|(_, received_ms)| received_ms),
             focus_lapses: lapses,
@@ -1202,7 +1247,8 @@ impl Session {
             answer_sounds: showing.answer_sounds,
             review_event_id: event.event_id.clone(),
             reveal_button: button,
-            grade: end.answered.map(|(grade, _, _)| grade),
+            grade: end.answered.map(|answered| answered.grade),
+            guessed: end.answered.is_some_and(|answered| answered.guessed),
         });
         let entry = LedgerEntry::from_record(&event, review);
         let refresh_problem = self.live_update(showing.card_id, Some(&event.event_id), |inputs| {
@@ -1240,6 +1286,26 @@ impl Session {
         }
         card.memory = memory_of(&live.model.model, threshold, card_id, &card.inputs);
         None
+    }
+
+    /// The grade and guess mark in force for one of a card's reviews, from the live state when it holds the card and from the log otherwise; None if the review is not among those its card's history uses.
+    fn review_in_force(
+        &mut self,
+        card_id: i64,
+        review_event_id: &str,
+    ) -> Result<Option<HistoryInForce>, Error> {
+        let inputs = match self.live.as_ref().and_then(|live| live.cards.get(&card_id)) {
+            Some(card) => card.inputs.clone(),
+            None => collection_inputs(&mut self.store)?
+                .inputs
+                .cards
+                .remove(&card_id)
+                .unwrap_or_default(),
+        };
+        // Inputs built from the log hold only corrections of their own reviews, with distinct places in the log, which is all this fails on.
+        inputs
+            .review_in_force(review_event_id)
+            .map_err(|error| Error::Internal(format!("card {card_id}'s reviews: {error}")))
     }
 
     /// Takes down the card that is up. After a stuck press, writes its review (with no continue); otherwise writes a `review-abandoned`. `answer_shown_ms` is when the answer frame had loaded, if the answer is up and the front end knows. With no card up and nothing given, writes nothing (a front end may abandon on closing without knowing); given something with no card up, or an answer time with no answer up, it refuses, rather than drop what it was given.
@@ -1307,11 +1373,12 @@ impl Session {
         }))
     }
 
-    /// Replaces the grade of a review, by its event id.
+    /// Replaces the grade of a review, its guess mark, or both, by its event id; what is not given stays as it was.
     pub fn review_correct(
         &mut self,
         review_event_id: &str,
-        grade: Grade,
+        grade: Option<Grade>,
+        guessed: Option<bool>,
     ) -> Result<SessionWritten, Error> {
         let card_id = match self.live.as_ref() {
             Some(live) => live.review_cards.get(review_event_id).copied(),
@@ -1322,9 +1389,23 @@ impl Session {
         .ok_or_else(|| ErrorUser::ReviewUnknown {
             event_id: review_event_id.to_string(),
         })?;
+        if grade.is_none() && guessed.is_none() {
+            return Err(ErrorUser::CorrectionEmpty.into());
+        }
+        // A stuck press cannot be a guess: setting or clearing a mark needs a grade in force, this correction's or one already given.
+        if guessed.is_some() && grade.is_none() {
+            let in_force = self.review_in_force(card_id, review_event_id)?;
+            if in_force.is_none_or(|in_force| in_force.grade.is_none()) {
+                return Err(ErrorUser::GuessStuck {
+                    event_id: review_event_id.to_string(),
+                }
+                .into());
+            }
+        }
         let correction = EventReviewCorrection {
             review_event_id: review_event_id.to_string(),
-            grade: grade.rating() as u8,
+            grade: grade.map(|grade| grade.rating() as u8),
+            guessed,
             client: None,
             extra: Default::default(),
         };
@@ -1334,11 +1415,21 @@ impl Session {
             .as_mut()
             .filter(|previous| previous.review_event_id == review_event_id)
         {
-            previous.grade = Some(grade);
+            if grade.is_some() {
+                previous.grade = grade;
+            }
+            if let Some(guessed) = guessed {
+                previous.guessed = guessed;
+            }
         }
         let seq = event.seq;
         let refresh_problem = self.live_update(card_id, None, |inputs| {
-            inputs.correction_add(seq, &correction.review_event_id, correction.grade)
+            inputs.correction_add(
+                seq,
+                &correction.review_event_id,
+                correction.grade,
+                correction.guessed,
+            )
         });
         Ok(SessionWritten {
             event,
@@ -1347,10 +1438,18 @@ impl Session {
     }
 }
 
-/// How a review ended: the answer's display time, the grade with its front-end and core times, or the continue after a stuck press with its two times.
+/// How a review ended: the answer's display time, the grade, or the continue after a stuck press with its front-end and core times.
 #[derive(Clone, Copy)]
 struct ReviewEnd {
     answer_shown_ms: Option<i64>,
-    answered: Option<(Grade, i64, i64)>,
+    answered: Option<ReviewAnswered>,
     continued: Option<(i64, i64)>,
+}
+
+#[derive(Clone, Copy)]
+struct ReviewAnswered {
+    grade: Grade,
+    guessed: bool,
+    answered_ms: i64,
+    received_ms: i64,
 }

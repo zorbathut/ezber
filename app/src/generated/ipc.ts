@@ -159,7 +159,10 @@ export type ReviewContinueRequest = { answer_shown_ms: number,
  */
 continued_ms: number, focus_lapses: Array<FocusLapse>, };
 
-export type ReviewCorrectRequest = { review_event_id: string, grade: 1 | 2 | 3 | 4, };
+/**
+ * A new grade, a new guess mark, or both, for a review; what is left out stays as it was.
+ */
+export type ReviewCorrectRequest = { review_event_id: string, grade?: 1 | 2 | 3 | 4, guessed?: boolean, };
 
 export type ReviewGradeRequest = { 
 /**
@@ -173,7 +176,11 @@ answer_shown_ms: number,
 /**
  * When the grade was given, Unix ms.
  */
-answered_ms: number, focus_lapses: Array<FocusLapse>, };
+answered_ms: number, 
+/**
+ * Whether the user marked the grade as a guess.
+ */
+guessed: boolean, focus_lapses: Array<FocusLapse>, };
 
 export type ReviewNext = { "kind": "presented", card: ReviewCard, } | { "kind": "nothing", next_at_ms?: number, new_available: number, };
 
@@ -202,7 +209,11 @@ reveal_button: RevealButton,
 /**
  * The grade in force for it (a correction's, if it has been corrected this session); absent for a stuck press not corrected. Grading a stuck press replaces it for scheduling.
  */
-grade?: 1 | 2 | 3 | 4, };
+grade?: 1 | 2 | 3 | 4, 
+/**
+ * The guess mark in force for it, likewise; a stuck press is never one.
+ */
+guessed: boolean, };
 
 export type ReviewRevealRequest = { button: RevealButton, 
 /**
@@ -239,7 +250,7 @@ name: string, };
 /**
  * New settings; a value left out keeps its current one.
  */
-export type SettingsSetRequest = { recall_threshold?: number, reshow_gap_ms?: number, };
+export type SettingsSetRequest = { recall_threshold?: number, reshow_gap_ms?: number, amount_min_minutes?: number, amount_max_minutes?: number, urgent_reference_multiple?: number, daily_target_minutes?: number, efficiency_good?: number, efficiency_fair?: number, efficiency_low?: number, };
 
 /**
  * Everything the home screen shows.
@@ -289,7 +300,7 @@ referenced?: number, missing: Array<string>, skipped: Array<MediaSkipped>, };
 
 export type StatusModel = { event_id: string, time_ms: number, source: ModelSource, frozen_path?: string, frozen_condition?: string, data_cutoff_ms?: number, 
 /**
- * Graded reviews answered after its data cutoff.
+ * Reviews answered after its data cutoff, stuck presses and guesses included.
  */
 reviews_after_cutoff: number, 
 /**
@@ -372,9 +383,17 @@ export type StatusOutlook = { "kind": "unavailable", error: ErrorReport, } | { "
 
 export type StatusSettings = { recall_threshold: number, reshow_gap_ms: number, 
 /**
- * The settings event in force; absent for the defaults.
+ * The usefulness indicator's settings (see `ezber_core::settings::Settings`); nothing uses them yet.
  */
-event_id?: string, };
+amount_min_minutes: number, amount_max_minutes: number, 
+/**
+ * A multiple of the indicator's reference rate, not a rate.
+ */
+urgent_reference_multiple: number, daily_target_minutes: number, efficiency_good: number, efficiency_fair: number, efficiency_low: number, 
+/**
+ * The settings events the scheduler's and the indicator's values come from; absent for the defaults.
+ */
+scheduler_event_id?: string, indicator_event_id?: string, };
 
 export type StatusUnsupported = { reason: string, cards: number, };
 

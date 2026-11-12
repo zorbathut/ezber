@@ -56,7 +56,9 @@ fn scene_reviewed() -> SessionScene {
     session
         .review_reveal(EventRevealButton::Show, 2, vec![])
         .unwrap();
-    session.review_grade(Grade::Good, 3, 4, vec![]).unwrap();
+    session
+        .review_grade(Grade::Good, false, 3, 4, vec![])
+        .unwrap();
     scene
 }
 
@@ -80,7 +82,7 @@ fn still_works(scene: &SessionScene, check: impl FnOnce(&ezber_core::session::Se
         .review_reveal(EventRevealButton::Show, 2, vec![])
         .unwrap();
     session
-        .review_grade(Grade::Good, 3, 4, vec![])
+        .review_grade(Grade::Good, false, 3, 4, vec![])
         .expect("reviewing");
     assert_eq!(session.live_verify().unwrap(), Vec::<String>::new());
     drop(session);
@@ -168,7 +170,14 @@ fn readable_events_this_version_cannot_use_are_reported_and_left_out() {
         assert!(status.events_unreadable.is_empty());
         assert_eq!(status.events_unknown, 1);
         assert_eq!(status.settings_unusable.len(), 1);
-        assert_eq!(status.settings.event_id, None, "the defaults stay in use");
+        assert_eq!(
+            (
+                status.settings.scheduler_event_id.clone(),
+                status.settings.indicator_event_id.clone()
+            ),
+            (None, Some(event_id_of(&data, seqs[0]))),
+            "the scheduler's defaults stay in use; the indicator's values, which the event leaves out, are this version's defaults, taken from it"
+        );
         assert_eq!(status.models_unusable.len(), 2);
         assert_eq!(status.model.as_ref().unwrap().entry.event_id, model_before);
         // The typed review with a grade is used; the hint without a grade, the other source's card and the stray correction are reported.
@@ -222,4 +231,85 @@ fn a_card_whose_history_cannot_be_used_is_left_out_and_reported_alone() {
     let prediction = session.predict(REVIEW_CARD_LEARNED).unwrap();
     assert!(prediction.problem.is_some());
     assert!(prediction.memory.is_none());
+}
+
+#[test]
+fn a_settings_event_another_writer_made_unusable_keeps_the_previous_values_of_that_group_only() {
+    let scene = scene_reviewed();
+    let data = scene.scene.data.clone();
+    // A later writer's field this version does not know is kept and does not stop it.
+    let usable = foreign_insert(
+        &data,
+        "settings",
+        r#"{"recall_threshold":0.8,"reshow_gap_ms":60000,"amount_min_minutes":5.0,"later":1}"#,
+    );
+    // Usable scheduler values with indicator values this version refuses (a minimum above the default maximum it leaves out).
+    let bad_indicator = foreign_insert(
+        &data,
+        "settings",
+        r#"{"recall_threshold":0.7,"reshow_gap_ms":30000,"amount_min_minutes":40.0}"#,
+    );
+    // Usable indicator values with a scheduler value this version refuses.
+    let bad_scheduler = foreign_insert(
+        &data,
+        "settings",
+        r#"{"recall_threshold":7.5,"reshow_gap_ms":30000,"daily_target_minutes":25.0}"#,
+    );
+    // Values only this version's writer refuses: a reader takes them.
+    let large = foreign_insert(
+        &data,
+        "settings",
+        r#"{"recall_threshold":0.7,"reshow_gap_ms":30000,"daily_target_minutes":2000.0}"#,
+    );
+    still_works(&scene, |status| {
+        let skipped: Vec<(String, bool)> = status
+            .settings_unusable
+            .iter()
+            .map(|skipped| {
+                (
+                    skipped.event_id.clone(),
+                    skipped.reason.contains("indicator"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            skipped,
+            [
+                (event_id_of(&data, bad_indicator), true),
+                (event_id_of(&data, bad_scheduler), false),
+            ]
+        );
+        let settings = &status.settings;
+        assert_eq!(
+            (settings.recall_threshold, settings.reshow_gap_ms),
+            (0.7, 30000),
+            "the refused indicator values did not discard the scheduler's"
+        );
+        assert_eq!(settings.scheduler_event_id, Some(event_id_of(&data, large)));
+        assert_eq!(settings.daily_target_minutes, 2000.0);
+        assert_eq!(settings.indicator_event_id, Some(event_id_of(&data, large)));
+    });
+    // Before the last event, the indicator's values came from the event before the refused one.
+    let mut session = scene.session_bare();
+    let ledger = session.store().ledger().unwrap();
+    let mut earlier = ledger.clone();
+    earlier.settings.pop();
+    let settings = ezber_core::settings::Settings::current(&earlier);
+    assert_eq!(
+        settings.indicator_event_id,
+        Some(event_id_of(&data, bad_scheduler))
+    );
+    assert_eq!(settings.daily_target_minutes, 25.0);
+    assert_eq!(
+        settings.scheduler_event_id,
+        Some(event_id_of(&data, bad_indicator))
+    );
+    assert_eq!(settings.recall_threshold, 0.7);
+    earlier.settings.pop();
+    let settings = ezber_core::settings::Settings::current(&earlier);
+    assert_eq!(
+        settings.indicator_event_id,
+        Some(event_id_of(&data, usable))
+    );
+    assert_eq!(settings.amount_min_minutes, 5.0);
 }

@@ -1,11 +1,11 @@
-//! The session's live state is a cache of what the log says: after any sequence of steps (grades, stuck presses, abandonments at every phase, corrections, clock jumps forward and back, imports, settings and handover refreshes), it equals the state a fresh session builds from the log, and a fresh session can always schedule.
+//! The session's live state is a cache of what the log says: after any sequence of steps (grades marked as guesses or not, stuck presses, abandonments at every phase, corrections of the grade, the mark or both, clock jumps forward and back, imports, settings and handover refreshes), it equals the state a fresh session builds from the log, and a fresh session can always schedule.
 
 mod support;
 
-use ezber_core::Error;
 use ezber_core::event::{EventBody, EventFocusLapse, EventRevealButton};
 use ezber_core::history::Grade;
 use ezber_core::session::{Session, SessionNext};
+use ezber_core::{Error, ErrorUser};
 use support::{
     AnkiFixture, FIXTURE_DECK_TURKISH, REVIEW_CARD_LEARNED, REVIEW_CARD_SUSPENDED,
     SESSION_MEDIA_BASE, SessionScene,
@@ -49,7 +49,8 @@ fn acceptable<T>(result: Result<T, Error>, step: &str) {
     }
 }
 
-fn run(seed: u64, steps: usize) {
+/// Returns how many reviews the log ended with marked as guesses.
+fn run(seed: u64, steps: usize) -> u64 {
     let scene = SessionScene::new();
     let mut session = scene.session();
     let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
@@ -70,7 +71,7 @@ fn run(seed: u64, steps: usize) {
                 &label,
             ),
             6 => acceptable(
-                session.review_grade(grade(&mut rng), 6, 7, lapses(&mut rng)),
+                session.review_grade(grade(&mut rng), rng.below(2) == 0, 6, 7, lapses(&mut rng)),
                 &label,
             ),
             7 => acceptable(session.review_continue(6, 7, lapses(&mut rng)), &label),
@@ -92,7 +93,17 @@ fn run(seed: u64, steps: usize) {
                     .collect();
                 if !reviews.is_empty() {
                     let review = &reviews[rng.below(reviews.len() as u64) as usize];
-                    session.review_correct(review, grade(&mut rng)).unwrap();
+                    let mark = Some(rng.below(2) == 0);
+                    let (grade, guessed) = match rng.below(3) {
+                        0 => (Some(grade(&mut rng)), None),
+                        1 => (None, mark),
+                        _ => (Some(grade(&mut rng)), mark),
+                    };
+                    match session.review_correct(review, grade, guessed) {
+                        // Marking a stuck press that no correction has graded is refused, writing nothing.
+                        Ok(_) | Err(Error::User(ErrorUser::GuessStuck { .. })) => {}
+                        Err(other) => panic!("{label}: {other:?}"),
+                    }
                 }
             }
             10 => scene
@@ -131,7 +142,9 @@ fn run(seed: u64, steps: usize) {
             14 => {
                 let threshold = [0.5, 0.85, 0.95][rng.below(3) as usize];
                 let gap = [0, 60_000, 3_600_000][rng.below(3) as usize];
-                session.settings_set(Some(threshold), Some(gap)).unwrap();
+                session
+                    .settings_set(&support::settings_scheduler(Some(threshold), Some(gap)))
+                    .unwrap();
             }
             _ => {
                 session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
@@ -144,6 +157,7 @@ fn run(seed: u64, steps: usize) {
         );
     }
     let phase = session.phase();
+    let reviews_guessed = session.status().unwrap().reviews_guessed;
     let mut fresh = Session::new(
         session.into_store(),
         ezber_core::template::MediaBase::new(SESSION_MEDIA_BASE).unwrap(),
@@ -154,11 +168,14 @@ fn run(seed: u64, steps: usize) {
             panic!("seed {seed} (ended {phase:?}): a fresh session cannot schedule: {error:?}")
         }
     }
+    reviews_guessed
 }
 
 #[test]
 fn live_state_always_equals_a_fresh_build_from_the_log() {
-    for seed in 1..=40 {
-        run(seed, 60);
-    }
+    let reviews_guessed: u64 = (1..=40).map(|seed| run(seed, 60)).sum();
+    assert!(
+        reviews_guessed > 0,
+        "the steps ended with reviews marked as guesses"
+    );
 }

@@ -2,8 +2,9 @@
 
 use ezber_core::history::{
     ANKI_KIND_FILTERED, ANKI_KIND_LEARNING, ANKI_KIND_MANUAL, ANKI_KIND_RELEARNING,
-    ANKI_KIND_RESCHEDULED, ANKI_KIND_REVIEW, Grade, HistoryAnkiRow, HistoryCard, HistoryCorrection,
-    HistoryError, HistoryEzberReview, HistoryResponse, HistoryReview,
+    ANKI_KIND_RESCHEDULED, ANKI_KIND_REVIEW, Grade, HISTORY_LAPSE_GAP_MIN_MS, HistoryAnkiRow,
+    HistoryCard, HistoryCorrection, HistoryError, HistoryEzberReview, HistoryResponse,
+    HistoryReview,
 };
 
 const MINUTE_MS: i64 = 60_000;
@@ -62,6 +63,7 @@ fn ezber_at(review_id: &str, seq: i64, time_ms: i64, grade: Grade) -> HistoryEzb
         seq,
         time_ms,
         response: HistoryResponse::Graded(grade),
+        guessed: false,
     }
 }
 
@@ -443,6 +445,7 @@ fn a_stuck_press_counts_as_again() {
             seq: 0,
             time_ms: DAY_MS,
             response: HistoryResponse::Stuck,
+            guessed: false,
         }],
         &[],
     )
@@ -454,7 +457,8 @@ fn correction(review_id: &str, seq: i64, grade: Grade) -> HistoryCorrection {
     HistoryCorrection {
         review_id: review_id.to_string(),
         seq,
-        grade,
+        grade: Some(grade),
+        guessed: None,
     }
 }
 
@@ -527,6 +531,7 @@ fn a_correction_can_grade_a_stuck_press() {
             seq: 0,
             time_ms: 0,
             response: HistoryResponse::Stuck,
+            guessed: false,
         }],
         &[correction("a", 5, Grade::Good)],
     )
@@ -719,4 +724,203 @@ fn every_row_has_one_role_and_the_rule_follows_it() {
     assert_eq!(history_row_role(&cram(0)), HistoryRowRole::Cram);
     assert_eq!(history_row_role(&reset(0)), HistoryRowRole::Reset);
     assert_eq!(history_row_role(&set_due(0)), HistoryRowRole::Ungraded);
+}
+
+fn guessed(review_id: &str, time_ms: i64, grade: Grade) -> HistoryEzberReview {
+    HistoryEzberReview {
+        guessed: true,
+        ..ezber(review_id, time_ms, grade)
+    }
+}
+
+fn stuck(review_id: &str, time_ms: i64) -> HistoryEzberReview {
+    HistoryEzberReview {
+        response: HistoryResponse::Stuck,
+        ..ezber(review_id, time_ms, Grade::Again)
+    }
+}
+
+fn mark(review_id: &str, seq: i64, guessed: bool) -> HistoryCorrection {
+    HistoryCorrection {
+        review_id: review_id.to_string(),
+        seq,
+        grade: None,
+        guessed: Some(guessed),
+    }
+}
+
+#[test]
+fn a_guessed_answer_is_not_recalled_whatever_grade_was_pressed_and_wherever_it_falls() {
+    let anki = [learn(0), rev(DAY_MS)];
+    for grade in [Grade::Again, Grade::Hard, Grade::Good, Grade::Easy] {
+        // Later in a run: exactly a fail.
+        let with = HistoryCard::from_reviews(
+            &anki,
+            &[
+                ezber("a", 2 * DAY_MS, Grade::Good),
+                guessed("b", 3 * DAY_MS, grade),
+            ],
+            &[],
+        )
+        .unwrap();
+        let failed = HistoryCard::from_reviews(
+            &anki,
+            &[
+                ezber("a", 2 * DAY_MS, Grade::Good),
+                ezber("b", 3 * DAY_MS, Grade::Again),
+            ],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(with.instances(), failed.instances(), "{grade:?}");
+        // On a run's first showing: an exposure, exactly like a stuck press.
+        let first = HistoryCard::from_reviews(&[], &[guessed("g", DAY_MS, grade)], &[]).unwrap();
+        let exposure = HistoryCard::from_reviews(&[], &[stuck("g", DAY_MS)], &[]).unwrap();
+        assert_eq!(first.instances(), exposure.instances(), "{grade:?}");
+        assert!(first.instances()[0].first_exposure());
+    }
+    // After a reset, the next run starts afresh: its first showing is a first showing again.
+    let card = HistoryCard::from_reviews(
+        &[learn(0), rev(DAY_MS), reset(2 * DAY_MS)],
+        &[guessed("g", 3 * DAY_MS, Grade::Good)],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        grades(&card),
+        vec![vec![Grade::Good, Grade::Good], vec![Grade::Again]]
+    );
+}
+
+#[test]
+fn a_correction_setting_the_mark_makes_a_review_a_fail_and_clearing_it_restores_the_pressed_grade()
+{
+    let anki = [learn(0)];
+    let reviews = [ezber_at("b", 1, DAY_MS, Grade::Good)];
+    let last = |corrections: &[HistoryCorrection]| {
+        *grades(&HistoryCard::from_reviews(&anki, &reviews, corrections).unwrap())[0]
+            .last()
+            .unwrap()
+    };
+    assert_eq!(last(&[]), Grade::Good);
+    assert_eq!(last(&[mark("b", 2, true)]), Grade::Again);
+    assert_eq!(
+        last(&[mark("b", 2, true), mark("b", 3, false)]),
+        Grade::Good
+    );
+    assert_eq!(
+        last(&[mark("b", 3, true), mark("b", 2, false)]),
+        Grade::Again,
+        "the latest in the log wins, whatever order they are given in"
+    );
+    // A grade correction leaves the mark; clearing the mark afterwards gives the corrected grade.
+    assert_eq!(
+        last(&[mark("b", 2, true), correction("b", 3, Grade::Easy)]),
+        Grade::Again
+    );
+    assert_eq!(
+        last(&[
+            mark("b", 2, true),
+            correction("b", 3, Grade::Easy),
+            mark("b", 4, false)
+        ]),
+        Grade::Easy
+    );
+    // A stuck press is not recalled, marked or not.
+    let stuck_marked = HistoryCard::from_reviews(
+        &anki,
+        &[HistoryEzberReview {
+            guessed: true,
+            ..stuck("s", DAY_MS)
+        }],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(grades(&stuck_marked), vec![vec![Grade::Good, Grade::Again]]);
+}
+
+#[test]
+fn a_first_exposure_is_a_runs_first_review_when_it_is_not_a_pass() {
+    let fail = |time_ms| row(time_ms, ANKI_KIND_LEARNING, 1, 0);
+    let card = anki_only(&[
+        fail(0),
+        learn(MINUTE_MS),
+        rev(DAY_MS),
+        reset(2 * DAY_MS),
+        fail(3 * DAY_MS),
+        rev(4 * DAY_MS),
+    ]);
+    let exposures: Vec<bool> = card
+        .instances()
+        .iter()
+        .map(|instance| instance.first_exposure())
+        .collect();
+    assert_eq!(exposures, [true, true]);
+    assert_eq!(card.first_exposures(), 2);
+    let passed = anki_only(&[learn(0), rev(DAY_MS)]);
+    assert_eq!(passed.first_exposures(), 0);
+    let ezber_run = HistoryCard::from_reviews(&[], &[stuck("a", 0)], &[]).unwrap();
+    assert_eq!(ezber_run.first_exposures(), 1);
+}
+
+#[test]
+fn an_anki_lapse_is_an_again_on_a_review_row_as_anki_counts_it() {
+    let fail_learning = |time_ms| row(time_ms, ANKI_KIND_LEARNING, 1, 0);
+    let fail_relearning = |time_ms| row(time_ms, ANKI_KIND_RELEARNING, 1, 2500);
+    let card = anki_only(&[
+        fail_learning(0),
+        fail_learning(MINUTE_MS),
+        learn(2 * MINUTE_MS),
+        rev_rated(DAY_MS, 1),
+        fail_relearning(DAY_MS + MINUTE_MS),
+        relearn(DAY_MS + 2 * MINUTE_MS),
+        rev_rated(3 * DAY_MS, 1),
+        rev(5 * DAY_MS),
+        // A filtered-deck review with rescheduling is not a review row.
+        row(6 * DAY_MS, ANKI_KIND_FILTERED, 1, 2500),
+    ]);
+    assert_eq!(card.lapses(), 2);
+}
+
+#[test]
+fn an_ezber_lapse_is_a_failure_hours_after_the_last_review_of_a_run_that_has_been_recalled() {
+    let hours = |h: i64| h * HOUR_MS;
+    let gap = HISTORY_LAPSE_GAP_MIN_MS;
+    assert_eq!(gap, hours(4));
+    let lapses = |reviews: &[HistoryEzberReview]| {
+        HistoryCard::from_reviews(&[], reviews, &[])
+            .unwrap()
+            .lapses()
+    };
+    // Failures before the first successful recall are learning, however far apart.
+    assert_eq!(
+        lapses(&[stuck("a", 0), stuck("b", MINUTE_MS), stuck("c", DAY_MS)]),
+        0
+    );
+    // After a recall: a failure within the gap is the same sitting's relearning; one at or past it is a lapse.
+    assert_eq!(
+        lapses(&[
+            ezber("a", 0, Grade::Good),
+            ezber("b", gap - 1, Grade::Again)
+        ]),
+        0
+    );
+    assert_eq!(
+        lapses(&[ezber("a", 0, Grade::Good), ezber("b", gap, Grade::Again)]),
+        1
+    );
+    // Stuck and guessed answers count as failures; the gap runs from the previous review of the run, whichever it was.
+    assert_eq!(
+        lapses(&[
+            ezber("a", 0, Grade::Good),
+            stuck("b", DAY_MS),
+            guessed("c", DAY_MS + MINUTE_MS, Grade::Good),
+            guessed("d", 3 * DAY_MS, Grade::Easy),
+        ]),
+        2
+    );
+    // An Anki run continued in Ezber: its Anki passes count as recalls.
+    let card = HistoryCard::from_reviews(&[learn(0), rev(DAY_MS)], &[stuck("a", 10 * DAY_MS)], &[])
+        .unwrap();
+    assert_eq!(card.lapses(), 1);
 }

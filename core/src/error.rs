@@ -127,6 +127,12 @@ pub enum ErrorUser {
     CardUnknown { card_id: String },
     #[error("there is no review event {event_id}")]
     ReviewUnknown { event_id: String },
+    #[error("a correction changes the grade, the guess mark or both; give at least one")]
+    CorrectionEmpty,
+    #[error(
+        "review {event_id} has no grade in force (a stuck press, or a review this version leaves out), so it has no guess mark to set or clear; give it a grade too"
+    )]
+    GuessStuck { event_id: String },
 }
 
 impl ErrorUser {
@@ -164,6 +170,8 @@ impl ErrorUser {
             ErrorUser::SettingsInvalid { .. } => "settings-invalid",
             ErrorUser::CardUnknown { .. } => "card-unknown",
             ErrorUser::ReviewUnknown { .. } => "review-unknown",
+            ErrorUser::CorrectionEmpty => "correction-empty",
+            ErrorUser::GuessStuck { .. } => "guess-stuck",
         }
     }
 }

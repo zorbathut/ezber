@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Status, StatusModel, StatusModelComparison, StatusModelFingerprint } from "./generated/ipc";
+import type { Status, StatusModel, StatusModelComparison, StatusModelFingerprint, StatusSettings } from "./generated/ipc";
 import {
   durationText,
   homeNotices,
@@ -12,12 +12,25 @@ import {
   modelFingerprintLines,
   modelKindText,
   modelSourceText,
+  SETTINGS_FIELDS,
+  type SettingsKey,
   settingsParse,
+  settingsTexts,
   shellQuote,
   timeLocalText,
 } from "./home-model";
 
-const SETTINGS = { recall_threshold: 0.85, reshow_gap_ms: 60_000 };
+const SETTINGS = {
+  recall_threshold: 0.85,
+  reshow_gap_ms: 60_000,
+  amount_min_minutes: 2,
+  amount_max_minutes: 30,
+  urgent_reference_multiple: 1.5,
+  daily_target_minutes: 20,
+  efficiency_good: 0.9,
+  efficiency_fair: 0.7,
+  efficiency_low: 0.4,
+};
 
 const STATUS: Status = {
   unsupported: [],
@@ -39,26 +52,49 @@ const STATUS: Status = {
 };
 
 describe("the settings form", () => {
-  it("sends only what changed, the gap in milliseconds", () => {
-    expect(settingsParse("0.9", "60", SETTINGS)).toEqual({ ok: true, request: { recall_threshold: 0.9 } });
-    expect(settingsParse("0.85", "90.5", SETTINGS)).toEqual({ ok: true, request: { reshow_gap_ms: 90_500 } });
-    expect(settingsParse(" .8 ", "0", SETTINGS)).toEqual({ ok: true, request: { recall_threshold: 0.8, reshow_gap_ms: 0 } });
+  const texts = settingsTexts(SETTINGS);
+  const changed = (key: SettingsKey, text: string) => settingsParse({ ...texts, [key]: text }, SETTINGS);
+
+  it("has a field for every setting the status shows", () => {
+    const ids = ["scheduler_event_id", "indicator_event_id"];
+    const keys = Object.keys({ ...SETTINGS, scheduler_event_id: "e", indicator_event_id: "e" } satisfies Required<StatusSettings>).filter(
+      (key) => !ids.includes(key),
+    );
+    expect(SETTINGS_FIELDS.map((field) => field.key).sort()).toEqual(keys.sort());
+    expect(new Set(SETTINGS_FIELDS.map((field) => field.label)).size).toBe(SETTINGS_FIELDS.length);
   });
 
-  it("refuses what is not a threshold strictly between 0 and 1 or a number of seconds, and a form that changes nothing", () => {
-    for (const [threshold, gap] of [
-      ["1", "60"],
-      ["0", "60"],
-      ["high", "60"],
-      ["0.9", "-5"],
-      ["0.9", "a minute"],
-      ["", "60"],
-      ["0.85", "60"],
+  it("sends only what changed, each in the unit the core keeps it in", () => {
+    expect(changed("recall_threshold", "0.9")).toEqual({ ok: true, request: { recall_threshold: 0.9 } });
+    expect(changed("reshow_gap_ms", "90.5")).toEqual({ ok: true, request: { reshow_gap_ms: 90_500 } });
+    expect(changed("daily_target_minutes", " 25 ")).toEqual({ ok: true, request: { daily_target_minutes: 25 } });
+    expect(settingsParse({ ...texts, recall_threshold: " .8 ", reshow_gap_ms: "0", efficiency_low: "0.3" }, SETTINGS)).toEqual({
+      ok: true,
+      request: { recall_threshold: 0.8, reshow_gap_ms: 0, efficiency_low: 0.3 },
+    });
+  });
+
+  it("refuses what is not a number of the field's kind, and a form that changes nothing", () => {
+    for (const [key, text] of [
+      ["recall_threshold", "1"],
+      ["recall_threshold", "0"],
+      ["recall_threshold", "high"],
+      ["recall_threshold", ""],
+      ["reshow_gap_ms", "-5"],
+      ["reshow_gap_ms", "a minute"],
+      ["amount_min_minutes", "0"],
+      ["amount_max_minutes", "-1"],
+      ["urgent_reference_multiple", "0"],
+      ["daily_target_minutes", "twenty"],
+      ["efficiency_good", "0"],
+      ["efficiency_fair", "x"],
     ] as const) {
-      const parsed = settingsParse(threshold, gap, SETTINGS);
-      expect(parsed.ok, `${threshold} / ${gap}`).toBe(false);
+      const parsed = changed(key, text);
+      expect(parsed.ok, `${key} = ${text}`).toBe(false);
       expect(!parsed.ok && parsed.message.length > 0).toBe(true);
     }
+    const unchanged = settingsParse(texts, SETTINGS);
+    expect(unchanged.ok).toBe(false);
   });
 });
 

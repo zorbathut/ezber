@@ -553,7 +553,7 @@ pub(crate) fn model_default_event() -> EventModelFit {
     }
 }
 
-/// Graded reviews (Anki rows the history rule uses as reviews, and Ezber reviews) answered after `cutoff_ms`, or all of them when there is no cutoff: data the model in use has not seen.
+/// Reviews (Anki rows the history rule uses as reviews, and every Ezber review, a stuck press or a guess included) answered after `cutoff_ms`, or all of them when there is no cutoff: data the model in use has not seen.
 pub fn reviews_after(inputs: &BTreeMap<i64, CardInputs>, cutoff_ms: Option<i64>) -> u64 {
     let cutoff_ms = cutoff_ms.unwrap_or(i64::MIN);
     inputs

@@ -42,8 +42,11 @@ impl Random for RandomSystem {
     }
 }
 
-/// Where Anki keeps its collection in the Flatpak install's first profile, which the import field suggests until something has been imported.
-fn collection_path_default(env: &DataDirEnv) -> Option<String> {
+/// Where Anki keeps its collection in the Flatpak install's first profile, which the import field suggests until something has been imported. None while self-driving: a script imports only a collection it names, never the real one by default.
+fn collection_path_default(env: &DataDirEnv, selfdriving: bool) -> Option<String> {
+    if selfdriving {
+        return None;
+    }
     let home = env
         .home
         .as_ref()
@@ -65,7 +68,7 @@ fn app_open(selfdrive: Option<&str>) -> Result<AppState, ErrorReport> {
         Box::new(RandomSystem),
         selfdrive.is_some(),
         BACKUP_EVERY_WRITES,
-        collection_path_default(&env),
+        collection_path_default(&env, selfdrive.is_some()),
     )?;
     state.info_mut().selfdrive = selfdrive.map(str::to_string);
     Ok(state)
@@ -164,4 +167,20 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_self_driving_app_suggests_no_collection_to_import() {
+        let env = DataDirEnv {
+            ezber_data_dir: None,
+            xdg_data_home: None,
+            home: Some("/home/someone".into()),
+        };
+        assert!(collection_path_default(&env, false).is_some());
+        assert_eq!(collection_path_default(&env, true), None);
+    }
 }

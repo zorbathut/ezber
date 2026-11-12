@@ -3,6 +3,8 @@
 // Decisions this encodes:
 // - "New card" is offered on a question that is up (and on the nothing-due screen) when another new card exists; on a question it first abandons the card up, which the log records as a `review-abandoned` with its shown time.
 // - "Undo" is offered after a review this screen wrote, while the next card is up (its question shown or its answer loaded) or nothing is due, until the next review is written. It leaves the card up as it is, shows the previous card's answer with what was recorded for it, and writes a chosen grade as a `review-correction` (a stuck press can be graded; the grade then replaces it for scheduling). Correcting or leaving it returns to the same card in the same phase. While the undo view covers a card, that time is a focus lapse of the card, so its think time stays honest.
+// - A guess mark: on the answer of "Show answer", `g` (or its button) toggles "that was a guess", which the grade then carries; nothing is sent until the grade. A stuck press is never a guess, so it is not offered there. The undo view of a review with a grade in force toggles the mark the same way: a grade chosen then carries the mark if it was changed, "Change only the mark" writes a correction of the mark alone, and "Leave it as it is" writes nothing, whatever was toggled.
+// - On a new card's first showing (the scheduler picked a new card) the stuck button reads "New to me": the same stuck press, worded for a card never seen.
 // - A step the core refuses because it is in another state (a `transition` error: the front end out of step) goes to the failed state, whose Retry and Back take down whatever is up first; any other refusal leaves the screen as it was, so the same press can be tried again.
 // - Every time sent is the moment of the DOM event (a key or click's `timeStamp`; the frame's load, one animation frame later), not when the handler ran.
 
@@ -27,6 +29,8 @@ export type ReviewStateAnswer = {
   readonly sounds: readonly MediaSound[];
   /** When the answer frame loaded; until then nothing can be graded, since the grade records it. */
   readonly answerShownMs: number | undefined;
+  /** Whether the grade to come is marked as a guess. */
+  readonly guessed: boolean;
 };
 
 export type ReviewStateNothing = { readonly kind: "nothing"; readonly nextAtMs: number | undefined; readonly newAvailable: number };
@@ -43,6 +47,8 @@ export type ReviewState =
       readonly previous: ReviewPreviousCard;
       readonly frame: ReviewFrame;
       readonly loaded: boolean;
+      /** The guess mark as the view now has it: the recorded one until toggled. */
+      readonly guessed: boolean;
       /** Where the screen returns to: the card up (still up in the core) or the nothing-due screen. */
       readonly resume: ReviewStateQuestion | ReviewStateAnswer | ReviewStateNothing;
     };
@@ -50,10 +56,14 @@ export type ReviewState =
 export type ReviewAction =
   | { readonly kind: "reveal"; readonly button: RevealButton }
   | { readonly kind: "grade"; readonly grade: Grade }
+  /** Toggles the guess mark of the answer up, or of the review in the undo view. */
+  | { readonly kind: "guess" }
   | { readonly kind: "continue" }
   | { readonly kind: "new" }
   | { readonly kind: "undo" }
   | { readonly kind: "correct"; readonly grade: Grade }
+  /** Writes the undo view's changed guess mark alone. */
+  | { readonly kind: "correct-mark" }
   | { readonly kind: "undo-leave" }
   | { readonly kind: "replay" }
   | { readonly kind: "retry" }
@@ -129,16 +139,28 @@ export function reviewActions(state: ReviewState, undoAvailable: boolean): reado
         return [back];
       }
       return [
-        ...(state.button === "show" ? GRADES.map((grade) => ({ kind: "grade", grade }) as const) : [{ kind: "continue" } as const]),
+        ...(state.button === "show"
+          ? [...GRADES.map((grade) => ({ kind: "grade", grade }) as const), { kind: "guess" } as const]
+          : [{ kind: "continue" } as const]),
         ...undo,
         ...replay,
         back,
       ];
-    case "undo":
+    case "undo": {
       if (!state.loaded) {
         return [{ kind: "undo-leave" }, back];
       }
-      return [...GRADES.map((grade) => ({ kind: "correct", grade }) as const), ...replay, { kind: "undo-leave" }, back];
+      // A stuck press no correction has graded cannot be a guess.
+      const markable = state.previous.grade !== undefined;
+      return [
+        ...GRADES.map((grade) => ({ kind: "correct", grade }) as const),
+        ...(markable ? [{ kind: "guess" } as const] : []),
+        ...(markable && state.guessed !== state.previous.guessed ? [{ kind: "correct-mark" } as const] : []),
+        ...replay,
+        { kind: "undo-leave" },
+        back,
+      ];
+    }
     default:
       return unreachable(state);
   }
@@ -152,6 +174,10 @@ export function reviewActionKeys(action: ReviewAction): readonly string[] {
     case "grade":
     case "correct":
       return [String(action.grade)];
+    case "guess":
+      return ["g"];
+    case "correct-mark":
+      return ["Enter"];
     case "continue":
       return [" ", "Enter"];
     case "new":
@@ -185,6 +211,8 @@ export function reviewActionId(action: ReviewAction): string {
     case "grade":
     case "correct":
       return `${action.kind}-${action.grade}`;
+    case "guess":
+    case "correct-mark":
     case "continue":
     case "new":
     case "undo":
@@ -200,13 +228,26 @@ export function reviewActionId(action: ReviewAction): string {
 
 export const GRADE_LABELS: Readonly<Record<Grade, string>> = { 1: "Again", 2: "Hard", 3: "Good", 4: "Easy" };
 
-export function reviewActionLabel(action: ReviewAction): string {
+/** Whether the grade to give is marked as a guess in `state`. */
+function stateGuessed(state: ReviewState): boolean {
+  return (state.kind === "answer" || state.kind === "undo") && state.guessed;
+}
+
+/** An action's label in `state`, which words the stuck button for a new card and shows the guess mark. */
+export function reviewActionLabel(action: ReviewAction, state: ReviewState): string {
   switch (action.kind) {
     case "reveal":
-      return action.button === "show" ? "Show answer" : "I'm stuck";
+      if (action.button === "show") {
+        return "Show answer";
+      }
+      return state.kind === "question" && state.card.pick === "new" ? "New to me" : "I'm stuck";
     case "grade":
     case "correct":
-      return GRADE_LABELS[action.grade];
+      return stateGuessed(state) ? `${GRADE_LABELS[action.grade]} (a guess)` : GRADE_LABELS[action.grade];
+    case "guess":
+      return stateGuessed(state) ? "Marked as a guess" : "That was a guess";
+    case "correct-mark":
+      return "Change only the mark";
     case "continue":
       return "Continue";
     case "new":
@@ -228,12 +269,13 @@ export function reviewActionLabel(action: ReviewAction): string {
 
 /** What the undo view says was recorded for the previous review. */
 export function reviewPreviousText(previous: ReviewPreviousCard): string {
+  const mark = previous.guessed ? " You marked it as a guess." : "";
   if (previous.reveal_button === "stuck") {
     return previous.grade === undefined
       ? "You pressed I'm stuck. Choosing a grade replaces the stuck press for scheduling."
-      : `You pressed I'm stuck, since corrected to ${GRADE_LABELS[previous.grade]}.`;
+      : `You pressed I'm stuck, since corrected to ${GRADE_LABELS[previous.grade]}.${mark}`;
   }
-  return previous.grade === undefined ? "You showed the answer." : `You graded ${GRADE_LABELS[previous.grade]}.`;
+  return previous.grade === undefined ? `You showed the answer.${mark}` : `You graded ${GRADE_LABELS[previous.grade]}.${mark}`;
 }
 
 /** How long after a "next card at" to look again, so the core's clock has surely passed it. */
@@ -469,6 +511,7 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
             frame: frame(answer.answer_document),
             sounds: answer.answer_sounds,
             answerShownMs: undefined,
+            guessed: false,
           });
         });
         return;
@@ -483,7 +526,13 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
         const done = await attempt(at, async () => {
           const written =
             action.kind === "grade"
-              ? await deps.run("review_grade", { grade: action.grade, answer_shown_ms: answerShownMs, answered_ms: timeMs, focus_lapses: [...sent.lapses] })
+              ? await deps.run("review_grade", {
+                  grade: action.grade,
+                  guessed: at.guessed,
+                  answer_shown_ms: answerShownMs,
+                  answered_ms: timeMs,
+                  focus_lapses: [...sent.lapses],
+                })
               : await deps.run("review_continue", { answer_shown_ms: answerShownMs, continued_ms: timeMs, focus_lapses: [...sent.lapses] });
           lapses.commit(sent);
           lapses.stop();
@@ -495,6 +544,11 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
         }
         return;
       }
+      case "guess":
+        if ((at.kind === "answer" && at.answerShownMs !== undefined) || at.kind === "undo") {
+          stateSet({ ...at, guessed: !at.guessed });
+        }
+        return;
       case "new": {
         if (at.kind === "question" && !(await attempt(at, () => abandon(undefined)))) {
           return;
@@ -521,15 +575,29 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
         if (at.kind !== "nothing") {
           lapses.coveredSet(true, timeMs);
         }
-        stateSet({ kind: "undo", previous, frame: frame(previous.answer_document), loaded: false, resume: at });
+        stateSet({ kind: "undo", previous, frame: frame(previous.answer_document), loaded: false, guessed: previous.guessed, resume: at });
         return;
       }
       case "correct": {
         if (at.kind !== "undo") {
           return;
         }
+        // The mark goes with the grade only if it was changed, so a grade alone leaves the recorded one.
+        const mark = at.guessed === at.previous.guessed ? {} : { guessed: at.guessed };
         const done = await attempt(at, async () => {
-          warningsReport(await deps.run("review_correct", { review_event_id: at.previous.review_event_id, grade: action.grade }));
+          warningsReport(await deps.run("review_correct", { review_event_id: at.previous.review_event_id, grade: action.grade, ...mark }));
+        });
+        if (done) {
+          undoReturn(at, timeMs);
+        }
+        return;
+      }
+      case "correct-mark": {
+        if (at.kind !== "undo") {
+          return;
+        }
+        const done = await attempt(at, async () => {
+          warningsReport(await deps.run("review_correct", { review_event_id: at.previous.review_event_id, guessed: at.guessed }));
         });
         if (done) {
           undoReturn(at, timeMs);

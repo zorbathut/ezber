@@ -15,29 +15,97 @@ import type {
 
 export type SettingsParsed = { readonly ok: true; readonly request: SettingsSetRequest } | { readonly ok: false; readonly message: string };
 
+/** A setting the form edits: every number in `StatusSettings`. */
+export type SettingsKey = Exclude<keyof StatusSettings, "scheduler_event_id" | "indicator_event_id">;
+
+/** Where Home shows a setting: with the scheduler's, with the usefulness indicator's (which nothing uses yet), or with the efficiency cut-offs, which are the model's estimate. */
+export type SettingsGroup = "scheduler" | "indicator" | "efficiency";
+
+export type SettingsField = {
+  readonly key: SettingsKey;
+  readonly group: SettingsGroup;
+  readonly label: string;
+  /** The form shows the stored value divided by this: seconds for a gap the core keeps in milliseconds. */
+  readonly formDivisor: number;
+  /** Why a value (already a non-negative number) is not one of this field's, if it is not; the core checks the rules across fields. */
+  readonly refuse: (value: number) => string | undefined;
+};
+
+function positive(what: string): (value: number) => string | undefined {
+  return (value) => (value > 0 ? undefined : `${what} must be more than 0.`);
+}
+
+/** Every setting, in the order Home shows them. */
+export const SETTINGS_FIELDS: readonly SettingsField[] = [
+  {
+    key: "recall_threshold",
+    group: "scheduler",
+    label: "Recall threshold",
+    formDivisor: 1,
+    refuse: (value) => (value > 0 && value < 1 ? undefined : "The recall threshold must be between 0 and 1, both left out."),
+  },
+  { key: "reshow_gap_ms", group: "scheduler", label: "Re-show gap (seconds)", formDivisor: 1000, refuse: () => undefined },
+  {
+    key: "amount_min_minutes",
+    group: "indicator",
+    label: "Minimum amount worth sitting down for (minutes)",
+    formDivisor: 1,
+    refuse: positive("The minimum amount"),
+  },
+  {
+    key: "amount_max_minutes",
+    group: "indicator",
+    label: "More than this waiting means work now (minutes)",
+    formDivisor: 1,
+    refuse: positive("The amount that means work now"),
+  },
+  {
+    key: "urgent_reference_multiple",
+    group: "indicator",
+    label: "Urgent cut-off (times the reference rate)",
+    formDivisor: 1,
+    refuse: positive("The urgent cut-off"),
+  },
+  { key: "daily_target_minutes", group: "indicator", label: "Target daily work (minutes)", formDivisor: 1, refuse: positive("The target daily work") },
+  { key: "efficiency_good", group: "efficiency", label: "Good: at or above", formDivisor: 1, refuse: positive("The good cut-off") },
+  { key: "efficiency_fair", group: "efficiency", label: "Fair: at or above", formDivisor: 1, refuse: positive("The fair cut-off") },
+  { key: "efficiency_low", group: "efficiency", label: "Low: at or above", formDivisor: 1, refuse: positive("The low cut-off") },
+];
+
+export type SettingsTexts = Readonly<Record<SettingsKey, string>>;
+
 const NUMBER = /^\s*\d+(\.\d+)?\s*$|^\s*\.\d+\s*$/;
 
-/** The settings form's text as a request carrying only what changed. The form checks the shape; the core checks the range of what it accepts (and its refusal is shown). */
-export function settingsParse(thresholdText: string, reshowGapSecondsText: string, current: StatusSettings): SettingsParsed {
-  if (!NUMBER.test(thresholdText)) {
-    return { ok: false, message: "The recall threshold must be a number between 0 and 1, such as 0.85." };
+/** The form's text for each setting, in the field's unit. */
+export function settingsTexts(current: StatusSettings): SettingsTexts {
+  const texts: Partial<Record<SettingsKey, string>> = {};
+  for (const field of SETTINGS_FIELDS) {
+    texts[field.key] = String(current[field.key] / field.formDivisor);
   }
-  const threshold = Number(thresholdText);
-  if (!(threshold > 0 && threshold < 1)) {
-    return { ok: false, message: "The recall threshold must be between 0 and 1, both left out." };
+  // Every key was set above: SETTINGS_FIELDS has a field for each (pinned by a test).
+  return texts as SettingsTexts;
+}
+
+/** The settings form's text as a request carrying only what changed. The form checks each value's shape; the core checks the ranges and the rules across settings (and its refusal is shown). */
+export function settingsParse(texts: SettingsTexts, current: StatusSettings): SettingsParsed {
+  const request: { -readonly [K in SettingsKey]?: number } = {};
+  for (const field of SETTINGS_FIELDS) {
+    const text = texts[field.key];
+    if (!NUMBER.test(text)) {
+      return { ok: false, message: `${field.label}: give a number, such as ${current[field.key] / field.formDivisor}.` };
+    }
+    const shown = Number(text);
+    const refused = field.refuse(shown);
+    if (refused !== undefined) {
+      return { ok: false, message: refused };
+    }
+    // A divided field is kept in whole units of the core's.
+    const value = field.formDivisor === 1 ? shown : Math.round(shown * field.formDivisor);
+    if (value !== current[field.key]) {
+      request[field.key] = value;
+    }
   }
-  if (!NUMBER.test(reshowGapSecondsText)) {
-    return { ok: false, message: "The re-show gap must be a number of seconds, such as 60." };
-  }
-  const reshowGapMs = Math.round(Number(reshowGapSecondsText) * 1000);
-  const request: SettingsSetRequest = {};
-  if (threshold !== current.recall_threshold) {
-    request.recall_threshold = threshold;
-  }
-  if (reshowGapMs !== current.reshow_gap_ms) {
-    request.reshow_gap_ms = reshowGapMs;
-  }
-  if (request.recall_threshold === undefined && request.reshow_gap_ms === undefined) {
+  if (Object.keys(request).length === 0) {
     return { ok: false, message: "Nothing changed." };
   }
   return { ok: true, request };
@@ -78,7 +146,7 @@ export function homeNotices(status: Status): string[] {
     lines.push(`${status.events_unknown} events are of kinds this version does not know (kept, not used).`);
   }
   for (const skipped of status.settings_unusable) {
-    lines.push(`Settings event ${skipped.event_id} is skipped: ${skipped.reason}`);
+    lines.push(`Settings event ${skipped.event_id}: ${skipped.reason}`);
   }
   for (const skipped of status.models_unusable) {
     lines.push(`Model event ${skipped.event_id} is skipped: ${skipped.reason}`);

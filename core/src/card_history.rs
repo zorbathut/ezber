@@ -4,7 +4,9 @@
 //!
 //! **Order and time of Ezber's own events.** Ezber's events are ordered by their place in the log (`seq`), never by their times: a clock can stand still or step back. Corrections carry no time at all (the latest in the log wins). A review is timed by the core's clock when its answer reached it (the grade, or the stuck press), the clock the scheduler runs on; and so that a clock stepping back can neither reorder a card's reviews nor make its history invalid, the time used is the running maximum, over the card's reviews in log order, of those receipt times. The raw times stay in the log, untouched; the front end's own stamps are kept there for analysis.
 //!
-//! **Events this version cannot interpret** never fail anything: each is left out and reported as a `CardNotice`. A review with a grade of 1 to 4 is a graded review whatever its response mode or reveal button says (a later version's typed answer is still a self-assessed grade here); a stuck press without a grade is a failure; any other review without a usable grade, a review of a card that is not an Anki card's, and a correction of a review not used or with an unusable grade are reported and left out, the rest of the card's history standing. A review that is left out still counts as a showing, since the card was in front of the user.
+//! **Events this version cannot interpret** never fail anything: each is left out and reported as a `CardNotice`. A review with a grade of 1 to 4 is a graded review whatever its response mode or reveal button says (a later version's typed answer is still a self-assessed grade here); a stuck press without a grade is a failure; any other review without a usable grade, a review of a card that is not an Anki card's, and a correction of a review not used, with an unusable grade, or carrying neither a grade nor a guess mark are reported and left out, the rest of the card's history standing. A review that is left out still counts as a showing, since the card was in front of the user.
+//!
+//! **Guesses.** A review's guess mark (absent meaning not marked) and a correction's go to the history rule, which counts a guessed answer as not recalled (`history::HistoryInForce::model_grade`); the pressed grade stays in the log. A mark another writer put on a stuck press, which our writer never does, changes nothing (a stuck press is not recalled either way) and is reported.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -14,8 +16,8 @@ use crate::deck_handover::{Conflict, ConflictKind, DeckSeen, conflicts_find, dec
 use crate::event::{EventRevealButton, EventReview, card_id_anki_parse};
 use crate::event_ledger::{EventLedger, LedgerEntry};
 use crate::history::{
-    Grade, HistoryAnkiRow, HistoryCard, HistoryCorrection, HistoryEzberReview, HistoryInstance,
-    HistoryResponse,
+    Grade, HistoryAnkiRow, HistoryCard, HistoryCorrection, HistoryError, HistoryEzberReview,
+    HistoryInForce, HistoryInstance, HistoryResponse, ezber_in_force,
 };
 use crate::store::Store;
 
@@ -83,6 +85,31 @@ impl CardInputs {
         )
     }
 
+    /// How many of the card's reviews have a grade in force marked as a guess.
+    pub fn reviews_guessed(&self) -> Result<usize, HistoryError> {
+        Ok(ezber_in_force(&self.reviews, &self.corrections)?
+            .iter()
+            .filter(|in_force| in_force.grade.is_some() && in_force.guessed)
+            .count())
+    }
+
+    /// The grade and guess mark in force for one of the card's reviews after its corrections; None if the review is not among those used.
+    pub fn review_in_force(
+        &self,
+        review_event_id: &str,
+    ) -> Result<Option<HistoryInForce>, HistoryError> {
+        let Some(index) = self
+            .reviews
+            .iter()
+            .position(|review| review.review_id == review_event_id)
+        else {
+            return Ok(None);
+        };
+        Ok(Some(
+            ezber_in_force(&self.reviews, &self.corrections)?[index],
+        ))
+    }
+
     fn shown_at(&mut self, time_ms: i64) {
         self.last_shown_ms = self.last_shown_ms.max(Some(time_ms));
     }
@@ -100,6 +127,7 @@ impl CardInputs {
             seq: entry.seq,
             time_ms,
             response,
+            guessed: entry.payload.guessed == Some(true),
         });
         Ok(())
     }
@@ -109,10 +137,18 @@ impl CardInputs {
         &mut self,
         seq: i64,
         review_event_id: &str,
-        grade: u8,
+        grade: Option<u8>,
+        guessed: Option<bool>,
     ) -> Result<(), String> {
-        let grade = Grade::from_rating(i64::from(grade))
-            .ok_or_else(|| format!("its grade {grade} is not 1 to 4"))?;
+        if grade.is_none() && guessed.is_none() {
+            return Err("it changes neither the grade nor the guess mark".to_string());
+        }
+        let grade = grade
+            .map(|grade| {
+                Grade::from_rating(i64::from(grade))
+                    .ok_or_else(|| format!("its grade {grade} is not 1 to 4"))
+            })
+            .transpose()?;
         if self
             .reviews
             .iter()
@@ -126,6 +162,7 @@ impl CardInputs {
             review_id: review_event_id.to_string(),
             seq,
             grade,
+            guessed,
         });
         Ok(())
     }
@@ -225,6 +262,7 @@ pub fn cards_inputs(
                             entry.seq,
                             review_id,
                             entry.payload.grade,
+                            entry.payload.guessed,
                         ),
                     ),
                     None => (
@@ -254,6 +292,22 @@ pub fn cards_inputs(
                 event_id: event_id.clone(),
                 reason,
             });
+        }
+    }
+    // A guess mark on a stuck press no correction has graded, from the review or a correction: not one our writer makes, and meaningless, so reported.
+    for (card_id, card) in &inputs.cards {
+        let Ok(in_force) = ezber_in_force(&card.reviews, &card.corrections) else {
+            // A card whose reviews cannot be put together is reported as a whole when its history is built.
+            continue;
+        };
+        for (review, in_force) in card.reviews.iter().zip(in_force) {
+            if in_force.grade.is_none() && in_force.guessed {
+                inputs.notices.push(CardNotice {
+                    card_id: Some(*card_id),
+                    event_id: review.review_id.clone(),
+                    reason: "it is a stuck press marked as a guess; a stuck press is not recalled, marked or not, so the mark is ignored".to_string(),
+                });
+            }
         }
     }
     inputs

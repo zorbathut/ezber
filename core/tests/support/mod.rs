@@ -229,6 +229,18 @@ pub fn store_open_mode(dir: &Path, mode: StoreOpenMode) -> Result<Store, ezber_c
     )
 }
 
+/// A change of the scheduler's two settings only, the others kept.
+pub fn settings_scheduler(
+    recall_threshold: Option<f32>,
+    reshow_gap_ms: Option<i64>,
+) -> ezber_core::settings::SettingsChange {
+    ezber_core::settings::SettingsChange {
+        recall_threshold,
+        reshow_gap_ms,
+        ..Default::default()
+    }
+}
+
 /// A user error's variant, or a panic naming what came back instead.
 pub fn error_user<T>(result: Result<T, ezber_core::Error>) -> ezber_core::ErrorUser {
     match result {

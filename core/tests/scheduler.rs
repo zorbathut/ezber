@@ -493,6 +493,7 @@ fn the_real_model_schedules_a_failed_card_after_the_gap() {
                 seq: index as i64,
                 time_ms,
                 response: HistoryResponse::Graded(grade),
+                guessed: false,
             })
             .collect();
         let history = HistoryCard::from_reviews(&[], &reviews, &[]).unwrap();

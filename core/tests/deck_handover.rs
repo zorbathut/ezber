@@ -514,7 +514,7 @@ fn merged_anki_and_ezber_histories_match_the_rule_applied_by_hand() {
         } else {
             let received_ms = scene.clock.peek();
             let event = session
-                .review_grade(Grade::Hard, 3, 4, vec![])
+                .review_grade(Grade::Hard, false, 3, 4, vec![])
                 .unwrap()
                 .event;
             answered.push((
@@ -528,7 +528,7 @@ fn merged_anki_and_ezber_histories_match_the_rule_applied_by_hand() {
         assert!(written.time_ms > reveal_received_ms);
     }
     let correction = session
-        .review_correct(&answered[0].0, Grade::Easy)
+        .review_correct(&answered[0].0, Some(Grade::Easy), None)
         .unwrap()
         .event;
     let anki = [
@@ -552,12 +552,14 @@ fn merged_anki_and_ezber_histories_match_the_rule_applied_by_hand() {
             seq: *seq,
             time_ms: *time_ms,
             response: *response,
+            guessed: false,
         })
         .collect();
     let corrections = [HistoryCorrection {
         review_id: answered[0].0.clone(),
         seq: correction.seq,
-        grade: Grade::Easy,
+        grade: Some(Grade::Easy),
+        guessed: None,
     }];
     let by_hand = HistoryCard::from_reviews(&anki, &ezber, &corrections).unwrap();
     let inputs = learned_inputs(&mut session);

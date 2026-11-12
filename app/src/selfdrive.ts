@@ -1,6 +1,6 @@
 // The self-drive mode of development builds (see `app/src-tauri/src/selfdrive.rs`): runs a script through the app's real handlers, pressing keys by dispatching keyboard events to the window and buttons by clicking them, snapshotting the webview at each step and logging to the console (which the development build sends to stdout). Compiled into development builds only (`__EZBER_SELFDRIVE__`).
 //
-// Script `stage4[:threshold=<t>][:handover=<deck id>][:hold=yes]`: home; import from the suggested path; start; show answer; Good, then (standing for the window being away, which the script cannot really do) the next card comes up while away and the window comes back after a while; I'm stuck; continue; undo, leave it; undo, correct the stuck press to Good; undo again to see the correction; back. With `hold=yes`, the first card stays up for two minutes first, for a signal to interrupt. Then, if given, set the recall threshold and hand over the deck through the home screen, start again, show the answer, and close the window with the card up.
+// Script `stage4[:threshold=<t>][:handover=<deck id>][:hold=yes][:import=<absolute path>]`: home; with `import=`, import the collection at that path (only then: the self-drive never imports from a path it was not given, and the app suggests none while self-driving); start; show answer; mark it a guess (`g`); Good, then (standing for the window being away, which the script cannot really do) the next card comes up while away and the window comes back after a while; I'm stuck; continue; undo, leave it; undo, correct the stuck press to Good; undo again to see the correction; leave it; show answer, mark a guess, Good; undo to see the mark, toggle it, leave it; if a new card is offered, ask for one to see its "New to me" button; back; the settings form. With `hold=yes`, the first card stays up for two minutes first, for a signal to interrupt. Then, if given, set the recall threshold and hand over the deck through the home screen, start again, show the answer, and close the window with the card up.
 
 import type { AppModel } from "./app-model.svelte";
 import type { CommandRun } from "./ipc";
@@ -28,9 +28,15 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-type Script = { readonly threshold: string | undefined; readonly handover: string | undefined; readonly hold: boolean };
+export type SelfdriveScript = {
+  readonly threshold: string | undefined;
+  readonly handover: string | undefined;
+  readonly hold: boolean;
+  /** The collection to import, an absolute path; nothing is imported without it. */
+  readonly import: string | undefined;
+};
 
-function scriptParse(text: string): Script {
+export function selfdriveScriptParse(text: string): SelfdriveScript {
   const [name, ...options] = text.split(":");
   if (name !== "stage4") {
     throw new Error(`unknown self-drive script ${name}`);
@@ -42,12 +48,16 @@ function scriptParse(text: string): Script {
       throw new Error(`self-drive option ${option} is not name=value`);
     }
     const key = option.slice(0, equals);
-    if (key !== "threshold" && key !== "handover" && key !== "hold") {
+    if (key !== "threshold" && key !== "handover" && key !== "hold" && key !== "import") {
       throw new Error(`unknown self-drive option ${key}`);
     }
     values.set(key, option.slice(equals + 1));
   }
-  return { threshold: values.get("threshold"), handover: values.get("handover"), hold: values.get("hold") === "yes" };
+  const importPath = values.get("import");
+  if (importPath !== undefined && !importPath.startsWith("/")) {
+    throw new Error(`self-drive option import=${importPath}: give the collection's absolute path`);
+  }
+  return { threshold: values.get("threshold"), handover: values.get("handover"), hold: values.get("hold") === "yes", import: importPath };
 }
 
 export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Promise<void> {
@@ -141,18 +151,30 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     const at = review();
     return at?.kind === "question" || at?.kind === "answer" ? at.card.card_id : undefined;
   };
+  const frameGeneration = () => {
+    const at = review();
+    return at !== undefined && "frame" in at ? at.frame.generation : 0;
+  };
   const undoText = () => document.querySelector("[data-undo-recorded]")?.textContent ?? "(no undo text)";
+  const buttonTexts = () => [...document.querySelectorAll("footer button")].map((button) => JSON.stringify(button.textContent?.trim())).join(", ");
+  const guessMarked = () => {
+    const at = review();
+    return idle() && (at?.kind === "answer" || at?.kind === "undo") && at.guessed;
+  };
 
   try {
-    const script = scriptParse(scriptText);
+    const script = selfdriveScriptParse(scriptText);
     log(`script ${scriptText}`);
     await waitFor("the home screen", homeReady);
     await snap("home");
 
-    await click("import");
-    await waitFor("the import to start", () => app.model.importing);
-    await waitFor("the import to finish", homeReady);
-    await snap("imported");
+    if (script.import !== undefined) {
+      fill("collection-path", script.import);
+      await click("import");
+      await waitFor("the import to start", () => app.model.importing);
+      await waitFor("the import to finish", homeReady);
+      await snap("imported");
+    }
 
     await click("start");
     await waitFor("a question on screen", questionShown);
@@ -164,7 +186,9 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     }
     key(" ");
     await waitFor("the answer on screen", answerLoaded("show"));
-    await snap("answer");
+    key("g");
+    await waitFor("the guess mark", guessMarked);
+    await snap("answer-guessed");
     const graded = cardId();
     key("3");
     away(true);
@@ -199,9 +223,40 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     await snap("undo-corrected");
     await click("undo-leave");
     await waitFor("the same card again", () => questionShown() && cardId() === up);
+    key(" ");
+    await waitFor("the answer on screen", answerLoaded("show"));
+    key("g");
+    await waitFor("the guess mark", guessMarked);
+    const gradedFrame = frameGeneration();
+    key("3");
+    // A guessed pass is a failure, so the same card may come straight back: wait for a new question, not another card.
+    await waitFor("the question after the guessed card", () => questionShown() && frameGeneration() > gradedFrame);
+    key("u");
+    await waitFor("the undo view", undoLoaded);
+    log(`undo says: ${undoText()}; buttons ${buttonTexts()}`);
+    await snap("undo-guessed");
+    key("g");
+    await waitFor("the mark toggled", () => !guessMarked());
+    log(`toggled: buttons ${buttonTexts()}`);
+    await snap("undo-guess-toggled");
+    await click("undo-leave");
+    await waitFor("the card up again", questionShown);
+    if (app.model.review?.actions.some((action) => action.kind === "new") === true) {
+      key("n");
+      await waitFor("a new card's question", () => {
+        const at = review();
+        return questionShown() && at?.kind === "question" && at.card.pick === "new";
+      });
+      log(`new card: buttons ${buttonTexts()}`);
+      await snap("new-card");
+    } else {
+      log("no new card is offered here, so the New to me button is not shown");
+    }
     await click("back");
     await waitFor("the home screen again", homeReady);
     await snap("home-after");
+    element('[data-action="settings-save"]').scrollIntoView();
+    await snap("settings-form");
 
     if (script.threshold !== undefined) {
       fill("recall-threshold", script.threshold);

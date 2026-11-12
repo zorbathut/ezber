@@ -741,6 +741,10 @@
               "minimum": 1,
               "type": "integer"
             },
+            "guessed": {
+              "description": "The guess mark in force for it, likewise; a stuck press is never one.",
+              "type": "boolean"
+            },
             "question_document": {
               "type": "string"
             },
@@ -766,7 +770,8 @@
             "answer_document",
             "answer_sounds",
             "review_event_id",
-            "reveal_button"
+            "reveal_button",
+            "guessed"
           ],
           "type": "object"
         }
@@ -1484,7 +1489,7 @@
               "description": "The model this one replaced, if a usable one was in use before it."
             },
             "reviews_after_cutoff": {
-              "description": "Graded reviews answered after its data cutoff.",
+              "description": "Reviews answered after its data cutoff, stuck presses and guesses included.",
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
@@ -1858,8 +1863,32 @@
         "StatusSettings": {
           "additionalProperties": false,
           "properties": {
-            "event_id": {
-              "description": "The settings event in force; absent for the defaults.",
+            "amount_max_minutes": {
+              "format": "double",
+              "type": "number"
+            },
+            "amount_min_minutes": {
+              "description": "The usefulness indicator's settings (see `ezber_core::settings::Settings`); nothing uses them yet.",
+              "format": "double",
+              "type": "number"
+            },
+            "daily_target_minutes": {
+              "format": "double",
+              "type": "number"
+            },
+            "efficiency_fair": {
+              "format": "double",
+              "type": "number"
+            },
+            "efficiency_good": {
+              "format": "double",
+              "type": "number"
+            },
+            "efficiency_low": {
+              "format": "double",
+              "type": "number"
+            },
+            "indicator_event_id": {
               "type": "string"
             },
             "recall_threshold": {
@@ -1869,11 +1898,27 @@
             "reshow_gap_ms": {
               "format": "int64",
               "type": "integer"
+            },
+            "scheduler_event_id": {
+              "description": "The settings events the scheduler's and the indicator's values come from; absent for the defaults.",
+              "type": "string"
+            },
+            "urgent_reference_multiple": {
+              "description": "A multiple of the indicator's reference rate, not a rate.",
+              "format": "double",
+              "type": "number"
             }
           },
           "required": [
             "recall_threshold",
-            "reshow_gap_ms"
+            "reshow_gap_ms",
+            "amount_min_minutes",
+            "amount_max_minutes",
+            "urgent_reference_multiple",
+            "daily_target_minutes",
+            "efficiency_good",
+            "efficiency_fair",
+            "efficiency_low"
           ],
           "type": "object"
         },

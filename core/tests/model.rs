@@ -36,6 +36,7 @@ fn instance(entries: &[(i64, Grade)]) -> HistoryInstance {
             seq: index as i64,
             time_ms,
             response: HistoryResponse::Graded(grade),
+            guessed: false,
         })
         .collect();
     let card = HistoryCard::from_reviews(&[], &ezber, &[]).unwrap();
@@ -746,6 +747,7 @@ fn anki_and_ezber_halves_of_one_history_give_one_state() {
             seq: 0,
             time_ms: 2 * DAY_MS,
             response: HistoryResponse::Stuck,
+            guessed: false,
         }],
         &[],
     )

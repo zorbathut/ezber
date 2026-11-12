@@ -32,7 +32,17 @@ const STATUS: Status = {
   cards_left: [],
   decks_missing: [],
   models_unusable: [],
-  settings: { recall_threshold: 0.85, reshow_gap_ms: 60000 },
+  settings: {
+    recall_threshold: 0.85,
+    reshow_gap_ms: 60000,
+    amount_min_minutes: 2,
+    amount_max_minutes: 30,
+    urgent_reference_multiple: 1.5,
+    daily_target_minutes: 20,
+    efficiency_good: 0.9,
+    efficiency_fair: 0.7,
+    efficiency_low: 0.4,
+  },
   settings_unusable: [],
   reviews: 0,
   reviews_scripted: 0,
@@ -80,6 +90,25 @@ describe("the IPC boundary", () => {
       await expect(ipcCreate(invokeReturning(value))("review_next", null), JSON.stringify(value)).rejects.toBeInstanceOf(ErrorBoundary);
     }
     await expect(ipcCreate(invokeReturning({ ...STATUS, outlook: { kind: "ready" } }))("status", null)).rejects.toBeInstanceOf(ErrorBoundary);
+  });
+
+  it("requires the guess mark on the previous card and the indicator's settings in the status", async () => {
+    const previous = {
+      card_id: "anki:1",
+      question_document: "q",
+      question_sounds: [],
+      answer_document: "a",
+      answer_sounds: [],
+      review_event_id: "r",
+      reveal_button: "show",
+      grade: 3,
+      guessed: true,
+    };
+    await expect(ipcCreate(invokeReturning({ kind: "previous", previous }))("review_previous", null)).resolves.toEqual({ kind: "previous", previous });
+    const { guessed: _guessed, ...unmarked } = previous;
+    await expect(ipcCreate(invokeReturning({ kind: "previous", previous: unmarked }))("review_previous", null)).rejects.toBeInstanceOf(ErrorBoundary);
+    const { efficiency_low: _low, ...settings } = STATUS.settings;
+    await expect(ipcCreate(invokeReturning({ ...STATUS, settings }))("status", null)).rejects.toBeInstanceOf(ErrorBoundary);
   });
 
   it("turns an error report into a typed error and anything else into a boundary error", async () => {

@@ -84,11 +84,13 @@ function frameLoaded(generation: number, timeMs: number): void {
       <button
         type="button"
         class:primary={action.kind === "reveal" && action.button === "show"}
+        class:pressed={action.kind === "guess" && "guessed" in state && state.guessed}
+        aria-pressed={action.kind === "guess" ? "guessed" in state && state.guessed : undefined}
         data-action={reviewActionId(action)}
         disabled={view.busy}
         onclick={(event) => act(action, event)}
       >
-        {reviewActionLabel(action)}{#if keyHint(action) !== ""}<kbd>{keyHint(action)}</kbd>{/if}
+        {reviewActionLabel(action, state)}{#if keyHint(action) !== ""}<kbd>{keyHint(action)}</kbd>{/if}
       </button>
     {/each}
   </footer>
@@ -122,6 +124,10 @@ function frameLoaded(generation: number, timeMs: number): void {
     border-top: 1px solid var(--border);
     justify-content: center;
     min-height: 2.4em;
+  }
+  .pressed {
+    outline: 2px solid var(--border);
+    font-weight: bold;
   }
   .message {
     flex: 1;

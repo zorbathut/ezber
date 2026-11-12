@@ -6,9 +6,11 @@ import {
   type ReviewKeyEvent,
   type ReviewState,
   reviewActionId,
+  reviewActionLabel,
   reviewActions,
   reviewControllerCreate,
   reviewKeyEventAction,
+  reviewPreviousText,
   timerDue,
 } from "./review-screen";
 
@@ -85,6 +87,7 @@ const PREVIOUS: ReviewPreviousCard = {
   answer_sounds: [sound("p.mp3")],
   review_event_id: "event-review",
   reveal_button: "stuck",
+  guessed: false,
 };
 const PREVIOUS_ANSWER: Responder = () => ({ kind: "previous", previous: PREVIOUS });
 
@@ -184,12 +187,21 @@ describe("review actions", () => {
     expect(reviewKeyEventAction(allowed(question, false), key("n", 0)), "no new card when none exists").toBeUndefined();
     expect(reviewKeyEventAction(allowed({ ...question, card: card(1, 2) }, false), key("n", 0))).toEqual({ kind: "new" });
     expect(reviewKeyEventAction(allowed({ ...question, shown: false }, true), key(" ", 0)), "nothing before the frame has loaded").toBeUndefined();
-    const answer: ReviewState = { kind: "answer", card: card(1), button: "show", frame: { document: "", generation: 2 }, sounds: [], answerShownMs: undefined };
+    const answer: ReviewState = {
+      kind: "answer",
+      card: card(1),
+      button: "show",
+      frame: { document: "", generation: 2 },
+      sounds: [],
+      answerShownMs: undefined,
+      guessed: false,
+    };
     expect(allowed(answer, false).map(reviewActionId)).toEqual(["back"]);
-    expect(allowed({ ...answer, answerShownMs: 5 }, true).map(reviewActionId)).toEqual(["grade-1", "grade-2", "grade-3", "grade-4", "undo", "back"]);
+    expect(allowed({ ...answer, answerShownMs: 5 }, true).map(reviewActionId)).toEqual(["grade-1", "grade-2", "grade-3", "grade-4", "guess", "undo", "back"]);
+    expect(reviewKeyEventAction(allowed({ ...answer, answerShownMs: 5 }, false), key("g", 0))).toEqual({ kind: "guess" });
     expect(reviewKeyEventAction(allowed({ ...answer, answerShownMs: 5 }, false), key(" ", 0)), "space does not grade").toBeUndefined();
     const stuck: ReviewState = { ...answer, button: "stuck", answerShownMs: 5, sounds: [sound("a.mp3")] };
-    expect(allowed(stuck, false).map(reviewActionId)).toEqual(["continue", "replay", "back"]);
+    expect(allowed(stuck, false).map(reviewActionId), "a stuck press cannot be a guess").toEqual(["continue", "replay", "back"]);
     expect(reviewKeyEventAction(allowed(stuck, false), key("Enter", 0))).toEqual({ kind: "continue" });
     expect(allowed({ kind: "nothing", nextAtMs: undefined, newAvailable: 0 }, true).map(reviewActionId)).toEqual(["undo", "back"]);
   });
@@ -201,6 +213,44 @@ describe("review actions", () => {
     for (const modifier of ["ctrlKey", "altKey", "metaKey"] as const) {
       expect(reviewKeyEventAction(actions, key("u", 0, { [modifier]: true })), modifier).toBeUndefined();
     }
+  });
+});
+
+describe("guesses and new cards", () => {
+  const question: ReviewState = { kind: "question", card: card(1), frame: { document: "", generation: 1 }, shown: true };
+  const answer: ReviewState = {
+    kind: "answer",
+    card: card(1),
+    button: "show",
+    frame: { document: "", generation: 2 },
+    sounds: [],
+    answerShownMs: 5,
+    guessed: false,
+  };
+
+  it("call the second reveal button New to me on a new card's first showing, the same stuck press by the same key", () => {
+    const newCard: ReviewState = { ...question, card: { ...card(1), pick: "new", predicted_recall: undefined, rank: undefined } };
+    const stuck = { kind: "reveal", button: "stuck" } as const;
+    expect(reviewActions(newCard, false)).toContainEqual(stuck);
+    expect(reviewKeyEventAction(reviewActions(newCard, false), key("s", 0))).toEqual(stuck);
+    const label = reviewActionLabel(stuck, newCard);
+    expect(label).not.toBe(reviewActionLabel(stuck, question));
+    expect(label.length).toBeGreaterThan(0);
+    expect(reviewActionLabel({ kind: "reveal", button: "show" }, newCard)).toBe(reviewActionLabel({ kind: "reveal", button: "show" }, question));
+  });
+
+  it("show the mark on the grade buttons and the toggle while it is set", () => {
+    const marked: ReviewState = { ...answer, guessed: true };
+    for (const grade of [1, 2, 3, 4] as const) {
+      const action = { kind: "grade", grade } as const;
+      expect(reviewActionLabel(action, marked)).not.toBe(reviewActionLabel(action, answer));
+    }
+    expect(reviewActionLabel({ kind: "guess" }, marked)).not.toBe(reviewActionLabel({ kind: "guess" }, answer));
+  });
+
+  it("say in the undo view when the review was marked as a guess", () => {
+    const graded: ReviewPreviousCard = { ...PREVIOUS, reveal_button: "show", grade: 3 };
+    expect(reviewPreviousText({ ...graded, guessed: true })).not.toBe(reviewPreviousText(graded));
   });
 });
 
@@ -296,7 +346,9 @@ describe("the review controller", () => {
     s.controller.focusChanged(true, 2_700);
     s.core.queue("review_next", presented(2));
     await s.controller.key(key("3", 3_000));
-    expect(s.core.named("review_grade")).toEqual([{ grade: 3, answer_shown_ms: 2_500, answered_ms: 3_000, focus_lapses: [{ lost_ms: 2_700 }] }]);
+    expect(s.core.named("review_grade")).toEqual([
+      { grade: 3, guessed: false, answer_shown_ms: 2_500, answered_ms: 3_000, focus_lapses: [{ lost_ms: 2_700 }] },
+    ]);
     expect(s.core.calls.at(-1)?.name).toBe("review_next");
     expect(s.controller.view().undoAvailable).toBe(true);
     const next = state(s.controller);
@@ -381,8 +433,8 @@ describe("the review controller", () => {
     s.core.queue("review_next", presented(2));
     await s.controller.key(key("4", 3_500));
     expect(s.core.named("review_grade")).toEqual([
-      { grade: 4, answer_shown_ms: 2_500, answered_ms: 3_000, focus_lapses: [{ lost_ms: 2_600, regained_ms: 2_650 }] },
-      { grade: 4, answer_shown_ms: 2_500, answered_ms: 3_500, focus_lapses: [{ lost_ms: 2_600, regained_ms: 2_650 }] },
+      { grade: 4, guessed: false, answer_shown_ms: 2_500, answered_ms: 3_000, focus_lapses: [{ lost_ms: 2_600, regained_ms: 2_650 }] },
+      { grade: 4, guessed: false, answer_shown_ms: 2_500, answered_ms: 3_500, focus_lapses: [{ lost_ms: 2_600, regained_ms: 2_650 }] },
     ]);
   });
 
@@ -478,7 +530,7 @@ describe("the review controller", () => {
     s.core.queue("review_next", presented(3));
     await s.controller.key(key("4", 5_000));
     expect(s.core.named("review_grade")).toEqual([
-      { grade: 4, answer_shown_ms: 3_600, answered_ms: 5_000, focus_lapses: [{ lost_ms: 4_000, regained_ms: 4_500 }] },
+      { grade: 4, guessed: false, answer_shown_ms: 3_600, answered_ms: 5_000, focus_lapses: [{ lost_ms: 4_000, regained_ms: 4_500 }] },
     ]);
   });
 
@@ -564,6 +616,115 @@ describe("the review controller", () => {
     await s.controller.key(key("u", 4_000));
     await s.controller.close();
     expect(s.core.named("review_abandon")).toEqual([{ answer_shown_ms: undefined, focus_lapses: [{ lost_ms: 4_000 }] }]);
+  });
+
+  it("g marks the grade as a guess before grading, toggles, and grading sends the mark", async () => {
+    const s = scene();
+    await questionShown(s, 1_000);
+    s.core.queue("review_reveal", ANSWER);
+    await s.controller.key(key(" ", 2_000));
+    await s.controller.key(key("g", 2_050));
+    const loading = state(s.controller);
+    expect(loading.kind === "answer" && loading.guessed, "nothing before the answer has loaded").toBe(false);
+    await loaded(s, 2_100);
+    await s.controller.key(key("g", 2_200));
+    const marked = state(s.controller);
+    expect(marked.kind === "answer" && marked.guessed).toBe(true);
+    await s.controller.key(key("g", 2_300));
+    await s.controller.act({ kind: "guess" }, 2_400);
+    expect(
+      s.core.calls.map((call) => call.name),
+      "the mark is the screen's until the grade",
+    ).toEqual(["review_next", "review_shown", "review_reveal"]);
+    s.core.queue("review_next", presented(2));
+    await s.controller.key(key("4", 3_000));
+    expect(s.core.named("review_grade")).toEqual([{ grade: 4, guessed: true, answer_shown_ms: 2_100, answered_ms: 3_000, focus_lapses: [] }]);
+    // The next card starts unmarked.
+    await loaded(s, 3_100);
+    s.core.queue("review_reveal", ANSWER);
+    await s.controller.key(key(" ", 3_500));
+    await loaded(s, 3_600);
+    const next = state(s.controller);
+    expect(next.kind === "answer" && next.guessed).toBe(false);
+  });
+
+  it("no guess after a stuck press", async () => {
+    const s = scene();
+    await questionShown(s, 1_000);
+    s.core.queue("review_reveal", ANSWER);
+    await s.controller.key(key("s", 2_000));
+    await loaded(s, 2_100);
+    await s.controller.key(key("g", 2_200));
+    const at = state(s.controller);
+    expect(at.kind === "answer" && at.guessed).toBe(false);
+  });
+
+  it("undo shows the mark, can change it alone, and leaving it writes nothing", async () => {
+    const s = scene();
+    await questionShown(s, 1_000);
+    await stuckThenNext(s, 2_000, presented(2));
+    await loaded(s, 3_000);
+    const graded: ReviewPreviousCard = { ...PREVIOUS, reveal_button: "show", grade: 3, guessed: true };
+    s.core.queue(
+      "review_previous",
+      () => ({ kind: "previous", previous: graded }),
+      () => ({ kind: "previous", previous: graded }),
+    );
+    await s.controller.key(key("u", 4_000));
+    await loaded(s, 4_100);
+    const ids = () => s.controller.view().actions.map(reviewActionId);
+    expect(ids()).toEqual(["correct-1", "correct-2", "correct-3", "correct-4", "guess", "replay", "undo-leave", "back"]);
+    await s.controller.key(key("g", 4_200));
+    expect(ids(), "a changed mark can be written alone").toContain("correct-mark");
+    await s.controller.key(key("g", 4_300));
+    expect(ids(), "back as it was: nothing to write").not.toContain("correct-mark");
+    await s.controller.key(key("g", 4_400));
+    await s.controller.act({ kind: "undo-leave" }, 4_500);
+    expect(s.core.named("review_correct"), "leaving it writes nothing, the mark changed or not").toEqual([]);
+    await s.controller.key(key("u", 5_000));
+    await loaded(s, 5_100);
+    await s.controller.key(key("g", 5_200));
+    await s.controller.key(key("Enter", 5_300));
+    expect(s.core.named("review_correct")).toEqual([{ review_event_id: "event-review", guessed: false }]);
+    const back = state(s.controller);
+    expect(back.kind === "question" && back.card.card_id).toBe("anki:2");
+  });
+
+  it("a grade chosen in the undo view carries the mark only when it was changed", async () => {
+    const s = scene();
+    await questionShown(s, 1_000);
+    await stuckThenNext(s, 2_000, presented(2));
+    await loaded(s, 3_000);
+    const graded: ReviewPreviousCard = { ...PREVIOUS, reveal_button: "show", grade: 3 };
+    s.core.queue(
+      "review_previous",
+      () => ({ kind: "previous", previous: graded }),
+      () => ({ kind: "previous", previous: graded }),
+    );
+    await s.controller.key(key("u", 4_000));
+    await loaded(s, 4_100);
+    await s.controller.key(key("2", 4_200));
+    await s.controller.key(key("u", 5_000));
+    await loaded(s, 5_100);
+    await s.controller.key(key("g", 5_200));
+    await s.controller.key(key("1", 5_300));
+    expect(s.core.named("review_correct")).toEqual([
+      { review_event_id: "event-review", grade: 2 },
+      { review_event_id: "event-review", grade: 1, guessed: true },
+    ]);
+  });
+
+  it("a stuck press not graded offers no mark in the undo view", async () => {
+    const s = scene();
+    await questionShown(s, 1_000);
+    await stuckThenNext(s, 2_000, presented(2));
+    await loaded(s, 3_000);
+    s.core.queue("review_previous", PREVIOUS_ANSWER);
+    await s.controller.key(key("u", 4_000));
+    await loaded(s, 4_100);
+    await s.controller.key(key("g", 4_200));
+    expect(s.controller.view().actions.map(reviewActionId)).not.toContain("guess");
+    expect(s.controller.view().actions.map(reviewActionId)).not.toContain("correct-mark");
   });
 
   it("a button the state no longer offers is dropped", async () => {

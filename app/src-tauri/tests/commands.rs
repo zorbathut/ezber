@@ -162,7 +162,13 @@ fn status_describes_the_import_the_decks_the_model_and_the_outlook() {
     let model = status.model.expect("a model");
     assert_eq!(model.source, ezber_app::dto::ModelSource::FrozenFile);
     assert!(model.frozen_path.is_some());
-    assert_eq!(status.settings.event_id, None);
+    assert_eq!(
+        (
+            status.settings.scheduler_event_id.clone(),
+            status.settings.indicator_event_id.clone()
+        ),
+        (None, None)
+    );
     match status.outlook {
         StatusOutlook::Ready {
             candidates,
@@ -325,6 +331,7 @@ fn show_answer_then_grade_writes_one_review_with_the_front_end_times_and_the_app
         &state,
         ReviewGradeRequest {
             grade: 3,
+            guessed: false,
             answer_shown_ms: 6_500,
             answered_ms: 7_000,
             focus_lapses: vec![lapse(6_600, None)],
@@ -394,6 +401,10 @@ fn stuck_then_continue_writes_a_review_without_a_grade_and_a_script_marks_it() {
         (card.pick, card.user_override, card.new_available_other),
         (ReviewPick::New, true, 1)
     );
+    assert_eq!(
+        card.candidates, 1,
+        "the cards due, not the new cards listed beside them"
+    );
     commands::review_shown(&state, ReviewShownRequest { shown_ms: 10_000 }).unwrap();
     commands::review_reveal(
         &state,
@@ -448,6 +459,7 @@ fn undo_shows_the_previous_card_and_corrects_its_grade() {
         &state,
         ReviewGradeRequest {
             grade: 3,
+            guessed: false,
             answer_shown_ms: 3,
             answered_ms: 4,
             focus_lapses: Vec::new(),
@@ -465,7 +477,8 @@ fn undo_shows_the_previous_card_and_corrects_its_grade() {
         &state,
         ReviewCorrectRequest {
             review_event_id: graded.event_id.clone(),
-            grade: 1,
+            grade: Some(1),
+            guessed: None,
         },
     )
     .unwrap();
@@ -545,7 +558,7 @@ fn closing_and_every_so_many_writes_back_the_log_up() {
         &state,
         SettingsSetRequest {
             recall_threshold: Some(0.8),
-            reshow_gap_ms: None,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -557,8 +570,8 @@ fn closing_and_every_so_many_writes_back_the_log_up() {
     commands::settings_set(
         &state,
         SettingsSetRequest {
-            recall_threshold: None,
             reshow_gap_ms: Some(30_000),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -601,7 +614,7 @@ fn errors_cross_as_reports_with_their_kind_and_code() {
         &state,
         SettingsSetRequest {
             recall_threshold: Some(1.5),
-            reshow_gap_ms: None,
+            ..Default::default()
         },
     ));
     assert_eq!(
@@ -625,6 +638,7 @@ fn errors_cross_as_reports_with_their_kind_and_code() {
         &state,
         ReviewGradeRequest {
             grade: 7,
+            guessed: false,
             answer_shown_ms: 1,
             answered_ms: 2,
             focus_lapses: Vec::new(),
@@ -639,14 +653,30 @@ fn errors_cross_as_reports_with_their_kind_and_code() {
         &state,
         ReviewCorrectRequest {
             review_event_id: "nope".to_string(),
-            grade: 2,
+            grade: Some(2),
+            guessed: None,
         },
     ));
     assert_eq!(
         (unknown.kind, unknown.code.as_str()),
         (ErrorKind::User, "review-unknown")
     );
-    for report in [missing, deck, settings, model, transition, grade, unknown] {
+    let empty = error_of(commands::review_correct(
+        &state,
+        ReviewCorrectRequest {
+            review_event_id: "nope".to_string(),
+            grade: None,
+            guessed: None,
+        },
+    ));
+    assert_eq!(
+        (empty.kind, empty.code.as_str()),
+        (ErrorKind::User, "review-unknown"),
+        "the review is looked for first"
+    );
+    for report in [
+        missing, deck, settings, model, transition, grade, unknown, empty,
+    ] {
         assert!(!report.message.is_empty());
     }
 }
@@ -761,6 +791,7 @@ fn nothing_due_says_when_and_counts_new_cards() {
             &state,
             ReviewGradeRequest {
                 grade: 3,
+                guessed: false,
                 answer_shown_ms: 3,
                 answered_ms: 4,
                 focus_lapses: Vec::new(),
@@ -817,7 +848,8 @@ fn undo_says_what_the_previous_review_recorded_and_follows_its_corrections() {
         &state,
         ReviewCorrectRequest {
             review_event_id: stuck.event_id.clone(),
-            grade: 3,
+            grade: Some(3),
+            guessed: None,
         },
     )
     .unwrap();
@@ -901,6 +933,7 @@ fn two_review_steps_at_once_never_interleave() {
                     &state,
                     ReviewGradeRequest {
                         grade: 1 + (index % 4) as u8,
+                        guessed: index % 2 == 0,
                         answer_shown_ms: 3,
                         answered_ms: 4,
                         focus_lapses: Vec::new(),
@@ -925,4 +958,199 @@ fn two_review_steps_at_once_never_interleave() {
             .all(|error| error.kind == ErrorKind::Transition)
     );
     assert_eq!(events(&state).len(), before + 1);
+}
+
+#[test]
+fn a_grade_carries_its_guess_mark_and_undo_can_change_the_mark_alone() {
+    let scene = SessionScene::new();
+    let state = state_ready(&scene);
+    card(commands::review_next(&state).unwrap());
+    commands::review_shown(&state, ReviewShownRequest { shown_ms: 1 }).unwrap();
+    commands::review_reveal(
+        &state,
+        ReviewRevealRequest {
+            button: RevealButton::Show,
+            reveal_ms: 2,
+            focus_lapses: Vec::new(),
+        },
+    )
+    .unwrap();
+    let graded = commands::review_grade(
+        &state,
+        ReviewGradeRequest {
+            grade: 3,
+            guessed: true,
+            answer_shown_ms: 3,
+            answered_ms: 4,
+            focus_lapses: Vec::new(),
+        },
+    )
+    .unwrap();
+    assert_eq!(payload(events(&state).last().unwrap())["guessed"], true);
+    let previous = |state: &AppState| match commands::review_previous(state).unwrap() {
+        ReviewPrevious::Previous { previous } => previous,
+        ReviewPrevious::Nothing => panic!("a review was written"),
+    };
+    assert!(previous(&state).guessed);
+    commands::review_correct(
+        &state,
+        ReviewCorrectRequest {
+            review_event_id: graded.event_id.clone(),
+            grade: None,
+            guessed: Some(false),
+        },
+    )
+    .unwrap();
+    let mut json = payload(events(&state).last().unwrap());
+    json.as_object_mut().unwrap().remove("client");
+    assert_eq!(
+        json,
+        serde_json::json!({"review_event_id": graded.event_id, "guessed": false})
+    );
+    let after = previous(&state);
+    assert_eq!((after.guessed, after.grade), (false, Some(3)));
+    let empty = error_of(commands::review_correct(
+        &state,
+        ReviewCorrectRequest {
+            review_event_id: graded.event_id.clone(),
+            grade: None,
+            guessed: None,
+        },
+    ));
+    assert_eq!(
+        (empty.kind, empty.code.as_str()),
+        (ErrorKind::User, "correction-empty")
+    );
+}
+
+#[test]
+fn a_stuck_press_cannot_be_marked_a_guess_until_it_is_graded() {
+    let scene = SessionScene::new();
+    let state = state_ready(&scene);
+    card(commands::review_next(&state).unwrap());
+    commands::review_shown(&state, ReviewShownRequest { shown_ms: 1 }).unwrap();
+    commands::review_reveal(
+        &state,
+        ReviewRevealRequest {
+            button: RevealButton::Stuck,
+            reveal_ms: 2,
+            focus_lapses: Vec::new(),
+        },
+    )
+    .unwrap();
+    let stuck = commands::review_continue(
+        &state,
+        ReviewContinueRequest {
+            answer_shown_ms: 3,
+            continued_ms: 4,
+            focus_lapses: Vec::new(),
+        },
+    )
+    .unwrap();
+    let refused = error_of(commands::review_correct(
+        &state,
+        ReviewCorrectRequest {
+            review_event_id: stuck.event_id.clone(),
+            grade: None,
+            guessed: Some(true),
+        },
+    ));
+    assert_eq!(
+        (refused.kind, refused.code.as_str()),
+        (ErrorKind::User, "guess-stuck")
+    );
+    commands::review_correct(
+        &state,
+        ReviewCorrectRequest {
+            review_event_id: stuck.event_id.clone(),
+            grade: Some(2),
+            guessed: Some(true),
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn every_setting_is_shown_and_can_be_changed_alone() {
+    let scene = SessionScene::new();
+    let state = state_ready(&scene);
+    let before = commands::status(&state).unwrap().settings;
+    assert_eq!(
+        (
+            before.amount_min_minutes,
+            before.daily_target_minutes,
+            before.scheduler_event_id.clone()
+        ),
+        (2.0, 20.0, None)
+    );
+    commands::settings_set(
+        &state,
+        SettingsSetRequest {
+            daily_target_minutes: Some(25.0),
+            efficiency_fair: Some(0.6),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let after = commands::status(&state).unwrap().settings;
+    assert_eq!(
+        (
+            after.daily_target_minutes,
+            after.efficiency_fair,
+            after.recall_threshold,
+            after.amount_max_minutes
+        ),
+        (
+            25.0,
+            0.6,
+            before.recall_threshold,
+            before.amount_max_minutes
+        )
+    );
+    let refused = error_of(commands::settings_set(
+        &state,
+        SettingsSetRequest {
+            amount_min_minutes: Some(31.0),
+            ..Default::default()
+        },
+    ));
+    assert_eq!(
+        (refused.kind, refused.code.as_str()),
+        (ErrorKind::User, "settings-invalid")
+    );
+}
+
+/// Every setting, from the request to the status: a field one mapping drops fails here.
+#[test]
+fn every_setting_goes_from_the_request_to_the_status() {
+    // Each valid on its own and with those before it, and none the default.
+    let samples = [
+        ("recall_threshold", serde_json::json!(0.8)),
+        ("reshow_gap_ms", serde_json::json!(30_000)),
+        ("amount_min_minutes", serde_json::json!(3.5)),
+        ("amount_max_minutes", serde_json::json!(45.0)),
+        ("urgent_reference_multiple", serde_json::json!(2.5)),
+        ("daily_target_minutes", serde_json::json!(25.0)),
+        ("efficiency_good", serde_json::json!(0.95)),
+        ("efficiency_fair", serde_json::json!(0.75)),
+        ("efficiency_low", serde_json::json!(0.45)),
+    ];
+    let names: Vec<&str> = samples.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names, ezber_core::settings::SETTINGS_NAMES);
+    let scene = SessionScene::new();
+    let state = state_ready(&scene);
+    for (name, value) in samples {
+        let mut request = serde_json::Map::new();
+        request.insert(name.to_string(), value.clone());
+        let request: SettingsSetRequest = serde_json::from_value(Value::Object(request))
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        commands::settings_set(&state, request).unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        let shown = serde_json::to_value(commands::status(&state).unwrap().settings).unwrap();
+        // Compared as `f32`, the narrowest type a setting has: `to_value` widens it.
+        assert_eq!(
+            shown[name].as_f64().map(|shown| shown as f32),
+            value.as_f64().map(|value| value as f32),
+            "{name}"
+        );
+    }
 }

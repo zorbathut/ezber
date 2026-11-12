@@ -7,6 +7,9 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
+/// How long after the previous review of its run an Ezber failure must come to be a lapse rather than relearning in the same sitting (`HistoryCard::lapses`). Above the same-sitting spacings Ezber plans (ten minutes at most) and below its twelve-hour hold; on the owner's Anki rows, counting failures at least this far apart matches Anki's lapse count on 737 of 775 cards (4,231 against 4,241 in all).
+pub const HISTORY_LAPSE_GAP_MIN_MS: i64 = 4 * 3_600_000;
+
 /// Values of Anki's revlog `type` column (RevlogReviewKind) that the rule distinguishes.
 pub const ANKI_KIND_LEARNING: i64 = 0;
 pub const ANKI_KIND_REVIEW: i64 = 1;
@@ -77,15 +80,18 @@ pub struct HistoryEzberReview {
     /// When the answer was given. Among one card's Ezber reviews, times must not decrease in `seq` order; the caller sees to that (`card_history` does).
     pub time_ms: i64,
     pub response: HistoryResponse,
+    /// Whether the user marked the grade as a guess.
+    pub guessed: bool,
 }
 
-/// A later replacement of an Ezber review's grade (an undo followed by a different answer).
+/// A later change to an Ezber review's grade, its guess mark or both (an undo followed by a different answer); a field left `None` leaves what was in force.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryCorrection {
     pub review_id: String,
     /// The correction event's place in the log; of several corrections of one review, the latest in the log wins, whatever the clock said when each was made.
     pub seq: i64,
-    pub grade: Grade,
+    pub grade: Option<Grade>,
+    pub guessed: Option<bool>,
 }
 
 /// A review as the model sees it.
@@ -111,6 +117,11 @@ impl HistoryInstance {
 
     pub fn reviews(&self) -> &[HistoryReview] {
         &self.reviews
+    }
+
+    /// Whether the run opened with a first exposure: its first review is not a pass (Again, which a stuck press and a guess are too). The card was being shown, not failing to recall, so a first exposure is never a lapse.
+    pub fn first_exposure(&self) -> bool {
+        self.reviews[0].grade == Grade::Again
     }
 
     pub fn last_review_ms(&self) -> i64 {
@@ -181,6 +192,7 @@ pub struct HistoryCard {
     instances: Vec<HistoryInstance>,
     /// Whether the last instance is still open: false when a reset came after it.
     open: bool,
+    lapses: usize,
 }
 
 impl HistoryCard {
@@ -188,11 +200,26 @@ impl HistoryCard {
         &self.instances
     }
 
+    /// Runs that opened with a first exposure (`HistoryInstance::first_exposure`).
+    pub fn first_exposures(&self) -> usize {
+        self.instances
+            .iter()
+            .filter(|instance| instance.first_exposure())
+            .count()
+    }
+
+    /// The card's lapses, the one definition of them: each Anki row Again on a Review row (as Anki counts its own lapses), and each Ezber review the model counts as not recalled (Again, a stuck press or a guess) made at least `HISTORY_LAPSE_GAP_MIN_MS` after the previous review of its run, in a run already holding a successful recall. Failures before a run's first recall, its first exposure among them, are learning; failures within the gap are relearning in the same sitting.
+    pub fn lapses(&self) -> usize {
+        self.lapses
+    }
+
     /// Build a card's history from its Anki rows, its Ezber reviews and the corrections of those reviews. The result does not depend on the order of any of the three lists.
     ///
     /// The Anki rule (`instances_from_log`): a new instance starts at each graded Learning row that does not directly follow another graded Learning row, which covers both a card's first introduction and a later reset that was never logged. A logged reset (Manual with a zero factor) ends the current instance. Rows before the first learning run, ungraded rows and cram rows (Filtered with a zero factor) are dropped; cram rows do not interrupt a learning run, while an ungraded row does.
     ///
-    /// Ezber reviews carry no kind. One starts an instance when the card has none open (it was never learned, a reset closed its last run, or it has only rows from before its first learning run) and otherwise continues the open one. An Anki Learning row directly after an Ezber review continues the run too: Anki logs Learning rows for a card it still thinks is new, which is not a reset. A stuck press counts as Again, and a correction replaces its review's grade.
+    /// Ezber reviews carry no kind. One starts an instance when the card has none open (it was never learned, a reset closed its last run, or it has only rows from before its first learning run) and otherwise continues the open one. An Anki Learning row directly after an Ezber review continues the run too: Anki logs Learning rows for a card it still thinks is new, which is not a reset. A stuck press counts as Again, and a correction replaces its review's grade, its guess mark, or both.
+    ///
+    /// A review marked as a guess counts as not recalled: Again, whatever grade was pressed and wherever it falls in its run, so a guess on a run's first showing is a first exposure (see `HistoryInForce::model_grade`).
     ///
     /// Rows and reviews are merged by answer time. At one millisecond, Anki rows come first (Anki's history precedes a card's handover), and Ezber reviews follow in log order (`seq`).
     pub fn from_reviews(
@@ -210,12 +237,12 @@ impl HistoryCard {
             }
             entries.push(Entry::Anki(*row));
         }
-        let grades = ezber_grades(ezber_reviews, corrections)?;
-        for (review, grade) in ezber_reviews.iter().zip(grades) {
+        let in_force = ezber_in_force(ezber_reviews, corrections)?;
+        for (review, in_force) in ezber_reviews.iter().zip(in_force) {
             entries.push(Entry::Ezber {
                 time_ms: review.time_ms,
                 seq: review.seq,
-                grade,
+                grade: in_force.model_grade(),
             });
         }
         entries.sort_by(entry_order);
@@ -230,6 +257,10 @@ impl HistoryCard {
         }
 
         let mut instances: Vec<HistoryInstance> = Vec::new();
+        let mut lapses = anki_rows
+            .iter()
+            .filter(|row| row.kind == ANKI_KIND_REVIEW && row.ease == 1)
+            .count();
         let mut open = false;
         // Whether an Anki Learning row here would continue the run rather than start one.
         let mut learning_continues = false;
@@ -264,7 +295,17 @@ impl HistoryCard {
                     learning_continues = is_learning;
                 }
                 Entry::Ezber { time_ms, grade, .. } => {
-                    if !open {
+                    if open {
+                        let run = &instance_last(&mut instances).reviews;
+                        let recalled = run.iter().any(|review| review.grade != Grade::Again);
+                        let last_ms = run.last().expect("an open instance has a review").time_ms;
+                        if grade == Grade::Again
+                            && recalled
+                            && time_ms.saturating_sub(last_ms) >= HISTORY_LAPSE_GAP_MIN_MS
+                        {
+                            lapses += 1;
+                        }
+                    } else {
                         instances.push(HistoryInstance {
                             reviews: Vec::new(),
                         });
@@ -277,7 +318,11 @@ impl HistoryCard {
                 }
             }
         }
-        Ok(HistoryCard { instances, open })
+        Ok(HistoryCard {
+            instances,
+            open,
+            lapses,
+        })
     }
 
     /// The history the card's next review is predicted from: its latest instance, unless a reset has closed it.
@@ -326,6 +371,7 @@ enum Entry {
     Ezber {
         time_ms: i64,
         seq: i64,
+        /// As the model counts it (`HistoryInForce::model_grade`).
         grade: Grade,
     },
 }
@@ -341,11 +387,31 @@ fn entry_order(a: &Entry, b: &Entry) -> Ordering {
     entry_key(a).cmp(&entry_key(b))
 }
 
-/// Each Ezber review's grade after corrections, in the reviews' order. A stuck press is Again; a review's latest correction in the log wins.
-fn ezber_grades(
+/// What is in force for an Ezber review after its corrections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HistoryInForce {
+    /// None for a stuck press no correction has graded.
+    pub grade: Option<Grade>,
+    pub guessed: bool,
+}
+
+impl HistoryInForce {
+    /// The grade the model learns from: the one in force, unless the answer was not recalled, a stuck press or a guess, which is Again whatever was pressed. The log keeps the pressed grade and the mark; this is the one place they are mapped.
+    ///
+    /// A guess is a failure everywhere in a run, not only on its first showing. Mapping a guessed pass to Hard counts it as a real pass and raises difficulty for good; leaving it out instead puts the card back on offer at once, and the honest pass that follows seconds later, the answer just seen, is then credited as a recall after the full gap.
+    pub fn model_grade(&self) -> Grade {
+        match self.grade {
+            Some(grade) if !self.guessed => grade,
+            _ => Grade::Again,
+        }
+    }
+}
+
+/// Each Ezber review's grade and guess mark after corrections, in the reviews' order: for each of the two, the latest correction in the log that carries it wins.
+pub fn ezber_in_force(
     reviews: &[HistoryEzberReview],
     corrections: &[HistoryCorrection],
-) -> Result<Vec<Grade>, HistoryError> {
+) -> Result<Vec<HistoryInForce>, HistoryError> {
     let mut index_of: BTreeMap<&str, usize> = BTreeMap::new();
     for (index, review) in reviews.iter().enumerate() {
         if index_of.insert(&review.review_id, index).is_some() {
@@ -354,11 +420,14 @@ fn ezber_grades(
             });
         }
     }
-    let mut grades: Vec<Grade> = reviews
+    let mut in_force: Vec<HistoryInForce> = reviews
         .iter()
-        .map(|review| match review.response {
-            HistoryResponse::Graded(grade) => grade,
-            HistoryResponse::Stuck => Grade::Again,
+        .map(|review| HistoryInForce {
+            grade: match review.response {
+                HistoryResponse::Graded(grade) => Some(grade),
+                HistoryResponse::Stuck => None,
+            },
+            guessed: review.guessed,
         })
         .collect();
     let mut seqs: Vec<i64> = reviews
@@ -378,9 +447,14 @@ fn ezber_grades(
                 review_id: correction.review_id.clone(),
             });
         };
-        grades[index] = correction.grade;
+        if let Some(grade) = correction.grade {
+            in_force[index].grade = Some(grade);
+        }
+        if let Some(guessed) = correction.guessed {
+            in_force[index].guessed = guessed;
+        }
     }
-    Ok(grades)
+    Ok(in_force)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

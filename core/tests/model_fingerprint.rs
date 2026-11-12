@@ -27,6 +27,7 @@ fn instance(entries: &[(i64, Grade)]) -> HistoryInstance {
             seq: index as i64,
             time_ms,
             response: HistoryResponse::Graded(grade),
+            guessed: false,
         })
         .collect();
     let card = HistoryCard::from_reviews(&[], &ezber, &[]).unwrap();
