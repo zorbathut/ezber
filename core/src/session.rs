@@ -45,7 +45,7 @@ use crate::model_source::{
     model_fit_incumbent, model_fit_items, model_frozen_event, reviews_after,
 };
 use crate::scheduler::{
-    SCHEDULER_THRESHOLD_NAME, Scheduler, SchedulerAnomaly, SchedulerAnomalyKind, SchedulerCard,
+    SCHEDULER_THRESHOLD_NAME, SchedulerAnomaly, SchedulerAnomalyKind, SchedulerCard,
     SchedulerChoice, SchedulerDecision, SchedulerMemory, SchedulerPickKind, SchedulerRecall,
     SchedulerThreshold,
 };

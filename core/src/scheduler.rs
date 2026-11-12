@@ -111,23 +111,6 @@ pub struct SchedulerDecision {
     pub anomalies: Vec<SchedulerAnomaly>,
 }
 
-pub trait Scheduler<S> {
-    fn choose(
-        &self,
-        recall: &dyn SchedulerRecall<State = S>,
-        now_ms: i64,
-        cards: &[SchedulerCard<S>],
-    ) -> Result<SchedulerDecision, SchedulerError>;
-
-    /// A new card on the user's request, whatever the candidates (which the pick lists). `Nothing` when no new card can be shown now, with when one can.
-    fn choose_new(
-        &self,
-        recall: &dyn SchedulerRecall<State = S>,
-        now_ms: i64,
-        cards: &[SchedulerCard<S>],
-    ) -> Result<SchedulerDecision, SchedulerError>;
-}
-
 /// `SchedulerThreshold`'s name in the review log.
 pub const SCHEDULER_THRESHOLD_NAME: &str = "threshold";
 
@@ -316,8 +299,8 @@ struct Survey {
     anomalies: Vec<SchedulerAnomaly>,
 }
 
-impl<S> Scheduler<S> for SchedulerThreshold {
-    fn choose(
+impl SchedulerThreshold {
+    pub fn choose<S>(
         &self,
         recall: &dyn SchedulerRecall<State = S>,
         now_ms: i64,
@@ -357,7 +340,8 @@ impl<S> Scheduler<S> for SchedulerThreshold {
         })
     }
 
-    fn choose_new(
+    /// A new card on the user's request, whatever the candidates (which the pick lists). `Nothing` when no new card can be shown now, with when one can.
+    pub fn choose_new<S>(
         &self,
         recall: &dyn SchedulerRecall<State = S>,
         now_ms: i64,
