@@ -1,6 +1,8 @@
 // The self-drive mode of development builds (see `app/src-tauri/src/selfdrive.rs`): runs a script through the app's real handlers, pressing keys by dispatching keyboard events to the window and buttons by clicking them, snapshotting the webview at each step and logging to the console (which the development build sends to stdout). Compiled into development builds only (`__EZBER_SELFDRIVE__`).
 //
 // Script `stage4[:threshold=<t>][:handover=<deck id>][:hold=yes][:import=<absolute path>]`: home; with `import=`, import the collection at that path (only then: the self-drive never imports from a path it was not given, and the app suggests none while self-driving); start; show answer; mark it a guess (`g`); Good, then (standing for the window being away, which the script cannot really do) the next card comes up while away and the window comes back after a while; I'm stuck; continue; undo, leave it; undo, correct the stuck press to Good; undo again to see the correction; leave it; show answer, mark a guess, Good; undo to see the mark, toggle it, leave it; if a new card is offered, ask for one to see its "New to me" button; back; the settings form. With `hold=yes`, the first card stays up for two minutes first, for a signal to interrupt. Then, if given, set the recall threshold and hand over the deck through the home screen, start again, show the answer, and close the window with the card up.
+//
+// The scene: the collection `selfdrive_scene_write` writes (`app/src-tauri/tests/selfdrive_scene.rs`), its Turkish deck handed over and a model loaded. Where the script needs the next question at once, after a guessed card, a card never shown must be on offer, since a failed card comes back only after its re-show gap and a lapse later still; the script checks that before it relies on it.
 
 import type { AppModel } from "./app-model.svelte";
 import type { CommandRun } from "./ipc";
@@ -227,9 +229,13 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     await waitFor("the answer on screen", answerLoaded("show"));
     key("g");
     await waitFor("the guess mark", guessMarked);
+    const before = review();
+    if (before?.kind !== "answer" || before.card.new_available_other === 0) {
+      throw new Error("the scene has no card left that was never shown, so no question would follow the guessed card at once; see the scene at the top of this file");
+    }
     const gradedFrame = frameGeneration();
     key("3");
-    // A guessed pass is a failure, so the same card may come straight back: wait for a new question, not another card.
+    // A guessed pass is a failure, so the card itself comes back only after its gap: the next question is the card never shown.
     await waitFor("the question after the guessed card", () => questionShown() && frameGeneration() > gradedFrame);
     key("u");
     await waitFor("the undo view", undoLoaded);

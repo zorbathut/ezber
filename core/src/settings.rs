@@ -10,7 +10,7 @@
 
 use crate::event::{EventClient, EventSettings};
 use crate::event_ledger::EventLedger;
-use crate::scheduler::SchedulerThreshold;
+use crate::scheduler::SchedulerPaced;
 
 /// **[guess]** The owner's Anki target is 0.90, and the model is overconfident near there (design section 7).
 pub const SETTINGS_RECALL_THRESHOLD_DEFAULT: f32 = 0.85;
@@ -149,7 +149,7 @@ pub struct EventUnusable {
 impl Settings {
     /// Whether this version's scheduler can use the scheduler's values.
     pub fn scheduler_check(&self) -> Result<(), String> {
-        SchedulerThreshold::new(self.recall_threshold, self.reshow_gap_ms)
+        SchedulerPaced::new(self.recall_threshold, self.reshow_gap_ms)
             .map(|_| ())
             .map_err(|error| error.to_string())
     }
@@ -264,8 +264,8 @@ impl Settings {
         Settings::read(ledger).1
     }
 
-    pub fn scheduler(&self) -> SchedulerThreshold {
-        SchedulerThreshold::new(self.recall_threshold, self.reshow_gap_ms)
+    pub fn scheduler(&self) -> SchedulerPaced {
+        SchedulerPaced::new(self.recall_threshold, self.reshow_gap_ms)
             .expect("only usable settings are in force, and the defaults are in range")
     }
 }

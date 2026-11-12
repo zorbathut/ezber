@@ -4,6 +4,7 @@
 //! - `tests/fixtures/store-v1-session2/` was written, by the version of commit d20e605, with `store_fixture_v1_session2_write` below as it stood then: every media file stored, a fitted model, a focus lapse with no regained time, an abandonment after the reveal, an import with conflicts, a stuck review written when the user moved on.
 //! - `tests/fixtures/store-v1-session3/` was written by `store_fixture_v1_session3_write` below, by the version that fits several seeds: an adopted fit with the seeds tried, its loss and kind, and the model it replaced with the margins; a refit that kept it (`model-fit-kept`); a frozen file of research format 2 added after analysis.
 //! - `tests/fixtures/store-v1-session4/` was written by `store_fixture_v1_session4_write` below, by the version that records why each card was picked and guess marks: settings with the indicator's fields; reviews with a pick reason and every card on offer as a candidate with its reason (new cards among them, without a prediction); a guessed pass, a guessed first showing of a new card and a guessed fail; a correction of the guess mark alone, clearing it, and a last guessed pass that stays marked, which the model counts as not recalled.
+//! - `tests/fixtures/store-v1-session5/` was written by `store_fixture_v1_session5_write` below, by the version whose scheduler is named `paced` and records its constants, how many cards were on offer by reason and the pick's place: a lapse of a review card, a new card shown and abandoned while it waited, its lapse return ten minutes later failed, its second return ten minutes after that passed, and a card reviewed ahead of time on request.
 //!
 //! A writer function is kept only as a record of how its fixture was made. The checked-in fixture is the truth: a writer run by a later version writes something different (other APIs, other fields), so it is never rerun to "update" a fixture, and it is not expected to reproduce one.
 
@@ -13,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use ezber_core::event::{EventBody, EventModelSource, EventRevealButton};
 use ezber_core::history::Grade;
+use ezber_core::scheduler::SchedulerAsk;
 use ezber_core::session::{Session, SessionNext};
 use ezber_core::store::{StoreOpenMode, StorePaths};
 use ezber_core::store_event::event_export_jsonl;
@@ -36,6 +38,10 @@ fn fixture3_dir() -> PathBuf {
 
 fn fixture4_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/store-v1-session4")
+}
+
+fn fixture5_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/store-v1-session5")
 }
 
 fn copy_dir(from: &Path, to: &Path) {
@@ -132,7 +138,7 @@ fn store_fixture_v1_session_loads() {
     assert!(session.store().index_inconsistencies().unwrap().is_empty());
     let prediction = session.predict(REVIEW_CARD_LEARNED).unwrap();
     assert_eq!(prediction.memory.unwrap().reviews, 3);
-    session.peek().unwrap();
+    session.peek(SchedulerAsk::Next).unwrap();
 }
 
 #[test]
@@ -652,6 +658,225 @@ fn store_fixture_v1_session4_write() {
     scene.clock.advance(3 * 365 * support::DAY_MS);
     let (card, _) = review(&mut session, false, Grade::Easy, true);
     assert_eq!(card, ezber_core::event::card_id_anki(REVIEW_CARD_LEARNED));
+    let store = session.into_store();
+    let mut exported = Vec::new();
+    event_export_jsonl(&store.events().unwrap(), &mut exported).unwrap();
+    drop(store);
+    let paths = StorePaths::new(&scene.scene.data);
+    let data_out = out.join("data");
+    std::fs::create_dir_all(&data_out).unwrap();
+    std::fs::copy(&paths.log, data_out.join("ezber.db")).unwrap();
+    // This collection has no media folder, so the store has no media.
+    for dir in ["snapshots", "media-manifests"] {
+        copy_dir(&scene.scene.data.join(dir), &data_out.join(dir));
+    }
+    assert!(!scene.scene.data.join("media").exists());
+    std::fs::write(out.join("events.jsonl"), exported).unwrap();
+}
+
+#[test]
+fn store_fixture_v1_session5_loads() {
+    use ezber_core::event::{EventSchedulerDueOrder, EventSchedulerReason};
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    copy_dir(&fixture5_dir().join("data"), &data);
+    let store = store_open_mode(&data, StoreOpenMode::Existing).expect("the fixture loads");
+    let events = store.events().unwrap();
+    let kinds: Vec<&str> = events.iter().map(|event| event.kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "import",
+            "deck-handover",
+            "model-fit",
+            "review",
+            "review-abandoned",
+            "review",
+            "review",
+            "review",
+            "review",
+            "review",
+        ]
+    );
+    let bodies: Vec<EventBody> = events.iter().map(|event| event.body().unwrap()).collect();
+    let reviews: Vec<_> = bodies
+        .iter()
+        .filter_map(|body| match body {
+            EventBody::Review(review) => Some(review.clone()),
+            _ => None,
+        })
+        .collect();
+    let picks: Vec<(String, Option<EventSchedulerReason>, bool, Option<u8>)> = reviews
+        .iter()
+        .map(|review| {
+            (
+                review.card_id.clone(),
+                review.scheduler.pick_reason.clone(),
+                review.scheduler.user_override,
+                review.grade,
+            )
+        })
+        .collect();
+    let learned = ezber_core::event::card_id_anki(REVIEW_CARD_LEARNED);
+    assert_eq!(
+        picks[0],
+        (
+            learned.clone(),
+            Some(EventSchedulerReason::Due),
+            false,
+            Some(1)
+        )
+    );
+    for (index, grade) in [(3, 1), (4, 3)] {
+        assert_eq!(
+            picks[index],
+            (
+                learned.clone(),
+                Some(EventSchedulerReason::LapseReturn),
+                false,
+                Some(grade)
+            )
+        );
+    }
+    assert_eq!(
+        (picks[5].1.clone(), picks[5].2),
+        (Some(EventSchedulerReason::Ahead), true)
+    );
+    for review in &reviews {
+        let scheduler = &review.scheduler;
+        assert!(review.extra.is_empty() && scheduler.extra.is_empty());
+        let counts = scheduler.offered_counts.as_ref().expect("the counts");
+        assert!(counts.extra.is_empty());
+        assert!(scheduler.place.is_some());
+        assert_eq!(scheduler.name, "paced");
+        assert_eq!(
+            (
+                scheduler.lapse_return_ms,
+                scheduler.lapse_return_showings,
+                scheduler.ahead_recall_max,
+                scheduler.due_order.clone()
+            ),
+            (
+                Some(600_000),
+                Some(30),
+                Some(0.97),
+                Some(EventSchedulerDueOrder::LowestFirst)
+            )
+        );
+    }
+    let returned = &reviews[3].scheduler;
+    assert!(
+        returned.candidates[0].card_id == learned
+            && returned.candidates[0].reason == Some(EventSchedulerReason::LapseReturn)
+    );
+    let mut exported = Vec::new();
+    event_export_jsonl(&events, &mut exported).unwrap();
+    let expected = std::fs::read_to_string(fixture5_dir().join("events.jsonl")).unwrap();
+    assert_eq!(String::from_utf8(exported).unwrap(), expected);
+
+    let mut session = Session::new(store, MediaBase::new(SESSION_MEDIA_BASE).unwrap());
+    let status = session.status().unwrap();
+    assert!(status.events_unreadable.is_empty() && status.notices.is_empty());
+    let prediction = session.predict(REVIEW_CARD_LEARNED).unwrap();
+    assert_eq!(
+        prediction.lapses, 1,
+        "the failed return, ten minutes on, is no lapse of its own"
+    );
+    // Its second return was passed: nothing is pending.
+    let outlook = session.peek(SchedulerAsk::Next).unwrap();
+    assert_eq!(outlook.decision.survey.lapse_returns().pending, 0);
+    assert_eq!(session.live_verify().unwrap(), Vec::<String>::new());
+    session.review_next().unwrap();
+}
+
+/// Wrote the fifth fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p ezber-core --test store_fixture_session -- --ignored store_fixture_v1_session5_write`). Kept as a record of how it was made (see the module documentation).
+#[test]
+#[ignore]
+fn store_fixture_v1_session5_write() {
+    use ezber_core::event::EventSchedulerReason;
+    use ezber_core::scheduler::SCHEDULER_LAPSE_RETURN_MS;
+    let out = PathBuf::from(
+        std::env::var("EZBER_FIXTURE_OUT").expect("set EZBER_FIXTURE_OUT to an empty directory"),
+    );
+    assert!(
+        dir_names(&out).is_empty(),
+        "EZBER_FIXTURE_OUT must be empty or absent"
+    );
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    let grade = |session: &mut Session, grade: Grade| {
+        session.review_shown(1_800_000_100_000).unwrap();
+        session
+            .review_reveal(EventRevealButton::Show, 1_800_000_101_000, vec![])
+            .unwrap();
+        session
+            .review_grade(grade, false, 1_800_000_101_200, 1_800_000_102_000, vec![])
+            .unwrap()
+            .event
+    };
+    let presented = |next: SessionNext| match next {
+        SessionNext::Presented(card) => card,
+        SessionNext::Nothing(nothing) => panic!("expected a card, got {nothing:?}"),
+    };
+    let card = presented(session.review_next().unwrap());
+    assert_eq!(
+        card.card_id,
+        ezber_core::event::card_id_anki(REVIEW_CARD_LEARNED)
+    );
+    let lapse = grade(&mut session, Grade::Again);
+    let EventBody::Review(lapse) = lapse.body().unwrap() else {
+        panic!("the lapse is a review")
+    };
+    let lapse_ms = lapse.answered_received_ms.unwrap();
+    // While the lapse waits: one new card shown and abandoned, the other learned, then the first.
+    let card = presented(session.review_next().unwrap());
+    assert_eq!(
+        card.card_id,
+        ezber_core::event::card_id_anki(REVIEW_CARD_NEW_EARLY)
+    );
+    session.review_shown(1_800_000_103_000).unwrap();
+    session.review_abandon(None, vec![]).unwrap();
+    presented(session.review_next().unwrap());
+    grade(&mut session, Grade::Good);
+    scene.clock.advance(60_000);
+    let card = presented(session.review_next().unwrap());
+    assert_eq!(
+        card.card_id,
+        ezber_core::event::card_id_anki(REVIEW_CARD_NEW_EARLY)
+    );
+    grade(&mut session, Grade::Good);
+    scene.clock.set(lapse_ms + SCHEDULER_LAPSE_RETURN_MS);
+    let card = presented(session.review_next().unwrap());
+    assert_eq!(
+        card.scheduler.pick_reason,
+        Some(EventSchedulerReason::LapseReturn)
+    );
+    let failed = grade(&mut session, Grade::Again);
+    let EventBody::Review(failed) = failed.body().unwrap() else {
+        panic!("the failed return is a review")
+    };
+    scene
+        .clock
+        .set(failed.answered_received_ms.unwrap() + SCHEDULER_LAPSE_RETURN_MS);
+    let card = presented(session.review_next().unwrap());
+    assert_eq!(
+        card.scheduler.pick_reason,
+        Some(EventSchedulerReason::LapseReturn)
+    );
+    grade(&mut session, Grade::Good);
+    // Nothing due and no new card left: work ahead once a card's recall has fallen below the limit.
+    let card = match session.review_ahead().unwrap() {
+        SessionNext::Presented(card) => card,
+        SessionNext::Nothing(nothing) => {
+            scene.clock.set(nothing.nothing.next_at_ms.unwrap());
+            presented(session.review_ahead().unwrap())
+        }
+    };
+    assert_eq!(
+        card.scheduler.pick_reason,
+        Some(EventSchedulerReason::Ahead)
+    );
+    grade(&mut session, Grade::Good);
     let store = session.into_store();
     let mut exported = Vec::new();
     event_export_jsonl(&store.events().unwrap(), &mut exported).unwrap();

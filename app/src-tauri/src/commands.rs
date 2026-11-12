@@ -19,7 +19,7 @@ use ezber_core::model_fingerprint::{
     MODEL_FINGERPRINT_LAPSE_THRESHOLD, MODEL_FINGERPRINT_RECALL_AFTER_MS,
     MODEL_FINGERPRINT_TWO_PASSES_GAP_MS, MODEL_WORKLOAD_DAYS, ModelFingerprint, ModelFitKind,
 };
-use ezber_core::scheduler::{SchedulerAnomalyKind, SchedulerChoice};
+use ezber_core::scheduler::{SchedulerAnomalyKind, SchedulerAsk, SchedulerChoice, SchedulerReason};
 use ezber_core::session::{
     SessionModelComparison, SessionModelStatus, SessionNext, SessionOutlook, SessionStatus,
     SessionWritten,
@@ -35,10 +35,11 @@ use crate::dto::{
     ImportSummary, MediaSkipKind, MediaSkipped, MediaSound, ModelDue, ModelKind, ModelSource,
     RevealButton, ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer, ReviewCard,
     ReviewContinueRequest, ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPick,
-    ReviewPrevious, ReviewPreviousCard, ReviewRevealRequest, ReviewShownRequest, SchedulerAnomaly,
-    SchedulerAnomalyKind as AnomalyKind, SettingsSetRequest, Status, StatusCardLeft, StatusDeck,
-    StatusMedia, StatusModel, StatusModelComparison, StatusModelFingerprint, StatusModelKept,
-    StatusModelReplaced, StatusOutlook, StatusSettings, StatusUnsupported,
+    ReviewPrevious, ReviewPreviousCard, ReviewReason, ReviewRevealRequest, ReviewShownRequest,
+    SchedulerAnomaly, SchedulerAnomalyKind as AnomalyKind, SettingsSetRequest, Status,
+    StatusCardLeft, StatusDeck, StatusMedia, StatusModel, StatusModelComparison,
+    StatusModelFingerprint, StatusModelKept, StatusModelReplaced, StatusOutlook, StatusSettings,
+    StatusUnsupported,
 };
 
 pub fn app_info(state: &AppState) -> Result<AppInfo, ErrorReport> {
@@ -134,6 +135,7 @@ fn model_source(source: &EventModelSource) -> ModelSource {
 fn anomalies(outlook: &SessionOutlook) -> Vec<SchedulerAnomaly> {
     outlook
         .decision
+        .survey
         .anomalies
         .iter()
         .map(|anomaly| SchedulerAnomaly {
@@ -159,25 +161,25 @@ fn outlook(outlook: Result<SessionOutlook, Error>) -> StatusOutlook {
     };
     let anomalies = anomalies(&outlook);
     let eligible = outlook.eligible as u64;
-    let new_available = outlook.new_available as u64;
+    let survey = &outlook.decision.survey;
+    let new_available = survey.offered_count(SchedulerReason::New) as u64;
     let cards_excluded = outlook.cards_excluded.len() as u64;
-    let next_review_at_ms = outlook.decision.next_review_at_ms;
     match outlook.decision.choice {
-        SchedulerChoice::Card(pick) => StatusOutlook::Ready {
+        SchedulerChoice::Card(_) => StatusOutlook::Ready {
             now_ms: outlook.now_ms,
             eligible,
-            candidates: pick.candidates.len() as u64,
+            ready: survey.ready_count() as u64,
             new_available,
-            next_review_at_ms,
             anomalies,
             cards_excluded,
         },
-        SchedulerChoice::Nothing { next_at_ms } => StatusOutlook::Nothing {
+        SchedulerChoice::Nothing(nothing) => StatusOutlook::Nothing {
             now_ms: outlook.now_ms,
             eligible,
             new_available,
-            next_at_ms,
-            next_review_at_ms,
+            next_at_ms: nothing.any_at_ms(),
+            lapse_returns_pending: nothing.lapse_returns.pending as u64,
+            lapse_return_first_at_ms: nothing.lapse_returns.first_at_ms,
             anomalies,
             cards_excluded,
         },
@@ -445,7 +447,7 @@ pub fn guarded<T>(
 pub fn status(state: &AppState) -> Result<Status, ErrorReport> {
     let mut locked = state.lock_recovered();
     let status = locked.session.status()?;
-    let outlook = locked.session.peek();
+    let outlook = locked.session.peek(SchedulerAsk::Next);
     Ok(status_of(status, outlook))
 }
 
@@ -506,19 +508,26 @@ pub fn settings_set(
     Ok(written(&mut locked, outcome))
 }
 
-/// Puts up the card the scheduler picks (or, with `new`, a new card), with how many other new cards there are, so the front end offers "New card" only when one exists.
-fn review_present(state: &AppState, new: bool) -> Result<ReviewNext, ErrorReport> {
+/// Puts up the card the scheduler picks for `ask`, with how many other new cards there are, so the front end offers "New card" only when one exists.
+fn review_present(state: &AppState, ask: SchedulerAsk) -> Result<ReviewNext, ErrorReport> {
     let mut locked = state.lock()?;
-    let new_available = locked.session.peek()?.new_available as u64;
-    let next = if new {
-        locked.session.review_new()?
-    } else {
-        locked.session.review_next()?
+    let new_available = locked
+        .session
+        .peek(SchedulerAsk::Next)?
+        .decision
+        .survey
+        .offered_count(SchedulerReason::New) as u64;
+    let next = match ask {
+        SchedulerAsk::Next => locked.session.review_next()?,
+        SchedulerAsk::Ahead => locked.session.review_ahead()?,
+        SchedulerAsk::New => locked.session.review_new()?,
     };
     Ok(match next {
         SessionNext::Nothing(nothing) => ReviewNext::Nothing {
-            next_at_ms: nothing.next_at_ms,
+            next_at_ms: nothing.nothing.any_at_ms(),
             new_available,
+            lapse_returns_pending: nothing.nothing.lapse_returns.pending as u64,
+            lapse_return_first_at_ms: nothing.nothing.lapse_returns.first_at_ms,
         },
         SessionNext::Presented(presented) => {
             let scheduler = &presented.scheduler;
@@ -531,19 +540,36 @@ fn review_present(state: &AppState, new: bool) -> Result<ReviewNext, ErrorReport
                     )));
                 }
             };
+            // The cards ready for review as the record counts them, which is how the survey counts them for Home.
+            let counts = scheduler.offered_counts.as_ref().ok_or_else(|| {
+                ErrorReport::internal("the core recorded no counts of the cards on offer")
+            })?;
+            let ready = [EventSchedulerReason::LapseReturn, EventSchedulerReason::Due]
+                .iter()
+                .map(|reason| counts.count(reason))
+                .sum::<Result<u64, String>>()
+                .map_err(ErrorReport::internal)?;
+            let reason = match &scheduler.pick_reason {
+                Some(EventSchedulerReason::LapseReturn) => ReviewReason::LapseReturn,
+                Some(EventSchedulerReason::Due) => ReviewReason::Due,
+                Some(EventSchedulerReason::New) => ReviewReason::New,
+                Some(EventSchedulerReason::Ahead) => ReviewReason::Ahead,
+                other => {
+                    return Err(ErrorReport::internal(format!(
+                        "the core picked a card for the reason {other:?}"
+                    )));
+                }
+            };
             ReviewNext::Presented {
                 card: ReviewCard {
                     card_id: presented.card_id.clone(),
                     question_document: presented.question_document.clone(),
                     question_sounds: sounds(state.media_base(), &presented.question_sounds),
                     pick,
+                    reason,
                     predicted_recall: scheduler.predicted_recall,
                     rank: scheduler.rank,
-                    candidates: scheduler
-                        .candidates
-                        .iter()
-                        .filter(|candidate| candidate.reason == Some(EventSchedulerReason::Due))
-                        .count() as u64,
+                    ready,
                     user_override: scheduler.user_override,
                     // The new card put up was among those counted.
                     new_available_other: if pick == ReviewPick::New {
@@ -558,12 +584,17 @@ fn review_present(state: &AppState, new: bool) -> Result<ReviewNext, ErrorReport
 }
 
 pub fn review_next(state: &AppState) -> Result<ReviewNext, ErrorReport> {
-    review_present(state, false)
+    review_present(state, SchedulerAsk::Next)
+}
+
+/// The next card on the user's request to work ahead: a card not yet due when nothing else is on offer.
+pub fn review_ahead(state: &AppState) -> Result<ReviewNext, ErrorReport> {
+    review_present(state, SchedulerAsk::Ahead)
 }
 
 /// A new card on the user's request, whatever is due.
 pub fn review_new(state: &AppState) -> Result<ReviewNext, ErrorReport> {
-    review_present(state, true)
+    review_present(state, SchedulerAsk::New)
 }
 
 pub fn review_shown(state: &AppState, request: ReviewShownRequest) -> Result<(), ErrorReport> {

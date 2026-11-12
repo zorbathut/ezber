@@ -186,6 +186,15 @@ impl<'a> HistoryRun<'a> {
     }
 }
 
+/// An Ezber review the model counts as not recalled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HistoryFailure {
+    /// As the history has it (`HistoryEzberReview::time_ms`).
+    pub time_ms: i64,
+    /// The review's place in the log.
+    pub seq: i64,
+}
+
 /// Every learning run of one card, oldest first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryCard {
@@ -193,6 +202,7 @@ pub struct HistoryCard {
     /// Whether the last instance is still open: false when a reset came after it.
     open: bool,
     lapses: usize,
+    failure_since_lapse: Option<HistoryFailure>,
 }
 
 impl HistoryCard {
@@ -211,6 +221,11 @@ impl HistoryCard {
     /// The card's lapses, the one definition of them: each Anki row Again on a Review row (as Anki counts its own lapses), and each Ezber review the model counts as not recalled (Again, a stuck press or a guess) made at least `HISTORY_LAPSE_GAP_MIN_MS` after the previous review of its run, in a run already holding a successful recall. Failures before a run's first recall, its first exposure among them, are learning; failures within the gap are relearning in the same sitting.
     pub fn lapses(&self) -> usize {
         self.lapses
+    }
+
+    /// The card's latest review, while the card has lapsed in Ezber (`lapses`) and not been recalled since: that lapse or a failure after it, in the open run. The scheduler brings such a card back after a spacing (`scheduler::SchedulerPhase::LapseReturn`). It ends at the first successful recall, at any Anki review (Anki's rows after a handover are conflicts the user is told of) and at a reset.
+    pub fn failure_since_lapse(&self) -> Option<HistoryFailure> {
+        self.failure_since_lapse
     }
 
     /// Build a card's history from its Anki rows, its Ezber reviews and the corrections of those reviews. The result does not depend on the order of any of the three lists.
@@ -262,6 +277,9 @@ impl HistoryCard {
             .filter(|row| row.kind == ANKI_KIND_REVIEW && row.ease == 1)
             .count();
         let mut open = false;
+        // Whether the open run has lapsed in Ezber since its last successful recall, and its latest review if that is a failure since then.
+        let mut lapsed = false;
+        let mut failure_since_lapse = None;
         // Whether an Anki Learning row here would continue the run rather than start one.
         let mut learning_continues = false;
         for entry in entries {
@@ -272,6 +290,8 @@ impl HistoryCard {
                         HistoryRowRole::Reset => {
                             open = false;
                             learning_continues = false;
+                            lapsed = false;
+                            failure_since_lapse = None;
                             continue;
                         }
                         HistoryRowRole::Review | HistoryRowRole::Ungraded => {}
@@ -291,10 +311,16 @@ impl HistoryCard {
                             time_ms: row.time_ms,
                             grade,
                         });
+                        lapsed = false;
+                        failure_since_lapse = None;
                     }
                     learning_continues = is_learning;
                 }
-                Entry::Ezber { time_ms, grade, .. } => {
+                Entry::Ezber {
+                    time_ms,
+                    seq,
+                    grade,
+                } => {
                     if open {
                         let run = &instance_last(&mut instances).reviews;
                         let recalled = run.iter().any(|review| review.grade != Grade::Again);
@@ -304,8 +330,10 @@ impl HistoryCard {
                             && time_ms.saturating_sub(last_ms) >= HISTORY_LAPSE_GAP_MIN_MS
                         {
                             lapses += 1;
+                            lapsed = true;
                         }
                     } else {
+                        lapsed = false;
                         instances.push(HistoryInstance {
                             reviews: Vec::new(),
                         });
@@ -314,6 +342,11 @@ impl HistoryCard {
                     instance_last(&mut instances)
                         .reviews
                         .push(HistoryReview { time_ms, grade });
+                    if grade != Grade::Again {
+                        lapsed = false;
+                    }
+                    failure_since_lapse = (lapsed && grade == Grade::Again)
+                        .then_some(HistoryFailure { time_ms, seq });
                     learning_continues = true;
                 }
             }
@@ -322,6 +355,7 @@ impl HistoryCard {
             instances,
             open,
             lapses,
+            failure_since_lapse,
         })
     }
 

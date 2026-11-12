@@ -490,26 +490,25 @@ pub enum SchedulerAnomalyKind {
 pub enum StatusOutlook {
     /// Nothing can be scheduled: nothing imported, no model, or another failure (in `error`).
     Unavailable { error: ErrorReport },
-    /// A card would be put up now: `candidates` cards are due, or, with none due, a new card.
+    /// A card would be put up now: `ready` cards are ready for review (lapse returns and due cards on offer), or, with none, a new card.
     Ready {
         now_ms: i64,
         eligible: u64,
-        candidates: u64,
+        ready: u64,
         new_available: u64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        next_review_at_ms: Option<i64>,
         anomalies: Vec<SchedulerAnomaly>,
         cards_excluded: u64,
     },
-    /// Nothing to show now; `next_at_ms` is when there will be, absent if never.
+    /// Nothing to show now; `next_at_ms` is when there will be, a lapse return included, absent if never. `lapse_returns_pending` lapsed cards wait to come back, the first at `lapse_return_first_at_ms`.
     Nothing {
         now_ms: i64,
         eligible: u64,
         new_available: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next_at_ms: Option<i64>,
+        lapse_returns_pending: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        next_review_at_ms: Option<i64>,
+        lapse_return_first_at_ms: Option<i64>,
         anomalies: Vec<SchedulerAnomaly>,
         cards_excluded: u64,
     },
@@ -598,12 +597,24 @@ pub enum RevealButton {
     Stuck,
 }
 
-/// Whether the scheduler picked a due card or a new one.
+/// Whether the scheduler picked a card to review or a new one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum ReviewPick {
     Review,
     New,
+}
+
+/// Why the card was picked. A closed set: the scheduler computes it now, so no word from the log reaches it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReviewReason {
+    /// A card lapsed in Ezber, back after its spacing.
+    LapseReturn,
+    Due,
+    New,
+    /// Not yet due, on the user's request to work ahead.
+    Ahead,
 }
 
 /// A card put up: its question side, and what the decision was.
@@ -616,14 +627,15 @@ pub struct ReviewCard {
     pub question_document: String,
     pub question_sounds: Vec<MediaSound>,
     pub pick: ReviewPick,
-    /// Absent for a new card, as is `rank`.
+    pub reason: ReviewReason,
+    /// Absent for a new card; `rank` is absent too for every card not picked as due.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub predicted_recall: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rank: Option<u64>,
-    /// Cards due at the decision.
-    pub candidates: u64,
-    /// Whether the user asked for a new card.
+    /// Cards ready for review at the decision: lapse returns and due cards on offer, as Home counts them.
+    pub ready: u64,
+    /// Whether the user's request chose the card: a new card asked for, or a card worked ahead.
     pub user_override: bool,
     /// New cards other than this one that could be shown now.
     pub new_available_other: u64,
@@ -637,11 +649,14 @@ pub enum ReviewNext {
     Presented {
         card: ReviewCard,
     },
-    /// Nothing to show now; `next_at_ms` is when there will be, absent if never.
+    /// Nothing to show now; `next_at_ms` is when there will be, a lapse return included, absent if never. `lapse_returns_pending` lapsed cards wait to come back, the first at `lapse_return_first_at_ms`.
     Nothing {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next_at_ms: Option<i64>,
         new_available: u64,
+        lapse_returns_pending: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lapse_return_first_at_ms: Option<i64>,
     },
 }
 

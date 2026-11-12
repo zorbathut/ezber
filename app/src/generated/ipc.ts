@@ -135,17 +135,17 @@ export type ReviewCard = { card_id: string,
 /**
  * A complete document for the sandboxed card frame's `srcdoc`.
  */
-question_document: string, question_sounds: Array<MediaSound>, pick: ReviewPick, 
+question_document: string, question_sounds: Array<MediaSound>, pick: ReviewPick, reason: ReviewReason, 
 /**
- * Absent for a new card, as is `rank`.
+ * Absent for a new card; `rank` is absent too for every card not picked as due.
  */
 predicted_recall?: number, rank?: number, 
 /**
- * Cards due at the decision.
+ * Cards ready for review at the decision: lapse returns and due cards on offer, as Home counts them.
  */
-candidates: number, 
+ready: number, 
 /**
- * Whether the user asked for a new card.
+ * Whether the user's request chose the card: a new card asked for, or a card worked ahead.
  */
 user_override: boolean, 
 /**
@@ -182,10 +182,10 @@ answered_ms: number,
  */
 guessed: boolean, focus_lapses: Array<FocusLapse>, };
 
-export type ReviewNext = { "kind": "presented", card: ReviewCard, } | { "kind": "nothing", next_at_ms?: number, new_available: number, };
+export type ReviewNext = { "kind": "presented", card: ReviewCard, } | { "kind": "nothing", next_at_ms?: number, new_available: number, lapse_returns_pending: number, lapse_return_first_at_ms?: number, };
 
 /**
- * Whether the scheduler picked a due card or a new one.
+ * Whether the scheduler picked a card to review or a new one.
  */
 export type ReviewPick = "review" | "new";
 
@@ -214,6 +214,11 @@ grade?: 1 | 2 | 3 | 4,
  * The guess mark in force for it, likewise; a stuck press is never one.
  */
 guessed: boolean, };
+
+/**
+ * Why the card was picked. A closed set: the scheduler computes it now, so no word from the log reaches it.
+ */
+export type ReviewReason = "lapse-return" | "due" | "new" | "ahead";
 
 export type ReviewRevealRequest = { button: RevealButton, 
 /**
@@ -379,7 +384,7 @@ comparison?: StatusModelComparison, comparison_problem?: string, };
 /**
  * What the scheduler would do now.
  */
-export type StatusOutlook = { "kind": "unavailable", error: ErrorReport, } | { "kind": "ready", now_ms: number, eligible: number, candidates: number, new_available: number, next_review_at_ms?: number, anomalies: Array<SchedulerAnomaly>, cards_excluded: number, } | { "kind": "nothing", now_ms: number, eligible: number, new_available: number, next_at_ms?: number, next_review_at_ms?: number, anomalies: Array<SchedulerAnomaly>, cards_excluded: number, };
+export type StatusOutlook = { "kind": "unavailable", error: ErrorReport, } | { "kind": "ready", now_ms: number, eligible: number, ready: number, new_available: number, anomalies: Array<SchedulerAnomaly>, cards_excluded: number, } | { "kind": "nothing", now_ms: number, eligible: number, new_available: number, next_at_ms?: number, lapse_returns_pending: number, lapse_return_first_at_ms?: number, anomalies: Array<SchedulerAnomaly>, cards_excluded: number, };
 
 export type StatusSettings = { recall_threshold: number, reshow_gap_ms: number, 
 /**
@@ -402,6 +407,7 @@ export type Commands = {
   app_info: { request: null; response: AppInfo };
   status: { request: null; response: Status };
   review_next: { request: null; response: ReviewNext };
+  review_ahead: { request: null; response: ReviewNext };
   review_new: { request: null; response: ReviewNext };
   review_previous: { request: null; response: ReviewPrevious };
   import_run: { request: ImportRunRequest; response: ImportRun };
@@ -423,6 +429,7 @@ export const COMMAND_NAMES: readonly CommandName[] = [
   "app_info",
   "status",
   "review_next",
+  "review_ahead",
   "review_new",
   "review_previous",
   "import_run",

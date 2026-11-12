@@ -61,9 +61,10 @@ function card(id: number, newOther = 0): ReviewCard {
     question_document: `question ${id}`,
     question_sounds: [sound(`q${id}.mp3`)],
     pick: "review",
+    reason: "due",
     predicted_recall: 0.8,
     rank: 0,
-    candidates: 2,
+    ready: 2,
     user_override: false,
     new_available_other: newOther,
   };
@@ -74,7 +75,7 @@ function presented(id: number, newOther = 0): Responder {
 }
 
 function nothing(nextAtMs: number): Responder {
-  return (): ReviewNext => ({ kind: "nothing", next_at_ms: nextAtMs, new_available: 0 });
+  return (): ReviewNext => ({ kind: "nothing", next_at_ms: nextAtMs, new_available: 0, lapse_returns_pending: 0 });
 }
 
 const ANSWER: Responder = () => ({ answer_document: "the answer", answer_sounds: [sound("a.mp3")] });

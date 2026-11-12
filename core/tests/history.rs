@@ -924,3 +924,154 @@ fn an_ezber_lapse_is_a_failure_hours_after_the_last_review_of_a_run_that_has_bee
         .unwrap();
     assert_eq!(card.lapses(), 1);
 }
+
+#[test]
+fn a_failure_since_a_lapse_is_the_latest_until_the_card_is_recalled() {
+    use ezber_core::history::HistoryFailure;
+    let gap = HISTORY_LAPSE_GAP_MIN_MS;
+    let failure = |anki: &[HistoryAnkiRow],
+                   reviews: &[HistoryEzberReview],
+                   corrections: &[HistoryCorrection]| {
+        HistoryCard::from_reviews(anki, reviews, corrections)
+            .unwrap()
+            .failure_since_lapse()
+    };
+    let lapse = ezber_at("b", 7, gap, Grade::Again);
+    assert_eq!(
+        failure(&[], &[ezber("a", 0, Grade::Good), lapse.clone()], &[]),
+        Some(HistoryFailure {
+            time_ms: gap,
+            seq: 7
+        })
+    );
+    // Failed again soon after (no lapse of its own, being within the gap): still not recalled since the lapse, so the latest failure.
+    let again = ezber_at("c", 8, gap + 10 * MINUTE_MS, Grade::Again);
+    assert_eq!(
+        failure(
+            &[],
+            &[ezber("a", 0, Grade::Good), lapse.clone(), again.clone()],
+            &[]
+        ),
+        Some(HistoryFailure {
+            time_ms: gap + 10 * MINUTE_MS,
+            seq: 8
+        })
+    );
+    let stuck_again = stuck("c", gap + 10 * MINUTE_MS);
+    assert!(
+        failure(
+            &[],
+            &[ezber("a", 0, Grade::Good), lapse.clone(), stuck_again],
+            &[]
+        )
+        .is_some()
+    );
+    // Over at the first recall; a failure soon after that is no lapse, so nothing is pending.
+    let recalled = ezber_at("c", 8, gap + 10 * MINUTE_MS, Grade::Good);
+    assert_eq!(
+        failure(
+            &[],
+            &[ezber("a", 0, Grade::Good), lapse.clone(), recalled.clone()],
+            &[]
+        ),
+        None
+    );
+    assert_eq!(
+        failure(
+            &[],
+            &[
+                ezber("a", 0, Grade::Good),
+                lapse.clone(),
+                recalled,
+                ezber_at("d", 9, gap + 20 * MINUTE_MS, Grade::Again)
+            ],
+            &[]
+        ),
+        None
+    );
+    // Without a lapse, failures soon after a review are relearning, and pend nothing.
+    assert_eq!(
+        failure(
+            &[],
+            &[
+                ezber("a", 0, Grade::Good),
+                ezber_at("b", 7, MINUTE_MS, Grade::Again)
+            ],
+            &[]
+        ),
+        None
+    );
+    // An Anki review after it ends it too; an Anki lapse is not one Ezber returns.
+    assert_eq!(
+        failure(&[learn(0), rev(2 * gap)], std::slice::from_ref(&lapse), &[]),
+        None
+    );
+    assert_eq!(failure(&[learn(0), rev_rated(DAY_MS, 1)], &[], &[]), None);
+    // A reset closes the run, and the pending failure with it.
+    assert_eq!(
+        failure(
+            &[learn(0), reset(2 * gap)],
+            std::slice::from_ref(&lapse),
+            &[]
+        ),
+        None
+    );
+    // A first exposure, and failures before the first recall, are no lapse.
+    assert_eq!(failure(&[], &[stuck("a", 0)], &[]), None);
+    assert_eq!(
+        failure(&[], &[stuck("a", 0), stuck("b", DAY_MS)], &[]),
+        None
+    );
+    // A guessed pass hours later is a lapse; a correction can make or unmake one.
+    assert_eq!(
+        failure(
+            &[],
+            &[ezber("a", 0, Grade::Good), guessed("b", gap, Grade::Good)],
+            &[]
+        ),
+        Some(HistoryFailure {
+            time_ms: gap,
+            seq: gap
+        })
+    );
+    let correction = |grade| HistoryCorrection {
+        review_id: "b".to_string(),
+        seq: 20,
+        grade: Some(grade),
+        guessed: None,
+    };
+    assert_eq!(
+        failure(
+            &[],
+            &[ezber("a", 0, Grade::Good), lapse.clone(), again.clone()],
+            &[correction(Grade::Good)]
+        ),
+        None,
+        "the lapse corrected to a pass: the failure after it is relearning within the gap"
+    );
+    assert_eq!(
+        failure(
+            &[],
+            &[
+                ezber("a", 0, Grade::Good),
+                ezber_at("b", 7, gap, Grade::Good)
+            ],
+            &[correction(Grade::Again)]
+        ),
+        Some(HistoryFailure {
+            time_ms: gap,
+            seq: 7
+        })
+    );
+    // A correction of the run's first pass to a failure leaves nothing recalled before the last failure: no lapse.
+    let unrecalled = HistoryCorrection {
+        review_id: "a".to_string(),
+        seq: 20,
+        grade: Some(Grade::Again),
+        guessed: None,
+    };
+    assert_eq!(
+        failure(&[], &[ezber("a", 0, Grade::Good), lapse], &[unrecalled]),
+        None
+    );
+}

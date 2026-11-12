@@ -17,9 +17,10 @@ const CARD: ReviewCard = {
   question_document: "<!doctype html>",
   question_sounds: [{ name: "a.mp3", url: "ezbermedia://localhost/a.mp3" }],
   pick: "review",
+  reason: "due",
   predicted_recall: 0.8,
   rank: 0,
-  candidates: 3,
+  ready: 3,
   user_override: false,
   new_available_other: 0,
 };
@@ -78,10 +79,10 @@ describe("the IPC boundary", () => {
       { kind: "presented", card: { ...CARD, extra: true } },
       { kind: "presented", card: withoutId },
       { kind: "presented", card: { ...CARD, rank: null } },
-      { kind: "presented", card: { ...CARD, candidates: "3" } },
+      { kind: "presented", card: { ...CARD, ready: "3" } },
       { kind: "presented", card: { ...CARD, pick: "random" } },
       { kind: "elsewhere" },
-      { kind: "nothing", new_available: 0, next_at_ms: null },
+      { kind: "nothing", new_available: 0, lapse_returns_pending: 0, next_at_ms: null },
     ];
     for (const value of accepted) {
       await expect(ipcCreate(invokeReturning(value))("review_next", null)).resolves.toEqual(value);
@@ -90,6 +91,25 @@ describe("the IPC boundary", () => {
       await expect(ipcCreate(invokeReturning(value))("review_next", null), JSON.stringify(value)).rejects.toBeInstanceOf(ErrorBoundary);
     }
     await expect(ipcCreate(invokeReturning({ ...STATUS, outlook: { kind: "ready" } }))("status", null)).rejects.toBeInstanceOf(ErrorBoundary);
+  });
+
+  it("requires why a card was picked, from the closed set of reasons, and the lapse returns waiting when there is nothing", async () => {
+    const { reason: _reason, ...withoutReason } = CARD;
+    for (const reason of ["lapse-return", "due", "new", "ahead"]) {
+      const value = { kind: "presented", card: { ...CARD, reason } };
+      await expect(ipcCreate(invokeReturning(value))("review_ahead", null)).resolves.toEqual(value);
+    }
+    const nothing = { kind: "nothing", new_available: 0, next_at_ms: 5, lapse_returns_pending: 1, lapse_return_first_at_ms: 5 };
+    await expect(ipcCreate(invokeReturning(nothing))("review_next", null)).resolves.toEqual(nothing);
+    const { lapse_returns_pending: _pending, ...withoutPending } = nothing;
+    for (const value of [
+      { kind: "presented", card: withoutReason },
+      { kind: "presented", card: { ...CARD, reason: "learning" } },
+      withoutPending,
+      { ...nothing, lapse_return_first_at_ms: null },
+    ]) {
+      await expect(ipcCreate(invokeReturning(value))("review_ahead", null), JSON.stringify(value)).rejects.toBeInstanceOf(ErrorBoundary);
+    }
   });
 
   it("requires the guess mark on the previous card and the indicator's settings in the status", async () => {

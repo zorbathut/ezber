@@ -9,6 +9,7 @@ use ezber_core::event::{
 };
 use ezber_core::history::Grade;
 use ezber_core::model_source::ModelInUse;
+use ezber_core::scheduler::SchedulerAsk;
 use ezber_core::session::{Session, SessionNext, SessionPhase, SessionPresented};
 use ezber_core::settings::{SETTINGS_RECALL_THRESHOLD_DEFAULT, SETTINGS_RESHOW_GAP_MS_DEFAULT};
 use ezber_core::store_event::EventRecord;
@@ -63,7 +64,9 @@ fn ids(session: &mut Session) -> (String, String) {
 /// A fresh session over the same store schedules, and agrees with the live one.
 fn assert_schedulable(session: &mut Session) {
     assert_eq!(session.live_verify().unwrap(), Vec::<String>::new());
-    session.peek().expect("the log can be scheduled");
+    session
+        .peek(SchedulerAsk::Next)
+        .expect("the log can be scheduled");
 }
 
 #[test]
@@ -79,7 +82,7 @@ fn session_without_an_import_or_a_model_refuses_clearly() {
     for result in [
         session.review_next().map(|_| ()),
         session.review_new().map(|_| ()),
-        session.peek().map(|_| ()),
+        session.peek(SchedulerAsk::Next).map(|_| ()),
     ] {
         assert!(matches!(error_user(result), ErrorUser::ModelNone));
     }
@@ -91,17 +94,31 @@ fn session_without_an_import_or_a_model_refuses_clearly() {
 fn peek_counts_the_new_cards_available_now() {
     let scene = SessionScene::new();
     let mut session = scene.session();
-    let outlook = session.peek().unwrap();
+    let outlook = session.peek(SchedulerAsk::Next).unwrap();
     assert!(matches!(
         outlook.decision.choice,
         ezber_core::scheduler::SchedulerChoice::Card(_)
     ));
-    assert_eq!(outlook.new_available, 2);
+    assert_eq!(
+        outlook
+            .decision
+            .survey
+            .offered_count(ezber_core::scheduler::SchedulerReason::New),
+        2
+    );
     let card = presented(session.review_new().unwrap());
     assert_eq!(card.card_id, card_id_anki(REVIEW_CARD_NEW_EARLY));
     session.review_shown(5_000).unwrap();
     session.review_abandon(None, Vec::new()).unwrap();
-    assert_eq!(session.peek().unwrap().new_available, 1);
+    assert_eq!(
+        session
+            .peek(SchedulerAsk::Next)
+            .unwrap()
+            .decision
+            .survey
+            .offered_count(ezber_core::scheduler::SchedulerReason::New),
+        1
+    );
 }
 
 #[test]
@@ -178,7 +195,7 @@ fn show_then_grade_appends_one_complete_review() {
     );
     let scheduler = &review.scheduler;
     assert_eq!(scheduler, &card.scheduler);
-    assert_eq!(scheduler.name, "threshold");
+    assert_eq!(scheduler.name, "paced");
     assert_eq!(
         scheduler.recall_threshold,
         SETTINGS_RECALL_THRESHOLD_DEFAULT
@@ -188,10 +205,19 @@ fn show_then_grade_appends_one_complete_review() {
     assert_eq!(scheduler.decided_ms, decided_ms);
     assert_eq!(scheduler.pick, EventSchedulerPick::Review);
     assert_eq!(scheduler.rank, Some(0));
-    assert_eq!(scheduler.candidates.len(), 1);
+    // The due card, then the new cards on offer after it.
+    let offered: Vec<&str> = scheduler
+        .candidates
+        .iter()
+        .map(|candidate| candidate.card_id.as_str())
+        .collect();
     assert_eq!(
-        scheduler.candidates[0].card_id,
-        card_id_anki(REVIEW_CARD_LEARNED)
+        offered,
+        [
+            card_id_anki(REVIEW_CARD_LEARNED),
+            card_id_anki(REVIEW_CARD_NEW_EARLY),
+            card_id_anki(REVIEW_CARD_NEW_LATE)
+        ]
     );
     assert_eq!(
         scheduler.predicted_recall,
@@ -266,6 +292,38 @@ fn a_new_card_pick_records_the_new_cards_it_chose_among() {
             (card_id_anki(REVIEW_CARD_NEW_EARLY), 3),
             (card_id_anki(REVIEW_CARD_NEW_LATE), 5)
         ]
+    );
+}
+
+/// The paced scheduler's constants, all recorded; the rules of the first day (stage 3b) are not this scheduler's yet.
+fn assert_constants_recorded(scheduler: &ezber_core::event::EventSchedulerRecord) {
+    use ezber_core::event::EventSchedulerDueOrder;
+    use ezber_core::scheduler::{
+        SCHEDULER_AHEAD_RECALL_MAX, SCHEDULER_LAPSE_RETURN_MS, SCHEDULER_LAPSE_RETURN_SHOWINGS,
+    };
+    assert_eq!(scheduler.name, "paced");
+    assert_eq!(
+        (
+            scheduler.lapse_return_ms,
+            scheduler.lapse_return_showings,
+            scheduler.ahead_recall_max,
+            &scheduler.due_order,
+        ),
+        (
+            Some(SCHEDULER_LAPSE_RETURN_MS),
+            Some(SCHEDULER_LAPSE_RETURN_SHOWINGS),
+            Some(SCHEDULER_AHEAD_RECALL_MAX),
+            &Some(EventSchedulerDueOrder::LowestFirst)
+        )
+    );
+    assert_eq!(
+        (
+            scheduler.learning_reshow_ms,
+            scheduler.learning_confirm_ms,
+            scheduler.learning_hold_ms,
+            &scheduler.assignment,
+        ),
+        (None, None, None, &None)
     );
 }
 
@@ -521,7 +579,7 @@ fn corrections_at_one_clock_reading_or_after_a_step_back_never_stop_scheduling()
         session.into_store(),
         ezber_core::template::MediaBase::new(SESSION_MEDIA_BASE).unwrap(),
     );
-    fresh.peek().unwrap();
+    fresh.peek(SchedulerAsk::Next).unwrap();
     // The last correction in the log counts, though the clock said it came first.
     let review_good = fresh.predict(REVIEW_CARD_LEARNED).unwrap();
     let scene_good = SessionScene::new();
@@ -567,7 +625,7 @@ fn a_clock_stepping_back_between_reviews_of_one_card_keeps_it_schedulable() {
             .unwrap();
         // Back before the previous review, then far enough on for the card to be due again at 0.99.
         scene.clock.set(start - 86_400_000 * (step + 1));
-        session.peek().unwrap();
+        session.peek(SchedulerAsk::Next).unwrap();
         scene.clock.set(start + 86_400_000 * (step + 1));
     }
     assert_schedulable(&mut session);
@@ -815,9 +873,13 @@ fn nothing_to_show_names_when_there_will_be() {
     let count = events_count(&mut session);
     match session.review_next().unwrap() {
         SessionNext::Nothing(nothing) => {
-            let at = nothing.next_at_ms.expect("the card will cross again");
+            let at = nothing
+                .nothing
+                .next_at_ms
+                .expect("the card will cross again");
             assert!(at > scene.clock.peek());
-            assert_eq!(nothing.next_review_at_ms, Some(at));
+            assert_eq!(nothing.nothing.any_at_ms(), Some(at));
+            assert_eq!(nothing.nothing.lapse_returns.pending, 0);
         }
         SessionNext::Presented(card) => panic!("nothing should be due, got {}", card.card_id),
     }
@@ -1049,28 +1111,21 @@ fn the_record_says_why_the_card_was_picked_and_why_each_candidate_was_on_offer()
     let scheduler = &card.scheduler;
     assert_eq!(scheduler.pick_reason, Some(EventSchedulerReason::Due));
     assert_eq!(scheduler.rank, Some(0));
-    assert!(!scheduler.candidates.is_empty());
-    assert!(
-        scheduler
-            .candidates
-            .iter()
-            .all(|candidate| candidate.reason == Some(EventSchedulerReason::Due)),
-        "new cards are not on offer while a card is due"
-    );
-    // This scheduler has none of the paced scheduler's rules.
+    let reasons: Vec<Option<EventSchedulerReason>> = scheduler
+        .candidates
+        .iter()
+        .map(|candidate| candidate.reason.clone())
+        .collect();
     assert_eq!(
-        (
-            scheduler.lapse_return_ms,
-            scheduler.lapse_return_showings,
-            scheduler.learning_reshow_ms,
-            scheduler.learning_confirm_ms,
-            scheduler.learning_hold_ms,
-            scheduler.ahead_recall_max,
-            &scheduler.due_order,
-            &scheduler.assignment,
-        ),
-        (None, None, None, None, None, None, &None, &None)
+        reasons,
+        [
+            Some(EventSchedulerReason::Due),
+            Some(EventSchedulerReason::New),
+            Some(EventSchedulerReason::New)
+        ],
+        "every card on offer, new cards after the due one"
     );
+    assert_constants_recorded(scheduler);
     session
         .review_reveal(EventRevealButton::Show, 2, vec![])
         .unwrap();
@@ -1349,4 +1404,519 @@ fn a_prediction_counts_lapses_without_first_exposures() {
         .predict(ezber_core::event::card_id_anki_parse(&card.card_id).unwrap())
         .unwrap();
     assert_eq!((new.lapses, new.first_exposures), (0, 1));
+}
+
+/// Reveals the card up and grades it; the review written.
+fn answer(session: &mut Session, grade: Grade) -> EventRecord {
+    session
+        .review_reveal(EventRevealButton::Show, 2, vec![])
+        .unwrap();
+    session
+        .review_grade(grade, false, 3, 4, vec![])
+        .unwrap()
+        .event
+}
+
+fn lapse_returns(session: &mut Session) -> ezber_core::scheduler::SchedulerLapseReturns {
+    session
+        .peek(SchedulerAsk::Next)
+        .unwrap()
+        .decision
+        .survey
+        .lapse_returns()
+}
+
+/// How the learned card stands now: on offer with a reason, or waiting with why.
+fn learned_standing(
+    session: &mut Session,
+) -> Result<ezber_core::scheduler::SchedulerReason, ezber_core::scheduler::SchedulerWait> {
+    let survey = session.peek(SchedulerAsk::Next).unwrap().decision.survey;
+    let card_id = card_id_anki(REVIEW_CARD_LEARNED);
+    if let Some(offered) = survey
+        .offered
+        .iter()
+        .find(|offered| offered.card_id == card_id)
+    {
+        return Ok(offered.offer.reason());
+    }
+    Err(survey
+        .waiting
+        .iter()
+        .find(|waiting| waiting.card_id == card_id)
+        .expect("the learned card is eligible")
+        .wait)
+}
+
+/// Fails the learned card, years after its last review: a lapse. Returns when it was answered.
+fn learned_lapse(session: &mut Session) -> i64 {
+    let card = up(session);
+    assert_eq!(card.card_id, card_id_anki(REVIEW_CARD_LEARNED));
+    let lapse = review_of(&answer(session, Grade::Again));
+    lapse.answered_received_ms.unwrap()
+}
+
+#[test]
+fn a_lapse_in_ezber_returns_ten_minutes_later_once_with_every_card_on_offer_recorded() {
+    use ezber_core::scheduler::{SCHEDULER_LAPSE_RETURN_MS, SchedulerLapseReturns};
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    let lapse_ms = learned_lapse(&mut session);
+    assert_eq!(
+        lapse_returns(&mut session),
+        SchedulerLapseReturns {
+            pending: 1,
+            first_at_ms: Some(lapse_ms + SCHEDULER_LAPSE_RETURN_MS)
+        }
+    );
+    // Meanwhile the new cards come.
+    let meanwhile = presented(session.review_next().unwrap());
+    assert_eq!(meanwhile.card_id, card_id_anki(REVIEW_CARD_NEW_EARLY));
+    session.review_abandon(None, vec![]).unwrap();
+    scene.clock.set(lapse_ms + SCHEDULER_LAPSE_RETURN_MS);
+    let back = up(&mut session);
+    assert_eq!(back.card_id, card_id_anki(REVIEW_CARD_LEARNED));
+    let scheduler = &back.scheduler;
+    assert_eq!(
+        (
+            scheduler.pick.clone(),
+            scheduler.pick_reason.clone(),
+            scheduler.rank,
+            scheduler.user_override
+        ),
+        (
+            EventSchedulerPick::Review,
+            Some(EventSchedulerReason::LapseReturn),
+            None,
+            false
+        )
+    );
+    let listed: Vec<(String, Option<EventSchedulerReason>, bool)> = scheduler
+        .candidates
+        .iter()
+        .map(|candidate| {
+            (
+                candidate.card_id.clone(),
+                candidate.reason.clone(),
+                candidate.predicted_recall.is_some(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (
+                card_id_anki(REVIEW_CARD_LEARNED),
+                Some(EventSchedulerReason::LapseReturn),
+                true
+            ),
+            (
+                card_id_anki(REVIEW_CARD_NEW_EARLY),
+                Some(EventSchedulerReason::New),
+                false
+            ),
+            (
+                card_id_anki(REVIEW_CARD_NEW_LATE),
+                Some(EventSchedulerReason::New),
+                false
+            ),
+        ]
+    );
+    assert_eq!(
+        scheduler.predicted_recall,
+        scheduler.candidates[0].predicted_recall
+    );
+    assert_constants_recorded(scheduler);
+    // Written, so the writer's checks passed; and the return is over once it is answered.
+    let review = review_of(&answer(&mut session, Grade::Good));
+    assert_eq!(&review.scheduler, scheduler);
+    assert_eq!(lapse_returns(&mut session).pending, 0);
+    assert_eq!(
+        learned_standing(&mut session),
+        Err(ezber_core::scheduler::SchedulerWait::ReshowGap)
+    );
+    assert_schedulable(&mut session);
+}
+
+#[test]
+fn a_lapse_returns_after_thirty_showings_of_other_cards_when_they_come_sooner() {
+    use ezber_core::scheduler::{
+        SCHEDULER_LAPSE_RETURN_MS, SCHEDULER_LAPSE_RETURN_SHOWINGS, SchedulerWait,
+    };
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    // No re-show gap, so the two new cards can be shown again and again.
+    session
+        .settings_set(&support::settings_scheduler(None, Some(0)))
+        .unwrap();
+    let lapse_ms = learned_lapse(&mut session);
+    for showings in 0..SCHEDULER_LAPSE_RETURN_SHOWINGS {
+        let survey = session.peek(SchedulerAsk::Next).unwrap().decision.survey;
+        let waiting = survey
+            .waiting
+            .iter()
+            .find(|waiting| waiting.card_id == card_id_anki(REVIEW_CARD_LEARNED))
+            .expect("the lapse waits");
+        assert!(
+            matches!(waiting.wait, SchedulerWait::LapseReturn { showings_since, .. } if showings_since == showings),
+            "{waiting:?} after {showings} showings"
+        );
+        if showings == 3 {
+            // A card taken down before it was shown is no showing.
+            presented(session.review_next().unwrap());
+            session.review_abandon(None, vec![]).unwrap();
+        }
+        let other = presented(session.review_next().unwrap());
+        assert_ne!(other.card_id, card_id_anki(REVIEW_CARD_LEARNED));
+        session.review_shown(1).unwrap();
+        session.review_abandon(None, vec![]).unwrap();
+        assert_eq!(session.live_verify().unwrap(), Vec::<String>::new());
+    }
+    assert!(scene.clock.peek() < lapse_ms + SCHEDULER_LAPSE_RETURN_MS);
+    let back = presented(session.review_next().unwrap());
+    assert_eq!(
+        (back.card_id, back.scheduler.pick_reason),
+        (
+            card_id_anki(REVIEW_CARD_LEARNED),
+            Some(EventSchedulerReason::LapseReturn)
+        )
+    );
+}
+
+/// The learned card's lapse return, if one is waiting: the showings of other cards since its lapse.
+fn learned_lapse_showings(session: &mut Session) -> Option<u64> {
+    use ezber_core::scheduler::SchedulerWait;
+    let survey = session.peek(SchedulerAsk::Next).unwrap().decision.survey;
+    survey
+        .waiting
+        .iter()
+        .find(|waiting| waiting.card_id == card_id_anki(REVIEW_CARD_LEARNED))
+        .and_then(|waiting| match waiting.wait {
+            SchedulerWait::LapseReturn { showings_since, .. } => Some(showings_since),
+            _ => None,
+        })
+}
+
+#[test]
+fn a_correction_that_makes_or_unmakes_a_lapse_starts_or_ends_its_return() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    up(&mut session);
+    let review = answer(&mut session, Grade::Good).event_id;
+    assert_eq!(lapse_returns(&mut session).pending, 0);
+    // Two showings of other cards after the review.
+    for _ in 0..2 {
+        presented(session.review_next().unwrap());
+        session.review_shown(1).unwrap();
+        session.review_abandon(None, vec![]).unwrap();
+    }
+    // A lapse made by a correction is the review's, so it counts the showings since the review's place in the log, not the correction's.
+    for (grade, guessed, showings) in [
+        (Some(Grade::Again), None, Some(2)),
+        (Some(Grade::Good), None, None),
+        (None, Some(true), Some(2)),
+        (None, Some(false), None),
+    ] {
+        session.review_correct(&review, grade, guessed).unwrap();
+        assert_eq!(
+            learned_lapse_showings(&mut session),
+            showings,
+            "{grade:?} {guessed:?}"
+        );
+        assert_eq!(
+            lapse_returns(&mut session).pending,
+            usize::from(showings.is_some())
+        );
+        assert_eq!(session.live_verify().unwrap(), Vec::<String>::new());
+    }
+    // And a fresh session agrees.
+    session
+        .review_correct(&review, Some(Grade::Again), None)
+        .unwrap();
+    let mut fresh = Session::new(
+        session.into_store(),
+        ezber_core::template::MediaBase::new(SESSION_MEDIA_BASE).unwrap(),
+    );
+    assert_eq!(learned_lapse_showings(&mut fresh), Some(2));
+}
+
+#[test]
+fn a_pending_lapse_return_outlasts_a_restart_and_waits_however_long() {
+    use ezber_core::scheduler::SCHEDULER_LAPSE_RETURN_MS;
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    let lapse_ms = learned_lapse(&mut session);
+    let mut fresh = Session::new(
+        session.into_store(),
+        ezber_core::template::MediaBase::new(SESSION_MEDIA_BASE).unwrap(),
+    );
+    assert_eq!(
+        lapse_returns(&mut fresh).first_at_ms,
+        Some(lapse_ms + SCHEDULER_LAPSE_RETURN_MS)
+    );
+    // The owner stopped for three days: it is the first card when he is back, still as its lapse return.
+    scene.clock.set(lapse_ms + 3 * support::DAY_MS);
+    let back = presented(fresh.review_next().unwrap());
+    assert_eq!(
+        (back.card_id, back.scheduler.pick_reason),
+        (
+            card_id_anki(REVIEW_CARD_LEARNED),
+            Some(EventSchedulerReason::LapseReturn)
+        )
+    );
+}
+
+#[test]
+fn working_ahead_puts_up_a_card_not_yet_due_as_the_user_s_request() {
+    use ezber_core::model::{MODEL_DEFAULT_PARAMETERS, Model};
+    use ezber_core::scheduler::SCHEDULER_AHEAD_RECALL_MAX;
+    let scene = SessionScene::with_fixture(&{
+        let mut fixture = support::AnkiFixture::review_deck();
+        fixture
+            .cards
+            .retain(|card| card.id == REVIEW_CARD_LEARNED || card.did != FIXTURE_DECK_TURKISH);
+        fixture
+    });
+    let mut session = scene.session();
+    up(&mut session);
+    answer(&mut session, Grade::Good);
+    // When the card's recall falls below the ahead limit, and below the threshold, by the model in use (the frozen file holds the defaults).
+    let model = Model::new(&MODEL_DEFAULT_PARAMETERS).unwrap();
+    let inputs = ezber_core::card_history::collection_inputs(session.store()).unwrap();
+    let history = inputs.inputs.cards[&REVIEW_CARD_LEARNED]
+        .history(REVIEW_CARD_LEARNED)
+        .unwrap();
+    let run = history.current().unwrap();
+    let state = model.state(run.run()).unwrap();
+    let crossing_ms = |threshold: f32| {
+        model
+            .crossing_time(&state, threshold)
+            .moment_ms(run.last_review_ms())
+            .unwrap()
+    };
+    let (ahead_at_ms, due_at_ms) = (
+        crossing_ms(SCHEDULER_AHEAD_RECALL_MAX),
+        crossing_ms(SETTINGS_RECALL_THRESHOLD_DEFAULT),
+    );
+    assert!(ahead_at_ms > run.last_review_ms() + SETTINGS_RESHOW_GAP_MS_DEFAULT);
+    assert!(ahead_at_ms < due_at_ms);
+    let nothing_at = |next: SessionNext| match next {
+        SessionNext::Nothing(nothing) => nothing.nothing.next_at_ms,
+        SessionNext::Presented(card) => panic!("nothing should be up, got {card:?}"),
+    };
+    assert_eq!(nothing_at(session.review_next().unwrap()), Some(due_at_ms));
+    assert_eq!(
+        nothing_at(session.review_ahead().unwrap()),
+        Some(ahead_at_ms)
+    );
+    scene.clock.set(ahead_at_ms);
+    assert_eq!(nothing_at(session.review_next().unwrap()), Some(due_at_ms));
+    let ahead = presented(session.review_ahead().unwrap());
+    let scheduler = &ahead.scheduler;
+    assert_eq!(ahead.card_id, card_id_anki(REVIEW_CARD_LEARNED));
+    assert_eq!(
+        (
+            scheduler.pick.clone(),
+            scheduler.pick_reason.clone(),
+            scheduler.rank,
+            scheduler.user_override
+        ),
+        (
+            EventSchedulerPick::Review,
+            Some(EventSchedulerReason::Ahead),
+            None,
+            true
+        )
+    );
+    let recall = scheduler.predicted_recall.unwrap();
+    assert!(
+        (SETTINGS_RECALL_THRESHOLD_DEFAULT..SCHEDULER_AHEAD_RECALL_MAX).contains(&recall),
+        "{recall}"
+    );
+    assert_eq!(scheduler.candidates.len(), 1);
+    assert_eq!(
+        scheduler.candidates[0].reason,
+        Some(EventSchedulerReason::Ahead)
+    );
+    assert_constants_recorded(scheduler);
+    session.review_shown(1).unwrap();
+    let review = review_of(&answer(&mut session, Grade::Good));
+    assert_eq!(&review.scheduler, scheduler);
+    assert_schedulable(&mut session);
+}
+
+#[test]
+fn a_failed_lapse_return_waits_for_the_spacing_again_and_a_pass_ends_it() {
+    use ezber_core::scheduler::{SCHEDULER_LAPSE_RETURN_MS, SchedulerWait};
+    let scene = SessionScene::with_fixture(&{
+        let mut fixture = support::AnkiFixture::review_deck();
+        fixture
+            .cards
+            .retain(|card| card.id == REVIEW_CARD_LEARNED || card.did != FIXTURE_DECK_TURKISH);
+        fixture
+    });
+    let mut session = scene.session();
+    let lapse_ms = learned_lapse(&mut session);
+    scene.clock.set(lapse_ms + SCHEDULER_LAPSE_RETURN_MS);
+    let back = up(&mut session);
+    assert_eq!(
+        back.scheduler.pick_reason,
+        Some(EventSchedulerReason::LapseReturn)
+    );
+    let failed_ms = review_of(&answer(&mut session, Grade::Again))
+        .answered_received_ms
+        .unwrap();
+    // Well past the re-show gap, and due by the model: still waiting, for the spacing from the failed return.
+    scene.clock.set(failed_ms + 5 * 60_000);
+    assert!(matches!(
+        learned_standing(&mut session),
+        Err(SchedulerWait::LapseReturn { failed_ms: at, .. }) if at == failed_ms
+    ));
+    assert!(matches!(
+        session.review_next().unwrap(),
+        SessionNext::Nothing(_)
+    ));
+    scene.clock.set(failed_ms + SCHEDULER_LAPSE_RETURN_MS);
+    let again = up(&mut session);
+    assert_eq!(
+        again.scheduler.pick_reason,
+        Some(EventSchedulerReason::LapseReturn)
+    );
+    answer(&mut session, Grade::Good);
+    assert_eq!(lapse_returns(&mut session).pending, 0);
+    assert_schedulable(&mut session);
+}
+
+/// A copy of the store at `data` holding only the events before `seq`, as the log stood when a decision recorded at `seq` was made (nothing else was appended while that card was up).
+fn store_copy_before(data: &std::path::Path, seq: i64, to: &std::path::Path) {
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+    copy(data, to);
+    let connection = rusqlite::Connection::open(to.join("ezber.db")).unwrap();
+    let trigger: String = connection
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE name = 'event_append_only_delete'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    connection
+        .execute_batch("DROP TRIGGER event_append_only_delete")
+        .unwrap();
+    connection
+        .execute("DELETE FROM event WHERE seq >= ?1", [seq])
+        .unwrap();
+    connection.execute_batch(&trigger).unwrap();
+}
+
+#[test]
+fn a_record_s_full_survey_is_worked_out_again_from_the_log_before_it() {
+    use ezber_core::event::{EVENT_PACED_REASONS, EventSchedulerReason};
+    use ezber_core::scheduler::{SCHEDULER_LAPSE_RETURN_MS, SchedulerChoice};
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    // A due pick that lapses, a new card the scheduler picks, one asked for, the lapse's return, and a card ahead of time.
+    let lapse_ms = learned_lapse(&mut session);
+    up(&mut session);
+    answer(&mut session, Grade::Good);
+    presented(session.review_new().unwrap());
+    session.review_shown(1).unwrap();
+    answer(&mut session, Grade::Good);
+    scene.clock.set(lapse_ms + SCHEDULER_LAPSE_RETURN_MS);
+    up(&mut session);
+    answer(&mut session, Grade::Good);
+    let ahead_at_ms = match session.review_ahead().unwrap() {
+        SessionNext::Nothing(nothing) => nothing.nothing.next_at_ms.unwrap(),
+        SessionNext::Presented(card) => panic!("nothing should be up yet, got {}", card.card_id),
+    };
+    scene.clock.set(ahead_at_ms);
+    presented(session.review_ahead().unwrap());
+    session.review_shown(1).unwrap();
+    answer(&mut session, Grade::Good);
+    let events = session.store().events().unwrap();
+    drop(session);
+    let mut reasons = Vec::new();
+    for event in &events {
+        let Ok(EventBody::Review(review)) = event.body() else {
+            continue;
+        };
+        let record = &review.scheduler;
+        let reason = record.pick_reason.clone().unwrap();
+        reasons.push((reason.clone(), record.user_override));
+        let root = tempfile::tempdir().unwrap();
+        store_copy_before(&scene.scene.data, event.seq, &root.path().join("data"));
+        let clock = support::ClockManual::new(record.decided_ms, 1_000);
+        let mut again = Session::new(
+            support::store_open_clock(&root.path().join("data"), &clock, 9),
+            ezber_core::template::MediaBase::new(SESSION_MEDIA_BASE).unwrap(),
+        );
+        let ask = match reason {
+            EventSchedulerReason::New if record.user_override => SchedulerAsk::New,
+            EventSchedulerReason::Ahead => SchedulerAsk::Ahead,
+            _ => SchedulerAsk::Next,
+        };
+        clock.set(record.decided_ms);
+        let decision = again.peek(ask).unwrap().decision;
+        let survey = &decision.survey;
+        assert_eq!(survey.now_ms, record.decided_ms);
+        let SchedulerChoice::Card(pick) = &decision.choice else {
+            panic!("seq {}: the pick is made again", event.seq)
+        };
+        assert_eq!(
+            (
+                pick.card_id.as_str(),
+                pick.place as u64,
+                pick.offer.predicted_recall()
+            ),
+            (
+                review.card_id.as_str(),
+                record.place.unwrap(),
+                record.predicted_recall
+            ),
+            "seq {}",
+            event.seq
+        );
+        let counts = record.offered_counts.as_ref().unwrap();
+        for reason in &EVENT_PACED_REASONS {
+            let offered: Vec<(&str, Option<f32>)> = survey
+                .offered
+                .iter()
+                .filter(|offered| EventSchedulerReason::from(offered.offer.reason()) == *reason)
+                .map(|offered| (offered.card_id.as_str(), offered.offer.predicted_recall()))
+                .collect();
+            assert_eq!(counts.count(reason).unwrap(), offered.len() as u64);
+            let listed: Vec<(&str, Option<f32>)> = record
+                .candidates
+                .iter()
+                .filter(|candidate| candidate.reason.as_ref() == Some(reason))
+                .map(|candidate| (candidate.card_id.as_str(), candidate.predicted_recall))
+                .collect();
+            assert_eq!(
+                listed[..],
+                offered[..listed.len()],
+                "seq {}: the record lists the first cards on offer for {:?}",
+                event.seq,
+                reason.as_str()
+            );
+        }
+    }
+    assert_eq!(
+        reasons,
+        [
+            (EventSchedulerReason::Due, false),
+            (EventSchedulerReason::New, false),
+            (EventSchedulerReason::New, true),
+            (EventSchedulerReason::LapseReturn, false),
+            (EventSchedulerReason::Ahead, true),
+        ]
+    );
 }

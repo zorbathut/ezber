@@ -171,11 +171,11 @@ fn status_describes_the_import_the_decks_the_model_and_the_outlook() {
     );
     match status.outlook {
         StatusOutlook::Ready {
-            candidates,
+            ready,
             new_available,
             eligible,
             ..
-        } => assert_eq!((candidates, new_available, eligible), (1, 2, 3)),
+        } => assert_eq!((ready, new_available, eligible), (1, 2, 3)),
         other => panic!("expected a card ready, got {other:?}"),
     }
 
@@ -307,7 +307,7 @@ fn show_answer_then_grade_writes_one_review_with_the_front_end_times_and_the_app
         (
             card.pick,
             card.user_override,
-            card.candidates,
+            card.ready,
             card.new_available_other
         ),
         (ReviewPick::Review, false, 1, 2)
@@ -402,8 +402,8 @@ fn stuck_then_continue_writes_a_review_without_a_grade_and_a_script_marks_it() {
         (ReviewPick::New, true, 1)
     );
     assert_eq!(
-        card.candidates, 1,
-        "the cards due, not the new cards listed beside them"
+        card.ready, 1,
+        "the cards ready for review, not the new cards on offer beside them"
     );
     commands::review_shown(&state, ReviewShownRequest { shown_ms: 10_000 }).unwrap();
     commands::review_reveal(
@@ -803,8 +803,10 @@ fn nothing_due_says_when_and_counts_new_cards() {
         ReviewNext::Nothing {
             next_at_ms,
             new_available,
+            lapse_returns_pending,
+            ..
         } => {
-            assert_eq!(new_available, 0);
+            assert_eq!((new_available, lapse_returns_pending), (0, 0));
             assert!(next_at_ms.is_some_and(|at| at > scene.clock.peek()));
         }
         ReviewNext::Presented { card } => panic!("expected nothing due, got {card:?}"),
@@ -1153,4 +1155,129 @@ fn every_setting_goes_from_the_request_to_the_status() {
             "{name}"
         );
     }
+}
+
+/// Only the learned card in the Turkish deck: once it is reviewed, nothing else is on offer.
+fn scene_learned_only() -> SessionScene {
+    SessionScene::with_fixture(&{
+        let mut fixture = AnkiFixture::review_deck();
+        fixture
+            .cards
+            .retain(|card| card.id == REVIEW_CARD_LEARNED || card.did != FIXTURE_DECK_TURKISH);
+        fixture
+    })
+}
+
+fn grade_up(state: &AppState, grade: u8) {
+    commands::review_shown(state, ReviewShownRequest { shown_ms: 1 }).unwrap();
+    commands::review_reveal(
+        state,
+        ReviewRevealRequest {
+            button: RevealButton::Show,
+            reveal_ms: 2,
+            focus_lapses: Vec::new(),
+        },
+    )
+    .unwrap();
+    commands::review_grade(
+        state,
+        ReviewGradeRequest {
+            grade,
+            guessed: false,
+            answer_shown_ms: 3,
+            answered_ms: 4,
+            focus_lapses: Vec::new(),
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_lapse_return_crosses_with_its_reason_and_nothing_says_when_it_comes() {
+    use ezber_app::dto::ReviewReason;
+    let scene = scene_learned_only();
+    let state = state_ready(&scene);
+    let due = card(commands::review_next(&state).unwrap());
+    assert_eq!(
+        (due.pick, due.reason, due.user_override),
+        (ReviewPick::Review, ReviewReason::Due, false)
+    );
+    grade_up(&state, 1);
+    let first_at_ms = match commands::review_next(&state).unwrap() {
+        ReviewNext::Nothing {
+            next_at_ms,
+            new_available,
+            lapse_returns_pending,
+            lapse_return_first_at_ms,
+        } => {
+            assert_eq!((new_available, lapse_returns_pending), (0, 1));
+            let first_at_ms = lapse_return_first_at_ms.expect("when the lapse returns");
+            assert_eq!(
+                next_at_ms,
+                Some(first_at_ms),
+                "nothing else comes sooner, so the next card is the lapse return"
+            );
+            first_at_ms
+        }
+        ReviewNext::Presented { card } => panic!("expected nothing yet, got {card:?}"),
+    };
+    match commands::status(&state).unwrap().outlook {
+        StatusOutlook::Nothing {
+            next_at_ms,
+            lapse_returns_pending,
+            lapse_return_first_at_ms,
+            ..
+        } => assert_eq!(
+            (next_at_ms, lapse_returns_pending, lapse_return_first_at_ms),
+            (Some(first_at_ms), 1, Some(first_at_ms))
+        ),
+        other => panic!("expected nothing yet, got {other:?}"),
+    }
+    scene.clock.set(first_at_ms);
+    let ready_home = match commands::status(&state).unwrap().outlook {
+        StatusOutlook::Ready { ready, .. } => ready,
+        other => panic!("expected a card ready, got {other:?}"),
+    };
+    let back = card(commands::review_next(&state).unwrap());
+    assert_eq!(
+        (back.pick, back.reason, back.user_override, back.rank),
+        (ReviewPick::Review, ReviewReason::LapseReturn, false, None)
+    );
+    assert_eq!(
+        (ready_home, back.ready),
+        (1, 1),
+        "a lapse return is a card ready, on Home and on the card alike"
+    );
+}
+
+#[test]
+fn working_ahead_is_its_own_command_and_says_so() {
+    use ezber_app::dto::ReviewReason;
+    let scene = scene_learned_only();
+    let state = state_ready(&scene);
+    card(commands::review_next(&state).unwrap());
+    grade_up(&state, 3);
+    let ahead_at_ms = match commands::review_ahead(&state).unwrap() {
+        ReviewNext::Nothing { next_at_ms, .. } => {
+            next_at_ms.expect("the card comes on offer ahead")
+        }
+        ReviewNext::Presented { card } => panic!("just reviewed, got {card:?}"),
+    };
+    scene.clock.set(ahead_at_ms);
+    assert!(matches!(
+        commands::review_next(&state).unwrap(),
+        ReviewNext::Nothing { .. }
+    ));
+    let ahead = card(commands::review_ahead(&state).unwrap());
+    assert_eq!(
+        (ahead.pick, ahead.reason, ahead.user_override, ahead.rank),
+        (ReviewPick::Review, ReviewReason::Ahead, true, None)
+    );
+    assert!(ahead.predicted_recall.is_some());
+    grade_up(&state, 3);
+    let review = review_of(events(&state).last().unwrap());
+    assert_eq!(
+        review.scheduler.pick_reason,
+        Some(ezber_core::event::EventSchedulerReason::Ahead)
+    );
 }

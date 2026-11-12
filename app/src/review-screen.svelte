@@ -53,7 +53,7 @@ function frameLoaded(generation: number, timeMs: number): void {
     {/if}
     <span class="muted">
       {#if state.kind === "question" || state.kind === "answer"}
-        {state.card.card_id} · {state.card.pick === "new" ? "new card" : `predicted recall ${state.card.predicted_recall?.toFixed(3) ?? "?"}, ${state.card.candidates} due`}{state.card.user_override ? " · asked for" : ""}
+        {state.card.card_id} · {state.card.pick === "new" ? "new card" : `predicted recall ${state.card.predicted_recall?.toFixed(3) ?? "?"}, ${state.card.ready} cards ready`}{state.card.user_override ? " · asked for" : ""}
       {:else if state.kind === "undo"}
         <span data-undo-recorded>Undo for {state.previous.card_id}: {reviewPreviousText(state.previous)} Choose the grade it should have, or leave it as it is.</span>
       {/if}

@@ -334,6 +334,174 @@
       ],
       "title": "ReviewAbandoned"
     },
+    "review_ahead": {
+      "$defs": {
+        "MediaSound": {
+          "additionalProperties": false,
+          "description": "A media file to play, by name, with the URL the media scheme serves it at.",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "url"
+          ],
+          "type": "object"
+        },
+        "ReviewCard": {
+          "additionalProperties": false,
+          "description": "A card put up: its question side, and what the decision was.",
+          "properties": {
+            "card_id": {
+              "type": "string"
+            },
+            "new_available_other": {
+              "description": "New cards other than this one that could be shown now.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "pick": {
+              "$ref": "#/$defs/ReviewPick"
+            },
+            "predicted_recall": {
+              "description": "Absent for a new card; `rank` is absent too for every card not picked as due.",
+              "format": "float",
+              "type": "number"
+            },
+            "question_document": {
+              "description": "A complete document for the sandboxed card frame's `srcdoc`.",
+              "type": "string"
+            },
+            "question_sounds": {
+              "items": {
+                "$ref": "#/$defs/MediaSound"
+              },
+              "type": "array"
+            },
+            "rank": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ready": {
+              "description": "Cards ready for review at the decision: lapse returns and due cards on offer, as Home counts them.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "reason": {
+              "$ref": "#/$defs/ReviewReason"
+            },
+            "user_override": {
+              "description": "Whether the user's request chose the card: a new card asked for, or a card worked ahead.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "card_id",
+            "question_document",
+            "question_sounds",
+            "pick",
+            "reason",
+            "ready",
+            "user_override",
+            "new_available_other"
+          ],
+          "type": "object"
+        },
+        "ReviewPick": {
+          "description": "Whether the scheduler picked a card to review or a new one.",
+          "enum": [
+            "review",
+            "new"
+          ],
+          "type": "string"
+        },
+        "ReviewReason": {
+          "description": "Why the card was picked. A closed set: the scheduler computes it now, so no word from the log reaches it.",
+          "oneOf": [
+            {
+              "enum": [
+                "due",
+                "new"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "lapse-return",
+              "description": "A card lapsed in Ezber, back after its spacing.",
+              "type": "string"
+            },
+            {
+              "const": "ahead",
+              "description": "Not yet due, on the user's request to work ahead.",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "card": {
+              "$ref": "#/$defs/ReviewCard"
+            },
+            "kind": {
+              "const": "presented",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "card"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Nothing to show now; `next_at_ms` is when there will be, a lapse return included, absent if never. `lapse_returns_pending` lapsed cards wait to come back, the first at `lapse_return_first_at_ms`.",
+          "properties": {
+            "kind": {
+              "const": "nothing",
+              "type": "string"
+            },
+            "lapse_return_first_at_ms": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "lapse_returns_pending": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "new_available": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "next_at_ms": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "new_available",
+            "lapse_returns_pending"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "ReviewNext"
+    },
     "review_continue": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -450,12 +618,6 @@
           "additionalProperties": false,
           "description": "A card put up: its question side, and what the decision was.",
           "properties": {
-            "candidates": {
-              "description": "Cards due at the decision.",
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
             "card_id": {
               "type": "string"
             },
@@ -469,7 +631,7 @@
               "$ref": "#/$defs/ReviewPick"
             },
             "predicted_recall": {
-              "description": "Absent for a new card, as is `rank`.",
+              "description": "Absent for a new card; `rank` is absent too for every card not picked as due.",
               "format": "float",
               "type": "number"
             },
@@ -488,8 +650,17 @@
               "minimum": 0,
               "type": "integer"
             },
+            "ready": {
+              "description": "Cards ready for review at the decision: lapse returns and due cards on offer, as Home counts them.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "reason": {
+              "$ref": "#/$defs/ReviewReason"
+            },
             "user_override": {
-              "description": "Whether the user asked for a new card.",
+              "description": "Whether the user's request chose the card: a new card asked for, or a card worked ahead.",
               "type": "boolean"
             }
           },
@@ -498,19 +669,42 @@
             "question_document",
             "question_sounds",
             "pick",
-            "candidates",
+            "reason",
+            "ready",
             "user_override",
             "new_available_other"
           ],
           "type": "object"
         },
         "ReviewPick": {
-          "description": "Whether the scheduler picked a due card or a new one.",
+          "description": "Whether the scheduler picked a card to review or a new one.",
           "enum": [
             "review",
             "new"
           ],
           "type": "string"
+        },
+        "ReviewReason": {
+          "description": "Why the card was picked. A closed set: the scheduler computes it now, so no word from the log reaches it.",
+          "oneOf": [
+            {
+              "enum": [
+                "due",
+                "new"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "lapse-return",
+              "description": "A card lapsed in Ezber, back after its spacing.",
+              "type": "string"
+            },
+            {
+              "const": "ahead",
+              "description": "Not yet due, on the user's request to work ahead.",
+              "type": "string"
+            }
+          ]
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -534,11 +728,20 @@
         },
         {
           "additionalProperties": false,
-          "description": "Nothing to show now; `next_at_ms` is when there will be, absent if never.",
+          "description": "Nothing to show now; `next_at_ms` is when there will be, a lapse return included, absent if never. `lapse_returns_pending` lapsed cards wait to come back, the first at `lapse_return_first_at_ms`.",
           "properties": {
             "kind": {
               "const": "nothing",
               "type": "string"
+            },
+            "lapse_return_first_at_ms": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "lapse_returns_pending": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
             },
             "new_available": {
               "format": "uint64",
@@ -552,7 +755,8 @@
           },
           "required": [
             "kind",
-            "new_available"
+            "new_available",
+            "lapse_returns_pending"
           ],
           "type": "object"
         }
@@ -582,12 +786,6 @@
           "additionalProperties": false,
           "description": "A card put up: its question side, and what the decision was.",
           "properties": {
-            "candidates": {
-              "description": "Cards due at the decision.",
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
             "card_id": {
               "type": "string"
             },
@@ -601,7 +799,7 @@
               "$ref": "#/$defs/ReviewPick"
             },
             "predicted_recall": {
-              "description": "Absent for a new card, as is `rank`.",
+              "description": "Absent for a new card; `rank` is absent too for every card not picked as due.",
               "format": "float",
               "type": "number"
             },
@@ -620,8 +818,17 @@
               "minimum": 0,
               "type": "integer"
             },
+            "ready": {
+              "description": "Cards ready for review at the decision: lapse returns and due cards on offer, as Home counts them.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "reason": {
+              "$ref": "#/$defs/ReviewReason"
+            },
             "user_override": {
-              "description": "Whether the user asked for a new card.",
+              "description": "Whether the user's request chose the card: a new card asked for, or a card worked ahead.",
               "type": "boolean"
             }
           },
@@ -630,19 +837,42 @@
             "question_document",
             "question_sounds",
             "pick",
-            "candidates",
+            "reason",
+            "ready",
             "user_override",
             "new_available_other"
           ],
           "type": "object"
         },
         "ReviewPick": {
-          "description": "Whether the scheduler picked a due card or a new one.",
+          "description": "Whether the scheduler picked a card to review or a new one.",
           "enum": [
             "review",
             "new"
           ],
           "type": "string"
+        },
+        "ReviewReason": {
+          "description": "Why the card was picked. A closed set: the scheduler computes it now, so no word from the log reaches it.",
+          "oneOf": [
+            {
+              "enum": [
+                "due",
+                "new"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "lapse-return",
+              "description": "A card lapsed in Ezber, back after its spacing.",
+              "type": "string"
+            },
+            {
+              "const": "ahead",
+              "description": "Not yet due, on the user's request to work ahead.",
+              "type": "string"
+            }
+          ]
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -666,11 +896,20 @@
         },
         {
           "additionalProperties": false,
-          "description": "Nothing to show now; `next_at_ms` is when there will be, absent if never.",
+          "description": "Nothing to show now; `next_at_ms` is when there will be, a lapse return included, absent if never. `lapse_returns_pending` lapsed cards wait to come back, the first at `lapse_return_first_at_ms`.",
           "properties": {
             "kind": {
               "const": "nothing",
               "type": "string"
+            },
+            "lapse_return_first_at_ms": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "lapse_returns_pending": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
             },
             "new_available": {
               "format": "uint64",
@@ -684,7 +923,8 @@
           },
           "required": [
             "kind",
-            "new_available"
+            "new_available",
+            "lapse_returns_pending"
           ],
           "type": "object"
         }
@@ -1754,18 +1994,13 @@
             },
             {
               "additionalProperties": false,
-              "description": "A card would be put up now: `candidates` cards are due, or, with none due, a new card.",
+              "description": "A card would be put up now: `ready` cards are ready for review (lapse returns and due cards on offer), or, with none, a new card.",
               "properties": {
                 "anomalies": {
                   "items": {
                     "$ref": "#/$defs/SchedulerAnomaly"
                   },
                   "type": "array"
-                },
-                "candidates": {
-                  "format": "uint64",
-                  "minimum": 0,
-                  "type": "integer"
                 },
                 "cards_excluded": {
                   "format": "uint64",
@@ -1786,12 +2021,13 @@
                   "minimum": 0,
                   "type": "integer"
                 },
-                "next_review_at_ms": {
+                "now_ms": {
                   "format": "int64",
                   "type": "integer"
                 },
-                "now_ms": {
-                  "format": "int64",
+                "ready": {
+                  "format": "uint64",
+                  "minimum": 0,
                   "type": "integer"
                 }
               },
@@ -1799,7 +2035,7 @@
                 "kind",
                 "now_ms",
                 "eligible",
-                "candidates",
+                "ready",
                 "new_available",
                 "anomalies",
                 "cards_excluded"
@@ -1808,7 +2044,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Nothing to show now; `next_at_ms` is when there will be, absent if never.",
+              "description": "Nothing to show now; `next_at_ms` is when there will be, a lapse return included, absent if never. `lapse_returns_pending` lapsed cards wait to come back, the first at `lapse_return_first_at_ms`.",
               "properties": {
                 "anomalies": {
                   "items": {
@@ -1830,16 +2066,21 @@
                   "const": "nothing",
                   "type": "string"
                 },
+                "lapse_return_first_at_ms": {
+                  "format": "int64",
+                  "type": "integer"
+                },
+                "lapse_returns_pending": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
                 "new_available": {
                   "format": "uint64",
                   "minimum": 0,
                   "type": "integer"
                 },
                 "next_at_ms": {
-                  "format": "int64",
-                  "type": "integer"
-                },
-                "next_review_at_ms": {
                   "format": "int64",
                   "type": "integer"
                 },
@@ -1853,6 +2094,7 @@
                 "now_ms",
                 "eligible",
                 "new_available",
+                "lapse_returns_pending",
                 "anomalies",
                 "cards_excluded"
               ],

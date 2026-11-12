@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::Error;
 use crate::anki_read::{AnkiCard, AnkiRevlog};
 use crate::deck_handover::{Conflict, ConflictKind, DeckSeen, conflicts_find, deck_seen_read};
-use crate::event::{EventRevealButton, EventReview, card_id_anki_parse};
+use crate::event::{EventRevealButton, EventReview, EventReviewAbandoned, card_id_anki_parse};
 use crate::event_ledger::{EventLedger, LedgerEntry};
 use crate::history::{
     Grade, HistoryAnkiRow, HistoryCard, HistoryCorrection, HistoryError, HistoryEzberReview,
@@ -174,6 +174,48 @@ impl CardInputs {
     }
 }
 
+/// A card put in front of the user: every review, and every abandonment of a card reported shown. A lapse returns after enough showings of other cards (`scheduler::SCHEDULER_LAPSE_RETURN_SHOWINGS`), counted by place in the log so that the count never depends on a clock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardShowing {
+    pub seq: i64,
+    /// The Anki card shown; None for a card id that is not an Anki card's (from another writer), still a showing of some other card.
+    pub card_id: Option<i64>,
+}
+
+impl CardShowing {
+    pub fn of_review(entry: &LedgerEntry<EventReview>) -> CardShowing {
+        CardShowing {
+            seq: entry.seq,
+            card_id: card_id_anki_parse(&entry.payload.card_id).ok(),
+        }
+    }
+
+    /// None for a card taken down before it was reported shown.
+    pub fn of_abandoned(entry: &LedgerEntry<EventReviewAbandoned>) -> Option<CardShowing> {
+        entry.payload.shown_received_ms.map(|_| CardShowing {
+            seq: entry.seq,
+            card_id: card_id_anki_parse(&entry.payload.card_id).ok(),
+        })
+    }
+}
+
+/// Every showing in the log, in log order.
+pub fn card_showings(ledger: &EventLedger) -> Vec<CardShowing> {
+    let mut showings: Vec<CardShowing> = ledger
+        .reviews
+        .iter()
+        .map(CardShowing::of_review)
+        .chain(
+            ledger
+                .abandoned
+                .iter()
+                .filter_map(CardShowing::of_abandoned),
+        )
+        .collect();
+    showings.sort_by_key(|showing| showing.seq);
+    showings
+}
+
 /// The card of every review event whose card id is an Anki card's, by review event id.
 pub fn reviews_card(ledger: &EventLedger) -> HashMap<String, i64> {
     ledger
@@ -220,7 +262,7 @@ pub fn cards_inputs(
     enum Step<'a> {
         Review(&'a LedgerEntry<EventReview>),
         Correction(&'a LedgerEntry<crate::event::EventReviewCorrection>),
-        Abandoned(&'a LedgerEntry<crate::event::EventReviewAbandoned>),
+        Abandoned(&'a LedgerEntry<EventReviewAbandoned>),
     }
     let mut steps: Vec<(i64, Step)> = Vec::new();
     steps.extend(

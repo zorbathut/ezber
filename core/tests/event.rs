@@ -131,21 +131,27 @@ fn settings_first_json() -> Value {
     json!({"recall_threshold": 0.9, "reshow_gap_ms": 30000})
 }
 
-/// A review of the paced scheduler as a later stage will write it: a learning card's confirmation, the card assigned to an arm of an experiment, every card on offer listed (a new one among them), with every one of the scheduler's constants.
+/// A review of the paced scheduler: a lapse return picked, every card on offer counted by reason and the first of each listed in offer order, the card assigned to an arm of an experiment (a later stage's), with every one of the scheduler's constants (the learning ones a later stage's).
 fn review_paced_json() -> Value {
     let mut json = review_json();
     let scheduler = json["scheduler"].as_object_mut().unwrap();
     scheduler.insert("name".to_string(), json!("paced"));
-    scheduler.insert("pick_reason".to_string(), json!("learning-confirm"));
+    scheduler.insert("pick_reason".to_string(), json!("lapse-return"));
+    scheduler.insert("predicted_recall".to_string(), json!(0.93));
     scheduler.remove("rank");
+    scheduler.insert("place".to_string(), json!(0));
     scheduler.insert(
         "candidates".to_string(),
         json!([
-            {"card_id": "anki:2", "predicted_recall": 0.8123, "reason": "learning-confirm"},
+            {"card_id": "anki:2", "predicted_recall": 0.93, "reason": "lapse-return"},
             {"card_id": "anki:1", "predicted_recall": 0.5, "reason": "due"},
-            {"card_id": "anki:3", "predicted_recall": 0.95, "reason": "ahead"},
+            {"card_id": "anki:4", "predicted_recall": 0.6, "reason": "due"},
             {"card_id": "anki:7", "reason": "new"}
         ]),
+    );
+    scheduler.insert(
+        "offered_counts".to_string(),
+        json!({"lapse-return": 1, "due": 2, "new": 1, "ahead": 0}),
     );
     scheduler.insert("new_available".to_string(), json!(1));
     scheduler.insert(
@@ -169,6 +175,68 @@ fn review_paced_json() -> Value {
     }
     json["guessed"] = json!(true);
     json
+}
+
+/// A paced record of a pick of `card_id` for `reason`, on the user's request or not, at `place`, with `candidates` listed and `counts` (lapse returns, due, new, ahead) on offer.
+fn paced_with(
+    card_id: &str,
+    reason: &str,
+    user_override: bool,
+    place: u64,
+    candidates: Value,
+    counts: [u64; 4],
+) -> Value {
+    let mut json = review_paced_json();
+    json["card_id"] = json!(card_id);
+    let scheduler = json["scheduler"].as_object_mut().unwrap();
+    scheduler.insert("pick_reason".to_string(), json!(reason));
+    scheduler.insert(
+        "pick".to_string(),
+        json!(if reason == "new" { "new" } else { "review" }),
+    );
+    scheduler.insert("user_override".to_string(), json!(user_override));
+    scheduler.insert("place".to_string(), json!(place));
+    let pick = candidates
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["card_id"] == json!(card_id))
+        .cloned();
+    match pick.as_ref().and_then(|pick| pick.get("predicted_recall")) {
+        Some(recall) => {
+            scheduler.insert("predicted_recall".to_string(), recall.clone());
+        }
+        None => {
+            scheduler.remove("predicted_recall");
+        }
+    }
+    if reason == "due" {
+        let rank = candidates
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|candidate| candidate["card_id"] == json!(card_id))
+            .unwrap();
+        scheduler.insert("rank".to_string(), json!(rank));
+    }
+    scheduler.insert("candidates".to_string(), candidates);
+    scheduler.insert(
+        "offered_counts".to_string(),
+        json!({"lapse-return": counts[0], "due": counts[1], "new": counts[2], "ahead": counts[3]}),
+    );
+    json
+}
+
+fn due_candidates(count: usize) -> Vec<Value> {
+    (0..count)
+        .map(|index| json!({"card_id": format!("anki:{}", 100 + index), "predicted_recall": 0.1 + index as f64 / 1000.0, "reason": "due"}))
+        .collect()
+}
+
+fn new_candidates(range: std::ops::Range<usize>) -> Vec<Value> {
+    range
+        .map(|index| json!({"card_id": format!("anki:{}", 500 + index), "reason": "new"}))
+        .collect()
 }
 
 fn model_fit_json() -> Value {
@@ -892,10 +960,10 @@ fn the_pick_reason_agrees_with_the_pick_and_the_override() {
     for reason in reasons {
         for pick in ["review", "new"] {
             for user_override in [false, true] {
-                // A new card is new, on request or not; working ahead may be the scheduler's offer or the user's request; the rest are the scheduler's own picks of cards with a history.
+                // A new card is new, on request or not; working ahead is the user's request; the rest are the scheduler's own picks of cards with a history.
                 let allowed = match reason {
                     "new" => pick == "new",
-                    "ahead" => pick == "review",
+                    "ahead" => pick == "review" && user_override,
                     _ => pick == "review" && !user_override,
                 };
                 assert_eq!(
@@ -911,10 +979,11 @@ fn the_pick_reason_agrees_with_the_pick_and_the_override() {
 #[test]
 fn only_a_due_pick_is_ranked_by_recall_and_every_review_pick_has_a_prediction() {
     for reason in ["lapse-return", "learning", "learning-confirm", "ahead"] {
-        let mut ranked = record_for(reason, "review", false);
+        let user_override = reason == "ahead";
+        let mut ranked = record_for(reason, "review", user_override);
         ranked["scheduler"]["rank"] = json!(0);
         writer_refuses(EventReview::KIND, ranked);
-        let mut unpredicted = record_for(reason, "review", false);
+        let mut unpredicted = record_for(reason, "review", user_override);
         unpredicted["scheduler"]
             .as_object_mut()
             .unwrap()
@@ -1106,5 +1175,216 @@ fn settings_out_of_range_load_and_only_the_writer_refuses_them() {
     assert!(
         written_ok(EventSettings::KIND, &equal),
         "the minimum may equal the maximum"
+    );
+}
+
+#[test]
+fn a_paced_record_counts_every_card_on_offer_and_lists_a_bounded_prefix_of_each_reason() {
+    use ezber_core::event::{
+        EVENT_CANDIDATES_AHEAD_MAX, EVENT_CANDIDATES_DUE_MAX, EVENT_NEW_NEXT_MAX,
+    };
+    assert_eq!(
+        (
+            EVENT_CANDIDATES_DUE_MAX,
+            EVENT_NEW_NEXT_MAX,
+            EVENT_CANDIDATES_AHEAD_MAX
+        ),
+        (100, 10, 10)
+    );
+    // 150 due cards on offer: the first 100 listed, the pick first.
+    let due = |listed: usize, count: u64| {
+        paced_with(
+            "anki:100",
+            "due",
+            false,
+            0,
+            Value::Array(due_candidates(listed)),
+            [0, count, 0, 0],
+        )
+    };
+    assert!(written_ok(EventReview::KIND, &due(100, 150)));
+    assert!(written_ok(EventReview::KIND, &due(3, 3)));
+    for (listed, count) in [(99, 150), (101, 150), (2, 3), (3, 2)] {
+        writer_refuses(EventReview::KIND, due(listed, count));
+    }
+    // Every lapse return is listed, however many.
+    let lapses: Vec<Value> = (0..150)
+        .map(|index| json!({"card_id": format!("anki:{}", 1000 + index), "predicted_recall": 0.9, "reason": "lapse-return"}))
+        .collect();
+    let all_lapses = |listed: usize| {
+        paced_with(
+            "anki:1000",
+            "lapse-return",
+            false,
+            0,
+            Value::Array(lapses[..listed].to_vec()),
+            [150, 0, 0, 0],
+        )
+    };
+    assert!(written_ok(EventReview::KIND, &all_lapses(150)));
+    writer_refuses(EventReview::KIND, all_lapses(100));
+    // A new card asked for with 2 due and 12 new on offer: the due ones, then the first 10 new; the pick is the first new one, at place 2.
+    let mut listed = due_candidates(2);
+    listed.extend(new_candidates(0..10));
+    let new_pick = |card_id: &str, place: u64, listed: Vec<Value>| {
+        let mut json = paced_with(
+            card_id,
+            "new",
+            true,
+            place,
+            Value::Array(listed),
+            [0, 2, 12, 0],
+        );
+        json["scheduler"]["new_available"] = json!(12);
+        json
+    };
+    assert!(written_ok(
+        EventReview::KIND,
+        &new_pick("anki:500", 2, listed.clone())
+    ));
+    writer_refuses(EventReview::KIND, new_pick("anki:500", 3, listed.clone()));
+    writer_refuses(EventReview::KIND, new_pick("anki:501", 2, listed.clone()));
+    // A pick beyond its reason's cap is listed after the first ones, at its true place.
+    let mut appended = listed.clone();
+    appended.extend(new_candidates(11..12));
+    assert!(written_ok(
+        EventReview::KIND,
+        &new_pick("anki:511", 13, appended.clone())
+    ));
+    writer_refuses(
+        EventReview::KIND,
+        new_pick("anki:511", 14, appended.clone()),
+    );
+    writer_refuses(EventReview::KIND, new_pick("anki:500", 2, appended));
+    // The first 10 cards ahead, asked for.
+    let ahead: Vec<Value> = (0..10)
+        .map(|index| json!({"card_id": format!("anki:{}", 700 + index), "predicted_recall": 0.9, "reason": "ahead"}))
+        .collect();
+    let ahead_pick = |user_override: bool| {
+        paced_with(
+            "anki:700",
+            "ahead",
+            user_override,
+            0,
+            Value::Array(ahead.clone()),
+            [0, 0, 0, 40],
+        )
+    };
+    assert!(written_ok(EventReview::KIND, &ahead_pick(true)));
+    // Until the scheduler offers cards ahead of time by itself (stage 4b), working ahead is always the user's request.
+    writer_refuses(EventReview::KIND, ahead_pick(false));
+    assert!(written_ok(EventReview::KIND, &review_paced_json()));
+}
+
+#[test]
+fn a_paced_record_refuses_what_the_paced_scheduler_never_writes() {
+    type Edit = fn(&mut Value);
+    let refused: Vec<(&str, Edit)> = vec![
+        ("pick not listed", |json| json["card_id"] = json!("anki:9")),
+        ("pick listed with another recall", |json| {
+            json["scheduler"]["predicted_recall"] = json!(0.9)
+        }),
+        ("pick listed with another reason", |json| {
+            json["scheduler"]["candidates"][0]["reason"] = json!("due");
+            json["scheduler"]["offered_counts"]["lapse-return"] = json!(0);
+            json["scheduler"]["offered_counts"]["due"] = json!(3);
+        }),
+        ("out of priority order", |json| {
+            let candidates = json["scheduler"]["candidates"].as_array_mut().unwrap();
+            candidates.swap(2, 3);
+        }),
+        ("due cards not lowest recall first", |json| {
+            let candidates = json["scheduler"]["candidates"].as_array_mut().unwrap();
+            candidates.swap(1, 2);
+        }),
+        ("not the first on offer", |json| {
+            json["scheduler"]["place"] = json!(1)
+        }),
+        ("no place", |json| {
+            json["scheduler"].as_object_mut().unwrap().remove("place");
+        }),
+        ("no counts", |json| {
+            json["scheduler"]
+                .as_object_mut()
+                .unwrap()
+                .remove("offered_counts");
+        }),
+        ("a count missing", |json| {
+            json["scheduler"]["offered_counts"]
+                .as_object_mut()
+                .unwrap()
+                .remove("ahead");
+        }),
+        ("a reason without a count", |json| {
+            json["scheduler"]["candidates"][3] =
+                json!({"card_id": "anki:7", "predicted_recall": 0.9, "reason": "learning"});
+        }),
+        ("no due order", |json| {
+            json["scheduler"]
+                .as_object_mut()
+                .unwrap()
+                .remove("due_order");
+        }),
+        ("highest first", |json| {
+            json["scheduler"]["due_order"] = json!("highest-first")
+        }),
+        ("no lapse-return spacing", |json| {
+            json["scheduler"]
+                .as_object_mut()
+                .unwrap()
+                .remove("lapse_return_ms");
+        }),
+        ("no lapse-return showings", |json| {
+            json["scheduler"]
+                .as_object_mut()
+                .unwrap()
+                .remove("lapse_return_showings");
+        }),
+        ("no ahead limit", |json| {
+            json["scheduler"]
+                .as_object_mut()
+                .unwrap()
+                .remove("ahead_recall_max");
+        }),
+    ];
+    for (what, edit) in refused {
+        let mut json = review_paced_json();
+        edit(&mut json);
+        assert!(
+            EventBody::parse(EventReview::KIND, &json.to_string()).is_ok(),
+            "{what}: the reader loads it"
+        );
+        assert!(!written_ok(EventReview::KIND, &json), "{what}: {json}");
+        let mut abandoned = abandoned_json();
+        abandoned["card_id"] = json["card_id"].clone();
+        abandoned["scheduler"] = json["scheduler"].clone();
+        assert!(
+            !written_ok(EventReviewAbandoned::KIND, &abandoned),
+            "{what}, abandoned"
+        );
+    }
+    let mut abandoned = abandoned_json();
+    abandoned["scheduler"] = review_paced_json()["scheduler"].clone();
+    assert!(written_ok(EventReviewAbandoned::KIND, &abandoned));
+}
+
+#[test]
+fn records_written_before_the_counts_load_without_them() {
+    let EventBody::Review(review) =
+        EventBody::parse(EventReview::KIND, &review_json().to_string()).unwrap()
+    else {
+        panic!("a review")
+    };
+    assert_eq!(
+        (review.scheduler.offered_counts, review.scheduler.place),
+        (None, None)
+    );
+    // A count a later version adds is kept.
+    let mut later = review_paced_json();
+    later["scheduler"]["offered_counts"]["learning"] = json!(4);
+    let text = later.to_string();
+    assert_eq!(
+        serde_json::from_str::<Value>(&rewrite(EventReview::KIND, &text)).unwrap(),
+        later
     );
 }

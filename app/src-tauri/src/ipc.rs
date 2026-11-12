@@ -77,6 +77,7 @@ commands! {
         app_info => AppInfo;
         status => Status;
         review_next => ReviewNext;
+        review_ahead => ReviewNext;
         review_new => ReviewNext;
         review_previous => ReviewPrevious;
     }

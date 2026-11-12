@@ -104,15 +104,15 @@ function count(value: number | undefined): string {
       <p data-outlook="unavailable">{status.outlook.error.message}</p>
     {:else if status.outlook.kind === "ready"}
       <p data-outlook="ready">
-        {#if status.outlook.candidates > 0}
-          <strong>{status.outlook.candidates} cards ready</strong>
+        {#if status.outlook.ready > 0}
+          <strong>{status.outlook.ready} cards ready</strong>
         {:else}
           <strong>No reviews due</strong>; a new card is ready.
         {/if}
         <span class="muted">({status.outlook.eligible} cards scheduled by Ezber)</span>
       </p>
       <button type="button" class="primary" data-action="start" disabled={busy} onclick={() => run(app.reviewStart(false))}>Start</button>
-      {#if status.outlook.new_available > 0 && status.outlook.candidates > 0}
+      {#if status.outlook.new_available > 0 && status.outlook.ready > 0}
         <button type="button" data-action="new-card" disabled={busy} onclick={() => run(app.reviewStart(true))}>New card ({status.outlook.new_available} available)</button>
       {/if}
     {:else}

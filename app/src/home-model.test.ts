@@ -48,7 +48,7 @@ const STATUS: Status = {
   notices: [],
   events_unknown: 0,
   events_unreadable: [],
-  outlook: { kind: "nothing", now_ms: 0, eligible: 0, new_available: 0, anomalies: [], cards_excluded: 0 },
+  outlook: { kind: "nothing", now_ms: 0, eligible: 0, new_available: 0, lapse_returns_pending: 0, anomalies: [], cards_excluded: 0 },
 };
 
 describe("the settings form", () => {
@@ -134,6 +134,7 @@ describe("the home screen's figures", () => {
         now_ms: 0,
         eligible: 0,
         new_available: 0,
+        lapse_returns_pending: 0,
         cards_excluded: 0,
         anomalies: [{ card_id: "anki:3", kind: "review-after-now", time_ms: 2, now_ms: 1 }],
       },

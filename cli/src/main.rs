@@ -12,8 +12,8 @@ use ezber_core::anki_snapshot::SnapshotStored;
 use ezber_core::deck_handover::{CardLeftTo, ConflictKind};
 use ezber_core::env::{Clock, Moment, Random};
 use ezber_core::event::{
-    EventBody, EventClient, EventImport, EventModelSource, EventRevealButton, card_id_anki,
-    card_id_anki_parse,
+    EventBody, EventClient, EventImport, EventModelSource, EventRevealButton, EventSchedulerReason,
+    card_id_anki, card_id_anki_parse,
 };
 use ezber_core::history::{Grade, HISTORY_LAPSE_GAP_MIN_MS};
 use ezber_core::model::{
@@ -26,7 +26,10 @@ use ezber_core::model_fingerprint::{
     ModelFitKind, ModelWorkload,
 };
 use ezber_core::model_source::{MODEL_FIT_MARGIN_OTHER_KIND, MODEL_FIT_MARGIN_SAME_KIND};
-use ezber_core::scheduler::{SchedulerChoice, SchedulerPickKind};
+use ezber_core::scheduler::{
+    SCHEDULER_AHEAD_RECALL_MAX, SCHEDULER_LAPSE_RETURN_SHOWINGS, SchedulerAsk, SchedulerChoice,
+    SchedulerLapseReturns, SchedulerOffer, SchedulerWait,
+};
 use ezber_core::session::{
     Session, SessionFitted, SessionModelStatus, SessionNext, SessionStatus, SessionWritten,
 };
@@ -38,8 +41,11 @@ use ezber_core::template::MediaBase;
 /// The CLI shows no card frames; media URLs in what it renders only need to be well-formed.
 const CLI_MEDIA_BASE: &str = "ezbermedia://localhost/";
 
-/// How many candidates `next` lists.
+/// How many cards on offer `next` lists.
 const NEXT_CANDIDATES_SHOWN: usize = 10;
+
+/// How many waiting lapse returns `next` lists.
+const NEXT_LAPSE_RETURNS_SHOWN: usize = 10;
 
 #[derive(Parser)]
 #[command(name = "ezber-cli", about = "Ezber command-line tools")]
@@ -120,10 +126,13 @@ enum Command {
         #[arg(long, default_value_t = MODEL_FIT_SEEDS_DEFAULT, value_parser = clap::value_parser!(u64).range(1..=MODEL_FIT_SEEDS_MAX))]
         seeds: u64,
     },
-    /// Show what the scheduler would pick now and why. Writes nothing.
+    /// Show what the scheduler would pick now and why, every card on offer, and the cards waiting. Writes nothing.
     Next {
         #[command(flatten)]
         data: DataDir,
+        /// As if asked to work ahead: cards not yet due are on offer too, after everything else.
+        #[arg(long)]
+        ahead: bool,
     },
     /// Show the model's view of one card now.
     Predict {
@@ -133,7 +142,7 @@ enum Command {
         #[arg(long)]
         card: String,
     },
-    /// Run one whole review of the card the scheduler picks (or, with --new, a new card), timing every step by the clock, and print the events it appended. The review is marked as scripted.
+    /// Run one whole review of the card the scheduler picks (or, with --new, a new card; with --ahead, working ahead), timing every step by the clock, and print the events it appended. The review is marked as scripted.
     ReviewOnce {
         #[command(flatten)]
         data: DataDir,
@@ -145,6 +154,9 @@ enum Command {
         /// Ask for a new card, whatever is due.
         #[arg(long)]
         new: bool,
+        /// Ask to work ahead: a card not yet due when nothing else is on offer.
+        #[arg(long, conflicts_with = "new")]
+        ahead: bool,
         /// Mark the grade as a guess; refused with --reveal stuck.
         #[arg(long)]
         guessed: bool,
@@ -1278,57 +1290,170 @@ fn fit_outcome_text(out: &mut String, fitted: &SessionFitted) -> Result<(), Fail
     Ok(())
 }
 
-fn next_run(data: &DataDir) -> Result<(), Failure> {
+/// A reason as the log words it.
+fn reason_text(offer: &SchedulerOffer) -> String {
+    EventSchedulerReason::from(offer.reason())
+        .as_str()
+        .to_string()
+}
+
+/// A card on offer: why, and what it is ranked by.
+fn offer_text(offer: &SchedulerOffer) -> String {
+    let reason = reason_text(offer);
+    match *offer {
+        SchedulerOffer::LapseReturn {
+            predicted_recall,
+            failed_ms,
+        } => format!(
+            "{reason}, predicted recall {predicted_recall:.4}, failed {}",
+            time_text(failed_ms)
+        ),
+        SchedulerOffer::Due { predicted_recall } => {
+            format!("{reason}, predicted recall {predicted_recall:.4}")
+        }
+        SchedulerOffer::New { order } => format!("{reason}, order {order}"),
+        SchedulerOffer::Ahead {
+            predicted_recall,
+            due_at_ms,
+        } => format!(
+            "{reason}, predicted recall {predicted_recall:.4}, due {}",
+            due_at_ms.map_or("never".to_string(), time_text)
+        ),
+    }
+}
+
+fn wait_text(wait: SchedulerWait) -> String {
+    match wait {
+        SchedulerWait::LapseReturn { showings_since, .. } => format!(
+            "lapse return ({showings_since} of {SCHEDULER_LAPSE_RETURN_SHOWINGS} other showings since)"
+        ),
+        SchedulerWait::ReshowGap => "re-show gap".to_string(),
+        SchedulerWait::NotDue => "not due".to_string(),
+        SchedulerWait::AheadRecallHigh => {
+            format!("predicted recall not yet below {SCHEDULER_AHEAD_RECALL_MAX}")
+        }
+    }
+}
+
+fn lapse_returns_text(returns: &SchedulerLapseReturns) -> String {
+    match returns.first_at_ms {
+        None => "none".to_string(),
+        Some(first_at_ms) => format!(
+            "{}, the first on offer {}",
+            returns.pending,
+            time_text(first_at_ms)
+        ),
+    }
+}
+
+/// Counts of `items` by the text `key` gives, in order of first appearance.
+fn counts_text<T>(items: &[T], key: impl Fn(&T) -> String) -> String {
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for item in items {
+        let key = key(item);
+        match counts.iter_mut().find(|(seen, _)| *seen == key) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((key, 1)),
+        }
+    }
+    counts
+        .iter()
+        .map(|(key, count)| format!("{key} {count}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn next_run(data: &DataDir, ahead: bool) -> Result<(), Failure> {
     let mut session = session_open(data, StoreOpenMode::ReadOnly)?;
-    let outlook = session.peek()?;
+    let ask = if ahead {
+        SchedulerAsk::Ahead
+    } else {
+        SchedulerAsk::Next
+    };
+    let outlook = session.peek(ask)?;
     let decision = &outlook.decision;
+    let survey = &decision.survey;
     let mut out = String::new();
     out_line!(out, "now: {}", time_text(outlook.now_ms));
     out_line!(out, "settings: {}", settings_text(&outlook.settings));
     out_line!(out, "model: event {}", outlook.model_fit_event_id);
     out_line!(out, "cards Ezber schedules: {}", outlook.eligible);
-    let candidates = match &decision.choice {
-        SchedulerChoice::Card(pick) => {
-            match pick.kind {
-                SchedulerPickKind::Review {
-                    predicted_recall,
-                    rank,
-                } => out_line!(
-                    out,
-                    "pick: {} (review, predicted recall {predicted_recall:.4}, rank {rank})",
-                    pick.card_id
-                ),
-                SchedulerPickKind::New => out_line!(out, "pick: {} (new card)", pick.card_id),
+    out_line!(
+        out,
+        "asked: {}",
+        if ahead {
+            "working ahead"
+        } else {
+            "the scheduler's own choice"
+        }
+    );
+    match &decision.choice {
+        SchedulerChoice::Card(pick) => out_line!(
+            out,
+            "pick: {} ({}){}",
+            pick.card_id,
+            offer_text(&pick.offer),
+            if pick.user_override {
+                ", on request"
+            } else {
+                ""
             }
-            pick.candidates.as_slice()
-        }
-        SchedulerChoice::Nothing { next_at_ms } => {
-            out_line!(
-                out,
-                "pick: nothing now; next at {}",
-                next_at_ms.map_or("never".to_string(), time_text)
-            );
-            &[]
-        }
-    };
-    out_line!(out, "candidates: {}", candidates.len());
-    for (rank, candidate) in candidates.iter().take(NEXT_CANDIDATES_SHOWN).enumerate() {
+        ),
+        SchedulerChoice::Nothing(nothing) => out_line!(
+            out,
+            "pick: nothing now; next at {}",
+            nothing.any_at_ms().map_or("never".to_string(), time_text)
+        ),
+    }
+    out_line!(
+        out,
+        "lapse returns pending: {}",
+        lapse_returns_text(&survey.lapse_returns())
+    );
+    out_line!(
+        out,
+        "on offer: {} ({})",
+        survey.offered.len(),
+        counts_text(&survey.offered, |offered| reason_text(&offered.offer))
+    );
+    for (place, offered) in survey
+        .offered
+        .iter()
+        .take(NEXT_CANDIDATES_SHOWN)
+        .enumerate()
+    {
         out_line!(
             out,
-            "  {rank}. {} {:.4}",
-            candidate.card_id,
-            candidate.predicted_recall
+            "  {place}. {} {}",
+            offered.card_id,
+            offer_text(&offered.offer)
         );
     }
     out_line!(
         out,
-        "next review at: {}",
-        decision
-            .next_review_at_ms
-            .map_or("never".to_string(), time_text)
+        "waiting: {} ({})",
+        survey.waiting.len(),
+        counts_text(&survey.waiting, |waiting| match waiting.wait {
+            SchedulerWait::LapseReturn { .. } => "lapse return".to_string(),
+            wait => wait_text(wait),
+        })
     );
-    out_line!(out, "anomalies: {}", decision.anomalies.len());
-    for anomaly in &decision.anomalies {
+    for waiting in survey
+        .waiting
+        .iter()
+        .filter(|waiting| matches!(waiting.wait, SchedulerWait::LapseReturn { .. }))
+        .take(NEXT_LAPSE_RETURNS_SHOWN)
+    {
+        out_line!(
+            out,
+            "  {} {}, on offer {}",
+            waiting.card_id,
+            wait_text(waiting.wait),
+            waiting.until_ms.map_or("never".to_string(), time_text)
+        );
+    }
+    out_line!(out, "anomalies: {}", survey.anomalies.len());
+    for anomaly in &survey.anomalies {
         out_line!(
             out,
             "  {} {:?} at {} (now {})",
@@ -1440,6 +1565,15 @@ fn review_once_grade(
     }
 }
 
+/// What `review-once` asks for; clap refuses `--new` with `--ahead`.
+fn review_once_ask(new: bool, ahead: bool) -> SchedulerAsk {
+    match (new, ahead) {
+        (true, _) => SchedulerAsk::New,
+        (false, true) => SchedulerAsk::Ahead,
+        (false, false) => SchedulerAsk::Next,
+    }
+}
+
 fn grade_arg(grade: u8) -> Result<Grade, Failure> {
     Grade::from_rating(i64::from(grade))
         .ok_or_else(|| Failure::User(format!("--grade {grade} is not 1 to 4")))
@@ -1449,7 +1583,7 @@ fn review_once_run(
     data: &DataDir,
     reveal: RevealArg,
     grade: Option<u8>,
-    new: bool,
+    ask: SchedulerAsk,
     guessed: bool,
 ) -> Result<(), Failure> {
     let grade = review_once_grade(reveal, grade, guessed)?;
@@ -1457,21 +1591,32 @@ fn review_once_run(
     session.scripted_set(true);
     let before = session.store().events()?.len();
     let mut clock = ClockSystem;
-    let next = if new {
-        session.review_new()?
-    } else {
-        session.review_next()?
+    let next = match ask {
+        SchedulerAsk::Next => session.review_next()?,
+        SchedulerAsk::Ahead => session.review_ahead()?,
+        SchedulerAsk::New => session.review_new()?,
     };
     let card = match next {
         SessionNext::Nothing(nothing) => {
             return stdout_write(&format!(
-                "nothing to review now; next at {}\n",
-                nothing.next_at_ms.map_or("never".to_string(), time_text)
+                "nothing to review now; next at {}; lapse returns pending: {}\n",
+                nothing
+                    .nothing
+                    .any_at_ms()
+                    .map_or("never".to_string(), time_text),
+                lapse_returns_text(&nothing.nothing.lapse_returns)
             ));
         }
         SessionNext::Presented(card) => card,
     };
-    eprintln!("reviewing {}", card.card_id);
+    eprintln!(
+        "reviewing {} ({})",
+        card.card_id,
+        card.scheduler
+            .pick_reason
+            .as_ref()
+            .map_or("no reason", |reason| reason.as_str())
+    );
     session.review_shown(clock.now().time_ms)?;
     match grade {
         None => {
@@ -1528,15 +1673,22 @@ fn run(command: &Command) -> Result<(), Failure> {
         Command::ModelLoad { data, frozen } => model_load_run(data, frozen),
         Command::Fit { data, seeds } => fit_run(data, *seeds),
         Command::ModelDefault { data } => model_default_run(data),
-        Command::Next { data } => next_run(data),
+        Command::Next { data, ahead } => next_run(data, *ahead),
         Command::Predict { data, card } => predict_run(data, card),
         Command::ReviewOnce {
             data,
             reveal,
             grade,
             new,
+            ahead,
             guessed,
-        } => review_once_run(data, *reveal, *grade, *new, *guessed),
+        } => review_once_run(
+            data,
+            *reveal,
+            *grade,
+            review_once_ask(*new, *ahead),
+            *guessed,
+        ),
         Command::Correct {
             data,
             review,
@@ -1643,6 +1795,16 @@ mod tests {
                 "show",
                 "--grade",
                 "3",
+                "--new",
+                "--ahead",
+            ],
+            &["next", "--ahead", "yes"],
+            &[
+                "review-once",
+                "--reveal",
+                "show",
+                "--grade",
+                "3",
                 "--guessed",
                 "true",
             ],
@@ -1661,6 +1823,8 @@ mod tests {
             ],
             &["correct", "--review", "r", "--guessed", "false"],
             &["correct", "--review", "r", "--grade", "2"],
+            &["review-once", "--reveal", "show", "--grade", "3", "--ahead"],
+            &["next", "--ahead"],
             &[
                 "settings",
                 "--daily-target-minutes",
@@ -1670,6 +1834,27 @@ mod tests {
             ],
         ] {
             assert!(parse(args).is_ok(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn review_once_and_next_ask_for_what_their_flags_say() {
+        let ask = |args: &[&str]| match parse(args).unwrap().command {
+            Command::ReviewOnce { new, ahead, .. } => review_once_ask(new, ahead),
+            _ => panic!("not review-once"),
+        };
+        let base = ["review-once", "--reveal", "stuck"];
+        assert_eq!(ask(&base), SchedulerAsk::Next);
+        assert_eq!(ask(&[&base[..], &["--new"]].concat()), SchedulerAsk::New);
+        assert_eq!(
+            ask(&[&base[..], &["--ahead"]].concat()),
+            SchedulerAsk::Ahead
+        );
+        for (args, expected) in [(&["next"][..], false), (&["next", "--ahead"], true)] {
+            let Command::Next { ahead, .. } = parse(args).unwrap().command else {
+                panic!("not next")
+            };
+            assert_eq!(ahead, expected, "{args:?}");
         }
     }
 
@@ -1824,7 +2009,9 @@ mod tests {
         model_load_run(&data, &frozen).unwrap_or_else(|_| panic!("model load"));
         let log = data.data_dir.join("ezber.db");
         let before = std::fs::read(&log).unwrap();
-        next_run(&data).unwrap_or_else(|_| panic!("next"));
+        for ahead in [false, true] {
+            next_run(&data, ahead).unwrap_or_else(|_| panic!("next"));
+        }
         assert_eq!(std::fs::read(&log).unwrap(), before);
     }
 
@@ -1837,7 +2024,7 @@ mod tests {
         fixture_copy(&data.data_dir);
         handover_run(&data, 1_700_000_000_001).unwrap_or_else(|_| panic!("handover"));
         model_default_run(&data).unwrap_or_else(|_| panic!("model-default"));
-        review_once_run(&data, RevealArg::Stuck, None, true, false)
+        review_once_run(&data, RevealArg::Stuck, None, SchedulerAsk::New, false)
             .unwrap_or_else(|_| panic!("review-once"));
         let store = store_open(&data, StoreOpenMode::ReadOnly).unwrap_or_else(|_| panic!("open"));
         let events = store.events().unwrap();
