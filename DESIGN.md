@@ -436,14 +436,15 @@ A page of charts of these measurements exists as a private artifact; it is not p
 
 ## 16. The indicator build: what exists, what changed on the way, what is left (2026-11-12)
 
-The plan is `~/.claude/plans/delightful-snacking-parnas.md` on the owner's machine. Its stages 0 to 4a are built, reviewed and committed. This section records what differs from section 15 and from the plan, so that nothing rests on memory.
+The plan is `~/.claude/plans/delightful-snacking-parnas.md` on the owner's machine. Its stages 0 to 4b are built, reviewed and committed. This section records what differs from section 15 and from the plan, so that nothing rests on memory.
 
 ### Built
 
 - **Model footing.** Fitting tries 40 seeds and keeps the lowest training loss (seed 30, loss 0.5243, on the 2026-11-10 data). A fit is labelled by kind: long-range recall keeps falling, or levels off, by whether recall a year after two passes is below 0.67 **[guess]**. A new fit replaces the one in use only if better by 0.001 for the same kind or 0.003 for the other kind **[guess]**; otherwise the attempt is logged as kept. Status and Home show the fit's fingerprint and flag a change of kind, of projected workload by more than a quarter, or of a first-sight pass's due time by more than twofold. A second frozen file, `research/frozen/owner-2026-11-10-best40.json`, is marked as added after analysis; the pre-registered file is untouched.
 - **Recording.** Guess marks; why each card was picked; a per-card experiment assignment; the indicator's reading with each review. The candidate list is bounded (every returning card, the first 100 due, the first 10 new and 10 early) with counts of everything on offer; the full list can be rebuilt from the log, and a test does so.
 - **Scheduler ("paced").** One survey answers for every card whether it is on offer and why, or when it next will be; the pick, the log and the indicator all read it.
-- **Indicator, top two levels**, on Home, in the review screen and in the command-line tool.
+- **Efficiency table.** A per-card table built from the model alone by simulating, for about 130 to 200 card states, the policy "review whenever recall falls below r" over a year at 16 values of r (64 repetitions). A card's efficiency is the local slope of knowledge against minutes at its present recall, looked up from its 8 nearest table states, divided by the reference minute: the same slope at the recall threshold pooled over the collection. It is kept in the rebuildable index under a key naming everything it depends on, builds in about 4 seconds on the owner's machine, and is rebuilt automatically after a fit or a settings change. It is refused outside thresholds 0.30 to 0.97. It reproduces the research table within 1 to 4% on pooled slopes. **[measured]**
+- **Indicator, all five levels**, on Home, in the review screen and in the command-line tool.
 
 ### Rules as built, where they differ from section 15
 
@@ -454,9 +455,12 @@ The plan is `~/.claude/plans/delightful-snacking-parnas.md` on the owner's machi
 - **The experiment.** A card's arm (confirmation after 1 minute or 10) is drawn from the device and card ids, taken from its first recorded assignment when one exists, and recorded on every learning pick and on the follow-up. Analysis should be by assigned arm, split by first-showing outcome, using the actual confirmation gap from the timestamps, and excluding cards whose first day saw a settings change. A setting fixes the delay and turns the experiment off.
 - **Lapses.** For Anki's rows, an Again on a review-phase card. For this program's reviews, an answer not recalled at least four hours after the previous review, on a card that has passed its first-day confirmation. A failure before that is learning, never a lapse.
 - **Intake.** Automatic new cards stop when study in the last 24 hours, plus what cards already in their first day still need (0.50, 0.15 or 0.10 minutes by phase, **[guess]**), leaves less than 0.65 minutes (**[measured]** in simulation) under the target daily work. The target is 0 (no automatic new cards) or at least 0.65. The "New card" button overrides.
-- **Working ahead** is on request only, soonest due first, never within the re-show gap and never above 0.97 predicted recall **[guess]**. A held card is never offered.
+- **A sitting offers every card that may be shown, in one order, and never asks whether to go on** (owner, 2026-11-12: let the indicator change quietly). Returning learners and lapse returns whose time has come; due cards, lowest recall first; new cards while intake allows; cards not yet due by efficiency, highest first, with no cut-off; cards flagged as guessable, soonest due first; cards with no estimate, soonest due first. A card not yet due is never offered within the re-show gap, at 0.97 predicted recall or above **[guess]**, or while held. Without a usable table every card not yet due is in the last group. Working ahead on request no longer exists.
+- **Guessable cards.** A card passed on first sight that has never failed on a later day is flagged. Its efficiency is not trusted, it counts toward no level, and it is offered only after every unflagged card. On the owner's collection 117 of 538 cards not yet due carry the flag. **[measured]**
 - **Urgency is relative.** A due card's memory saved per minute is the one-day cost of waiting, corrected for stability with the correction capped below one day, divided by its expected minutes. It is urgent at 1.5 times the reference, which is the median of that figure over the collection's cards at the moment each comes due. An absolute cut-off could not serve more than one kind of fit. On the owner's data the top level first appears 4.2 days after a cleared queue. **[measured]**
-- **Levels as built.** 5: a minute or more of urgent due work, or more memory-saving work than the maximum. 4: at least the minimum of memory-saving work (due cards plus returning cards on offer), or new cards that fit worth at least the minimum. Below that, for now, "nothing worth sitting down for yet". Two display states stand in for a level: "finishing N cards in learning", and "N cards come back in M minutes" beside any level.
+- **Levels as built.** 5: a minute or more of urgent due work, or more memory-saving work than the maximum. 4: memory-saving minutes plus unflagged early minutes at 90% efficiency or better reach the minimum, or new cards that fit are worth the minimum. 3: the same sum at 70%. 2: at 40%. 1: otherwise. While there is no efficiency estimate, levels 3 to 1 are not claimed and the display says why. "Finishing N cards" stands in while learners or lapse returns are on offer. The level is display only.
+- **Records.** Each review record names the table by a digest of its key and carries the reference minute, its kind and the card's efficiency, so a verifier rebuilds the same table and must reach the same decision. Recorded candidates are capped at 10 per group, with counts of everything on offer.
+- **Small collections.** Below 50 contributing cards **[guess]** the urgency reference and the reference minute come from the table's grid instead of the collection, and the display says so.
 - **Answer times** are the owner's medians on review-phase answers: 3.2 seconds recalled, 6.2 not recalled.
 
 ### Known weaknesses
@@ -468,11 +472,29 @@ The plan is `~/.claude/plans/delightful-snacking-parnas.md` on the owner's machi
 - **Status takes about 0.6 seconds** on the owner's collection, and Home re-reads it whenever it regains focus.
 - **Not seen in real use:** real key presses, audible sound, behaviour across sleep, a release build. The 12-hour hold and the follow-up were shown by a test's timeline, not in real time.
 - Running the test suite leaves the app binary without its front end; `CLAUDE.md` says how to build it for a run.
+- **Efficiency depends on the kind of fit**, and is an estimate wherever it appears. On the owner's collection under the fit in use: 3.6 minutes of unflagged early work at 90% or better, 5.0 at 70%, 13.8 at 40%. Earlier text quoting 16 to 19 minutes came from an older recipe on a simulated collection and is wrong.
+- **Most of the best early cards score above 100%**, up to 280%: efficiency is measured against an average minute at the threshold, and young cards beat that average before they are due. One threshold for every card is not the model's optimum.
+- **The minimum applies to what is left.** The last two minutes or so of good work, due or early, leave the level below "good time" before they are done.
+- **The reference minute drifts** about 0.1% per review, since it is pooled over the whole collection; a card's efficiency moves slightly with unrelated reviews.
+- **Early reviews count toward the daily target and so hold new cards back.** See below.
+- **The event log is copied whole as a backup on each open after it has grown, and old copies are never removed.** Six hundred command-line runs left 1.5 GB. No pruning rule exists.
+- **Status reads the whole log once per call**: 0.19 s after 400 reviews, 0.68 s at 1,500.
+
+### One ordering by value per minute: measured, not adopted (2026-11-12)
+
+The owner asked whether ordering every card by value per minute, instead of by group, would learn better. Simulated: 15,000 histories of 120 days, 20 seeds, three fits, daily budgets of 5 to 40 minutes, a mature collection, a new deck, both, and a week's absence; also with the scheduler believing one kind of fit while the truth was the other. **[simulated]**
+
+- On a mature collection every merged ordering is within 0.4% of the grouped one.
+- On a new deck with little time a merged ordering holds 1 to 57% more knowledge, but only because it lets new cards in before the day's due work. A control that does that alone, without efficiency, gains the same; a merged ordering that keeps new cards waiting gains nothing.
+- The gain is breadth for depth: at 5 minutes a day, 80 deck cards solidly known at day 120 against 181, twice as many cards below 50% recall, and due cards waiting 34 days against 3.
+- Under the wrong kind of fit the merged orderings lose 3 to 10%. Efficiency answers "what is it worth to keep this card at this recall from now on", not "what is it worth to rescue this overdue card today".
+- Within the cards not yet due, efficiency order beats lowest-recall order by up to 1.8%. That is where it is used.
+- Returning cards stay on their timers: the model is unreliable within a day, and deferring confirmations would spoil the experiment.
+- **Intake mattered more than order.** With early reviews counted toward the daily target, a learner who fills the target every day admits 110 new cards in 120 days where 195 would otherwise enter.
 
 ### Left to build
 
-- **Efficiency (plan stage 4b).** A per-card efficiency table from a per-card simulation, built when the model is fitted; the three lower levels at 90%, 70% and 40%; efficient cards offered before they are due; "Keep going" walking down through the bands; a model-derived urgency reference for small collections. The recipe measured for the table: a grid of about 200 card states generated from the model alone, 64 repetitions, a year's horizon, lookup by nearest neighbours in stability and difficulty; it builds in 5 to 70 seconds with threads. It reproduced whole-collection results within 10% under the frozen fit and within about 40% under the others. Cards passed on first sight that have never failed on a later day should be left out of early review: on the owner's data every such card was a guessable one.
-- **Bring section 15 and the chart page up to date** with this section.
+- **The chart page** still shows measurements from before the build.
 - Setting cards aside under overload, export to Anki, answer sets and a guessing floor, and the withheld-cards experiment remain as in section 15.
 
 ### Questions waiting for the owner
@@ -481,4 +503,6 @@ The plan is `~/.claude/plans/delightful-snacking-parnas.md` on the owner's machi
 2. Whether a marked guess should stay as harsh as a lapse.
 3. Whether a sitting should finish all due cards instead of stopping under the minimum.
 4. Four commits (`2acfca9`, `49f6d69`, `43ea1d0`, `4cf64e2`) name the wrong co-author; rewriting them is a history rewrite and has not been done.
-
+5. Whether early reviews should stop counting toward the daily target, so that they do not hold new cards back. Recommended.
+6. What rule, if any, should remove old backups of the event log.
+7. Seven more commits (`eb72048` to `bb7011d`) name the co-author as Opus 5.5 where the session's rule says Fable 5.2; as with item 4, not rewritten.
