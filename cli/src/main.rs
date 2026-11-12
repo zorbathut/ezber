@@ -9,6 +9,7 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use ezber_core::Error;
 use ezber_core::anki_snapshot::SnapshotStored;
+use ezber_core::answer_time::{ANSWER_TIME_OBSERVATIONS_MIN, AnswerSecondsSource};
 use ezber_core::deck_handover::{CardLeftTo, ConflictKind};
 use ezber_core::env::{Clock, Moment, Random};
 use ezber_core::event::{
@@ -16,6 +17,10 @@ use ezber_core::event::{
     EventSchedulerReason, card_id_anki, card_id_anki_parse,
 };
 use ezber_core::history::{Grade, HISTORY_LAPSE_GAP_MIN_MS};
+use ezber_core::indicator::{
+    INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_CARDS_MIN, Indicator, IndicatorEfficiency,
+    IndicatorLevel, IndicatorReference,
+};
 use ezber_core::model::{
     MODEL_DAY_MS, MODEL_FIT_SEEDS_DEFAULT, MODEL_FIT_SEEDS_MAX, ModelCrossing, ModelSeedOutcome,
     model_fit_seeds, model_fit_threads,
@@ -490,7 +495,7 @@ fn settings_text(settings: &Settings) -> String {
         .map(|(name, value)| format!("{name} {value}"))
         .collect();
     format!(
-        "{} (the scheduler's from {}, the indicator's from {}; of the indicator's only the target daily work is used yet, to bound new cards, and the efficiency cut-offs are for the model's estimate)",
+        "{} (the scheduler's from {}, the indicator's from {}; the efficiency cut-offs are not used yet: they wait for the model's estimate of efficiency)",
         values.join(", "),
         source(&settings.scheduler_event_id),
         source(&settings.indicator_event_id)
@@ -898,6 +903,24 @@ fn model_status_text(out: &mut String, model: &SessionModelStatus, threshold: f3
     }
 }
 
+/// What `status` says of the usefulness indicator: its reading for the scheduler's own choice now, or why there is none.
+fn status_indicator_text(out: &mut String, session: &mut Session) -> Result<(), Failure> {
+    match session.peek(SchedulerAsk::Next) {
+        Ok(outlook) => {
+            let indicator = outlook.indicator.ok_or_else(|| {
+                Failure::Bug(Error::Internal(
+                    "the scheduler's own choice came with no indicator".to_string(),
+                ))
+            })?;
+            indicator_text(out, &indicator);
+        }
+        // Nothing to schedule (no import or no model): status says why above.
+        Err(Error::User(error)) => out_line!(out, "indicator: unavailable: {error}"),
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+
 fn status_run(data: &DataDir) -> Result<(), Failure> {
     let mut session = session_open(data, StoreOpenMode::ReadOnly)?;
     let events = session.store().events()?;
@@ -962,6 +985,7 @@ fn status_run(data: &DataDir) -> Result<(), Failure> {
                 );
             }
             status_detail_text(&mut out, &session.status()?);
+            status_indicator_text(&mut out, &mut session)?;
             None
         }
         Err(error) => {
@@ -1416,6 +1440,142 @@ fn intake_text(intake: &SchedulerIntakeState) -> String {
     )
 }
 
+/// A level's name, as the owner named them.
+fn level_text(level: IndicatorLevel) -> &'static str {
+    match level {
+        IndicatorLevel::WorkNow => "You should absolutely work right now",
+        IndicatorLevel::GoodTime => "This is a good time to work",
+        IndicatorLevel::TakeItOrLeaveIt => "Take it or leave it",
+        IndicatorLevel::TimeToBurn => "If you have time to burn",
+        IndicatorLevel::Stop => "Seriously, stop",
+        IndicatorLevel::BelowGood => "Nothing worth sitting down for yet",
+    }
+}
+
+/// What the usefulness indicator says, and the numbers behind it.
+fn indicator_text(out: &mut String, indicator: &Indicator) {
+    let amounts = &indicator.amounts;
+    match indicator.finishing {
+        Some(finishing) => out_line!(
+            out,
+            "indicator: finishing {} cards in learning, about {:.1} minutes (below a good time: {})",
+            finishing.cards,
+            finishing.minutes,
+            level_text(indicator.level)
+        ),
+        None => out_line!(out, "indicator: {}", level_text(indicator.level)),
+    }
+    out_line!(
+        out,
+        "  memory-saving work: {:.1} minutes ({} cards) against a minimum of {} and a maximum of {}",
+        amounts.memory_saving_minutes,
+        indicator.memory_saving_cards,
+        indicator.amount_min_minutes,
+        indicator.amount_max_minutes
+    );
+    match (indicator.reference, indicator.urgent_cutoff()) {
+        (IndicatorReference::Known { u_ref, cards }, Some(cutoff)) => out_line!(
+            out,
+            "  urgent: {:.1} minutes ({} cards) saving at least {cutoff:.3} card-days a minute (the reference {u_ref:.3}, the median over {cards} cards when they come due)",
+            amounts.urgent_minutes,
+            indicator.urgent_cards
+        ),
+        (reference, _) => out_line!(
+            out,
+            "  urgent: not judged; the reference rate needs {INDICATOR_REFERENCE_CARDS_MIN} cards past their first day that come due, and there are {}",
+            match reference {
+                IndicatorReference::Known { cards, .. } | IndicatorReference::Unknown { cards } =>
+                    cards,
+            }
+        ),
+    }
+    out_line!(
+        out,
+        "  new cards that fit: {}, {:.1} minutes",
+        indicator.new_fit_cards,
+        amounts.new_fit_minutes
+    );
+    if let Some(returning) = indicator.returning_soon {
+        out_line!(
+            out,
+            "  returning: {} cards come back, the first {}",
+            returning.cards,
+            time_text(returning.first_at_ms)
+        );
+    }
+    let share = indicator
+        .cost_day_share()
+        .map_or("nothing is held".to_string(), |share| {
+            format!(
+                "{:.2}% of the {:.1} held",
+                100.0 * share,
+                indicator.holdings_card_days
+            )
+        });
+    out_line!(
+        out,
+        "  cost of waiting another day: {:.2} card-days, {share}; half of it is {} cards{}",
+        indicator.cost_day_card_days,
+        indicator.cost_half.cards,
+        if indicator.cost_half.card_ids.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", indicator.cost_half.card_ids.join(", "))
+        }
+    );
+    out_line!(
+        out,
+        "  next card on offer: {}",
+        indicator
+            .next_on_offer_ms
+            .map_or("none comes".to_string(), time_text)
+    );
+    for deck in &indicator.decks {
+        out_line!(
+            out,
+            "  deck {}: {} cards left, {}",
+            deck.name,
+            deck.cards_left,
+            match deck.days_left {
+                Some(days) => format!(
+                    "about {days:.0} days at the last {INDICATOR_DECK_RATE_DAYS} days' rate ({} introduced)",
+                    deck.introduced_recent
+                ),
+                None => format!("none introduced in the last {INDICATOR_DECK_RATE_DAYS} days"),
+            }
+        );
+    }
+    let answer = &indicator.answer;
+    out_line!(
+        out,
+        "  answer seconds: {} recalled, {} not recalled{}",
+        answer.recalled,
+        answer.not_recalled,
+        match answer.source {
+            AnswerSecondsSource::Measured => format!(
+                " (medians of {} and {} of your answers)",
+                answer.observations_recalled, answer.observations_not_recalled
+            ),
+            AnswerSecondsSource::Default => format!(
+                " (a default: only {} and {} of your answers, fewer than {ANSWER_TIME_OBSERVATIONS_MIN} or none of one kind)",
+                answer.observations_recalled, answer.observations_not_recalled
+            ),
+        }
+    );
+    match indicator.efficiency {
+        IndicatorEfficiency::NotEstimated => out_line!(
+            out,
+            "  efficiency of work not due: not yet estimated, so the levels below a good time are not told apart"
+        ),
+    }
+    if indicator.caveat_long_range {
+        out_line!(
+            out,
+            "  note: the cost of a backlog rests on the model's predictions over long gaps, which your history cannot confirm"
+        );
+    }
+}
+
 /// Counts of `items` by the text `key` gives, in order of first appearance.
 fn counts_text<T>(items: &[T], key: impl Fn(&T) -> String) -> String {
     let mut counts: Vec<(String, usize)> = Vec::new();
@@ -1479,6 +1639,9 @@ fn next_text(outlook: &SessionOutlook, ahead: bool) -> String {
             "pick: nothing now; next at {}",
             nothing.any_at_ms().map_or("never".to_string(), time_text)
         ),
+    }
+    if let Some(indicator) = &outlook.indicator {
+        indicator_text(&mut out, indicator);
     }
     out_line!(
         out,
@@ -2181,5 +2344,70 @@ mod tests {
         assert_eq!(last["client"]["name"], "ezber-cli");
         assert_eq!(last["reveal_button"], "stuck");
         assert!(last["continued_ms"].is_i64());
+    }
+
+    #[test]
+    fn every_level_reads_differently() {
+        let levels = [
+            IndicatorLevel::WorkNow,
+            IndicatorLevel::GoodTime,
+            IndicatorLevel::TakeItOrLeaveIt,
+            IndicatorLevel::TimeToBurn,
+            IndicatorLevel::Stop,
+            IndicatorLevel::BelowGood,
+        ];
+        let mut texts: Vec<&str> = levels.iter().map(|level| level_text(*level)).collect();
+        assert!(texts.iter().all(|text| !text.is_empty()));
+        texts.sort();
+        texts.dedup();
+        assert_eq!(texts.len(), levels.len());
+    }
+
+    #[test]
+    fn status_and_next_print_the_indicator_and_say_when_there_is_none() {
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir {
+            data_dir: root.path().join("data"),
+        };
+        fixture_copy(&data.data_dir);
+        // No model yet: status says there is no indicator, and why.
+        let mut session =
+            session_open(&data, StoreOpenMode::ReadOnly).unwrap_or_else(|_| panic!("open"));
+        let mut none = String::new();
+        status_indicator_text(&mut none, &mut session).unwrap_or_else(|_| panic!("status"));
+        assert!(none.starts_with("indicator: unavailable: "), "{none}");
+        drop(session);
+        handover_run(&data, 1_700_000_000_001).unwrap_or_else(|_| panic!("handover"));
+        model_default_run(&data).unwrap_or_else(|_| panic!("model-default"));
+        let mut session =
+            session_open(&data, StoreOpenMode::ReadOnly).unwrap_or_else(|_| panic!("open"));
+        let mut status = String::new();
+        status_indicator_text(&mut status, &mut session).unwrap_or_else(|_| panic!("status"));
+        let next = next_text(
+            &session
+                .peek(SchedulerAsk::Next)
+                .unwrap_or_else(|_| panic!("peek")),
+            false,
+        );
+        for text in [&status, &next] {
+            for needle in [
+                "indicator: ",
+                "memory-saving work:",
+                "urgent:",
+                "cost of waiting another day:",
+                "answer seconds:",
+                "efficiency of work not due:",
+            ] {
+                assert!(text.contains(needle), "{needle} in {text}");
+            }
+        }
+        // Asked to work ahead, `next` has no indicator of its own to print.
+        let ahead = next_text(
+            &session
+                .peek(SchedulerAsk::Ahead)
+                .unwrap_or_else(|_| panic!("peek")),
+            true,
+        );
+        assert!(!ahead.contains("indicator: "), "{ahead}");
     }
 }
