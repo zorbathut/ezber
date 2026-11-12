@@ -11,6 +11,7 @@
 //! - `tests/fixtures/store-v1-session8/` was written by `store_fixture_v1_session8_write` below, by the version that estimates efficiency: with the efficiency table built (it lives in the index, which a fixture does not keep), a due card of the 41-card deck reviewed with the reference rate taken over the table's grid (`model-grid-median`); then, the threshold raised so that the table is stale, another due card reviewed with the collection's own median.
 //! - `tests/fixtures/store-v1-session9/` was written by `store_fixture_v1_session9_write` below, by the version that offers every card not yet due by itself, in three tiers, and tells the three lowest levels apart: settings with no new cards by themselves; every card of a 13-card deck failed and its return passed but for three passed at once, and two new cards asked for and passed at first sight through their first day (all five of the guessable kind); two days later, settings putting the efficiency cut-offs among the cards' own and a minimum the early work reaches, then one sitting: the early cards highest efficiency first, records with each of the levels 4 to 1 as the early work runs down, the band minutes and the card's efficiency; then, when one comes on offer, a guessable card with its efficiency; then the re-show gap changed, so that the table is stale, and one more card not due, with no estimate.
 //! - `tests/fixtures/store-v1-session10/` was written by `store_fixture_v1_session10_write` below, by the version whose intake does not count reviews of cards not yet due toward the day's target, and whose records say so (`intake_study`): settings with no new cards by themselves and nine learned cards long overdue, reviewed; a month on, all nine not yet due, and a target with room for one first day; then one sitting: a new card failed, cards not yet due while it waits out its re-show gap, its re-show passed, and at once a second new card, which the early reviews, had they counted, would have held back.
+//! - `tests/fixtures/store-v1-session11/` was written by `store_fixture_v1_session11_write` below, by the version whose reading while reviewing has no minimum, and whose records name the minimum each was read against (`amount_min`): settings with no new cards by themselves and the efficiency table built; every card of a 13-card deck long overdue, all but three failed and their returns passed; two days and more later, as soon as two or more cards are due, efficiency cut-offs between the highest efficiencies of the cards not yet due; then one sitting: the due cards, a good time to the last though far under the minimum the reading to start applies, then the cards not yet due, the level falling a step with each down to stop.
 //!
 //! A writer function is kept only as a record of how its fixture was made. The checked-in fixture is the truth: a writer run by a later version writes something different (other APIs, other fields), so it is never rerun to "update" a fixture, and it is not expected to reproduce one.
 
@@ -67,6 +68,10 @@ fn fixture9_dir() -> PathBuf {
 
 fn fixture10_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/store-v1-session10")
+}
+
+fn fixture11_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/store-v1-session11")
 }
 
 fn fixture8_dir() -> PathBuf {
@@ -2100,6 +2105,179 @@ fn store_fixture_v1_session10_write() {
         Some(&EventSchedulerReason::New),
         "{reasons:?}"
     );
+    let store = session.into_store();
+    let mut exported = Vec::new();
+    event_export_jsonl(&store.events().unwrap(), &mut exported).unwrap();
+    drop(store);
+    let paths = StorePaths::new(&scene.scene.data);
+    let data_out = out.join("data");
+    std::fs::create_dir_all(&data_out).unwrap();
+    std::fs::copy(&paths.log, data_out.join("ezber.db")).unwrap();
+    // This collection has no media folder, so the store has no media.
+    for dir in ["snapshots", "media-manifests"] {
+        copy_dir(&scene.scene.data.join(dir), &data_out.join(dir));
+    }
+    assert!(!scene.scene.data.join("media").exists());
+    std::fs::write(out.join("events.jsonl"), exported).unwrap();
+}
+
+#[test]
+fn store_fixture_v1_session11_loads() {
+    use ezber_core::event::EventPayload;
+    use ezber_core::event::{
+        EventIndicatorLevel, EventIndicatorMinimum, EventSchedulerReason, EventSettings,
+    };
+    use ezber_core::indicator::IndicatorLevel;
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    copy_dir(&fixture11_dir().join("data"), &data);
+    let store = store_open_mode(&data, StoreOpenMode::Existing).expect("the fixture loads");
+    let events = store.events().unwrap();
+    for event in &events {
+        if let Ok(EventBody::Review(review)) = event.body() {
+            assert!(review.extra.is_empty() && review.scheduler.extra.is_empty());
+            let indicator = review.scheduler.indicator.unwrap();
+            assert!(indicator.extra.is_empty());
+            assert_eq!(indicator.amount_min, Some(EventIndicatorMinimum::Zero));
+        }
+    }
+    // The sitting: every review after the last settings, which set the cut-offs.
+    let settings_last = events
+        .iter()
+        .rposition(|event| event.kind == EventSettings::KIND)
+        .unwrap();
+    let sitting: Vec<(usize, ezber_core::event::EventReview)> = events
+        .iter()
+        .enumerate()
+        .skip(settings_last)
+        .filter_map(|(index, event)| match event.body().unwrap() {
+            EventBody::Review(review) => Some((index, review)),
+            _ => None,
+        })
+        .collect();
+    let due = sitting
+        .iter()
+        .take_while(|(_, review)| review.scheduler.pick_reason == Some(EventSchedulerReason::Due))
+        .count();
+    assert!(due >= 2, "{due}");
+    let level = |review: &ezber_core::event::EventReview| {
+        review
+            .scheduler
+            .indicator
+            .as_ref()
+            .unwrap()
+            .level
+            .clone()
+            .unwrap()
+    };
+    use EventIndicatorLevel::{GoodTime, Stop, TakeItOrLeaveIt, TimeToBurn};
+    for (_, review) in &sitting[..due] {
+        assert_eq!(level(review), GoodTime);
+        assert!(
+            review
+                .scheduler
+                .indicator
+                .as_ref()
+                .unwrap()
+                .memory_saving_minutes
+                .unwrap()
+                < 2.0
+        );
+    }
+    let early: Vec<EventIndicatorLevel> = sitting[due..]
+        .iter()
+        .map(|(_, review)| level(review))
+        .collect();
+    assert!(
+        sitting[due..]
+            .iter()
+            .all(|(_, review)| review.scheduler.pick_reason == Some(EventSchedulerReason::Early))
+    );
+    assert_eq!(early, [GoodTime, TakeItOrLeaveIt, TimeToBurn, Stop]);
+    let mut exported = Vec::new();
+    event_export_jsonl(&events, &mut exported).unwrap();
+    let expected = std::fs::read_to_string(fixture11_dir().join("events.jsonl")).unwrap();
+    assert_eq!(String::from_utf8(exported).unwrap(), expected);
+    drop(store);
+    // Every record is worked out again from the log before it, against the minimum it states, the table built again from its key (the index is not part of the fixture).
+    let checked = support::records_rebuilt_check(
+        &data,
+        &events,
+        Some(fixture8_recipe()),
+        &mut Default::default(),
+    );
+    assert!(
+        checked
+            .iter()
+            .all(|checked| checked.minimum == IndicatorMinimum::Zero)
+    );
+    // The last due card: a good time while reviewing, as its record says; read from the log before it to decide whether to start, below it.
+    let (index, review) = &sitting[due - 1];
+    let again = tempfile::tempdir().unwrap();
+    support::store_copy_before(&data, events[*index].seq, &again.path().join("data"));
+    let clock = support::ClockManual::new(review.scheduler.decided_ms, 0);
+    let mut session = Session::new(
+        support::store_open_clock(&again.path().join("data"), &clock, 9),
+        MediaBase::new(SESSION_MEDIA_BASE).unwrap(),
+    );
+    session.efficiency_recipe_set(fixture8_recipe());
+    session
+        .efficiency_build(std::num::NonZeroUsize::new(2).unwrap())
+        .unwrap();
+    let mut read = |minimum| {
+        session
+            .peek(SchedulerAsk::Next, minimum)
+            .unwrap()
+            .indicator
+            .unwrap()
+            .level
+    };
+    assert_eq!(read(IndicatorMinimum::Zero), IndicatorLevel::GoodTime);
+    let starting = read(IndicatorMinimum::Setting);
+    assert!(!starting.good_or_better(), "{starting:?}");
+    drop(session);
+    let mut session = Session::new(
+        store_open_mode(&data, StoreOpenMode::Existing).unwrap(),
+        MediaBase::new(SESSION_MEDIA_BASE).unwrap(),
+    );
+    let status = session.status().unwrap();
+    assert!(
+        status.events_unreadable.is_empty()
+            && status.notices.is_empty()
+            && status.settings_unusable.is_empty()
+    );
+    assert_eq!(session.live_verify().unwrap(), Vec::<String>::new());
+    session.review_next().unwrap();
+}
+
+/// Wrote the eleventh fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p ezber-core --test store_fixture_session -- --ignored store_fixture_v1_session11_write`). Kept as a record of how it was made (see the module documentation).
+#[test]
+#[ignore]
+fn store_fixture_v1_session11_write() {
+    use ezber_core::event::{EventIndicatorLevel, EventSchedulerReason};
+    let out = PathBuf::from(
+        std::env::var("EZBER_FIXTURE_OUT").expect("set EZBER_FIXTURE_OUT to an empty directory"),
+    );
+    assert!(
+        dir_names(&out).is_empty(),
+        "EZBER_FIXTURE_OUT must be empty or absent"
+    );
+    let scene = SessionScene::with_fixture(&support::minimum_sitting_fixture());
+    let mut session = scene.session();
+    support::minimum_sitting_prepare(&scene, &mut session, fixture8_recipe());
+    let picks = support::minimum_sitting(&scene, &mut session);
+    let due: Vec<&support::MinimumPick> = picks
+        .iter()
+        .filter(|pick| pick.card.scheduler.pick_reason == Some(EventSchedulerReason::Due))
+        .collect();
+    assert!(due.len() >= 2);
+    for pick in &due {
+        assert_eq!(
+            pick.card.scheduler.indicator.as_ref().unwrap().level,
+            Some(EventIndicatorLevel::GoodTime)
+        );
+        assert!(!pick.starting.level.good_or_better());
+    }
     let store = session.into_store();
     let mut exported = Vec::new();
     event_export_jsonl(&store.events().unwrap(), &mut exported).unwrap();
