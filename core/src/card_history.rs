@@ -384,6 +384,8 @@ pub struct CollectionInputs {
     pub seen: HashMap<(i64, i64), DeckSeen>,
     pub conflicts: Vec<Conflict>,
     pub inputs: CardsInputs,
+    /// The latest import's revlog (`AnkiIndex::revlog_current`), every row, the dropped conflicts included.
+    pub revlog: Vec<AnkiRevlog>,
 }
 
 pub fn collection_inputs(store: &mut Store) -> Result<CollectionInputs, Error> {
@@ -400,5 +402,6 @@ pub fn collection_inputs(store: &mut Store) -> Result<CollectionInputs, Error> {
         seen,
         conflicts,
         inputs,
+        revlog,
     })
 }
