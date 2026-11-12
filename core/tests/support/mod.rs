@@ -963,6 +963,39 @@ impl AnkiFixture {
     }
 }
 
+/// The first of the cards `review_deck_wide` adds.
+pub const WIDE_CARD_FIRST: i64 = 1_730_000_000_000;
+
+impl AnkiFixture {
+    /// The review deck with `learned` more learned cards in the Turkish deck, each passed on a Learning row and again on a Review row two to six days later (by its place), so that the collection has enough cards past their first day for the indicator's reference rate.
+    pub fn review_deck_wide(learned: i64) -> AnkiFixture {
+        let mut fixture = AnkiFixture::review_deck();
+        for index in 0..learned {
+            let note_id = 1_730_100_000_000 + index;
+            fixture.notes.push(note_basic(
+                note_id,
+                &format!("söz {index}"),
+                &format!("word {index}"),
+            ));
+            fixture
+                .cards
+                .push(card_turkish(WIDE_CARD_FIRST + index, note_id, None));
+            let first_ms = 1_720_100_000_000 + index * 1_000;
+            fixture.revlog.extend([
+                revlog_kind(first_ms, WIDE_CARD_FIRST + index, 3, 0),
+                revlog_kind(
+                    first_ms + (2 + index % 5) * DAY_MS,
+                    WIDE_CARD_FIRST + index,
+                    3,
+                    1,
+                ),
+            ]);
+        }
+        fixture.revlog.sort_by_key(|row| row.id);
+        fixture
+    }
+}
+
 /// A scene with the review deck, a store driven by a manual clock, and a frozen file holding FSRS-7's default parameters.
 pub struct SessionScene {
     pub scene: Scene,

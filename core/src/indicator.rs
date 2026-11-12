@@ -1,0 +1,570 @@
+//! The usefulness indicator: whether studying now is worth it, as a level and the numbers behind it (design section 15, "The indicator"). Pure: the scheduler's survey for its own choice at a moment, the memory of the due cards on offer, the model, the settings, the expected answer seconds and the reference rate are all passed in.
+//!
+//! **Memory not lost.** For a card on offer as due: `U = κ(max(S, 1 day)) · c(1) / m`, in card-days per minute. `c(1)` is what reviewing the card now adds to its recall summed over the next day (`indicator_day`): the expected recall curve after a review now less the curve if it is not reviewed, integrated over 24 hours. The curve after a review is the mixture over the outcomes, the state after Again with probability `1 − R` and the state after Good with probability `R`, `R` its predicted recall now: every pass is taken as Good, a simplification that stage 0's measurements found moves the rankings and totals by under 1%. `κ(S) = (S / 2 days)^−0.27` turns one day's gain into what waiting a day costs, fitted against simulated one-day skips; S is floored at a day, as unfloored it inflates a card just seen about fourteen-fold. `m` is the card's expected minutes (`answer_time::AnswerSeconds::expected_minutes`). Cards returning (lapse returns, learners, confirmations, follow-ups) have no U: they count as minutes of memory-saving work only. Cards not on offer (held, inside their re-show gap, not due, new cards the intake holds back) count for nothing.
+//!
+//! **The integral** is a composite 8-point Gauss–Legendre rule over panels that start at `INDICATOR_PANEL_FIRST_DAYS` and double in width up to the horizon (the last cut at it): 18 panels, 144 points, for a day. Recall after a failure falls steeply over the first minutes, which the short first panels resolve; a test holds it to a finer integration within 1e-6 card-days.
+//!
+//! **The reference rate** `U_ref` is the median over the collection's cards past their first day of U at the moment each falls below the recall threshold (`indicator_crossing`, no sooner than its re-show gap after its last review; cards that never fall below it within the model's horizon are left out); with fewer than `INDICATOR_REFERENCE_CARDS_MIN` such cards it is unknown and the urgent rule is not applied. The urgent cut-off is `urgent_reference_multiple × U_ref`.
+//!
+//! **Levels** (`indicator_level`), from the amounts in minutes: work now when at least `INDICATOR_URGENT_MINUTES_MIN` of due work is at or above the urgent cut-off, or memory-saving work exceeds the maximum; a good time when memory-saving work, or the new cards the intake admits (`scheduler::SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES` each), reach the minimum; otherwise below good, which levels 3 to 1 will tell apart once efficiency is estimated (stage 4b). Below good, cards in their first day on offer or due back within the re-show gap make the display "finishing" instead (`IndicatorFinishing`).
+
+use std::collections::BTreeMap;
+
+use crate::answer_time::AnswerSeconds;
+use crate::history::Grade;
+use crate::model::{MODEL_DAY_MS, Model, ModelCrossing, ModelError, ModelState};
+use crate::scheduler::{
+    SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES, SchedulerIntakeState, SchedulerKind, SchedulerSurvey,
+    SchedulerTier, SchedulerWait,
+};
+
+/// **[measured]** in simulation (stage 0): the exponent of κ, fitted against simulated one-day skip costs to within 20%.
+pub const INDICATOR_KAPPA_EXPONENT: f64 = -0.27;
+
+/// The stability at which κ is 1.
+pub const INDICATOR_KAPPA_SCALE_DAYS: f64 = 2.0;
+
+/// The stability κ is floored at.
+pub const INDICATOR_KAPPA_FLOOR_DAYS: f64 = 1.0;
+
+/// What a review now is weighed over: the next day.
+pub const INDICATOR_HORIZON_DAYS: f64 = 1.0;
+
+/// The width of the integral's first panel (see the module documentation): under a second.
+pub const INDICATOR_PANEL_FIRST_DAYS: f64 = 1e-5;
+
+/// Fewer cards than this to take the reference rate over, and it is unknown.
+pub const INDICATOR_REFERENCE_CARDS_MIN: usize = 30;
+
+/// At least this much urgent work, in minutes, makes it time to work now.
+pub const INDICATOR_URGENT_MINUTES_MIN: f64 = 1.0;
+
+/// At most this many of the cards carrying half of the cost of waiting are listed.
+pub const INDICATOR_HALF_LISTED_MAX: usize = 20;
+
+/// The days a deck's recent intake is counted over.
+pub const INDICATOR_DECK_RATE_DAYS: i64 = 7;
+
+/// The nodes on [−1, 1] and weights of 8-point Gauss–Legendre quadrature, the positive half (the rule is symmetric).
+const GAUSS_LEGENDRE_8: [(f64, f64); 4] = [
+    (0.183_434_642_495_649_8, 0.362_683_783_378_362),
+    (0.525_532_409_916_329, 0.313_706_645_877_887_3),
+    (0.796_666_477_413_626_7, 0.222_381_034_453_374_5),
+    (0.960_289_856_497_536_3, 0.101_228_536_290_376_3),
+];
+
+/// κ: what one day's gain from a review is worth as the cost of waiting a day, by the card's stability in days, floored at `INDICATOR_KAPPA_FLOOR_DAYS`.
+pub fn indicator_kappa(stability_days: f64) -> f64 {
+    (stability_days.max(INDICATOR_KAPPA_FLOOR_DAYS) / INDICATOR_KAPPA_SCALE_DAYS)
+        .powf(INDICATOR_KAPPA_EXPONENT)
+}
+
+/// `f` integrated over `[0, len_days]` by the composite rule of the module documentation; 0 for a length of 0 or less.
+pub fn indicator_integrate(f: impl Fn(f64) -> f64, len_days: f64) -> f64 {
+    if len_days <= 0.0 {
+        return 0.0;
+    }
+    let mut total = 0.0;
+    let (mut start, mut end) = (0.0, INDICATOR_PANEL_FIRST_DAYS.min(len_days));
+    loop {
+        let (middle, half) = ((start + end) / 2.0, (end - start) / 2.0);
+        for (node, weight) in GAUSS_LEGENDRE_8 {
+            total += weight * half * (f(middle - half * node) + f(middle + half * node));
+        }
+        if end >= len_days {
+            return total;
+        }
+        start = end;
+        end = (end * 2.0).min(len_days);
+    }
+}
+
+/// What reviewing a card now is worth over the next day.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IndicatorDay {
+    /// Predicted recall now.
+    pub recall: f64,
+    /// `c(1)`: card-days of recall a review now adds over the next day.
+    pub gain_card_days: f64,
+    /// `κ · c(1)`: card-days lost by waiting a day instead.
+    pub cost_card_days: f64,
+}
+
+fn recall_at(model: &Model, state: &ModelState, elapsed_ms: u64, days: f64) -> f64 {
+    let offset_ms = (days * MODEL_DAY_MS as f64).round() as u64;
+    f64::from(model.recall(state, elapsed_ms.saturating_add(offset_ms)))
+}
+
+/// `c(1)` and the cost of waiting a day, for a card in `state` reviewed `elapsed_ms` after its last review (see the module documentation).
+pub fn indicator_day(
+    model: &Model,
+    state: &ModelState,
+    elapsed_ms: u64,
+) -> Result<IndicatorDay, ModelError> {
+    let recall = f64::from(model.recall(state, elapsed_ms));
+    let again = model.state_after(state, elapsed_ms, Grade::Again)?;
+    let good = model.state_after(state, elapsed_ms, Grade::Good)?;
+    let gain_card_days = indicator_integrate(
+        |days| {
+            (1.0 - recall) * recall_at(model, &again, 0, days)
+                + recall * recall_at(model, &good, 0, days)
+                - recall_at(model, state, elapsed_ms, days)
+        },
+        INDICATOR_HORIZON_DAYS,
+    );
+    Ok(IndicatorDay {
+        recall,
+        gain_card_days,
+        cost_card_days: indicator_kappa(f64::from(state.stability())) * gain_card_days,
+    })
+}
+
+/// A card at the moment it comes due: what a review then would be worth (its rate is `cost / expected minutes`, which `indicator_reference` works out under the answer seconds in force).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IndicatorCrossing {
+    pub at_ms: i64,
+    pub day: IndicatorDay,
+}
+
+/// A card's value at the moment it falls below the threshold (`crossing`, from `last_review_ms`), or at the end of its re-show gap if that is later; None if it never falls below it within the model's horizon.
+pub fn indicator_crossing(
+    model: &Model,
+    state: &ModelState,
+    last_review_ms: i64,
+    crossing: ModelCrossing,
+    reshow_gap_ms: i64,
+) -> Result<Option<IndicatorCrossing>, ModelError> {
+    let Some(crossing_ms) = crossing.moment_ms(last_review_ms) else {
+        return Ok(None);
+    };
+    let at_ms = crossing_ms.max(last_review_ms.saturating_add(reshow_gap_ms));
+    let elapsed_ms = at_ms.abs_diff(last_review_ms);
+    Ok(Some(IndicatorCrossing {
+        at_ms,
+        day: indicator_day(model, state, elapsed_ms)?,
+    }))
+}
+
+/// The reference rate, card-days per minute, or why there is none.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum IndicatorReference {
+    /// The median over `cards` cards.
+    Known { u_ref: f64, cards: usize },
+    /// Only `cards` cards to take it over, fewer than `INDICATOR_REFERENCE_CARDS_MIN`.
+    Unknown { cards: usize },
+}
+
+impl IndicatorReference {
+    pub fn u_ref(&self) -> Option<f64> {
+        match *self {
+            IndicatorReference::Known { u_ref, .. } => Some(u_ref),
+            IndicatorReference::Unknown { .. } => None,
+        }
+    }
+}
+
+/// The median of the rates at the crossings given, under `answer`.
+pub fn indicator_reference<'a>(
+    crossings: impl IntoIterator<Item = &'a IndicatorCrossing>,
+    answer: &AnswerSeconds,
+) -> IndicatorReference {
+    let mut rates: Vec<f64> = crossings
+        .into_iter()
+        .map(|crossing| crossing.day.cost_card_days / answer.expected_minutes(crossing.day.recall))
+        .collect();
+    let cards = rates.len();
+    if cards < INDICATOR_REFERENCE_CARDS_MIN {
+        return IndicatorReference::Unknown { cards };
+    }
+    rates.sort_by(f64::total_cmp);
+    let upper = rates[cards / 2];
+    let u_ref = if cards % 2 == 1 {
+        upper
+    } else {
+        (rates[cards / 2 - 1] + upper) / 2.0
+    };
+    IndicatorReference::Known { u_ref, cards }
+}
+
+/// The level of usefulness. The owner's five, and, until efficiency is estimated (stage 4b), one for the three lowest not yet told apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndicatorLevel {
+    /// 5: "You should absolutely work right now".
+    WorkNow,
+    /// 4: "This is a good time to work".
+    GoodTime,
+    /// 3: "Take it or leave it".
+    TakeItOrLeaveIt,
+    /// 2: "If you have time to burn".
+    TimeToBurn,
+    /// 1: "Seriously, stop".
+    Stop,
+    /// Below a good time; which of 3 to 1 needs the efficiency estimate.
+    BelowGood,
+}
+
+/// The amounts a level is read off, in minutes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IndicatorAmounts {
+    pub memory_saving_minutes: f64,
+    pub urgent_minutes: f64,
+    pub new_fit_minutes: f64,
+}
+
+/// The settings the indicator reads.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IndicatorSettings {
+    pub amount_min_minutes: f64,
+    pub amount_max_minutes: f64,
+    pub urgent_reference_multiple: f64,
+    pub reshow_gap_ms: i64,
+}
+
+/// The level by the owner's rule (see the module documentation); urgent work counts only when the reference rate is known, which the caller has seen to in `amounts.urgent_minutes`.
+pub fn indicator_level(amounts: &IndicatorAmounts, settings: &IndicatorSettings) -> IndicatorLevel {
+    if amounts.urgent_minutes >= INDICATOR_URGENT_MINUTES_MIN
+        || amounts.memory_saving_minutes > settings.amount_max_minutes
+    {
+        IndicatorLevel::WorkNow
+    } else if amounts.memory_saving_minutes >= settings.amount_min_minutes
+        || amounts.new_fit_minutes >= settings.amount_min_minutes
+    {
+        IndicatorLevel::GoodTime
+    } else {
+        IndicatorLevel::BelowGood
+    }
+}
+
+/// A card's memory, for the due cards on offer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IndicatorMemory {
+    pub card_id: String,
+    pub state: ModelState,
+    pub last_review_ms: i64,
+}
+
+/// A deck handed over with cards not yet seen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IndicatorDeckIntake {
+    pub deck_id: i64,
+    pub name: String,
+    /// Eligible cards with no open learning run.
+    pub unseen: usize,
+    /// Eligible cards whose open learning run began in the last `INDICATOR_DECK_RATE_DAYS` days.
+    pub introduced_recent: usize,
+}
+
+/// Everything the indicator is read from.
+#[derive(Clone, Copy, Debug)]
+pub struct IndicatorInput<'a> {
+    /// For the scheduler's own choice.
+    pub survey: &'a SchedulerSurvey,
+    pub model: &'a Model,
+    /// The memory of every card on offer as due, at least; others are ignored.
+    pub memories: &'a [IndicatorMemory],
+    pub settings: IndicatorSettings,
+    pub answer: AnswerSeconds,
+    pub reference: IndicatorReference,
+    pub decks: &'a [IndicatorDeckIntake],
+}
+
+/// Cards in their first day being finished in a sitting: they take the place of a level below a good time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IndicatorFinishing {
+    /// In their first day and not held (`scheduler::SchedulerIntakeState::learning_active_cards`), and what their days still cost.
+    pub cards: usize,
+    pub minutes: f64,
+}
+
+/// Returning cards not yet on offer: lapse returns, re-shows and confirmations waiting (not cards held after their confirmation).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IndicatorReturning {
+    pub cards: usize,
+    pub first_at_ms: i64,
+}
+
+/// A due card on offer, with what reviewing it now is worth.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IndicatorDue {
+    pub card_id: String,
+    pub minutes: f64,
+    pub day: IndicatorDay,
+    /// Card-days per minute.
+    pub u: f64,
+    /// At or above the urgent cut-off, when there is one.
+    pub urgent: bool,
+}
+
+/// The fewest cards carrying at least half the cost of waiting a day.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IndicatorHalf {
+    pub cards: usize,
+    /// The first `INDICATOR_HALF_LISTED_MAX` of them, costliest first, ties by card id.
+    pub card_ids: Vec<String>,
+}
+
+/// A deck's unseen cards and how long they last at the recent rate.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IndicatorDeck {
+    pub deck_id: i64,
+    pub name: String,
+    pub cards_left: usize,
+    pub introduced_recent: usize,
+    /// None when none were introduced in the last `INDICATOR_DECK_RATE_DAYS` days.
+    pub days_left: Option<f64>,
+}
+
+/// What is known of the efficiency of work not due.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndicatorEfficiency {
+    /// Not yet estimated (stage 4b): the lower levels are not told apart.
+    NotEstimated,
+}
+
+/// The indicator's reading at a moment.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Indicator {
+    pub now_ms: i64,
+    pub level: IndicatorLevel,
+    /// When set, the display shows this in place of the level.
+    pub finishing: Option<IndicatorFinishing>,
+    /// Shown beside whatever level applies.
+    pub returning_soon: Option<IndicatorReturning>,
+    pub amounts: IndicatorAmounts,
+    /// Due cards and returning cards on offer.
+    pub memory_saving_cards: usize,
+    pub urgent_cards: usize,
+    pub amount_min_minutes: f64,
+    pub amount_max_minutes: f64,
+    pub reference: IndicatorReference,
+    /// The setting the urgent cut-off is a multiple of the reference by (`Indicator::urgent_cutoff`).
+    pub urgent_reference_multiple: f64,
+    /// New cards the intake admits now, as `amounts.new_fit_minutes` counts them.
+    pub new_fit_cards: usize,
+    pub efficiency: IndicatorEfficiency,
+    /// Card-days lost by waiting one more day: the due cards on offer.
+    pub cost_day_card_days: f64,
+    /// Card-days held: the predicted recall now summed over every card with a memory.
+    pub holdings_card_days: f64,
+    pub cost_half: IndicatorHalf,
+    /// The earliest moment a reviewed card not on offer now comes on offer; None if never.
+    pub next_on_offer_ms: Option<i64>,
+    pub intake: SchedulerIntakeState,
+    /// By deck id.
+    pub decks: Vec<IndicatorDeck>,
+    pub answer: AnswerSeconds,
+    /// Every due card on offer, in offer order.
+    pub due: Vec<IndicatorDue>,
+    /// Behind (time to work now): the cost of the backlog rests on predictions further ahead than the history can confirm, which the display says.
+    pub caveat_long_range: bool,
+}
+
+/// The rate at or above which a due card is urgent, for a reference rate `u_ref` and the setting's multiple of it.
+pub fn indicator_urgent_cutoff(u_ref: f64, multiple: f64) -> f64 {
+    multiple * u_ref
+}
+
+impl Indicator {
+    /// The rate at or above which a due card was urgent; None when the reference was unknown.
+    pub fn urgent_cutoff(&self) -> Option<f64> {
+        self.reference
+            .u_ref()
+            .map(|u_ref| indicator_urgent_cutoff(u_ref, self.urgent_reference_multiple))
+    }
+
+    /// The cost of waiting a day as a share of what is held; None when nothing is.
+    pub fn cost_day_share(&self) -> Option<f64> {
+        (self.holdings_card_days > 0.0).then(|| self.cost_day_card_days / self.holdings_card_days)
+    }
+
+    pub fn due_of(&self, card_id: &str) -> Option<&IndicatorDue> {
+        self.due.iter().find(|due| due.card_id == card_id)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum IndicatorError {
+    #[error("internal error: card {card_id} is on offer as due with no memory given")]
+    MemoryMissing { card_id: String },
+    #[error("internal error: card {card_id}'s next state: {error}")]
+    Model { card_id: String, error: ModelError },
+}
+
+/// The indicator's reading (see the module documentation).
+pub fn indicator_read(input: &IndicatorInput) -> Result<Indicator, IndicatorError> {
+    let survey = input.survey;
+    let now_ms = survey.now_ms;
+    let memories: BTreeMap<&str, &IndicatorMemory> = input
+        .memories
+        .iter()
+        .map(|memory| (memory.card_id.as_str(), memory))
+        .collect();
+    let urgent_cutoff = input
+        .reference
+        .u_ref()
+        .map(|u_ref| indicator_urgent_cutoff(u_ref, input.settings.urgent_reference_multiple));
+    let mut due = Vec::new();
+    let (mut memory_saving_minutes, mut memory_saving_cards) = (0.0, 0);
+    let (mut urgent_minutes, mut urgent_cards) = (0.0, 0);
+    let mut holdings_card_days = 0.0;
+    for offered in &survey.offered {
+        let Some(recall) = offered.offer.predicted_recall() else {
+            continue;
+        };
+        holdings_card_days += f64::from(recall);
+        let minutes = input.answer.expected_minutes(f64::from(recall));
+        match offered.offer.reason().tier() {
+            SchedulerTier::Returning => {}
+            SchedulerTier::Due => {
+                let memory = memories.get(offered.card_id.as_str()).ok_or_else(|| {
+                    IndicatorError::MemoryMissing {
+                        card_id: offered.card_id.clone(),
+                    }
+                })?;
+                // A review after now counts as just made, as the scheduler counts it.
+                let elapsed_ms =
+                    u64::try_from(now_ms.saturating_sub(memory.last_review_ms)).unwrap_or(0);
+                let day =
+                    indicator_day(input.model, &memory.state, elapsed_ms).map_err(|error| {
+                        IndicatorError::Model {
+                            card_id: offered.card_id.clone(),
+                            error,
+                        }
+                    })?;
+                let u = day.cost_card_days / minutes;
+                let urgent = urgent_cutoff.is_some_and(|cutoff| u >= cutoff);
+                if urgent {
+                    urgent_minutes += minutes;
+                    urgent_cards += 1;
+                }
+                due.push(IndicatorDue {
+                    card_id: offered.card_id.clone(),
+                    minutes,
+                    day,
+                    u,
+                    urgent,
+                });
+            }
+            // Not for the scheduler's own choice; nothing about them saves memory.
+            SchedulerTier::New | SchedulerTier::Ahead => continue,
+        }
+        memory_saving_minutes += minutes;
+        memory_saving_cards += 1;
+    }
+    for waiting in &survey.waiting {
+        if let SchedulerKind::Reviewed { predicted_recall } = waiting.kind {
+            holdings_card_days += f64::from(predicted_recall);
+        }
+    }
+    let intake = survey.intake;
+    let new_fit_cards = if intake.admitted { intake.new_fit } else { 0 };
+    let amounts = IndicatorAmounts {
+        memory_saving_minutes,
+        urgent_minutes,
+        new_fit_minutes: new_fit_cards as f64 * SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES,
+    };
+    let level = indicator_level(&amounts, &input.settings);
+    let learners = survey.learners();
+    let finishing_due = learners.on_offer > 0
+        || learners
+            .first_at_ms
+            .is_some_and(|at_ms| at_ms <= now_ms.saturating_add(input.settings.reshow_gap_ms));
+    let finishing =
+        (level == IndicatorLevel::BelowGood && finishing_due).then_some(IndicatorFinishing {
+            cards: intake.learning_active_cards,
+            minutes: intake.learning_active_minutes,
+        });
+    let returning: Vec<i64> = survey
+        .waiting
+        .iter()
+        .filter(|waiting| {
+            waiting.wait.learner() || matches!(waiting.wait, SchedulerWait::LapseReturn { .. })
+        })
+        .filter_map(|waiting| waiting.until_ms)
+        .collect();
+    let returning_soon = returning
+        .iter()
+        .min()
+        .map(|&first_at_ms| IndicatorReturning {
+            cards: returning.len(),
+            first_at_ms,
+        });
+    // Folded from 0, not summed: an empty float sum is -0.
+    let cost_day_card_days = due
+        .iter()
+        .fold(0.0, |sum, due| sum + due.day.cost_card_days);
+    let cost_half = indicator_half(&due, cost_day_card_days);
+    let next_on_offer_ms = survey
+        .waiting
+        .iter()
+        .filter(|waiting| matches!(waiting.kind, SchedulerKind::Reviewed { .. }))
+        .filter_map(|waiting| waiting.until_ms)
+        .min();
+    let mut decks: Vec<IndicatorDeck> = input
+        .decks
+        .iter()
+        .filter(|deck| deck.unseen > 0)
+        .map(|deck| IndicatorDeck {
+            deck_id: deck.deck_id,
+            name: deck.name.clone(),
+            cards_left: deck.unseen,
+            introduced_recent: deck.introduced_recent,
+            days_left: (deck.introduced_recent > 0).then(|| {
+                deck.unseen as f64 * INDICATOR_DECK_RATE_DAYS as f64 / deck.introduced_recent as f64
+            }),
+        })
+        .collect();
+    decks.sort_by_key(|deck| deck.deck_id);
+    Ok(Indicator {
+        now_ms,
+        level,
+        finishing,
+        returning_soon,
+        amounts,
+        memory_saving_cards,
+        urgent_cards,
+        amount_min_minutes: input.settings.amount_min_minutes,
+        amount_max_minutes: input.settings.amount_max_minutes,
+        reference: input.reference,
+        urgent_reference_multiple: input.settings.urgent_reference_multiple,
+        new_fit_cards,
+        efficiency: IndicatorEfficiency::NotEstimated,
+        cost_day_card_days,
+        holdings_card_days,
+        cost_half,
+        next_on_offer_ms,
+        intake,
+        decks,
+        answer: input.answer,
+        due,
+        caveat_long_range: level == IndicatorLevel::WorkNow,
+    })
+}
+
+/// The fewest due cards whose costs reach half of `total`, costliest first, ties by card id.
+fn indicator_half(due: &[IndicatorDue], total: f64) -> IndicatorHalf {
+    let mut costs: Vec<(&str, f64)> = due
+        .iter()
+        .map(|due| (due.card_id.as_str(), due.day.cost_card_days))
+        .collect();
+    costs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    let mut cards = 0;
+    let mut sum = 0.0;
+    if total > 0.0 {
+        for (_, cost) in &costs {
+            cards += 1;
+            sum += cost;
+            if sum >= total / 2.0 {
+                break;
+            }
+        }
+    }
+    IndicatorHalf {
+        cards,
+        card_ids: costs
+            .iter()
+            .take(cards.min(INDICATOR_HALF_LISTED_MAX))
+            .map(|(card_id, _)| card_id.to_string())
+            .collect(),
+    }
+}

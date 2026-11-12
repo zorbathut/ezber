@@ -1931,6 +1931,16 @@ fn a_record_s_full_survey_is_worked_out_again_from_the_log_before_it() {
             "seq {}",
             event.seq
         );
+        // What the indicator said, for the scheduler's own choice at that moment whatever was asked.
+        clock.set(record.decided_ms);
+        let indicator = again.peek(SchedulerAsk::Next).unwrap().indicator.unwrap();
+        assert_eq!(indicator.now_ms, record.decided_ms);
+        assert_eq!(
+            record.indicator,
+            Some(ezber_core::session::indicator_record(&indicator, pick).unwrap()),
+            "seq {}",
+            event.seq
+        );
         let counts = record.offered_counts.as_ref().unwrap();
         for reason in &EVENT_PACED_REASONS {
             let offered: Vec<(&str, Option<f32>)> = survey

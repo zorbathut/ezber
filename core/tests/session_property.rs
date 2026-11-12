@@ -73,6 +73,9 @@ struct Reached {
     assigned: u64,
     /// Decisions made with study counted against the target.
     studied: u64,
+    /// Decisions with the indicator's reference rate known, and steps that changed it.
+    reference_known: u64,
+    reference_changed: u64,
 }
 
 fn lapse_returns_pending(session: &mut Session) -> usize {
@@ -85,12 +88,12 @@ fn lapse_returns_pending(session: &mut Session) -> usize {
         .pending
 }
 
-fn run(seed: u64, steps: usize) -> Reached {
-    let scene = SessionScene::new();
+fn run(seed: u64, steps: usize, mut fixture: AnkiFixture) -> Reached {
+    let scene = SessionScene::with_fixture(&fixture);
     let mut session = scene.session();
     let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
-    let mut fixture = AnkiFixture::review_deck();
     let mut reached = Reached::default();
+    let mut reference_last = None;
     for step in 0..steps {
         let action = rng.below(24);
         let label = format!("seed {seed} step {step} action {action}");
@@ -235,6 +238,11 @@ fn run(seed: u64, steps: usize) -> Reached {
             "{label}: the live state drifted from the log"
         );
         if let Ok(outlook) = session.peek(SchedulerAsk::Next) {
+            let reference = outlook.indicator.as_ref().unwrap().reference;
+            reached.reference_known += u64::from(reference.u_ref().is_some());
+            reached.reference_changed +=
+                u64::from(reference_last.is_some_and(|last| last != reference));
+            reference_last = Some(reference);
             let survey = &outlook.decision.survey;
             reached.intake_closed += u64::from(!survey.intake.admitted);
             reached.studied += u64::from(survey.intake.study_minutes > 0.0);
@@ -300,7 +308,7 @@ fn run(seed: u64, steps: usize) -> Reached {
 fn live_state_always_equals_a_fresh_build_from_the_log() {
     let mut total = Reached::default();
     for seed in 1..=40 {
-        let reached = run(seed, 120);
+        let reached = run(seed, 120, AnkiFixture::review_deck());
         total.reviews_guessed += reached.reviews_guessed;
         total.lapse_returns += reached.lapse_returns;
         total.ahead += reached.ahead;
@@ -356,4 +364,20 @@ fn live_state_always_equals_a_fresh_build_from_the_log() {
     assert!(total.intake_closed > 0, "the steps closed the intake");
     assert!(total.studied > 0, "the steps counted study");
     assert!(total.assigned > 0, "the steps recorded assignments");
+}
+
+/// The same with enough cards past their first day for the indicator's reference rate, which every review and correction changes and which the live state keeps without working it out at a decision.
+#[test]
+fn live_state_with_a_reference_rate_always_equals_a_fresh_build_from_the_log() {
+    let (mut known, mut changed) = (0, 0);
+    for seed in 1..=8 {
+        let reached = run(seed, 120, AnkiFixture::review_deck_wide(40));
+        known += reached.reference_known;
+        changed += reached.reference_changed;
+    }
+    eprintln!(
+        "reached: {known} decisions with the reference rate known, {changed} steps changing it"
+    );
+    assert!(known > 0, "the reference rate was known");
+    assert!(changed > 0, "the steps changed the reference rate");
 }

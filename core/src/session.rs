@@ -21,6 +21,7 @@ use std::path::Path;
 use crate::anki_index::IndexMedia;
 use crate::anki_read::{ANKI_CARD_KIND_NEW, AnkiCard};
 use crate::anki_render::anki_card_render;
+use crate::answer_time::{AnswerSeconds, AnswerTimes};
 use crate::card_history::{
     CardInputs, CardNotice, CardProblem, CardShowing, card_showings, collection_inputs,
     fit_instances, reviews_card,
@@ -31,18 +32,23 @@ use crate::deck_handover::{
 };
 use crate::event::{
     EVENT_NEW_NEXT_MAX, EventAssignmentArm, EventAssignmentExperiment, EventCardContent,
-    EventFocusLapse, EventImport, EventLearningConfirm, EventModelFit, EventModelFitKept,
-    EventPayload, EventResponseMode, EventRevealButton, EventReview, EventReviewAbandoned,
-    EventReviewCorrection, EventSchedulerAnomaly, EventSchedulerAnomalyKind,
+    EventFocusLapse, EventImport, EventIndicatorLevel, EventLearningConfirm, EventModelFit,
+    EventModelFitKept, EventPayload, EventResponseMode, EventRevealButton, EventReview,
+    EventReviewAbandoned, EventReviewCorrection, EventSchedulerAnomaly, EventSchedulerAnomalyKind,
     EventSchedulerAssignment, EventSchedulerCandidate, EventSchedulerDueOrder,
-    EventSchedulerExcluded, EventSchedulerNewCard, EventSchedulerOfferedCounts, EventSchedulerPick,
-    EventSchedulerReason, EventSchedulerRecord, card_id_anki, card_id_anki_parse,
-    event_candidates_max,
+    EventSchedulerExcluded, EventSchedulerIndicator, EventSchedulerNewCard,
+    EventSchedulerOfferedCounts, EventSchedulerPick, EventSchedulerReason, EventSchedulerRecord,
+    card_id_anki, card_id_anki_parse, event_candidates_max,
 };
 use crate::event_ledger::{EventLedger, LedgerEntry, LedgerUnreadable};
 use crate::history::{Grade, HistoryInForce, HistoryInstance, HistoryLearning};
+use crate::indicator::{
+    INDICATOR_DECK_RATE_DAYS, Indicator, IndicatorCrossing, IndicatorDeckIntake, IndicatorInput,
+    IndicatorLevel, IndicatorMemory, IndicatorReference, IndicatorSettings, indicator_crossing,
+    indicator_read, indicator_reference,
+};
 use crate::media::MediaResolver;
-use crate::model::{Model, ModelCrossing, ModelFitBest, ModelState, model_fit};
+use crate::model::{MODEL_DAY_MS, Model, ModelCrossing, ModelFitBest, ModelState, model_fit};
 use crate::model_fingerprint::{ModelChange, ModelFingerprint, model_change, model_fingerprint};
 use crate::model_source::{
     ModelFitEvent, ModelFitIncumbent, ModelInUse, model_default_event, model_fit_decide,
@@ -54,7 +60,7 @@ use crate::scheduler::{
     SchedulerAnomaly, SchedulerAnomalyKind, SchedulerAsk, SchedulerCard, SchedulerChoice,
     SchedulerConfirmArm, SchedulerDecision, SchedulerIntake, SchedulerMemory, SchedulerNothing,
     SchedulerOffer, SchedulerPaced, SchedulerPhase, SchedulerPick, SchedulerReason,
-    SchedulerRecall, SchedulerSurvey, scheduler_confirm_draw,
+    SchedulerRecall, SchedulerSurvey, SchedulerTier, scheduler_confirm_draw,
 };
 use crate::settings::{EventUnusable, Settings, SettingsChange};
 use crate::store::{AnkiImportPrepared, AnkiImported, Store};
@@ -111,6 +117,8 @@ struct LiveMemory {
     failure_seq: Option<i64>,
     /// Where the card stands in its first day, if it is in one.
     learning: Option<HistoryLearning>,
+    /// When its open learning run began: when it was introduced, or introduced again after a reset.
+    first_review_ms: i64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -119,6 +127,10 @@ struct LiveCard {
     /// The memory the scheduler uses (None for a card without an open learning run), or why the card's history cannot be used.
     memory: Result<Option<LiveMemory>, String>,
     new_order: i64,
+    /// Its home deck.
+    deck_id: i64,
+    /// What a review would be worth when it next comes due (`indicator::indicator_crossing`), for a card past its first day that comes due within the model's horizon: the reference rate is taken over these. Worked out with its memory, so that a decision never works it out.
+    crossing: Option<IndicatorCrossing>,
 }
 
 struct Live {
@@ -136,6 +148,12 @@ struct Live {
     study: StudyLog,
     /// Each card's first assignment to the confirmation-delay experiment in the log, its arm and draw (`card_assignments`).
     assignments: BTreeMap<i64, (SchedulerConfirmArm, f64)>,
+    /// The owner's answer times, the expected answer seconds they give, and the indicator's reference rate under them over the cards' `crossing`s: worked out again after each change to a card or to the answer times, never at a decision (`Live::reference_refresh`).
+    answer_times: AnswerTimes,
+    answer: AnswerSeconds,
+    reference: IndicatorReference,
+    /// The names of the eligible cards' home decks, by id.
+    deck_names: BTreeMap<i64, String>,
 }
 
 /// The confirmation-delay arm of a record's assignment: its arm and draw, when it is to that experiment, names an arm this version knows and states a draw that puts the card in it (as our writer requires); None otherwise, so an assignment some other writer made inconsistently is passed over.
@@ -224,7 +242,47 @@ fn memory_of(
         last_review_ms: instance.last_review_ms(),
         failure_seq: history.failure_since_lapse().map(|failure| failure.seq),
         learning: history.learning(),
+        first_review_ms: instance.reviews()[0].time_ms,
     }))
+}
+
+/// A card's memory and its `LiveCard::crossing`; a card whose crossing cannot be worked out is left out like one whose history cannot be used.
+fn card_memory(
+    model: &Model,
+    settings: &Settings,
+    card_id: i64,
+    inputs: &CardInputs,
+) -> (
+    Result<Option<LiveMemory>, String>,
+    Option<IndicatorCrossing>,
+) {
+    let memory = memory_of(model, settings.recall_threshold, card_id, inputs);
+    match crossing_of(model, settings.reshow_gap_ms, &memory) {
+        Ok(crossing) => (memory, crossing),
+        Err(reason) => (Err(reason), None),
+    }
+}
+
+/// A card's `LiveCard::crossing`: for one past its first day, what a review would be worth when it next comes due under the live settings.
+fn crossing_of(
+    model: &Model,
+    reshow_gap_ms: i64,
+    memory: &Result<Option<LiveMemory>, String>,
+) -> Result<Option<IndicatorCrossing>, String> {
+    let Ok(Some(memory)) = memory else {
+        return Ok(None);
+    };
+    if memory.learning.is_some() {
+        return Ok(None);
+    }
+    indicator_crossing(
+        model,
+        &memory.cached.state,
+        memory.last_review_ms,
+        memory.cached.crossing,
+        reshow_gap_ms,
+    )
+    .map_err(|error| format!("its value when it comes due cannot be worked out: {error}"))
 }
 
 /// Showings of cards other than `card_id` after the place `seq` in the log, counted up to the number that brings a lapse back.
@@ -247,22 +305,41 @@ impl Live {
         let settings = Settings::current(&collected.ledger);
         let scheduler = settings.scheduler();
         let eligibility = cards_eligibility(store.index()?, &collected.ledger)?;
+        let decks: BTreeMap<i64, String> = store
+            .index()?
+            .decks()?
+            .into_iter()
+            .map(|deck| (deck.id, deck.name_human()))
+            .collect();
+        let mut deck_names = BTreeMap::new();
         let mut cards = BTreeMap::new();
         for card in &collected.cards {
             if eligibility.get(&card.id) != Some(&CardEligibility::Eligible) {
                 continue;
             }
+            let deck_id = card.deck_home();
+            let name = decks.get(&deck_id).ok_or_else(|| {
+                Error::Internal(format!(
+                    "eligible card {} is in deck {deck_id}, which the index does not have",
+                    card.id
+                ))
+            })?;
+            deck_names.insert(deck_id, name.clone());
             let inputs = collected.inputs.cards.remove(&card.id).unwrap_or_default();
-            let memory = memory_of(&model.model, settings.recall_threshold, card.id, &inputs);
+            let (memory, crossing) = card_memory(&model.model, &settings, card.id, &inputs);
             cards.insert(
                 card.id,
                 LiveCard {
                     inputs,
                     memory,
                     new_order: new_order(card),
+                    deck_id,
+                    crossing,
                 },
             );
         }
+        let answer_times = AnswerTimes::from_log(&collected.revlog, &collected.ledger);
+        let answer = answer_times.seconds();
         let mut live = Live {
             device_id: store.device_id().to_string(),
             review_cards: reviews_card(&collected.ledger),
@@ -273,9 +350,98 @@ impl Live {
             settings,
             scheduler,
             cards,
+            answer_times,
+            answer,
+            reference: IndicatorReference::Unknown { cards: 0 },
+            deck_names,
         };
         live.showings_keep(card_showings(&collected.ledger));
+        live.reference_refresh();
         Ok(live)
+    }
+
+    /// The expected answer seconds and the reference rate, from the answer times and the cards as they now stand.
+    fn reference_refresh(&mut self) {
+        self.answer = self.answer_times.seconds();
+        self.reference = indicator_reference(
+            self.cards
+                .values()
+                .filter_map(|card| card.crossing.as_ref()),
+            &self.answer,
+        );
+    }
+
+    /// What the indicator says for `survey`, the scheduler's own choice at its moment.
+    fn indicator(&self, survey: &SchedulerSurvey) -> Result<Indicator, Error> {
+        let mut memories = Vec::new();
+        for offered in &survey.offered {
+            if offered.offer.reason().tier() != SchedulerTier::Due {
+                continue;
+            }
+            let card_id = card_id_anki_parse(&offered.card_id).map_err(Error::Internal)?;
+            let memory = self
+                .cards
+                .get(&card_id)
+                .and_then(|card| card.memory.as_ref().ok()?.as_ref())
+                .ok_or_else(|| {
+                    Error::Internal(format!("card {card_id} is on offer as due with no memory"))
+                })?;
+            memories.push(IndicatorMemory {
+                card_id: offered.card_id.clone(),
+                state: memory.cached.state,
+                last_review_ms: memory.last_review_ms,
+            });
+        }
+        let recent_after_ms = survey
+            .now_ms
+            .saturating_sub(INDICATOR_DECK_RATE_DAYS * MODEL_DAY_MS);
+        let mut decks: BTreeMap<i64, IndicatorDeckIntake> = BTreeMap::new();
+        for card in self.cards.values() {
+            // A card whose history cannot be used is left out, and reported among the excluded cards.
+            let Ok(memory) = &card.memory else {
+                continue;
+            };
+            let name = self.deck_names.get(&card.deck_id).ok_or_else(|| {
+                Error::Internal(format!(
+                    "deck {} has no name in the live state",
+                    card.deck_id
+                ))
+            })?;
+            let deck = decks
+                .entry(card.deck_id)
+                .or_insert_with(|| IndicatorDeckIntake {
+                    deck_id: card.deck_id,
+                    name: name.clone(),
+                    unseen: 0,
+                    introduced_recent: 0,
+                });
+            match memory {
+                None => deck.unseen += 1,
+                Some(memory)
+                    if memory.first_review_ms > recent_after_ms
+                        && memory.first_review_ms <= survey.now_ms =>
+                {
+                    deck.introduced_recent += 1
+                }
+                Some(_) => {}
+            }
+        }
+        let decks: Vec<IndicatorDeckIntake> = decks.into_values().collect();
+        indicator_read(&IndicatorInput {
+            survey,
+            model: &self.model.model,
+            memories: &memories,
+            settings: IndicatorSettings {
+                amount_min_minutes: self.settings.amount_min_minutes,
+                amount_max_minutes: self.settings.amount_max_minutes,
+                urgent_reference_multiple: self.settings.urgent_reference_multiple,
+                reshow_gap_ms: self.settings.reshow_gap_ms,
+            },
+            answer: self.answer,
+            reference: self.reference,
+            decks: &decks,
+        })
+        .map_err(|error| Error::Internal(format!("the indicator: {error}")))
     }
 
     /// The place in the log after which showings count towards a pending return: the earliest pending return's failure; None while none is pending.
@@ -391,6 +557,7 @@ impl Live {
         survey: &SchedulerSurvey,
         pick: &SchedulerPick,
         excluded: &[CardProblem],
+        indicator: &Indicator,
     ) -> Result<EventSchedulerRecord, Error> {
         // In offer order, each reason's first up to its cap, and the pick wherever it lies: as the tiers are contiguous, a pick beyond its reason's cap comes right after that reason's first ones.
         let mut candidates = Vec::new();
@@ -504,9 +671,72 @@ impl Live {
                     extra: Default::default(),
                 })
                 .collect(),
+            indicator: Some(indicator_record(indicator, pick)?),
             extra: Default::default(),
         })
     }
+
+    /// The indicator for the scheduler's own choice now: from `decision` when it is that, otherwise from that decision made too.
+    fn indicator_for(
+        &self,
+        now_ms: i64,
+        ask: SchedulerAsk,
+        decision: &SchedulerDecision,
+    ) -> Result<Indicator, Error> {
+        match ask {
+            SchedulerAsk::Next => self.indicator(&decision.survey),
+            SchedulerAsk::Ahead | SchedulerAsk::New => {
+                self.indicator(&self.decide(now_ms, SchedulerAsk::Next)?.survey)
+            }
+        }
+    }
+}
+
+/// What a record keeps of the indicator at a pick: the level (or the display state in its place), the amounts, the reference rate and, for a due pick, the card's own rate.
+pub fn indicator_record(
+    indicator: &Indicator,
+    pick: &SchedulerPick,
+) -> Result<EventSchedulerIndicator, Error> {
+    let level = match (indicator.finishing, indicator.level) {
+        (Some(_), _) => EventIndicatorLevel::Finishing,
+        (None, IndicatorLevel::WorkNow) => EventIndicatorLevel::WorkNow,
+        (None, IndicatorLevel::GoodTime) => EventIndicatorLevel::GoodTime,
+        (None, IndicatorLevel::BelowGood) => EventIndicatorLevel::BelowGood,
+        (
+            None,
+            level @ (IndicatorLevel::TakeItOrLeaveIt
+            | IndicatorLevel::TimeToBurn
+            | IndicatorLevel::Stop),
+        ) => {
+            return Err(Error::Internal(format!(
+                "the indicator gave {level:?}, which this version does not work out"
+            )));
+        }
+    };
+    let u = match pick.offer.reason() {
+        SchedulerReason::Due => Some(
+            indicator
+                .due_of(&pick.card_id)
+                .ok_or_else(|| {
+                    Error::Internal(format!(
+                        "due pick {} is not among the indicator's due cards",
+                        pick.card_id
+                    ))
+                })?
+                .u,
+        ),
+        _ => None,
+    };
+    Ok(EventSchedulerIndicator {
+        level: Some(level),
+        memory_saving_minutes: Some(indicator.amounts.memory_saving_minutes),
+        urgent_minutes: Some(indicator.amounts.urgent_minutes),
+        new_fit_minutes: Some(indicator.amounts.new_fit_minutes),
+        u_ref: indicator.reference.u_ref(),
+        u,
+        cost_day_card_days: Some(indicator.cost_day_card_days),
+        extra: Default::default(),
+    })
 }
 
 /// A reason as the log records it, and as front ends name it.
@@ -637,6 +867,8 @@ pub struct SessionPresented {
     pub question_sounds: Vec<String>,
     /// The decision, as the review will record it.
     pub scheduler: EventSchedulerRecord,
+    /// What the usefulness indicator said for the scheduler's own choice at the decision, as the record keeps it in brief.
+    pub indicator: Indicator,
 }
 
 /// The answer side, given by `review_reveal`.
@@ -673,12 +905,14 @@ pub struct SessionNothing {
     pub anomalies: Vec<SchedulerAnomaly>,
     /// Eligible cards left out because their history cannot be used.
     pub cards_excluded: Vec<CardProblem>,
+    /// What the usefulness indicator says for the scheduler's own choice now.
+    pub indicator: Indicator,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionNext {
     Presented(Box<SessionPresented>),
-    Nothing(SessionNothing),
+    Nothing(Box<SessionNothing>),
 }
 
 /// A decision as the review step for its ask would make it now, without putting a card up.
@@ -691,6 +925,8 @@ pub struct SessionOutlook {
     pub eligible: usize,
     pub decision: SchedulerDecision,
     pub cards_excluded: Vec<CardProblem>,
+    /// What the usefulness indicator says, from the decision's own survey; only for the scheduler's own choice (`SchedulerAsk::Next`).
+    pub indicator: Option<Indicator>,
 }
 
 /// What the model says about one card now.
@@ -881,6 +1117,21 @@ impl Session {
         if live.device_id != fresh.device_id {
             differences.push("device id".to_string());
         }
+        if live.answer_times != fresh.answer_times || live.answer != fresh.answer {
+            differences.push(format!(
+                "answer seconds: live {:?}, from the log {:?}",
+                live.answer, fresh.answer
+            ));
+        }
+        if live.reference != fresh.reference {
+            differences.push(format!(
+                "reference rate: live {:?}, from the log {:?}",
+                live.reference, fresh.reference
+            ));
+        }
+        if live.deck_names != fresh.deck_names {
+            differences.push("deck names".to_string());
+        }
         if live.showings != fresh.showings {
             differences.push(format!(
                 "showings: live {:?}, from the log {:?}",
@@ -1033,13 +1284,19 @@ impl Session {
     pub fn peek(&mut self, ask: SchedulerAsk) -> Result<SessionOutlook, Error> {
         let now_ms = self.store.now().time_ms;
         let live = self.live()?;
+        let decision = live.decide(now_ms, ask)?;
+        let indicator = match ask {
+            SchedulerAsk::Next => Some(live.indicator(&decision.survey)?),
+            SchedulerAsk::Ahead | SchedulerAsk::New => None,
+        };
         Ok(SessionOutlook {
             now_ms,
             settings: live.settings.clone(),
             model_fit_event_id: live.model.entry.event_id.clone(),
             eligible: live.cards.len(),
-            decision: live.decide(now_ms, ask)?,
+            decision,
             cards_excluded: live.excluded(),
+            indicator,
         })
     }
 
@@ -1259,17 +1516,20 @@ impl Session {
         let live = self.live()?;
         let decision = live.decide(now_ms, ask)?;
         let excluded = live.excluded();
+        let indicator = live.indicator_for(now_ms, ask, &decision)?;
         let pick = match decision.choice {
             SchedulerChoice::Nothing(nothing) => {
-                return Ok(SessionNext::Nothing(SessionNothing {
+                return Ok(SessionNext::Nothing(Box::new(SessionNothing {
                     nothing,
                     anomalies: decision.survey.anomalies,
                     cards_excluded: excluded,
-                }));
+                    indicator,
+                })));
             }
             SchedulerChoice::Card(pick) => pick,
         };
-        let scheduler = live.scheduler_record(now_ms, &decision.survey, &pick, &excluded)?;
+        let scheduler =
+            live.scheduler_record(now_ms, &decision.survey, &pick, &excluded, &indicator)?;
         let card_id = card_id_anki_parse(&pick.card_id).map_err(Error::Internal)?;
         let index = self.store.index()?;
         let import = index
@@ -1316,6 +1576,7 @@ impl Session {
             question_document: showing.question_document.clone(),
             question_sounds: showing.question_sounds.clone(),
             scheduler,
+            indicator,
         };
         self.showing = Some(showing);
         Ok(SessionNext::Presented(Box::new(presented)))
@@ -1486,6 +1747,7 @@ impl Session {
                 showing: Some(CardShowing::of_review(&entry)),
                 study: StudyShowing::of_review(&entry),
                 assignment: assignment_arm(&entry.payload.scheduler),
+                answer: WrittenAnswer::Review(Box::new(entry.clone())),
             },
             |inputs| inputs.review_add(&entry),
         );
@@ -1508,6 +1770,7 @@ impl Session {
             showing,
             study,
             assignment,
+            answer,
         } = written;
         if std::mem::take(&mut self.fault_refresh) {
             self.live = None;
@@ -1524,8 +1787,12 @@ impl Session {
         if let Some(arm) = assignment {
             live.assignments.entry(card_id).or_insert(arm);
         }
+        match answer {
+            WrittenAnswer::None => {}
+            WrittenAnswer::Review(entry) => live.answer_times.review_add(&entry),
+            WrittenAnswer::Correction(correction) => live.answer_times.correction_add(&correction),
+        }
         let after_before = live.showings_after();
-        let threshold = live.settings.recall_threshold;
         // A card no longer eligible is not in the live state, but its showing still counts for the others.
         if let Some(card) = live.cards.get_mut(&card_id) {
             if let Err(reason) = update(&mut card.inputs) {
@@ -1534,8 +1801,10 @@ impl Session {
                     "card {card_id}'s event was written but not understood: {reason}"
                 ));
             }
-            card.memory = memory_of(&live.model.model, threshold, card_id, &card.inputs);
+            (card.memory, card.crossing) =
+                card_memory(&live.model.model, &live.settings, card_id, &card.inputs);
         }
+        live.reference_refresh();
         let showings = match (after_before, live.showings_after()) {
             // A failure earlier than every one pending before is pending now: a correction made it one, and the showings since it are the log's. (A review just written that is one has none after it.)
             (before, Some(after))
@@ -1645,6 +1914,7 @@ impl Session {
                 showing: CardShowing::of_abandoned(&entry),
                 study: StudyShowing::of_abandoned(&entry),
                 assignment: assignment_arm(&entry.payload.scheduler),
+                answer: WrittenAnswer::None,
             },
             |inputs| {
                 inputs.abandoned_add(entry.payload.shown_received_ms);
@@ -1707,7 +1977,11 @@ impl Session {
             }
         }
         let seq = event.seq;
-        let refresh_problem = self.live_update(card_id, seq, None, Written::default(), |inputs| {
+        let written = Written {
+            answer: WrittenAnswer::Correction(correction.clone()),
+            ..Written::default()
+        };
+        let refresh_problem = self.live_update(card_id, seq, None, written, |inputs| {
             inputs.correction_add(
                 seq,
                 &correction.review_event_id,
@@ -1722,12 +1996,21 @@ impl Session {
     }
 }
 
-/// What a written event adds to the live state beyond its card: a showing (for the lapse returns' counts), the study it took, and the card's assignment to the confirmation-delay experiment.
+/// What a written event adds to the live state beyond its card: a showing (for the lapse returns' counts), the study it took, the card's assignment to the confirmation-delay experiment, and what it changes of the answer times.
 #[derive(Default)]
 struct Written {
     showing: Option<CardShowing>,
     study: Option<StudyShowing>,
     assignment: Option<(SchedulerConfirmArm, f64)>,
+    answer: WrittenAnswer,
+}
+
+#[derive(Default)]
+enum WrittenAnswer {
+    #[default]
+    None,
+    Review(Box<LedgerEntry<EventReview>>),
+    Correction(EventReviewCorrection),
 }
 
 /// How a review ended: the answer's display time, the grade, or the continue after a stuck press with its front-end and core times.
@@ -1833,6 +2116,10 @@ mod tests {
             showings: Vec::new(),
             study: StudyLog::default(),
             assignments: BTreeMap::new(),
+            answer_times: AnswerTimes::default(),
+            answer: AnswerTimes::default().seconds(),
+            reference: IndicatorReference::Unknown { cards: 0 },
+            deck_names: BTreeMap::new(),
         };
         live.confirm_of(card_id_anki_parse(card_id).unwrap())
             .unwrap()

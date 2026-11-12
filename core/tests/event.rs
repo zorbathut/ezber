@@ -1,8 +1,8 @@
 //! The persisted event kinds: each round trips through its typed view, keeps fields and vocabulary values it does not know (at the top and in nested objects) as their exact text, and treats only the fields added later as optional. Rules across fields and ranges of values are the writer's to enforce (`event_write_check`); the reader takes whatever has the right types, so a later writer's data always loads.
 
 use ezber_core::event::{
-    EventBody, EventDeckHandover, EventModelFit, EventModelFitKept, EventPayload,
-    EventRevealButton, EventReview, EventReviewAbandoned, EventReviewCorrection,
+    EventBody, EventDeckHandover, EventIndicatorLevel, EventModelFit, EventModelFitKept,
+    EventPayload, EventRevealButton, EventReview, EventReviewAbandoned, EventReviewCorrection,
     EventSchedulerReason, EventSettings, card_id_anki, card_id_anki_parse, event_payload_parse,
     event_payload_write, event_write_check,
 };
@@ -253,6 +253,43 @@ fn review_confirm_json() -> Value {
         "assignment".to_string(),
         json!({"experiment": "learning-confirm-delay", "arm": "confirm-1m", "probability": 0.5, "draw": 0.3125}),
     );
+    scheduler.insert("indicator".to_string(), indicator_json("finishing", None));
+    json
+}
+
+/// What the indicator said: every amount, the reference rate, and the card's own rate if given.
+fn indicator_json(level: &str, u: Option<f64>) -> Value {
+    let mut indicator = json!({
+        "level": level,
+        "memory_saving_minutes": 1.25,
+        "urgent_minutes": 0.0,
+        "new_fit_minutes": 0.65,
+        "u_ref": 0.9258,
+        "cost_day_card_days": 0.375
+    });
+    if let Some(u) = u {
+        indicator["u"] = json!(u);
+    }
+    indicator
+}
+
+/// A paced review of a due card, the scheduler's own pick, with what the indicator said and the card's own rate.
+fn review_due_json() -> Value {
+    let mut json = paced_with(
+        "anki:1",
+        "due",
+        false,
+        0,
+        json!([{"card_id": "anki:1", "predicted_recall": 0.5, "reason": "due"}]),
+        [0, 1, 0, 0],
+    );
+    let scheduler = json["scheduler"].as_object_mut().unwrap();
+    scheduler.remove("new_available");
+    scheduler.remove("new_next");
+    scheduler.insert(
+        "indicator".to_string(),
+        indicator_json("work-now", Some(2.5)),
+    );
     json
 }
 
@@ -359,6 +396,7 @@ fn every_kind() -> Vec<(&'static str, Value)> {
         (EventSettings::KIND, settings_json()),
         (EventReview::KIND, review_paced_json()),
         (EventReview::KIND, review_confirm_json()),
+        (EventReview::KIND, review_due_json()),
         (EventReviewCorrection::KIND, correction_mark_json()),
         (EventModelFit::KIND, model_fit_json()),
         (EventModelFit::KIND, model_fit_fitted_json()),
@@ -1670,4 +1708,128 @@ fn counts_of_learners_absent_from_a_record_written_before_them_are_zero() {
     assert_eq!(read, [1, 0, 0, 0, 2, 1, 0]);
     // This version's writer states them all.
     writer_refuses(EventReview::KIND, before);
+}
+
+#[test]
+fn the_indicator_s_record_round_trips_keeping_what_a_later_version_adds() {
+    let mut review = review_due_json();
+    review["scheduler"]["indicator"]["efficiency_90_minutes"] = json!(4.5);
+    review["scheduler"]["indicator"]["level"] = json!("take-it-or-leave-it");
+    let text = review.to_string();
+    assert_eq!(
+        serde_json::from_str::<Value>(&rewrite(EventReview::KIND, &text)).unwrap(),
+        review
+    );
+    let EventBody::Review(parsed) = EventBody::parse(EventReview::KIND, &text).unwrap() else {
+        panic!("a review")
+    };
+    let indicator = parsed.scheduler.indicator.unwrap();
+    assert_eq!(
+        indicator.level,
+        Some(EventIndicatorLevel::Other(
+            "take-it-or-leave-it".to_string()
+        ))
+    );
+    assert_eq!(indicator.extra.get("efficiency_90_minutes"), Some("4.5"));
+    assert_eq!((indicator.u, indicator.u_ref), (Some(2.5), Some(0.9258)));
+    // A level this version does not write: the writer refuses it.
+    writer_refuses(EventReview::KIND, review);
+    assert_eq!(
+        EventIndicatorLevel::WORDS,
+        ["work-now", "good-time", "below-good", "finishing"]
+    );
+}
+
+#[test]
+fn records_written_before_the_indicator_load_without_it_and_one_missing_fields_loads_too() {
+    for json in [review_json(), review_paced_json()] {
+        let EventBody::Review(review) =
+            EventBody::parse(EventReview::KIND, &json.to_string()).unwrap()
+        else {
+            panic!("a review")
+        };
+        assert_eq!(review.scheduler.indicator, None);
+        assert!(written_ok(EventReview::KIND, &json));
+    }
+    let mut abandoned = abandoned_json();
+    assert!(written_ok(EventReviewAbandoned::KIND, &abandoned));
+    abandoned["scheduler"]["indicator"] = json!({});
+    let EventBody::ReviewAbandoned(parsed) =
+        EventBody::parse(EventReviewAbandoned::KIND, &abandoned.to_string()).unwrap()
+    else {
+        panic!("an abandonment")
+    };
+    assert_eq!(parsed.scheduler.indicator.unwrap().level, None);
+    writer_refuses(EventReviewAbandoned::KIND, abandoned);
+}
+
+#[test]
+fn the_writer_states_every_amount_finite_and_not_negative_and_the_card_s_rate_exactly_on_a_due_pick()
+ {
+    assert!(written_ok(EventReview::KIND, &review_due_json()));
+    for field in [
+        "level",
+        "memory_saving_minutes",
+        "urgent_minutes",
+        "new_fit_minutes",
+        "cost_day_card_days",
+    ] {
+        let mut review = review_due_json();
+        review["scheduler"]["indicator"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        writer_refuses(EventReview::KIND, review);
+    }
+    // The reference rate may be unknown.
+    let mut unknown = review_due_json();
+    unknown["scheduler"]["indicator"]
+        .as_object_mut()
+        .unwrap()
+        .remove("u_ref");
+    assert!(written_ok(EventReview::KIND, &unknown));
+    for field in [
+        "memory_saving_minutes",
+        "urgent_minutes",
+        "new_fit_minutes",
+        "cost_day_card_days",
+        "u_ref",
+        "u",
+    ] {
+        let mut negative = review_due_json();
+        negative["scheduler"]["indicator"][field] = json!(-0.5);
+        writer_refuses(EventReview::KIND, negative);
+        let mut zero = review_due_json();
+        zero["scheduler"]["indicator"][field] = json!(0.0);
+        assert!(written_ok(EventReview::KIND, &zero), "{field} of 0");
+        // A number JSON cannot hold, made in memory.
+        let EventBody::Review(mut review) =
+            EventBody::parse(EventReview::KIND, &review_due_json().to_string()).unwrap()
+        else {
+            panic!("a review")
+        };
+        for value in [f64::NAN, f64::INFINITY] {
+            let indicator = review.scheduler.indicator.as_mut().unwrap();
+            let slot = match field {
+                "memory_saving_minutes" => &mut indicator.memory_saving_minutes,
+                "urgent_minutes" => &mut indicator.urgent_minutes,
+                "new_fit_minutes" => &mut indicator.new_fit_minutes,
+                "cost_day_card_days" => &mut indicator.cost_day_card_days,
+                "u_ref" => &mut indicator.u_ref,
+                _ => &mut indicator.u,
+            };
+            *slot = Some(value);
+            assert!(event_write_check(&review).is_err(), "{field} of {value}");
+        }
+    }
+    // The card's own rate: on a due pick, and only there.
+    let mut no_u = review_due_json();
+    no_u["scheduler"]["indicator"]
+        .as_object_mut()
+        .unwrap()
+        .remove("u");
+    writer_refuses(EventReview::KIND, no_u);
+    let mut confirm_u = review_confirm_json();
+    confirm_u["scheduler"]["indicator"]["u"] = json!(1.0);
+    writer_refuses(EventReview::KIND, confirm_u);
 }

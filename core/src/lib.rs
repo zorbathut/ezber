@@ -14,6 +14,7 @@ pub mod error;
 pub mod event;
 pub mod event_ledger;
 pub mod history;
+pub mod indicator;
 pub mod media;
 pub mod model;
 pub mod model_fingerprint;

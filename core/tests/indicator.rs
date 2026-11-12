@@ -1,0 +1,1076 @@
+//! The usefulness indicator: κ and the day's gain against hand-checked values and a finer integration, the reference rate, each level's boundary, what counts and what does not, the cost of waiting and its half, decks, and the walk-throughs of stage 0 read through this stage's rules.
+
+use ezber_core::answer_time::{AnswerSeconds, AnswerSecondsSource};
+use ezber_core::history::{Grade, HistoryInstance, HistoryReview};
+use ezber_core::indicator::{
+    INDICATOR_HALF_LISTED_MAX, INDICATOR_KAPPA_EXPONENT, INDICATOR_PANEL_FIRST_DAYS,
+    INDICATOR_REFERENCE_CARDS_MIN, INDICATOR_URGENT_MINUTES_MIN, Indicator, IndicatorAmounts,
+    IndicatorCrossing, IndicatorDay, IndicatorDeck, IndicatorDeckIntake, IndicatorEfficiency,
+    IndicatorFinishing, IndicatorInput, IndicatorLevel, IndicatorMemory, IndicatorReference,
+    IndicatorReturning, IndicatorSettings, indicator_crossing, indicator_day, indicator_integrate,
+    indicator_kappa, indicator_level, indicator_read, indicator_reference,
+};
+use ezber_core::model::{MODEL_DAY_MS, MODEL_DEFAULT_PARAMETERS, Model, ModelCrossing, ModelState};
+use ezber_core::scheduler::{
+    SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES, SchedulerAsk, SchedulerCard, SchedulerIntake,
+    SchedulerIntakeState, SchedulerKind, SchedulerMemory, SchedulerOffer, SchedulerOffered,
+    SchedulerPaced, SchedulerPhase, SchedulerSurvey, SchedulerWait, SchedulerWaiting,
+};
+use ezber_core::study::StudyLog;
+
+const MINUTE_MS: i64 = 60_000;
+const HOUR_MS: i64 = 60 * MINUTE_MS;
+const DAY_MS: i64 = MODEL_DAY_MS;
+const NOW_MS: i64 = 1_800_000_000_000;
+const GAP_MS: i64 = 60_000;
+
+fn model() -> Model {
+    Model::new(&MODEL_DEFAULT_PARAMETERS).unwrap()
+}
+
+/// The state after reviews at the given offsets from the first, with their grades.
+fn state_of(model: &Model, reviews: &[(i64, Grade)]) -> ModelState {
+    let mut instance = HistoryInstance::new(HistoryReview {
+        time_ms: 0,
+        grade: reviews[0].1,
+    });
+    for &(time_ms, grade) in &reviews[1..] {
+        instance = instance.extended(HistoryReview { time_ms, grade }).unwrap();
+    }
+    model.state(instance.run()).unwrap()
+}
+
+/// Answer seconds of a minute for either outcome: every card is exactly one minute's work.
+fn minute_each() -> AnswerSeconds {
+    AnswerSeconds {
+        recalled: 60.0,
+        not_recalled: 60.0,
+        source: AnswerSecondsSource::Measured,
+        observations_recalled: 1_000,
+        observations_not_recalled: 1_000,
+    }
+}
+
+fn answer(recalled: f64, not_recalled: f64) -> AnswerSeconds {
+    AnswerSeconds {
+        recalled,
+        not_recalled,
+        source: AnswerSecondsSource::Measured,
+        observations_recalled: 1_000,
+        observations_not_recalled: 1_000,
+    }
+}
+
+fn settings() -> IndicatorSettings {
+    IndicatorSettings {
+        amount_min_minutes: 2.0,
+        amount_max_minutes: 30.0,
+        urgent_reference_multiple: 1.5,
+        reshow_gap_ms: GAP_MS,
+    }
+}
+
+fn intake() -> SchedulerIntakeState {
+    SchedulerIntakeState {
+        study_minutes: 0.0,
+        target_minutes: 20.0,
+        admitted: true,
+        new_fit: 0,
+        admits_at_ms: None,
+        learning_cards: 0,
+        learning_minutes: 0.0,
+        learning_active_cards: 0,
+        learning_active_minutes: 0.0,
+    }
+}
+
+fn survey(offered: Vec<SchedulerOffered>, waiting: Vec<SchedulerWaiting>) -> SchedulerSurvey {
+    SchedulerSurvey {
+        now_ms: NOW_MS,
+        offered,
+        waiting,
+        anomalies: Vec::new(),
+        intake: intake(),
+    }
+}
+
+fn offer(card_id: &str, offer: SchedulerOffer) -> SchedulerOffered {
+    SchedulerOffered {
+        card_id: card_id.to_string(),
+        offer,
+    }
+}
+
+fn wait(
+    card_id: &str,
+    wait: SchedulerWait,
+    until_ms: Option<i64>,
+    recall: Option<f32>,
+) -> SchedulerWaiting {
+    SchedulerWaiting {
+        card_id: card_id.to_string(),
+        wait,
+        until_ms,
+        kind: match recall {
+            Some(predicted_recall) => SchedulerKind::Reviewed { predicted_recall },
+            None => SchedulerKind::New,
+        },
+    }
+}
+
+/// A due card: passed once `days` days before now, so its memory and its recall now are the model's.
+struct DueCard {
+    card_id: String,
+    memory: IndicatorMemory,
+    recall: f32,
+}
+
+fn due_card(model: &Model, card_id: &str, reviews: &[(i64, Grade)], last_ago_ms: i64) -> DueCard {
+    let state = state_of(model, reviews);
+    DueCard {
+        card_id: card_id.to_string(),
+        memory: IndicatorMemory {
+            card_id: card_id.to_string(),
+            state,
+            last_review_ms: NOW_MS - last_ago_ms,
+        },
+        recall: model.recall(&state, last_ago_ms as u64),
+    }
+}
+
+fn due_offer(card: &DueCard) -> SchedulerOffered {
+    offer(
+        &card.card_id,
+        SchedulerOffer::Due {
+            predicted_recall: card.recall,
+        },
+    )
+}
+
+fn read(
+    model: &Model,
+    survey: &SchedulerSurvey,
+    memories: &[IndicatorMemory],
+    answer: AnswerSeconds,
+    reference: IndicatorReference,
+) -> Indicator {
+    indicator_read(&IndicatorInput {
+        survey,
+        model,
+        memories,
+        settings: settings(),
+        answer,
+        reference,
+        decks: &[],
+    })
+    .unwrap()
+}
+
+fn known(u_ref: f64) -> IndicatorReference {
+    IndicatorReference::Known { u_ref, cards: 100 }
+}
+
+#[test]
+fn kappa_is_the_stability_over_two_days_to_the_minus_0_27_floored_at_a_day() {
+    assert_eq!(INDICATOR_KAPPA_EXPONENT, -0.27);
+    assert_eq!(indicator_kappa(2.0), 1.0);
+    // By hand: 2^0.27 = 1.20580..., 10^-0.27 = 0.53703...
+    assert!((indicator_kappa(1.0) - 1.205_807_828).abs() < 1e-8);
+    assert!((indicator_kappa(20.0) - 0.537_031_796).abs() < 1e-8);
+    // The floor: a card seen minutes ago weighs as one of a day.
+    assert_eq!(indicator_kappa(0.01), indicator_kappa(1.0));
+    assert_eq!(indicator_kappa(1.0 - 1e-12), indicator_kappa(1.0));
+    assert!(indicator_kappa(1.0 + 1e-6) < indicator_kappa(1.0));
+}
+
+#[test]
+fn the_integral_matches_closed_forms_including_a_steep_power_curve() {
+    assert_eq!(INDICATOR_PANEL_FIRST_DAYS, 1e-5);
+    assert!((indicator_integrate(|_| 1.0, 1.0) - 1.0).abs() < 1e-15);
+    assert_eq!(indicator_integrate(|_| 1.0, 0.0), 0.0);
+    assert!((indicator_integrate(|x| x * x, 1.0) - 1.0 / 3.0).abs() < 1e-15);
+    assert!((indicator_integrate(|x| x, 1e-6) - 0.5e-12).abs() < 1e-24);
+    // A power forgetting curve (1 + x/s)^-d over a day: s/(1-d) * ((1 + 1/s)^(1-d) - 1). With s a minute it falls by half in about three minutes.
+    for (s, d) in [
+        (1.0 / 1_440.0, 0.5_f64),
+        (0.1, 0.5),
+        (3.0, 0.2),
+        (1e-4, 0.9),
+    ] {
+        let exact: f64 = s / (1.0 - d) * ((1.0 + 1.0 / s).powf(1.0 - d) - 1.0);
+        let got = indicator_integrate(|x: f64| (1.0 + x / s).powf(-d), 1.0);
+        assert!(
+            (got - exact).abs() < 1e-9 * exact.max(1.0),
+            "s {s}, d {d}: {got} against {exact}"
+        );
+    }
+}
+
+/// A different rule for comparison: composite Simpson, eight intervals to a panel, on panels from a thousandth of a second growing by a tenth each: about 1,700 points against the indicator's 144.
+fn integrate_fine(f: impl Fn(f64) -> f64, len: f64) -> f64 {
+    let (mut total, mut start, mut end) = (0.0, 0.0, 1e-8_f64);
+    loop {
+        let step = (end - start) / 8.0;
+        let mut panel = f(start) + f(end);
+        for index in 1..8 {
+            panel += if index % 2 == 1 { 4.0 } else { 2.0 } * f(start + step * index as f64);
+        }
+        total += panel * step / 3.0;
+        if end >= len {
+            return total;
+        }
+        start = end;
+        end = (end * 1.1).min(len);
+    }
+}
+
+fn recall_days(model: &Model, state: &ModelState, elapsed_ms: u64, days: f64) -> f64 {
+    f64::from(model.recall(state, elapsed_ms + (days * DAY_MS as f64).round() as u64))
+}
+
+#[test]
+fn a_day_s_gain_is_the_mixture_over_again_and_good_less_no_review_and_its_cost_is_kappa_times_it() {
+    let model = model();
+    let cases: [(&[(i64, Grade)], i64); 5] = [
+        (&[(0, Grade::Good)], 4 * DAY_MS),
+        (&[(0, Grade::Again)], MINUTE_MS),
+        (&[(0, Grade::Good), (3 * DAY_MS, Grade::Good)], 20 * DAY_MS),
+        (
+            &[
+                (0, Grade::Good),
+                (3 * DAY_MS, Grade::Good),
+                (20 * DAY_MS, Grade::Again),
+            ],
+            2 * HOUR_MS,
+        ),
+        (&[(0, Grade::Good), (3 * DAY_MS, Grade::Good)], 900 * DAY_MS),
+    ];
+    for (reviews, elapsed_ms) in cases {
+        let state = state_of(&model, reviews);
+        let elapsed = elapsed_ms as u64;
+        let day = indicator_day(&model, &state, elapsed).unwrap();
+        let recall = f64::from(model.recall(&state, elapsed));
+        let again = model.state_after(&state, elapsed, Grade::Again).unwrap();
+        let good = model.state_after(&state, elapsed, Grade::Good).unwrap();
+        // The composition, each curve integrated on its own.
+        let by_parts = (1.0 - recall)
+            * indicator_integrate(|x| recall_days(&model, &again, 0, x), 1.0)
+            + recall * indicator_integrate(|x| recall_days(&model, &good, 0, x), 1.0)
+            - indicator_integrate(|x| recall_days(&model, &state, elapsed, x), 1.0);
+        assert_eq!(day.recall, recall);
+        assert!((day.gain_card_days - by_parts).abs() < 1e-12, "{reviews:?}");
+        assert_eq!(
+            day.cost_card_days,
+            indicator_kappa(f64::from(state.stability())) * day.gain_card_days
+        );
+        // A finer integration agrees within a millionth of a card-day.
+        let fine = integrate_fine(
+            |x| {
+                (1.0 - recall) * recall_days(&model, &again, 0, x)
+                    + recall * recall_days(&model, &good, 0, x)
+                    - recall_days(&model, &state, elapsed, x)
+            },
+            1.0,
+        );
+        assert!(
+            (day.gain_card_days - fine).abs() < 1e-6,
+            "{reviews:?}: {} against {fine}",
+            day.gain_card_days
+        );
+        assert!(
+            day.gain_card_days > 0.0,
+            "{reviews:?}: a review never loses recall here"
+        );
+    }
+}
+
+#[test]
+fn a_card_s_crossing_value_is_taken_when_it_comes_due_but_not_inside_its_re_show_gap() {
+    let model = model();
+    let state = state_of(&model, &[(0, Grade::Good)]);
+    let last_ms = NOW_MS;
+    let crossing = model.crossing_time(&state, 0.85);
+    let ModelCrossing::At { elapsed_ms } = crossing else {
+        panic!("{crossing:?}")
+    };
+    let at = indicator_crossing(&model, &state, last_ms, crossing, GAP_MS)
+        .unwrap()
+        .unwrap();
+    assert_eq!(at.at_ms, last_ms + elapsed_ms as i64);
+    assert_eq!(at.day, indicator_day(&model, &state, elapsed_ms).unwrap());
+    // Below it at once (after a failure): at the end of the gap.
+    let failed = state_of(&model, &[(0, Grade::Good), (3 * DAY_MS, Grade::Again)]);
+    let at = indicator_crossing(
+        &model,
+        &failed,
+        last_ms,
+        ModelCrossing::AlreadyBelow,
+        GAP_MS,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(at.at_ms, last_ms + GAP_MS);
+    assert_eq!(
+        at.day,
+        indicator_day(&model, &failed, GAP_MS as u64).unwrap()
+    );
+    // Never within the horizon: no value.
+    let never = ModelCrossing::NotWithin { horizon_ms: 1 };
+    assert_eq!(
+        indicator_crossing(&model, &state, last_ms, never, GAP_MS).unwrap(),
+        None
+    );
+}
+
+fn crossing_with(cost: f64, recall: f64) -> IndicatorCrossing {
+    IndicatorCrossing {
+        at_ms: 0,
+        day: IndicatorDay {
+            recall,
+            gain_card_days: cost,
+            cost_card_days: cost,
+        },
+    }
+}
+
+#[test]
+fn the_reference_is_the_median_rate_at_the_crossings_and_unknown_under_thirty_cards() {
+    assert_eq!(INDICATOR_REFERENCE_CARDS_MIN, 30);
+    let minute = minute_each();
+    // 31 cards costing 1, 2, ... 31 card-days at a minute each: the median rate is 16.
+    let odd: Vec<IndicatorCrossing> = (1..=31)
+        .map(|cost| crossing_with(cost as f64, 0.85))
+        .collect();
+    assert_eq!(
+        indicator_reference(&odd, &minute),
+        IndicatorReference::Known {
+            u_ref: 16.0,
+            cards: 31
+        }
+    );
+    // Thirty: the mean of the middle two; in any order.
+    let mut even: Vec<IndicatorCrossing> = odd[..30].to_vec();
+    even.reverse();
+    assert_eq!(
+        indicator_reference(&even, &minute),
+        IndicatorReference::Known {
+            u_ref: 15.5,
+            cards: 30
+        }
+    );
+    // Twenty-nine: unknown.
+    assert_eq!(
+        indicator_reference(&odd[..29], &minute),
+        IndicatorReference::Unknown { cards: 29 }
+    );
+    assert_eq!(
+        indicator_reference(&[], &minute),
+        IndicatorReference::Unknown { cards: 0 }
+    );
+    // The rate divides by each card's expected minutes at its own recall: here all at 0.5 between 30 and 90 seconds, a minute.
+    let halves: Vec<IndicatorCrossing> = (1..=31)
+        .map(|cost| crossing_with(cost as f64, 0.5))
+        .collect();
+    assert_eq!(
+        indicator_reference(&halves, &answer(30.0, 90.0)),
+        IndicatorReference::Known {
+            u_ref: 16.0,
+            cards: 31
+        }
+    );
+    // Slower answers, a lower rate.
+    assert_eq!(
+        indicator_reference(&odd, &answer(120.0, 120.0)),
+        IndicatorReference::Known {
+            u_ref: 8.0,
+            cards: 31
+        }
+    );
+}
+
+#[test]
+fn each_level_boundary_falls_where_the_rule_says() {
+    assert_eq!(INDICATOR_URGENT_MINUTES_MIN, 1.0);
+    let level = |memory_saving_minutes, urgent_minutes, new_fit_minutes| {
+        indicator_level(
+            &IndicatorAmounts {
+                memory_saving_minutes,
+                urgent_minutes,
+                new_fit_minutes,
+            },
+            &settings(),
+        )
+    };
+    // Urgent work: exactly a minute is enough.
+    assert_eq!(level(1.0, 1.0, 0.0), IndicatorLevel::WorkNow);
+    assert_eq!(
+        level(1.5, 1.0_f64.next_down(), 0.0),
+        IndicatorLevel::BelowGood
+    );
+    // Memory-saving work: more than the maximum is work now, exactly the maximum a good time.
+    assert_eq!(level(30.0, 0.0, 0.0), IndicatorLevel::GoodTime);
+    assert_eq!(level(30.0_f64.next_up(), 0.0, 0.0), IndicatorLevel::WorkNow);
+    // Exactly the minimum is a good time; just under is not.
+    assert_eq!(level(2.0, 0.0, 0.0), IndicatorLevel::GoodTime);
+    assert_eq!(
+        level(2.0_f64.next_down(), 0.0, 0.0),
+        IndicatorLevel::BelowGood
+    );
+    // New cards that fit: exactly the minimum.
+    assert_eq!(level(0.0, 0.0, 2.0), IndicatorLevel::GoodTime);
+    assert_eq!(
+        level(0.0, 0.0, 2.0_f64.next_down()),
+        IndicatorLevel::BelowGood
+    );
+    // Not summed: under the minimum each, below good together.
+    assert_eq!(level(1.5, 0.0, 1.5), IndicatorLevel::BelowGood);
+}
+
+#[test]
+fn urgent_minutes_are_the_due_cards_at_or_above_the_cut_off_and_exactly_one_minute_is_work_now() {
+    let model = model();
+    let card = due_card(&model, "anki:1", &[(0, Grade::Good)], 6 * DAY_MS);
+    let survey = survey(vec![due_offer(&card)], vec![]);
+    let memories = [card.memory.clone()];
+    let base = read(
+        &model,
+        &survey,
+        &memories,
+        minute_each(),
+        IndicatorReference::Unknown { cards: 3 },
+    );
+    let u = base.due[0].u;
+    assert_eq!(base.due[0].minutes, 1.0);
+    assert_eq!(u, base.due[0].day.cost_card_days);
+    // With no reference, nothing is urgent, however large U is.
+    assert_eq!(
+        (base.amounts.urgent_minutes, base.urgent_cutoff()),
+        (0.0, None)
+    );
+    assert_eq!(base.level, IndicatorLevel::BelowGood);
+    // The cut-off at exactly U (a multiple of 1 of a reference of U): urgent, a minute of it, work now.
+    let with_multiple_one = |reference| {
+        indicator_read(&IndicatorInput {
+            survey: &survey,
+            model: &model,
+            memories: &memories,
+            settings: IndicatorSettings {
+                urgent_reference_multiple: 1.0,
+                ..settings()
+            },
+            answer: minute_each(),
+            reference,
+            decks: &[],
+        })
+        .unwrap()
+    };
+    let at = with_multiple_one(known(u));
+    assert_eq!(at.urgent_cutoff(), Some(u));
+    assert!(at.due[0].urgent);
+    assert_eq!((at.amounts.urgent_minutes, at.urgent_cards), (1.0, 1));
+    assert_eq!(at.level, IndicatorLevel::WorkNow);
+    assert!(at.caveat_long_range);
+    // Just above U: not urgent.
+    let above = with_multiple_one(known(u.next_up()));
+    assert!(!above.due[0].urgent);
+    assert_eq!(above.amounts.urgent_minutes, 0.0);
+    assert_eq!(above.level, IndicatorLevel::BelowGood);
+    assert!(!above.caveat_long_range);
+    // The setting multiplies the reference.
+    assert_eq!(
+        read(&model, &survey, &memories, minute_each(), known(2.0)).urgent_cutoff(),
+        Some(3.0)
+    );
+    // Well under: urgent.
+    let under = read(&model, &survey, &memories, minute_each(), known(u / 3.0));
+    assert_eq!(
+        (under.amounts.urgent_minutes, under.level),
+        (1.0, IndicatorLevel::WorkNow)
+    );
+}
+
+#[test]
+fn returning_cards_on_offer_count_as_minutes_but_never_as_urgent() {
+    let model = model();
+    let offered = vec![
+        offer(
+            "anki:1",
+            SchedulerOffer::LapseReturn {
+                predicted_recall: 0.2,
+                failed_ms: NOW_MS - 11 * MINUTE_MS,
+            },
+        ),
+        offer(
+            "anki:2",
+            SchedulerOffer::Learning {
+                predicted_recall: 0.1,
+                due_ms: NOW_MS,
+            },
+        ),
+        offer(
+            "anki:3",
+            SchedulerOffer::LearningConfirm {
+                predicted_recall: 0.5,
+                due_ms: NOW_MS,
+            },
+        ),
+        offer(
+            "anki:4",
+            SchedulerOffer::LearningFollowup {
+                predicted_recall: 0.7,
+                due_ms: NOW_MS,
+            },
+        ),
+    ];
+    let indicator = read(
+        &model,
+        &survey(offered, vec![]),
+        &[],
+        answer(6.0, 18.0),
+        known(1e-12),
+    );
+    let minutes = [0.2_f32, 0.1, 0.5, 0.7]
+        .map(|recall| (f64::from(recall) * 6.0 + (1.0 - f64::from(recall)) * 18.0) / 60.0);
+    assert!((indicator.amounts.memory_saving_minutes - minutes.iter().sum::<f64>()).abs() < 1e-12);
+    assert_eq!(indicator.memory_saving_cards, 4);
+    assert_eq!(
+        (indicator.amounts.urgent_minutes, indicator.urgent_cards),
+        (0.0, 0)
+    );
+    assert!(indicator.due.is_empty());
+    assert_eq!(indicator.cost_day_card_days, 0.0);
+}
+
+#[test]
+fn held_waiting_and_new_cards_count_for_nothing_but_are_held_in_memory() {
+    let model = model();
+    let waiting = vec![
+        wait(
+            "anki:1",
+            SchedulerWait::LearningHold {
+                confirmed_ms: NOW_MS - HOUR_MS,
+            },
+            Some(NOW_MS + 11 * HOUR_MS),
+            Some(0.95),
+        ),
+        wait(
+            "anki:2",
+            SchedulerWait::NotDue,
+            Some(NOW_MS + DAY_MS),
+            Some(0.9),
+        ),
+        wait(
+            "anki:3",
+            SchedulerWait::ReshowGap,
+            Some(NOW_MS + 30_000),
+            Some(0.3),
+        ),
+        wait("anki:4", SchedulerWait::Intake, None, None),
+    ];
+    let offered = vec![offer("anki:5", SchedulerOffer::New { order: 1 })];
+    let indicator = read(
+        &model,
+        &survey(offered, waiting),
+        &[],
+        minute_each(),
+        known(1e-12),
+    );
+    assert_eq!(
+        indicator.amounts,
+        IndicatorAmounts {
+            memory_saving_minutes: 0.0,
+            urgent_minutes: 0.0,
+            new_fit_minutes: 0.0
+        }
+    );
+    assert_eq!(indicator.memory_saving_cards, 0);
+    assert_eq!(indicator.level, IndicatorLevel::BelowGood);
+    assert_eq!(indicator.finishing, None);
+    // The held card is no returning card soon; the cards waiting are held in memory.
+    assert_eq!(indicator.returning_soon, None);
+    assert!((indicator.holdings_card_days - (0.95 + 0.9 + 0.3)).abs() < 1e-6);
+    assert_eq!(indicator.next_on_offer_ms, Some(NOW_MS + 30_000));
+    assert_eq!(indicator.efficiency, IndicatorEfficiency::NotEstimated);
+}
+
+#[test]
+fn new_cards_count_only_when_the_intake_admits_them() {
+    let model = model();
+    let mut survey = survey(vec![], vec![]);
+    survey.intake.new_fit = 4;
+    let indicator = read(&model, &survey, &[], minute_each(), known(1.0));
+    assert_eq!(indicator.new_fit_cards, 4);
+    assert_eq!(
+        indicator.amounts.new_fit_minutes,
+        4.0 * SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES
+    );
+    assert_eq!(indicator.level, IndicatorLevel::GoodTime);
+    survey.intake.admitted = false;
+    let held = read(&model, &survey, &[], minute_each(), known(1.0));
+    assert_eq!((held.new_fit_cards, held.amounts.new_fit_minutes), (0, 0.0));
+    assert_eq!(held.level, IndicatorLevel::BelowGood);
+}
+
+#[test]
+fn cards_in_their_first_day_on_offer_or_back_within_the_gap_make_it_finishing_below_a_good_time() {
+    let model = model();
+    let learning_intake = SchedulerIntakeState {
+        learning_cards: 3,
+        learning_minutes: 1.1,
+        learning_active_cards: 2,
+        learning_active_minutes: 1.0,
+        ..intake()
+    };
+    let finishing = Some(IndicatorFinishing {
+        cards: 2,
+        minutes: 1.0,
+    });
+    let with = |offered: Vec<SchedulerOffered>, waiting: Vec<SchedulerWaiting>| {
+        let mut survey = survey(offered, waiting);
+        survey.intake = learning_intake;
+        read(&model, &survey, &[], minute_each(), known(1.0))
+    };
+    // A learner on offer.
+    let on_offer = with(
+        vec![offer(
+            "anki:1",
+            SchedulerOffer::Learning {
+                predicted_recall: 0.2,
+                due_ms: NOW_MS,
+            },
+        )],
+        vec![],
+    );
+    assert_eq!(
+        (on_offer.level, on_offer.finishing),
+        (IndicatorLevel::BelowGood, finishing)
+    );
+    // One back exactly at the end of a gap from now, or sooner; not later.
+    for (until_ms, expected) in [
+        (NOW_MS + GAP_MS, finishing),
+        (NOW_MS + 1, finishing),
+        (NOW_MS + GAP_MS + 1, None),
+    ] {
+        let waiting = with(
+            vec![],
+            vec![wait(
+                "anki:1",
+                SchedulerWait::Learning,
+                Some(until_ms),
+                Some(0.4),
+            )],
+        );
+        assert_eq!(
+            waiting.finishing,
+            expected,
+            "back at now + {}",
+            until_ms - NOW_MS
+        );
+        assert_eq!(
+            waiting.returning_soon,
+            Some(IndicatorReturning {
+                cards: 1,
+                first_at_ms: until_ms
+            })
+        );
+    }
+    let confirming = with(
+        vec![],
+        vec![wait(
+            "anki:1",
+            SchedulerWait::LearningConfirm {
+                recalled_ms: NOW_MS - 30_000,
+            },
+            Some(NOW_MS + 30_000),
+            Some(0.9),
+        )],
+    );
+    assert_eq!(confirming.finishing, finishing);
+    // A lapse return is no card in its first day; a held card neither.
+    let lapse = with(
+        vec![],
+        vec![wait(
+            "anki:1",
+            SchedulerWait::LapseReturn {
+                failed_ms: NOW_MS,
+                showings_since: 0,
+            },
+            Some(NOW_MS + 10_000),
+            Some(0.4),
+        )],
+    );
+    assert_eq!(lapse.finishing, None);
+    let held = with(
+        vec![],
+        vec![wait(
+            "anki:1",
+            SchedulerWait::LearningHold {
+                confirmed_ms: NOW_MS,
+            },
+            Some(NOW_MS + 10_000),
+            Some(0.9),
+        )],
+    );
+    assert_eq!(held.finishing, None);
+    // At a good time there is no finishing: the level stands.
+    let mut good = survey(
+        vec![offer(
+            "anki:1",
+            SchedulerOffer::Learning {
+                predicted_recall: 0.2,
+                due_ms: NOW_MS,
+            },
+        )],
+        vec![],
+    );
+    good.intake = SchedulerIntakeState {
+        new_fit: 10,
+        ..learning_intake
+    };
+    let good = read(&model, &good, &[], minute_each(), known(1.0));
+    assert_eq!(
+        (good.level, good.finishing),
+        (IndicatorLevel::GoodTime, None)
+    );
+}
+
+#[test]
+fn returning_cards_waiting_are_counted_with_the_first_one_s_time() {
+    let model = model();
+    let waiting = vec![
+        wait(
+            "anki:1",
+            SchedulerWait::LapseReturn {
+                failed_ms: NOW_MS - MINUTE_MS,
+                showings_since: 3,
+            },
+            Some(NOW_MS + 9 * MINUTE_MS),
+            Some(0.6),
+        ),
+        wait(
+            "anki:2",
+            SchedulerWait::Learning,
+            Some(NOW_MS + 40_000),
+            Some(0.5),
+        ),
+        wait(
+            "anki:3",
+            SchedulerWait::LearningConfirm {
+                recalled_ms: NOW_MS,
+            },
+            Some(NOW_MS + 10 * MINUTE_MS),
+            Some(0.9),
+        ),
+        wait(
+            "anki:4",
+            SchedulerWait::LearningHold {
+                confirmed_ms: NOW_MS,
+            },
+            Some(NOW_MS + 12 * HOUR_MS),
+            Some(0.95),
+        ),
+        wait(
+            "anki:5",
+            SchedulerWait::NotDue,
+            Some(NOW_MS + 20_000),
+            Some(0.9),
+        ),
+    ];
+    let indicator = read(
+        &model,
+        &survey(vec![], waiting),
+        &[],
+        minute_each(),
+        known(1.0),
+    );
+    assert_eq!(
+        indicator.returning_soon,
+        Some(IndicatorReturning {
+            cards: 3,
+            first_at_ms: NOW_MS + 40_000
+        })
+    );
+    assert_eq!(indicator.next_on_offer_ms, Some(NOW_MS + 20_000));
+    let none = read(
+        &model,
+        &survey(vec![], vec![]),
+        &[],
+        minute_each(),
+        known(1.0),
+    );
+    assert_eq!(none.returning_soon, None);
+}
+
+#[test]
+fn the_cost_of_waiting_is_the_due_cards_cost_and_half_of_it_the_costliest_first_ties_by_card_id() {
+    let model = model();
+    // Two cards alike (same state, same last review) and a third more urgent.
+    let a = due_card(&model, "anki:2", &[(0, Grade::Good)], 6 * DAY_MS);
+    let b = due_card(&model, "anki:1", &[(0, Grade::Good)], 6 * DAY_MS);
+    let c = due_card(&model, "anki:3", &[(0, Grade::Again)], 2 * DAY_MS);
+    let cards = [&a, &b, &c];
+    let survey = survey(cards.iter().map(|card| due_offer(card)).collect(), vec![]);
+    let memories: Vec<IndicatorMemory> = cards.iter().map(|card| card.memory.clone()).collect();
+    let indicator = read(&model, &survey, &memories, minute_each(), known(1.0));
+    let costs: Vec<f64> = indicator
+        .due
+        .iter()
+        .map(|due| due.day.cost_card_days)
+        .collect();
+    assert_eq!(indicator.cost_day_card_days, costs.iter().sum::<f64>());
+    assert_eq!(costs[0], costs[1]);
+    // In order of cost, ties by card id; as few as reach half.
+    let mut order: Vec<(f64, &str)> = indicator
+        .due
+        .iter()
+        .map(|due| (-due.day.cost_card_days, due.card_id.as_str()))
+        .collect();
+    order.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(y.1)));
+    let mut reached = 0;
+    let mut sum = 0.0;
+    for (cost, _) in &order {
+        reached += 1;
+        sum -= cost;
+        if sum >= indicator.cost_day_card_days / 2.0 {
+            break;
+        }
+    }
+    assert_eq!(indicator.cost_half.cards, reached);
+    let ids: Vec<&str> = order.iter().take(reached).map(|(_, id)| *id).collect();
+    assert_eq!(indicator.cost_half.card_ids, ids);
+    // The shares: of what is held, the predicted recall over every card with a memory.
+    let held: f64 = cards.iter().map(|card| f64::from(card.recall)).sum();
+    assert!((indicator.holdings_card_days - held).abs() < 1e-12);
+    assert_eq!(
+        indicator.cost_day_share(),
+        Some(indicator.cost_day_card_days / indicator.holdings_card_days)
+    );
+    // Nothing due: no cost, no cards, no share of nothing.
+    let empty = read(&model, &survey_empty(), &[], minute_each(), known(1.0));
+    assert_eq!(
+        (
+            empty.cost_day_card_days,
+            empty.cost_half.cards,
+            empty.cost_half.card_ids.len()
+        ),
+        (0.0, 0, 0)
+    );
+    assert_eq!(empty.cost_day_share(), None);
+    // Plus zero, which shows as 0 and not -0.
+    assert!(empty.cost_day_card_days.is_sign_positive());
+}
+
+fn survey_empty() -> SchedulerSurvey {
+    survey(vec![], vec![])
+}
+
+#[test]
+fn the_half_cost_list_is_capped_and_equal_cards_go_by_card_id() {
+    assert_eq!(INDICATOR_HALF_LISTED_MAX, 20);
+    let model = model();
+    for (count, half) in [(25, 13), (50, 25), (1, 1), (2, 1)] {
+        let cards: Vec<DueCard> = (0..count)
+            .map(|i| {
+                due_card(
+                    &model,
+                    &format!("anki:{}", 1_000 - i),
+                    &[(0, Grade::Good)],
+                    6 * DAY_MS,
+                )
+            })
+            .collect();
+        let survey = survey(cards.iter().map(due_offer).collect(), vec![]);
+        let memories: Vec<IndicatorMemory> = cards.iter().map(|card| card.memory.clone()).collect();
+        let indicator = read(&model, &survey, &memories, minute_each(), known(1.0));
+        assert_eq!(indicator.cost_half.cards, half, "{count} cards");
+        let mut ids: Vec<String> = cards.iter().map(|card| card.card_id.clone()).collect();
+        ids.sort();
+        ids.truncate(half.min(20));
+        assert_eq!(indicator.cost_half.card_ids, ids, "{count} cards");
+    }
+}
+
+#[test]
+fn a_deck_s_days_left_are_its_unseen_cards_at_the_last_week_s_rate_and_unknown_with_no_intake() {
+    let model = model();
+    let decks = [
+        IndicatorDeckIntake {
+            deck_id: 9,
+            name: "Later".to_string(),
+            unseen: 100,
+            introduced_recent: 14,
+        },
+        IndicatorDeckIntake {
+            deck_id: 3,
+            name: "Done".to_string(),
+            unseen: 0,
+            introduced_recent: 5,
+        },
+        IndicatorDeckIntake {
+            deck_id: 5,
+            name: "Stalled".to_string(),
+            unseen: 40,
+            introduced_recent: 0,
+        },
+    ];
+    let indicator = indicator_read(&IndicatorInput {
+        survey: &survey_empty(),
+        model: &model,
+        memories: &[],
+        settings: settings(),
+        answer: minute_each(),
+        reference: known(1.0),
+        decks: &decks,
+    })
+    .unwrap();
+    assert_eq!(
+        indicator.decks,
+        vec![
+            IndicatorDeck {
+                deck_id: 5,
+                name: "Stalled".to_string(),
+                cards_left: 40,
+                introduced_recent: 0,
+                days_left: None
+            },
+            IndicatorDeck {
+                deck_id: 9,
+                name: "Later".to_string(),
+                cards_left: 100,
+                introduced_recent: 14,
+                days_left: Some(50.0)
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_due_card_on_offer_without_its_memory_is_an_internal_error() {
+    let model = model();
+    let survey = survey(
+        vec![offer(
+            "anki:1",
+            SchedulerOffer::Due {
+                predicted_recall: 0.5,
+            },
+        )],
+        vec![],
+    );
+    let error = indicator_read(&IndicatorInput {
+        survey: &survey,
+        model: &model,
+        memories: &[],
+        settings: settings(),
+        answer: minute_each(),
+        reference: known(1.0),
+        decks: &[],
+    })
+    .unwrap_err();
+    assert!(error.to_string().contains("anki:1"), "{error}");
+}
+
+#[test]
+fn the_reading_does_not_depend_on_the_order_of_the_cards_or_the_memories() {
+    let model = model();
+    let scheduler = SchedulerPaced::new(0.85, GAP_MS).unwrap();
+    let mut cards: Vec<SchedulerCard<ModelState>> = Vec::new();
+    let mut memories = Vec::new();
+    for i in 0..40_i64 {
+        let reviews: &[(i64, Grade)] = if i % 3 == 0 {
+            &[(0, Grade::Again)]
+        } else {
+            &[(0, Grade::Good), (2 * DAY_MS, Grade::Good)]
+        };
+        let last_ago_ms = (1 + i % 7) * DAY_MS + i * MINUTE_MS;
+        let card = due_card(&model, &format!("anki:{i}"), reviews, last_ago_ms);
+        cards.push(SchedulerCard {
+            card_id: card.card_id.clone(),
+            memory: Some(SchedulerMemory {
+                state: card.memory.state,
+                last_review_ms: card.memory.last_review_ms,
+                phase: SchedulerPhase::Review,
+            }),
+            last_shown_ms: Some(card.memory.last_review_ms),
+            new_order: 0,
+        });
+        memories.push(card.memory);
+    }
+    let study = StudyLog::default();
+    let reading = |cards: &[SchedulerCard<ModelState>], memories: &[IndicatorMemory]| {
+        let decision = scheduler
+            .decide(
+                &model,
+                NOW_MS,
+                cards,
+                SchedulerAsk::Next,
+                SchedulerIntake {
+                    target_minutes: 20.0,
+                    study: &study,
+                },
+            )
+            .unwrap();
+        read(
+            &model,
+            &decision.survey,
+            memories,
+            answer(5.0, 12.0),
+            known(0.5),
+        )
+    };
+    let first = reading(&cards, &memories);
+    assert!(first.due.len() > 10, "{first:?}");
+    cards.reverse();
+    memories.rotate_left(17);
+    let second = reading(&cards, &memories);
+    assert_eq!(first, second);
+}
+
+/// Stage 0's three walk-throughs (frozen parameters), every reading's memory-saving, urgent and new-card minutes with the level the simulation showed, and the level this stage gives: the simulation also had the efficiency estimate (its level 4 from 90%-efficient work, and its levels 3 to 1), which this stage has not, so where it showed 4 for that reason or 3 to 1 this stage is below good; its urgent minutes came from a synthetic reference, which the amounts here carry as given.
+#[test]
+fn the_walk_throughs_of_stage_0_read_through_this_stage_s_rule() {
+    use IndicatorLevel::{BelowGood as B, GoodTime as G, WorkNow as W};
+    // (memory-saving, urgent, new-card minutes, the simulation's level, this stage's)
+    let rows: &[(f64, f64, f64, u8, IndicatorLevel)] = &[
+        // A fresh install with one mature deck: day 1 sitting from the start, after it, day 2.
+        (5.7331, 0.179, 0.0, 4, G),
+        (2.6383, 0.0, 0.0, 4, G),
+        (1.9094, 0.0, 0.0, 4, B),
+        (0.0, 0.0, 0.0, 4, B),
+        (0.0, 0.0, 0.0, 3, B),
+        (2.7127, 0.0, 0.0, 4, G),
+        (1.8427, 0.0, 0.0, 3, B),
+        // A brand-new deck, day 1: new cards that fit carry it, then the target is used; day 2.
+        (0.0, 0.0, 19.8409, 4, G),
+        (0.4450, 0.0, 17.9208, 4, G),
+        (0.5393, 0.0, 0.6400, 4, B),
+        (0.0743, 0.0, 0.0, 1, B),
+        (3.8425, 0.0, 0.0, 4, G),
+        (2.2746, 0.0, 0.0, 4, G),
+        (1.7153, 0.0, 0.0, 1, B),
+        (2.5775, 0.0, 1.9201, 4, G),
+        // A week away: the days away, then the return sitting as the urgent work is done.
+        (2.6473, 0.0, 0.0, 4, G),
+        (9.2753, 0.760, 0.0, 4, G),
+        (10.8077, 1.053, 0.0, 5, W),
+        (14.6452, 2.303, 0.0, 5, W),
+        (16.1949, 2.792, 0.0, 5, W),
+        (14.2286, 1.228, 0.0, 5, W),
+        (13.2217, 0.359, 0.0, 4, G),
+        (2.5651, 0.0, 0.0, 4, G),
+        (1.7832, 0.0, 0.0, 4, B),
+        (0.0, 0.0, 0.0, 3, B),
+        (2.2946, 0.0, 0.0, 4, G),
+    ];
+    for &(memory_saving_minutes, urgent_minutes, new_fit_minutes, simulated, expected) in rows {
+        let amounts = IndicatorAmounts {
+            memory_saving_minutes,
+            urgent_minutes,
+            new_fit_minutes,
+        };
+        assert_eq!(
+            indicator_level(&amounts, &settings()),
+            expected,
+            "{amounts:?}, simulated {simulated}"
+        );
+    }
+}

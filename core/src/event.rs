@@ -922,6 +922,88 @@ pub struct EventSchedulerOfferedCounts {
     pub extra: EventExtra,
 }
 
+event_vocabulary!(
+    /// What the usefulness indicator said at a decision: its level, or the display state that took its place.
+    EventIndicatorLevel {
+        /// "You should absolutely work right now".
+        WorkNow = "work-now",
+        /// "This is a good time to work".
+        GoodTime = "good-time",
+        /// Below a good time; which of the three lowest levels was not yet estimated.
+        BelowGood = "below-good",
+        /// Below a good time, in a sitting finishing cards in their first day.
+        Finishing = "finishing",
+    }
+);
+
+/// What the usefulness indicator said at a decision, so that what the user was told is on record (`indicator::Indicator`). Amounts are in minutes at the expected minutes per card; rates in card-days per minute. Each field is optional only so that a record missing one still loads; this version's writer states every one but `u_ref`, absent when the reference rate was unknown, and `u`, stated exactly on a pick of a due card.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EventSchedulerIndicator {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<EventIndicatorLevel>,
+    /// Due cards and returning cards on offer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_saving_minutes: Option<f64>,
+    /// Due cards on offer at or above the urgent cut-off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urgent_minutes: Option<f64>,
+    /// New cards the intake admitted, at a new card's first-day minutes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_fit_minutes: Option<f64>,
+    /// The reference rate the urgent cut-off is a multiple of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub u_ref: Option<f64>,
+    /// The picked card's own rate, for a due pick.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub u: Option<f64>,
+    /// Card-days lost by waiting one more day: the due cards on offer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_day_card_days: Option<f64>,
+    #[serde(skip)]
+    pub extra: EventExtra,
+}
+
+/// A record's indicator: a level this version knows, every amount stated, every number finite and not negative, and the card's own rate exactly on a due pick.
+fn scheduler_indicator_check(
+    record: &EventSchedulerRecord,
+    indicator: &EventSchedulerIndicator,
+) -> Result<(), String> {
+    indicator
+        .level
+        .as_ref()
+        .ok_or("an indicator states its level")?
+        .known()?;
+    let stated = [
+        ("memory-saving minutes", indicator.memory_saving_minutes),
+        ("urgent minutes", indicator.urgent_minutes),
+        ("new-card minutes", indicator.new_fit_minutes),
+        ("cost of waiting a day", indicator.cost_day_card_days),
+    ];
+    for (what, value) in stated {
+        if value.is_none() {
+            return Err(format!("an indicator states its {what}"));
+        }
+    }
+    let optional = [
+        ("reference rate", indicator.u_ref),
+        ("card's rate", indicator.u),
+    ];
+    for (what, value) in stated.into_iter().chain(optional) {
+        if let Some(value) = value
+            && !(value.is_finite() && value >= 0.0)
+        {
+            return Err(format!(
+                "an indicator's {what} of {value} is not a finite number of 0 or more"
+            ));
+        }
+    }
+    let due = record.pick_reason == Some(EventSchedulerReason::Due);
+    if indicator.u.is_some() != due {
+        return Err("an indicator states the card's own rate exactly on a due pick".to_string());
+    }
+    Ok(())
+}
+
 /// What the scheduler did to put a card in front of the user.
 ///
 /// **What a paced record holds, and why that is enough.** How many cards were on offer for each reason (`offered_counts`), and the first in offer order: every returning card (lapse returns, learners, confirmations and follow-ups, which share one tier, `event_paced_tier`, and are listed together in offer order), then at most `EVENT_CANDIDATES_DUE_MAX` due cards, `EVENT_NEW_NEXT_MAX` new cards and `EVENT_CANDIDATES_AHEAD_MAX` cards ahead of time (`event_candidates_max`); the pick is among them, listed after the first ones of its reason should it lie beyond them, and `place` says where it stood among every card on offer. The rest is not lost: the scheduler is a pure function of the log as it stood at the decision (every event before this one in the log, less any appended while the card was up: corrections, imports, handovers, settings or a model, which the session allows then and the decision did not see), of `decided_ms`, and of the model and settings in use, which the record names; so the whole decision can be worked out again (`session` tests do so).
@@ -1003,6 +1085,13 @@ pub struct EventSchedulerRecord {
     /// Eligible cards left out of the decision because their history cannot be used, by card id.
     #[serde(default, skip_serializing_if = "Vec::is_empty", with = "event_parts")]
     pub cards_excluded: Vec<EventSchedulerExcluded>,
+    /// What the usefulness indicator said then, for the scheduler's own choice at that moment whatever was asked; absent from records written before it existed.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "event_part_option"
+    )]
+    pub indicator: Option<EventSchedulerIndicator>,
     #[serde(skip)]
     pub extra: EventExtra,
 }
@@ -1412,6 +1501,9 @@ event_fields_checked!(EventSchedulerRecord, |record| {
     if let Some(assignment) = &record.assignment {
         assignment_check(assignment)?;
     }
+    if let Some(indicator) = &record.indicator {
+        scheduler_indicator_check(record, indicator)?;
+    }
     let reason = record
         .pick_reason
         .as_ref()
@@ -1686,6 +1778,7 @@ event_fields_plain!(
     EventSchedulerAnomaly,
     EventSchedulerAssignment,
     EventSchedulerOfferedCounts,
+    EventSchedulerIndicator,
 );
 
 /// The typed view of an event's kind and payload.
