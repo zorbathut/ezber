@@ -11,6 +11,9 @@ use ezber_core::Error;
 use ezber_core::anki_snapshot::SnapshotStored;
 use ezber_core::answer_time::{ANSWER_TIME_OBSERVATIONS_MIN, AnswerSecondsSource};
 use ezber_core::deck_handover::{CardLeftTo, ConflictKind};
+use ezber_core::efficiency::{
+    EfficiencyKeyPart, EfficiencyNotReady, EfficiencyReferenceNone, EfficiencyStatus,
+};
 use ezber_core::env::{Clock, Moment, Random};
 use ezber_core::event::{
     EventBody, EventClient, EventImport, EventLearningConfirm, EventModelSource, EventRevealButton,
@@ -18,8 +21,9 @@ use ezber_core::event::{
 };
 use ezber_core::history::{Grade, HISTORY_LAPSE_GAP_MIN_MS};
 use ezber_core::indicator::{
-    INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_CARDS_MIN, INDICATOR_URGENT_MINUTES_MIN,
-    Indicator, IndicatorEfficiency, IndicatorLevel, IndicatorReference,
+    INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_CARDS_MIN, INDICATOR_REFERENCE_COLLECTION_MIN,
+    INDICATOR_URGENT_MINUTES_MIN, Indicator, IndicatorEfficiency, IndicatorLevel,
+    IndicatorReference, IndicatorReferenceKind, IndicatorReferenceUnknown, indicator_urgent_cutoff,
 };
 use ezber_core::model::{
     MODEL_DAY_MS, MODEL_FIT_SEEDS_DEFAULT, MODEL_FIT_SEEDS_MAX, ModelCrossing, ModelSeedOutcome,
@@ -37,8 +41,8 @@ use ezber_core::scheduler::{
     SchedulerLapseReturns, SchedulerLearners, SchedulerOffer, SchedulerWait,
 };
 use ezber_core::session::{
-    Session, SessionFitted, SessionModelStatus, SessionNext, SessionOutlook, SessionStatus,
-    SessionWritten,
+    Session, SessionEfficiency, SessionFitted, SessionModelStatus, SessionNext, SessionOutlook,
+    SessionStatus, SessionWritten,
 };
 use ezber_core::settings::{Settings, SettingsChange};
 use ezber_core::store::{Store, StoreBackup, StoreOpenMode};
@@ -132,6 +136,11 @@ enum Command {
         /// How many training seeds to try.
         #[arg(long, default_value_t = MODEL_FIT_SEEDS_DEFAULT, value_parser = clap::value_parser!(u64).range(1..=MODEL_FIT_SEEDS_MAX))]
         seeds: u64,
+    },
+    /// Build the efficiency table for the model and settings in use (the model's estimate of what reviewing a card before it is due is worth), on every processor, and keep it in the index. Takes seconds; writes nothing but the index cache. A refit or a change of threshold or re-show gap needs it built again.
+    EfficiencyBuild {
+        #[command(flatten)]
+        data: DataDir,
     },
     /// Show what the scheduler would pick now and why, every card on offer, and the cards waiting. Writes nothing.
     Next {
@@ -495,7 +504,7 @@ fn settings_text(settings: &Settings) -> String {
         .map(|(name, value)| format!("{name} {value}"))
         .collect();
     format!(
-        "{} (the scheduler's from {}, the indicator's from {}; the efficiency cut-offs are not used yet: they wait for the model's estimate of efficiency)",
+        "{} (the scheduler's from {}, the indicator's from {}; the efficiency cut-offs do not yet set the level, only the minutes reported at each)",
         values.join(", "),
         source(&settings.scheduler_event_id),
         source(&settings.indicator_event_id)
@@ -660,6 +669,9 @@ fn status_detail_text(out: &mut String, status: &SessionStatus) {
     match &status.model {
         None => out_line!(out, "model: none (run fit or model-load)"),
         Some(model) => model_status_text(out, model, status.settings.recall_threshold),
+    }
+    if let Some(efficiency) = &status.efficiency {
+        efficiency_status_text(out, efficiency);
     }
     for unusable in &status.models_unusable {
         out_line!(
@@ -925,7 +937,7 @@ fn status_indicator_text(out: &mut String, session: &mut Session) -> Result<(), 
                     "the scheduler's own choice came with no indicator".to_string(),
                 ))
             })?;
-            indicator_text(out, &indicator);
+            indicator_text(out, &indicator, &outlook.settings);
         }
         // Nothing to schedule (no import or no model): status says why above.
         Err(Error::User(error)) => out_line!(out, "indicator: unavailable: {error}"),
@@ -1525,8 +1537,170 @@ fn level_text(level: IndicatorLevel) -> &'static str {
     }
 }
 
+/// What a reference was taken over: `count` of the collection's `collection` (as "cards with a memory"), or the efficiency table's grid states.
+fn reference_over_text(kind: IndicatorReferenceKind, count: usize, collection: &str) -> String {
+    match kind {
+        IndicatorReferenceKind::Collection => {
+            format!("{} ({collection})", cards_text(count))
+        }
+        IndicatorReferenceKind::ModelGrid { collection_cards } => format!(
+            "the efficiency table's {count} grid states, the model's estimate, as the collection has {} ({collection}), fewer than {INDICATOR_REFERENCE_COLLECTION_MIN}",
+            cards_text(collection_cards)
+        ),
+    }
+}
+
+/// What differs between the key a table was built for and the one in use, in phrases.
+fn efficiency_key_changes_text(changes: &[EfficiencyKeyPart]) -> String {
+    let mut phrases: Vec<String> = Vec::new();
+    for part in changes {
+        let phrase = match part {
+            EfficiencyKeyPart::ModelFit => "another model".to_string(),
+            EfficiencyKeyPart::RecallThreshold => "another recall threshold".to_string(),
+            EfficiencyKeyPart::ReshowGap => "another re-show gap".to_string(),
+            EfficiencyKeyPart::FsrsRevision => {
+                "another version of the memory model's library".to_string()
+            }
+            EfficiencyKeyPart::Seconds | EfficiencyKeyPart::Version | EfficiencyKeyPart::Recipe => {
+                "another version of the efficiency table".to_string()
+            }
+            EfficiencyKeyPart::Unknown(name) => {
+                format!("a version of the program that keys it also by {name}")
+            }
+        };
+        if !phrases.contains(&phrase) {
+            phrases.push(phrase);
+        }
+    }
+    phrases.join(" and ")
+}
+
+/// Why there is no efficiency table, in a phrase.
+fn efficiency_not_ready_text(not_ready: &EfficiencyNotReady) -> String {
+    match not_ready {
+        EfficiencyNotReady::Absent => "no table has been built (run efficiency-build)".to_string(),
+        EfficiencyNotReady::Stale { changes } => format!(
+            "the table there was built for {} (run efficiency-build)",
+            efficiency_key_changes_text(changes)
+        ),
+        EfficiencyNotReady::Unreadable { detail } => {
+            format!("the table there cannot be read ({detail}; run efficiency-build)")
+        }
+        EfficiencyNotReady::Unsupported { reason } => {
+            format!("no efficiency estimate at this threshold: {reason}")
+        }
+    }
+}
+
+/// What `status` says of the efficiency table.
+fn efficiency_status_text(out: &mut String, efficiency: &SessionEfficiency) {
+    out_line!(
+        out,
+        "efficiency table: {}",
+        match &efficiency.status {
+            EfficiencyStatus::Ready { states } => format!("ready ({states} grid states)"),
+            EfficiencyStatus::NotReady(not_ready) => efficiency_not_ready_text(not_ready),
+        }
+    );
+}
+
+/// The efficiency of work not due: minutes at each of the settings' cut-offs, with and without the cards of the guessable kind; or why it is not estimated.
+fn efficiency_text(out: &mut String, efficiency: &IndicatorEfficiency, settings: &Settings) {
+    match efficiency {
+        IndicatorEfficiency::NotReady(EfficiencyNotReady::Unsupported { reason }) => out_line!(
+            out,
+            "  efficiency of work not due: no efficiency estimate at this threshold ({reason}), so the levels below a good time are not told apart"
+        ),
+        IndicatorEfficiency::NotReady(not_ready) => out_line!(
+            out,
+            "  efficiency of work not due: estimating ({}), so the levels below a good time are not told apart",
+            match not_ready {
+                EfficiencyNotReady::Absent => "no table for the model in use".to_string(),
+                EfficiencyNotReady::Stale { .. } =>
+                    "the table is for another model or settings".to_string(),
+                EfficiencyNotReady::Unreadable { detail } =>
+                    format!("the table cannot be read: {detail}"),
+                EfficiencyNotReady::Unsupported { reason } => reason.to_string(),
+            }
+        ),
+        IndicatorEfficiency::Unreferenced {
+            grid_states,
+            kind,
+            reason,
+        } => out_line!(
+            out,
+            "  efficiency of work not due: unknown; the table ({grid_states} grid states) is ready, but there is no reference minute over {}: {reason}",
+            reference_over_text(
+                *kind,
+                match reason {
+                    EfficiencyReferenceNone::Empty => 0,
+                    EfficiencyReferenceNone::MinutesTooFew { states, .. }
+                    | EfficiencyReferenceNone::NotPositive { states, .. } => *states,
+                },
+                "cards with a memory"
+            )
+        ),
+        IndicatorEfficiency::Ready(efficient) => {
+            let guessable = efficient.cards.iter().filter(|card| card.guessable).count();
+            let unestimated = efficient
+                .cards
+                .iter()
+                .filter(|card| card.efficiency.is_none())
+                .count();
+            out_line!(
+                out,
+                "  efficiency of work not due, the model's estimate: {} not due could be reviewed early; a review at the threshold buys {:.2} card-days a minute (over {}; table of {} grid states){}",
+                cards_text(efficient.cards.len()),
+                efficient.reference.card_days_per_minute,
+                reference_over_text(
+                    efficient.reference_kind,
+                    efficient.reference.states,
+                    "cards with a memory"
+                ),
+                efficient.grid_states,
+                if unestimated > 0 {
+                    format!("; {} with no estimate", cards_text(unestimated))
+                } else {
+                    String::new()
+                }
+            );
+            for cutoff in [
+                settings.efficiency_good,
+                settings.efficiency_fair,
+                settings.efficiency_low,
+            ] {
+                let count = |with_guessable: bool| {
+                    efficient
+                        .cards
+                        .iter()
+                        .filter(|card| with_guessable || !card.guessable)
+                        .filter(|card| {
+                            card.efficiency
+                                .is_some_and(|efficiency| efficiency >= cutoff)
+                        })
+                        .count()
+                };
+                out_line!(
+                    out,
+                    "    at {:.0}% or better: {:.1} minutes ({}); without those passed on first sight and never failed on a later day: {:.1} minutes ({})",
+                    100.0 * cutoff,
+                    efficient.minutes_at_least(cutoff, true),
+                    cards_text(count(true)),
+                    efficient.minutes_at_least(cutoff, false),
+                    cards_text(count(false))
+                );
+            }
+            out_line!(
+                out,
+                "    cards passed on first sight and never failed on a later day, often guessed rather than known: {}",
+                cards_text(guessable)
+            );
+        }
+    }
+}
+
 /// What the usefulness indicator says, and the numbers behind it.
-fn indicator_text(out: &mut String, indicator: &Indicator) {
+fn indicator_text(out: &mut String, indicator: &Indicator, settings: &Settings) {
     let amounts = &indicator.amounts;
     match indicator.finishing {
         Some(finishing) => out_line!(
@@ -1550,20 +1724,27 @@ fn indicator_text(out: &mut String, indicator: &Indicator) {
         indicator.amount_min_minutes,
         indicator.amount_max_minutes
     );
-    match (indicator.reference, indicator.urgent_cutoff()) {
-        (IndicatorReference::Known { u_ref, cards, .. }, Some(cutoff)) => out_line!(
+    match indicator.reference {
+        IndicatorReference::Known { u_ref, cards, kind } => out_line!(
             out,
-            "  urgent: {} minutes ({}) saving at least {cutoff:.3} card-days a minute (the reference {u_ref:.3}, the median over {} when they come due)",
+            "  urgent: {} minutes ({}) saving at least {:.3} card-days a minute (the reference {u_ref:.3}, the median over {} when they come due)",
             figure_beside(amounts.urgent_minutes, 1, &[INDICATOR_URGENT_MINUTES_MIN]),
             cards_text(indicator.urgent_cards),
-            cards_text(cards)
+            indicator_urgent_cutoff(u_ref, indicator.urgent_reference_multiple),
+            reference_over_text(kind, cards, "cards past their first day")
         ),
-        (reference, _) => out_line!(
+        IndicatorReference::Unknown { cards, kind, why } => out_line!(
             out,
-            "  urgent: not judged; the reference rate needs {INDICATOR_REFERENCE_CARDS_MIN} cards past their first day that come due, and there are {}",
-            match reference {
-                IndicatorReference::Known { cards, .. }
-                | IndicatorReference::Unknown { cards, .. } => cards,
+            "  urgent: not judged; {}",
+            match why {
+                IndicatorReferenceUnknown::TooFew => format!(
+                    "the reference rate is a median over at least {INDICATOR_REFERENCE_CARDS_MIN} that come due, and there are only {}",
+                    reference_over_text(kind, cards, "cards past their first day")
+                ),
+                IndicatorReferenceUnknown::NotPositive { median } => format!(
+                    "the reference rate, the median over {} when they come due, is {median:.3} card-days a minute, which is no cut-off (at this recall threshold a review when due mostly loses memory)",
+                    reference_over_text(kind, cards, "cards past their first day")
+                ),
             }
         ),
     }
@@ -1643,14 +1824,7 @@ fn indicator_text(out: &mut String, indicator: &Indicator) {
             ),
         }
     );
-    match indicator.efficiency {
-        IndicatorEfficiency::NotReady(_)
-        | IndicatorEfficiency::Unreferenced { .. }
-        | IndicatorEfficiency::Ready(_) => out_line!(
-            out,
-            "  efficiency of work not due: not yet estimated, so the levels below a good time are not told apart"
-        ),
-    }
+    efficiency_text(out, &indicator.efficiency, settings);
     if indicator.caveat_long_range {
         out_line!(
             out,
@@ -1674,6 +1848,21 @@ fn counts_text<T>(items: &[T], key: impl Fn(&T) -> String) -> String {
         .map(|(key, count)| format!("{key} {count}"))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+fn efficiency_build_run(data: &DataDir) -> Result<(), Failure> {
+    let mut session = session_open(data, StoreOpenMode::ReadOnly)?;
+    let threads = std::thread::available_parallelism()
+        .map_err(|error| Failure::Bug(Error::Internal(format!("counting processors: {error}"))))?;
+    let started = std::time::Instant::now();
+    let efficiency = session.efficiency_build(threads)?;
+    eprintln!(
+        "efficiency table built in {:.2} s on {threads} threads",
+        started.elapsed().as_secs_f64()
+    );
+    let mut out = String::new();
+    efficiency_status_text(&mut out, &efficiency);
+    stdout_write(&out)
 }
 
 fn next_run(data: &DataDir, ahead: bool) -> Result<(), Failure> {
@@ -1724,7 +1913,7 @@ fn next_text(outlook: &SessionOutlook, ahead: bool) -> String {
         ),
     }
     if let Some(indicator) = &outlook.indicator {
-        indicator_text(&mut out, indicator);
+        indicator_text(&mut out, indicator, &outlook.settings);
     }
     out_line!(
         out,
@@ -2013,6 +2202,7 @@ fn run(command: &Command) -> Result<(), Failure> {
         Command::ModelLoad { data, frozen } => model_load_run(data, frozen),
         Command::Fit { data, seeds } => fit_run(data, *seeds),
         Command::ModelDefault { data } => model_default_run(data),
+        Command::EfficiencyBuild { data } => efficiency_build_run(data),
         Command::Next { data, ahead } => next_run(data, *ahead),
         Command::Predict { data, card } => predict_run(data, card),
         Command::ReviewOnce {
@@ -2498,6 +2688,110 @@ mod tests {
             true,
         );
         assert!(!ahead.contains("indicator: "), "{ahead}");
+    }
+
+    #[test]
+    fn status_says_where_the_efficiency_table_stands_and_what_it_estimates() {
+        assert!(matches!(
+            parse(&["efficiency-build"]).unwrap().command,
+            Command::EfficiencyBuild { .. }
+        ));
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir {
+            data_dir: root.path().join("data"),
+        };
+        fixture_copy(&data.data_dir);
+        handover_run(&data, 1_700_000_000_001).unwrap_or_else(|_| panic!("handover"));
+        model_default_run(&data).unwrap_or_else(|_| panic!("model-default"));
+        let mut session =
+            session_open(&data, StoreOpenMode::ReadOnly).unwrap_or_else(|_| panic!("open"));
+        // The program's recipe takes seconds in a release build; a small one stands in.
+        let recipe = ezber_core::efficiency::EfficiencyRecipe {
+            deck_cards: 30,
+            deck_days: 20,
+            deck_new_per_day: 10,
+            deck_new_days: 3,
+            deck_seed: 777,
+            sample_days: vec![1, 7, 19],
+            cell_states_max: 2,
+            cell_draw_seed: 6,
+            cell_draw_share: 0.5,
+            replicates: 1,
+            replicate_seed: 11,
+            horizon_days: 30,
+        };
+        session.efficiency_recipe_set(recipe.clone());
+        let texts = |session: &mut Session| {
+            let mut status = String::new();
+            status_detail_text(
+                &mut status,
+                &session.status().unwrap_or_else(|_| panic!("status")),
+            );
+            let mut indicator = String::new();
+            status_indicator_text(&mut indicator, session).unwrap_or_else(|_| panic!("indicator"));
+            let line = |text: &str, start: &str| {
+                text.lines()
+                    .find(|line| line.trim_start().starts_with(start))
+                    .unwrap_or_else(|| panic!("{start} in {text}"))
+                    .to_string()
+            };
+            (
+                line(&status, "efficiency table: "),
+                line(&indicator, "efficiency of work not due"),
+            )
+        };
+        let (absent, estimating) = texts(&mut session);
+        // The command that builds it is named.
+        assert!(absent.contains("efficiency-build"), "{absent}");
+        let threads = std::num::NonZeroUsize::new(2).unwrap();
+        session
+            .efficiency_build(threads)
+            .unwrap_or_else(|_| panic!("build"));
+        let (ready, estimated) = texts(&mut session);
+        assert!(
+            ready != absent && !ready.contains("efficiency-build"),
+            "{ready}"
+        );
+        assert_ne!(estimated, estimating);
+        drop(session);
+        // A new model: the table is for the one before, and the estimate waits for another.
+        model_default_run(&data).unwrap_or_else(|_| panic!("model-default"));
+        let mut session =
+            session_open(&data, StoreOpenMode::ReadOnly).unwrap_or_else(|_| panic!("open"));
+        session.efficiency_recipe_set(recipe.clone());
+        let (stale, estimating_again) = texts(&mut session);
+        assert!(
+            stale != absent && stale != ready && stale.contains("efficiency-build"),
+            "{stale}"
+        );
+        assert_ne!(estimating_again, estimated);
+        // Above the table's range of thresholds: no estimate, and no build to run.
+        drop(session);
+        settings_run(
+            &data,
+            &SettingsChange {
+                recall_threshold: Some(0.99),
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|_| panic!("settings"));
+        let mut session =
+            session_open(&data, StoreOpenMode::ReadOnly).unwrap_or_else(|_| panic!("open"));
+        session.efficiency_recipe_set(recipe);
+        let (unsupported, unestimated) = texts(&mut session);
+        assert!(
+            ![&absent, &ready, &stale].contains(&&unsupported)
+                && !unsupported.contains("efficiency-build"),
+            "{unsupported}"
+        );
+        assert!(
+            ![&estimating, &estimated, &estimating_again].contains(&&unestimated),
+            "{unestimated}"
+        );
+        assert!(matches!(
+            session.efficiency_build(threads),
+            Err(Error::User(_))
+        ));
     }
 
     #[test]

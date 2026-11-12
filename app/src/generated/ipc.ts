@@ -109,7 +109,7 @@ urgent_minutes_min: number, reference: IndicatorReference,
  */
 new_fit_cards: number, new_fit_minutes: number, 
 /**
- * Whether the efficiency of work not due is estimated; it is not yet, so the three lowest levels are not told apart.
+ * Whether the efficiency of work not due is estimated: the efficiency table for the model and settings in use is built and gives a reference minute. The three lowest levels are not yet told apart either way.
  */
 efficiency_estimated: boolean, 
 /**
@@ -506,7 +506,7 @@ returning_next_at_ms?: number, anomalies: Array<SchedulerAnomaly>, cards_exclude
 
 export type StatusSettings = { recall_threshold: number, reshow_gap_ms: number, learning_confirm: LearningConfirm, 
 /**
- * The usefulness indicator's settings (see `ezber_core::settings::Settings`); the efficiency cut-offs are not used yet, as efficiency is not yet estimated.
+ * The usefulness indicator's settings (see `ezber_core::settings::Settings`); the efficiency cut-offs do not yet set the level.
  */
 amount_min_minutes: number, amount_max_minutes: number, 
 /**

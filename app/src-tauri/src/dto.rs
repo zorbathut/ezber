@@ -412,7 +412,7 @@ pub struct StatusSettings {
     pub recall_threshold: f32,
     pub reshow_gap_ms: i64,
     pub learning_confirm: LearningConfirm,
-    /// The usefulness indicator's settings (see `ezber_core::settings::Settings`); the efficiency cut-offs are not used yet, as efficiency is not yet estimated.
+    /// The usefulness indicator's settings (see `ezber_core::settings::Settings`); the efficiency cut-offs do not yet set the level.
     pub amount_min_minutes: f64,
     pub amount_max_minutes: f64,
     /// A multiple of the indicator's reference rate, not a rate.
@@ -558,7 +558,7 @@ pub enum IndicatorReference {
         cards: u64,
         urgent_cutoff: f64,
     },
-    /// Fewer than `cards_min` cards: nothing is judged urgent.
+    /// No reference rate, so nothing is judged urgent: fewer than `cards_min` cards to take it over, or, with at least that many, a median that is not positive.
     Unknown { cards: u64, cards_min: u64 },
 }
 
@@ -623,7 +623,7 @@ pub struct Indicator {
     /// New cards the day's target admits now, at a new card's first-day minutes each.
     pub new_fit_cards: u64,
     pub new_fit_minutes: f64,
-    /// Whether the efficiency of work not due is estimated; it is not yet, so the three lowest levels are not told apart.
+    /// Whether the efficiency of work not due is estimated: the efficiency table for the model and settings in use is built and gives a reference minute. The three lowest levels are not yet told apart either way.
     pub efficiency_estimated: bool,
     /// Card-days lost by waiting one more day, and what is held in cards' worth (recall now summed over every card with a memory); the share is absent when nothing is held.
     pub cost_day_card_days: f64,

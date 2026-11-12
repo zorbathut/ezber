@@ -392,7 +392,7 @@
               "type": "array"
             },
             "efficiency_estimated": {
-              "description": "Whether the efficiency of work not due is estimated; it is not yet, so the three lowest levels are not told apart.",
+              "description": "Whether the efficiency of work not due is estimated: the efficiency table for the model and settings in use is built and gives a reference minute. The three lowest levels are not yet told apart either way.",
               "type": "boolean"
             },
             "finishing": {
@@ -634,7 +634,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Fewer than `cards_min` cards: nothing is judged urgent.",
+              "description": "No reference rate, so nothing is judged urgent: fewer than `cards_min` cards to take it over, or, with at least that many, a median that is not positive.",
               "properties": {
                 "cards": {
                   "format": "uint64",
@@ -1116,7 +1116,7 @@
               "type": "array"
             },
             "efficiency_estimated": {
-              "description": "Whether the efficiency of work not due is estimated; it is not yet, so the three lowest levels are not told apart.",
+              "description": "Whether the efficiency of work not due is estimated: the efficiency table for the model and settings in use is built and gives a reference minute. The three lowest levels are not yet told apart either way.",
               "type": "boolean"
             },
             "finishing": {
@@ -1358,7 +1358,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Fewer than `cards_min` cards: nothing is judged urgent.",
+              "description": "No reference rate, so nothing is judged urgent: fewer than `cards_min` cards to take it over, or, with at least that many, a median that is not positive.",
               "properties": {
                 "cards": {
                   "format": "uint64",
@@ -1747,7 +1747,7 @@
               "type": "array"
             },
             "efficiency_estimated": {
-              "description": "Whether the efficiency of work not due is estimated; it is not yet, so the three lowest levels are not told apart.",
+              "description": "Whether the efficiency of work not due is estimated: the efficiency table for the model and settings in use is built and gives a reference minute. The three lowest levels are not yet told apart either way.",
               "type": "boolean"
             },
             "finishing": {
@@ -1989,7 +1989,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Fewer than `cards_min` cards: nothing is judged urgent.",
+              "description": "No reference rate, so nothing is judged urgent: fewer than `cards_min` cards to take it over, or, with at least that many, a median that is not positive.",
               "properties": {
                 "cards": {
                   "format": "uint64",
@@ -2818,7 +2818,7 @@
               "type": "array"
             },
             "efficiency_estimated": {
-              "description": "Whether the efficiency of work not due is estimated; it is not yet, so the three lowest levels are not told apart.",
+              "description": "Whether the efficiency of work not due is estimated: the efficiency table for the model and settings in use is built and gives a reference minute. The three lowest levels are not yet told apart either way.",
               "type": "boolean"
             },
             "finishing": {
@@ -3060,7 +3060,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Fewer than `cards_min` cards: nothing is judged urgent.",
+              "description": "No reference rate, so nothing is judged urgent: fewer than `cards_min` cards to take it over, or, with at least that many, a median that is not positive.",
               "properties": {
                 "cards": {
                   "format": "uint64",
@@ -3950,7 +3950,7 @@
               "type": "number"
             },
             "amount_min_minutes": {
-              "description": "The usefulness indicator's settings (see `ezber_core::settings::Settings`); the efficiency cut-offs are not used yet, as efficiency is not yet estimated.",
+              "description": "The usefulness indicator's settings (see `ezber_core::settings::Settings`); the efficiency cut-offs do not yet set the level.",
               "format": "double",
               "type": "number"
             },
