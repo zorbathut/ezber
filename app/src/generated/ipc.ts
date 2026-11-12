@@ -95,7 +95,15 @@ finishing?: IndicatorFinishing,
 /**
  * Shown beside whatever level applies.
  */
-returning_soon?: IndicatorReturning, memory_saving_minutes: number, memory_saving_cards: number, amount_min_minutes: number, amount_max_minutes: number, urgent_minutes: number, urgent_cards: number, reference: IndicatorReference, 
+returning_soon?: IndicatorReturning, 
+/**
+ * Every card on offer for the scheduler's own choice: due, returning and new.
+ */
+on_offer_cards: number, memory_saving_minutes: number, memory_saving_cards: number, amount_min_minutes: number, amount_max_minutes: number, urgent_minutes: number, urgent_cards: number, 
+/**
+ * At least this much urgent work makes it time to work now.
+ */
+urgent_minutes_min: number, reference: IndicatorReference, 
 /**
  * New cards the day's target admits now, at a new card's first-day minutes each.
  */
@@ -105,15 +113,15 @@ new_fit_cards: number, new_fit_minutes: number,
  */
 efficiency_estimated: boolean, 
 /**
- * Card-days lost by waiting one more day, and what is held (recall now over every card with a memory); the share is absent when nothing is held.
+ * Card-days lost by waiting one more day, and what is held in cards' worth (recall now summed over every card with a memory); the share is absent when nothing is held.
  */
-cost_day_card_days: number, holdings_card_days: number, cost_day_share?: number, 
+cost_day_card_days: number, holdings_cards: number, cost_day_share?: number, 
 /**
  * The fewest cards carrying half of that cost, and the first of them.
  */
 cost_half_cards: number, cost_half_card_ids: Array<string>, 
 /**
- * When the next card not on offer now comes on offer; absent if none ever does.
+ * When the next reviewed card not on offer now comes on offer; absent if none waits for a time.
  */
 next_on_offer_ms?: number, 
 /**
@@ -121,7 +129,7 @@ next_on_offer_ms?: number,
  */
 decks: Array<IndicatorDeck>, answer: IndicatorAnswerSeconds, 
 /**
- * Behind: the cost of the backlog rests on long-range predictions the history cannot confirm.
+ * A due card on offer has been due for more than a week: the cost of the backlog rests on long-range predictions the history cannot confirm.
  */
 caveat_long_range: boolean, };
 
@@ -278,7 +286,13 @@ answered_ms: number,
  */
 guessed: boolean, focus_lapses: Array<FocusLapse>, };
 
-export type ReviewNext = { "kind": "presented", card: ReviewCard, } | { "kind": "nothing", next_at_ms?: number, new_available: number, lapse_returns_pending: number, lapse_return_first_at_ms?: number, learners: OutlookLearners, intake: OutlookIntake, indicator: Indicator, };
+export type ReviewNext = { "kind": "presented", card: ReviewCard, } | { "kind": "nothing", next_at_ms?: number, new_available: number, lapse_returns_pending: number, lapse_return_first_at_ms?: number, learners: OutlookLearners, intake: OutlookIntake, indicator: Indicator, } | { "kind": "below-good", indicator: Indicator, };
+
+export type ReviewNextRequest = { 
+/**
+ * Whether a moment below a good time, with no first day being finished, puts no card up and says so instead (`ReviewNext::BelowGood`).
+ */
+stop_below_good: boolean, };
 
 /**
  * Whether the scheduler picked a card to review or a new one.
@@ -510,14 +524,13 @@ export type StatusUnsupported = { reason: string, cards: number, };
 export type Commands = {
   app_info: { request: null; response: AppInfo };
   status: { request: null; response: Status };
-  review_next: { request: null; response: ReviewNext };
   review_ahead: { request: null; response: ReviewNext };
   review_new: { request: null; response: ReviewNext };
   review_previous: { request: null; response: ReviewPrevious };
-  review_indicator: { request: null; response: Indicator };
   import_run: { request: ImportRunRequest; response: ImportRun };
   deck_handover: { request: DeckHandoverRequest; response: EventWritten };
   settings_set: { request: SettingsSetRequest; response: EventWritten };
+  review_next: { request: ReviewNextRequest; response: ReviewNext };
   review_shown: { request: ReviewShownRequest; response: null };
   review_reveal: { request: ReviewRevealRequest; response: ReviewAnswer };
   review_grade: { request: ReviewGradeRequest; response: EventWritten };
@@ -533,14 +546,13 @@ export type CommandName = keyof Commands;
 export const COMMAND_NAMES: readonly CommandName[] = [
   "app_info",
   "status",
-  "review_next",
   "review_ahead",
   "review_new",
   "review_previous",
-  "review_indicator",
   "import_run",
   "deck_handover",
   "settings_set",
+  "review_next",
   "review_shown",
   "review_reveal",
   "review_grade",

@@ -21,6 +21,9 @@ use support::{
 
 fn presented(next: SessionNext) -> SessionPresented {
     match next {
+        SessionNext::BelowGood(below) => {
+            panic!("not asked to stop below a good time, got {below:?}")
+        }
         SessionNext::Presented(presented) => *presented,
         SessionNext::Nothing(nothing) => panic!("expected a card, got {nothing:?}"),
     }
@@ -74,13 +77,13 @@ fn session_without_an_import_or_a_model_refuses_clearly() {
     let scene = SessionScene::new();
     let mut session = scene.session_bare();
     assert!(matches!(
-        error_user(session.review_next()),
+        error_user(session.review_next(false)),
         ErrorUser::ImportNone
     ));
     session.anki_import(&scene.scene.collection).unwrap();
     session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
     for result in [
-        session.review_next().map(|_| ()),
+        session.review_next(false).map(|_| ()),
         session.review_new().map(|_| ()),
         session.peek(SchedulerAsk::Next).map(|_| ()),
     ] {
@@ -128,7 +131,7 @@ fn show_then_grade_appends_one_complete_review() {
     let (model_id, import_id) = ids(&mut session);
     let before = events_count(&mut session);
     let decided_ms = scene.clock.peek();
-    let card = presented(session.review_next().unwrap());
+    let card = presented(session.review_next(false).unwrap());
     assert_eq!(card.card_id, card_id_anki(REVIEW_CARD_LEARNED));
     assert!(card.question_document.contains("kitap"));
     assert!(card.question_document.starts_with("<!doctype html>"));
@@ -234,7 +237,7 @@ fn show_then_grade_appends_one_complete_review() {
     );
 
     // Just reviewed Good, the card is no longer a candidate: the first new card in Anki's order comes next.
-    let next = presented(session.review_next().unwrap());
+    let next = presented(session.review_next(false).unwrap());
     assert_eq!(next.card_id, card_id_anki(REVIEW_CARD_NEW_EARLY));
     assert_eq!(next.scheduler.pick, EventSchedulerPick::New);
     let offered: Vec<&str> = next
@@ -350,7 +353,7 @@ fn assert_constants_recorded(scheduler: &ezber_core::event::EventSchedulerRecord
 
 /// Puts the scheduler's next card up and reports it shown.
 fn up(session: &mut Session) -> SessionPresented {
-    let card = presented(session.review_next().unwrap());
+    let card = presented(session.review_next(false).unwrap());
     session.review_shown(1).unwrap();
     card
 }
@@ -372,7 +375,7 @@ fn stuck_is_recorded_when_the_user_moves_on_with_everything_that_happened() {
         count,
         "nothing is written at the press"
     );
-    transition(session.review_next());
+    transition(session.review_next(false));
     transition(session.review_grade(Grade::Good, false, 3, 4, vec![]));
     let continued_received_ms = scene.clock.peek();
     let written = session.review_continue(3, 9, vec![lapse(5, None)]).unwrap();
@@ -446,14 +449,14 @@ fn a_failed_new_card_returns_after_the_reshow_gap() {
         .review_reveal(EventRevealButton::Stuck, 5, vec![])
         .unwrap();
     session.review_continue(6, 7, vec![]).unwrap();
-    let other = presented(session.review_next().unwrap());
+    let other = presented(session.review_next(false).unwrap());
     assert_eq!(other.card_id, card_id_anki(REVIEW_CARD_NEW_LATE));
     session.review_abandon(None, vec![]).unwrap();
     // FSRS-7's defaults predict about 0.78 a minute after a first-sight failure: below the threshold once the gap has passed.
     scene
         .clock
         .set(failed_at_ms + SETTINGS_RESHOW_GAP_MS_DEFAULT + 1_000);
-    let back = presented(session.review_next().unwrap());
+    let back = presented(session.review_next(false).unwrap());
     assert_eq!(back.card_id, card_id_anki(REVIEW_CARD_NEW_EARLY));
     assert_eq!(back.scheduler.pick, EventSchedulerPick::Review);
     assert_schedulable(&mut session);
@@ -470,7 +473,7 @@ fn abandoned_of(event: &EventRecord) -> EventReviewAbandoned {
 fn abandoning_before_the_reveal_records_a_showing() {
     let scene = SessionScene::new();
     let mut session = scene.session();
-    let card = presented(session.review_next().unwrap());
+    let card = presented(session.review_next(false).unwrap());
     let shown_received_ms = scene.clock.peek();
     session.review_shown(10).unwrap();
     let written = session
@@ -488,7 +491,7 @@ fn abandoning_before_the_reveal_records_a_showing() {
     );
     assert_eq!(abandoned.focus_lapses, vec![lapse(11, Some(12))]);
     assert_eq!(abandoned.scheduler, card.scheduler);
-    let next = presented(session.review_next().unwrap());
+    let next = presented(session.review_next(false).unwrap());
     assert_eq!(next.card_id, card_id_anki(REVIEW_CARD_NEW_EARLY));
 }
 
@@ -513,7 +516,7 @@ fn abandoning_after_show_answer_records_the_reveal() {
 fn abandoning_before_shown_is_no_showing() {
     let scene = SessionScene::new();
     let mut session = scene.session();
-    let card = presented(session.review_next().unwrap());
+    let card = presented(session.review_next(false).unwrap());
     let written = session.review_abandon(None, vec![]).unwrap().unwrap();
     let abandoned = abandoned_of(&written.event);
     assert_eq!(
@@ -521,7 +524,7 @@ fn abandoning_before_shown_is_no_showing() {
         (None, None)
     );
     assert_eq!(
-        presented(session.review_next().unwrap()).card_id,
+        presented(session.review_next(false).unwrap()).card_id,
         card.card_id
     );
 }
@@ -773,8 +776,8 @@ fn steps_out_of_order_are_refused_and_write_nothing() {
     transition(session.review_reveal(EventRevealButton::Show, 1, vec![]));
     transition(session.review_grade(Grade::Good, false, 1, 1, vec![]));
     transition(session.review_continue(1, 1, vec![]));
-    presented(session.review_next().unwrap());
-    transition(session.review_next());
+    presented(session.review_next(false).unwrap());
+    transition(session.review_next(false));
     transition(session.review_new());
     transition(session.review_reveal(EventRevealButton::Stuck, 1, vec![]));
     transition(session.review_grade(Grade::Good, false, 1, 1, vec![]));
@@ -841,7 +844,7 @@ fn anomalies_of_the_decision_are_recorded() {
         .review_grade(Grade::Good, false, 3, 4, vec![])
         .unwrap();
     scene.clock.set(reviewed_at - 60_000);
-    let card = presented(session.review_next().unwrap());
+    let card = presented(session.review_next(false).unwrap());
     let kinds: Vec<(String, EventSchedulerAnomalyKind)> = card
         .scheduler
         .anomalies
@@ -892,7 +895,10 @@ fn nothing_to_show_names_when_there_will_be() {
         .review_grade(Grade::Good, false, 3, 4, vec![])
         .unwrap();
     let count = events_count(&mut session);
-    match session.review_next().unwrap() {
+    match session.review_next(false).unwrap() {
+        SessionNext::BelowGood(below) => {
+            panic!("not asked to stop below a good time, got {below:?}")
+        }
         SessionNext::Nothing(nothing) => {
             let at = nothing
                 .nothing
@@ -922,7 +928,7 @@ fn a_restart_with_a_card_up_writes_nothing() {
     assert_eq!(events_count(&mut session), count);
     assert_eq!(session.phase(), SessionPhase::Idle);
     assert_eq!(
-        presented(session.review_next().unwrap()).card_id,
+        presented(session.review_next(false).unwrap()).card_id,
         card_id_anki(REVIEW_CARD_LEARNED)
     );
 }
@@ -957,7 +963,7 @@ fn changes_while_a_card_is_up_leave_the_card_finishable() {
     );
     assert_eq!(review.scheduler.model_fit_event_id, model_before);
     assert_eq!(review.content.import_event_id, import_before);
-    let next = presented(session.review_next().unwrap());
+    let next = presented(session.review_next(false).unwrap());
     assert_eq!(next.scheduler.recall_threshold, 0.5);
     assert_ne!(next.scheduler.model_fit_event_id, model_before);
     assert_schedulable(&mut session);
@@ -1009,7 +1015,7 @@ fn a_failed_refresh_after_a_written_review_is_reported_not_an_error() {
     assert_eq!(session.review_last(), Some(written.event.event_id.as_str()));
     // The session rebuilt from the log: the reviewed card is not offered again.
     assert_eq!(
-        presented(session.review_next().unwrap()).card_id,
+        presented(session.review_next(false).unwrap()).card_id,
         card_id_anki(REVIEW_CARD_NEW_EARLY)
     );
     assert_schedulable(&mut session);
@@ -1047,7 +1053,7 @@ fn scripted_reviews_are_marked_and_counted_apart() {
 fn session_errors_have_stable_codes_and_serialise() {
     let scene = SessionScene::new();
     let mut session = scene.session_bare();
-    let report = session.review_next().unwrap_err().report();
+    let report = session.review_next(false).unwrap_err().report();
     assert_eq!(
         (report.kind.as_str(), report.code.as_str()),
         ("user", "import-none")
@@ -1168,7 +1174,7 @@ fn the_record_says_why_the_card_was_picked_and_why_each_candidate_was_on_offer()
     session.review_abandon(None, vec![]).unwrap();
     // With nothing due, the scheduler picks a new card of its own.
     scene.clock.advance(60_000);
-    let own = presented(session.review_next().unwrap());
+    let own = presented(session.review_next(false).unwrap());
     assert_eq!(
         (
             own.scheduler.pick_reason.clone(),
@@ -1490,7 +1496,7 @@ fn a_lapse_in_ezber_returns_ten_minutes_later_once_with_every_card_on_offer_reco
         }
     );
     // Meanwhile the new cards come.
-    let meanwhile = presented(session.review_next().unwrap());
+    let meanwhile = presented(session.review_next(false).unwrap());
     assert_eq!(meanwhile.card_id, card_id_anki(REVIEW_CARD_NEW_EARLY));
     session.review_abandon(None, vec![]).unwrap();
     scene.clock.set(lapse_ms + SCHEDULER_LAPSE_RETURN_MS);
@@ -1583,17 +1589,17 @@ fn a_lapse_returns_after_thirty_showings_of_other_cards_when_they_come_sooner() 
         );
         if showings == 3 {
             // A card taken down before it was shown is no showing.
-            presented(session.review_next().unwrap());
+            presented(session.review_next(false).unwrap());
             session.review_abandon(None, vec![]).unwrap();
         }
-        let other = presented(session.review_next().unwrap());
+        let other = presented(session.review_next(false).unwrap());
         assert_ne!(other.card_id, card_id_anki(REVIEW_CARD_LEARNED));
         session.review_shown(1).unwrap();
         session.review_abandon(None, vec![]).unwrap();
         assert_eq!(session.live_verify().unwrap(), Vec::<String>::new());
     }
     assert!(scene.clock.peek() < lapse_ms + SCHEDULER_LAPSE_RETURN_MS);
-    let back = presented(session.review_next().unwrap());
+    let back = presented(session.review_next(false).unwrap());
     assert_eq!(
         (back.card_id, back.scheduler.pick_reason),
         (
@@ -1626,7 +1632,7 @@ fn a_correction_that_makes_or_unmakes_a_lapse_starts_or_ends_its_return() {
     assert_eq!(lapse_returns(&mut session).pending, 0);
     // Two showings of other cards after the review.
     for _ in 0..2 {
-        presented(session.review_next().unwrap());
+        presented(session.review_next(false).unwrap());
         session.review_shown(1).unwrap();
         session.review_abandon(None, vec![]).unwrap();
     }
@@ -1676,7 +1682,7 @@ fn a_pending_lapse_return_outlasts_a_restart_and_waits_however_long() {
     );
     // The owner stopped for three days: it is the first card when he is back, still as its lapse return.
     scene.clock.set(lapse_ms + 3 * support::DAY_MS);
-    let back = presented(fresh.review_next().unwrap());
+    let back = presented(fresh.review_next(false).unwrap());
     assert_eq!(
         (back.card_id, back.scheduler.pick_reason),
         (
@@ -1721,16 +1727,25 @@ fn working_ahead_puts_up_a_card_not_yet_due_as_the_user_s_request() {
     assert!(ahead_at_ms > run.last_review_ms() + SETTINGS_RESHOW_GAP_MS_DEFAULT);
     assert!(ahead_at_ms < due_at_ms);
     let nothing_at = |next: SessionNext| match next {
+        SessionNext::BelowGood(below) => {
+            panic!("not asked to stop below a good time, got {below:?}")
+        }
         SessionNext::Nothing(nothing) => nothing.nothing.next_at_ms,
         SessionNext::Presented(card) => panic!("nothing should be up, got {card:?}"),
     };
-    assert_eq!(nothing_at(session.review_next().unwrap()), Some(due_at_ms));
+    assert_eq!(
+        nothing_at(session.review_next(false).unwrap()),
+        Some(due_at_ms)
+    );
     assert_eq!(
         nothing_at(session.review_ahead().unwrap()),
         Some(ahead_at_ms)
     );
     scene.clock.set(ahead_at_ms);
-    assert_eq!(nothing_at(session.review_next().unwrap()), Some(due_at_ms));
+    assert_eq!(
+        nothing_at(session.review_next(false).unwrap()),
+        Some(due_at_ms)
+    );
     let ahead = presented(session.review_ahead().unwrap());
     let scheduler = &ahead.scheduler;
     assert_eq!(ahead.card_id, card_id_anki(REVIEW_CARD_LEARNED));
@@ -1793,7 +1808,7 @@ fn a_failed_lapse_return_waits_for_the_spacing_again_and_a_pass_ends_it() {
         Err(SchedulerWait::LapseReturn { failed_ms: at, .. }) if at == failed_ms
     ));
     assert!(matches!(
-        session.review_next().unwrap(),
+        session.review_next(false).unwrap(),
         SessionNext::Nothing(_)
     ));
     scene.clock.set(failed_ms + SCHEDULER_LAPSE_RETURN_MS);
@@ -1834,7 +1849,10 @@ fn a_record_s_full_survey_is_worked_out_again_from_the_log_before_it() {
     scene.clock.set(lapse_ms + 11 * 60_000);
     let mut ahead_done = false;
     for _ in 0..20 {
-        match session.review_next().unwrap() {
+        match session.review_next(false).unwrap() {
+            SessionNext::BelowGood(below) => {
+                panic!("not asked to stop below a good time, got {below:?}")
+            }
             SessionNext::Presented(_) => {
                 session.review_shown(1).unwrap();
                 answer(&mut session, Grade::Good);
@@ -1855,6 +1873,9 @@ fn a_record_s_full_survey_is_worked_out_again_from_the_log_before_it() {
                     continue;
                 }
                 match session.review_ahead().unwrap() {
+                    SessionNext::BelowGood(below) => {
+                        panic!("not asked to stop below a good time, got {below:?}")
+                    }
                     SessionNext::Presented(card) => {
                         assert_eq!(
                             card.scheduler.pick_reason,

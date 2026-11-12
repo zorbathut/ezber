@@ -1,4 +1,6 @@
 //! The self-drive mode of development builds, for checking the app by running it where nobody can click: with `EZBER_SELFDRIVE=<script>` the front end runs that script through its own key and button handlers (`app/src/selfdrive.ts`), and `selfdrive_snapshot` saves a PNG of the webview, card frame included, into the absolute directory `EZBER_SELFDRIVE_SHOTS` at each step. Reviews it writes are marked as scripted. Not compiled into release builds.
+//!
+//! It runs from a build of its own, with the front end built in, which `cargo test` cannot overwrite with a build lacking it: in `app/`, `CARGO_TARGET_DIR=../target/selfdrive npx tauri build --debug --no-bundle`, then `EZBER_DATA_DIR=<a scratch copy> EZBER_SELFDRIVE=<script> EZBER_SELFDRIVE_SHOTS=<absolute dir> xvfb-run -a ../target/selfdrive/debug/ezber-app`.
 
 use std::path::PathBuf;
 

@@ -7,7 +7,7 @@
 // - On a new card's first showing (the scheduler picked a new card) the stuck button reads "New to me": the same stuck press, worded for a card never seen.
 // - A step the core refuses because it is in another state (a `transition` error: the front end out of step) goes to the failed state, whose Retry and Back take down whatever is up first; any other refusal leaves the screen as it was, so the same press can be tried again.
 // - Every time sent is the moment of the DOM event (a key or click's `timeStamp`; the frame's load, one animation frame later), not when the handler ran.
-// - After each review the screen asks the usefulness indicator before the next card. Below a good time, and not finishing cards in their first day, it says so and offers "Keep going" (work ahead: `review_ahead`) or "Done"; once the user keeps going it does not ask again in this sitting until the level is a good time or better again, and meanwhile takes the next card by working ahead.
+// - The scheduler's own pick is asked for with `stop_below_good`: below a good time, and not finishing cards in their first day, the core puts no card up and says so, from the survey it would have picked from, and the screen offers "Keep going" (`review_ahead`: the cards still on offer, then cards ahead of time) or "Done". Once the user keeps going it does not ask again in this sitting until a card comes with the level a good time or better, and meanwhile takes the next card by working ahead. A sitting begun from Home below a good time is kept going from its first card: the owner chose to sit down then.
 
 import { focusLapsesCreate } from "./focus-lapses";
 import type {
@@ -22,7 +22,7 @@ import type {
   ReviewPreviousCard,
   ReviewReason,
 } from "./generated/ipc";
-import { indicatorBelowGood } from "./home-model";
+import { cardsText, indicatorBelowGood } from "./home-model";
 import { type CommandRun, ErrorCommand } from "./ipc";
 import type { SoundPlayer } from "./sound-player";
 
@@ -407,10 +407,21 @@ export type ReviewDeps = TimerClock & {
   onLeave(): void;
 };
 
+/** How a sitting begins: on the scheduler's pick or, with `newCard`, a new card; with `keepGoing` (Home was below a good time), kept going from the start. */
+export type ReviewOpening = { readonly newCard: boolean; readonly keepGoing: boolean };
+
+/** The below-good prompt's offer, saying what "Keep going" will show: the cards still on offer, then cards ahead of time. */
+export function reviewKeepGoingText(indicator: Indicator): string {
+  const cards = indicator.on_offer_cards;
+  return cards === 0
+    ? "Nothing is left on offer. Stop here, or keep going with cards ahead of time."
+    : `Stop here, or keep going: ${cardsText(cards)} ${cards === 1 ? "is" : "are"} still on offer, and after ${cards === 1 ? "it" : "them"}, cards ahead of time.`;
+}
+
 export type ReviewController = {
   view(): ReviewView;
-  /** Asks for the first card: the scheduler's pick, or with `newCard` a new card. */
-  start(newCard: boolean): Promise<void>;
+  /** Asks for the first card. */
+  start(opening: ReviewOpening): Promise<void>;
   key(event: ReviewKeyEvent): Promise<void>;
   /** A button pressed at `timeMs`. */
   act(action: ReviewAction, timeMs: number): Promise<void>;
@@ -437,7 +448,7 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
   let timerCancel: (() => void) | undefined;
   let finished = false;
   let closing: Promise<void> | undefined;
-  /** The user chose to keep going below a good time; cleared when the level is a good time again. */
+  /** The user chose to keep going below a good time, or sat down below one; cleared when a step comes with the level a good time or better. */
   let keepGoing = false;
   const lapses = focusLapsesCreate(deps.away());
 
@@ -502,6 +513,13 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
   function present(next: ReviewNext): void {
     deps.sounds.stop();
     lapses.stop();
+    if (next.kind === "below-good") {
+      stateSet({ kind: "below-good", indicator: next.indicator });
+      return;
+    }
+    if (!indicatorBelowGood(next.kind === "nothing" ? next.indicator.level : next.card.indicator.level)) {
+      keepGoing = false;
+    }
     if (next.kind === "nothing") {
       stateSet({
         kind: "nothing",
@@ -516,43 +534,35 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
     stateSet({ kind: "question", card: next.card, frame: frame(next.card.question_document), shown: false });
   }
 
-  const ASK_COMMANDS = { next: "review_next", new: "review_new", ahead: "review_ahead" } as const;
+  type Ask = "next" | "new" | "ahead";
 
-  async function next_(ask: keyof typeof ASK_COMMANDS): Promise<void> {
+  /** The step for `ask`; the scheduler's own pick asked to stop below a good time unless the user keeps going. */
+  function askRun(ask: Ask): Promise<ReviewNext> {
+    switch (ask) {
+      case "next":
+        return deps.run("review_next", { stop_below_good: !keepGoing });
+      case "new":
+        return deps.run("review_new", null);
+      case "ahead":
+        return deps.run("review_ahead", null);
+      default:
+        throw new Error(`unhandled ask ${JSON.stringify(ask satisfies never)}`);
+    }
+  }
+
+  async function next_(ask: Ask): Promise<void> {
     stateSet({ kind: "loading" });
     try {
-      present(await deps.run(ASK_COMMANDS[ask], null));
+      present(await askRun(ask));
     } catch (error) {
       deps.onError(error);
       stateSet({ kind: "failed" });
     }
   }
 
-  /** After a review: the next card, unless the indicator says it is below a good time (and no first day is being finished), when the user is asked first, unless they already chose to keep going. */
+  /** After a review: working ahead while the user keeps going, otherwise the scheduler's own pick, which the core answers with the prompt below a good time. */
   async function afterReview(): Promise<void> {
-    stateSet({ kind: "loading" });
-    let indicator: Indicator;
-    try {
-      indicator = await deps.run("review_indicator", null);
-    } catch (error) {
-      deps.onError(error);
-      stateSet({ kind: "failed" });
-      return;
-    }
-    if (!indicatorBelowGood(indicator.level)) {
-      keepGoing = false;
-      await next_("next");
-      return;
-    }
-    if (indicator.finishing !== undefined) {
-      await next_("next");
-      return;
-    }
-    if (keepGoing) {
-      await next_("ahead");
-      return;
-    }
-    stateSet({ kind: "below-good", indicator });
+    await next_(keepGoing ? "ahead" : "next");
   }
 
   /** Takes down the card up, sending the lapses since the last step; throws if the core refused. */
@@ -841,7 +851,10 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
 
   return {
     view,
-    start: (newCard) => stepRun(() => next_(newCard ? "new" : "next")),
+    start: (opening) => {
+      keepGoing = opening.keepGoing;
+      return stepRun(() => next_(opening.newCard ? "new" : "next"));
+    },
     key(event) {
       const action = reviewKeyEventAction(reviewActions(state, undoAvailable), event);
       return action === undefined ? Promise.resolve() : act(action, deps.eventTime(event.timeStamp));

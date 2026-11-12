@@ -98,7 +98,7 @@ fn run(seed: u64, steps: usize, mut fixture: AnkiFixture) -> Reached {
         let action = rng.below(24);
         let label = format!("seed {seed} step {step} action {action}");
         match action {
-            0 | 1 => acceptable(session.review_next(), &label),
+            0 | 1 => acceptable(session.review_next(false), &label),
             2 => acceptable(session.review_new(), &label),
             3 => acceptable(session.review_shown(rng.below(1_000) as i64), &label),
             4 => acceptable(
@@ -213,7 +213,7 @@ fn run(seed: u64, steps: usize, mut fixture: AnkiFixture) -> Reached {
             // A whole review, from whichever ask, so that cards get learned, lapse and return.
             _ => {
                 let next = match rng.below(3) {
-                    0 => session.review_next(),
+                    0 => session.review_next(false),
                     1 => session.review_ahead(),
                     _ => session.review_new(),
                 };
@@ -261,7 +261,7 @@ fn run(seed: u64, steps: usize, mut fixture: AnkiFixture) -> Reached {
     acceptable(session.review_abandon(None, Vec::new()), "the end");
     scene.clock.advance(13 * 3_600_000);
     for step in 0..4 {
-        if let Ok(SessionNext::Presented(_)) = session.review_next() {
+        if let Ok(SessionNext::Presented(_)) = session.review_next(false) {
             session.review_shown(1).unwrap();
             session
                 .review_reveal(EventRevealButton::Show, 2, Vec::new())
@@ -295,8 +295,8 @@ fn run(seed: u64, steps: usize, mut fixture: AnkiFixture) -> Reached {
         session.into_store(),
         ezber_core::template::MediaBase::new(SESSION_MEDIA_BASE).unwrap(),
     );
-    match fresh.review_next() {
-        Ok(SessionNext::Presented(_) | SessionNext::Nothing(_)) => {}
+    match fresh.review_next(false) {
+        Ok(SessionNext::Presented(_) | SessionNext::Nothing(_) | SessionNext::BelowGood(_)) => {}
         Err(error) => {
             panic!("seed {seed} (ended {phase:?}): a fresh session cannot schedule: {error:?}")
         }

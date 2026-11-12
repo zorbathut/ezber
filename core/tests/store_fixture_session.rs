@@ -7,7 +7,7 @@
 //! - `tests/fixtures/store-v1-session5/` was written by `store_fixture_v1_session5_write` below, by the version whose scheduler is named `paced` and records its constants, how many cards were on offer by reason and the pick's place: a lapse of a review card, a new card shown and abandoned while it waited, its lapse return ten minutes later failed, its second return ten minutes after that passed, and a card reviewed ahead of time on request.
 //! - `tests/fixtures/store-v1-session6/` was written by `store_fixture_v1_session6_write` below, by the version that brings new cards through a first day and admits them by the day's study: settings stating the confirmation delay randomised and a small target; two new cards, one in each arm of the confirmation-delay experiment, each shown, failed and passed (one failed twice), confirmed and held, the ten-minute one after a failed confirmation, then each reviewed for its follow-up when its hold ended (one passed, one failed: a lapse); and a new card asked for while the day's study and the first days under way left no room for one, whose confirmation, twelve hours late, ended its first day with no hold.
 //!
-//! - `tests/fixtures/store-v1-session7/` was written by `store_fixture_v1_session7_write` below, by the version that records what the usefulness indicator said with every review and abandonment: a deck of 41 learned cards long overdue, a due card reviewed while it was time to work now (the reference rate known, the card's own rate recorded); settings raising the minimum and the urgent cut-off; a new card asked for and failed, below a good time; its re-show a minute later picked while finishing it, and abandoned.
+//! - `tests/fixtures/store-v1-session7/` was written by `store_fixture_v1_session7_write` below, by the version that records what the usefulness indicator said with every review and abandonment: a deck of 41 learned cards long overdue, a due card reviewed while it was time to work now (the reference rate known and how it was taken, the card's own rate recorded); settings raising the minimum and the urgent cut-off; a new card asked for and failed, below a good time; its re-show a minute later picked while finishing it, and abandoned.
 //!
 //! A writer function is kept only as a record of how its fixture was made. The checked-in fixture is the truth: a writer run by a later version writes something different (other APIs, other fields), so it is never rerun to "update" a fixture, and it is not expected to reproduce one.
 
@@ -232,7 +232,7 @@ fn store_fixture_v1_session2_loads() {
             .is_some()
     );
     assert_eq!(session.live_verify().unwrap(), Vec::<String>::new());
-    session.review_next().unwrap();
+    session.review_next(false).unwrap();
 }
 
 /// Wrote the second fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p ezber-core --test store_fixture_session -- --ignored store_fixture_v1_session2_write`). Kept as a record of how it was made, updated only to compile; it no longer writes what the fixture holds (see the module documentation).
@@ -266,7 +266,7 @@ fn store_fixture_v1_session2_write() {
     session
         .model_fit(&[1], std::num::NonZeroUsize::new(1).unwrap())
         .unwrap();
-    let SessionNext::Presented(_) = session.review_next().unwrap() else {
+    let SessionNext::Presented(_) = session.review_next(false).unwrap() else {
         panic!("the learned card is due")
     };
     session.review_shown(1_800_000_100_000).unwrap();
@@ -408,7 +408,7 @@ fn store_fixture_v1_session3_loads() {
     assert_eq!(model.kept, None, "the refit kept a model no longer in use");
     assert!(model.fingerprint.is_ok());
     assert_eq!(session.live_verify().unwrap(), Vec::<String>::new());
-    session.review_next().unwrap();
+    session.review_next(false).unwrap();
 }
 
 /// Wrote the third fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p ezber-core --test store_fixture_session -- --ignored store_fixture_v1_session3_write`). Kept as a record of how it was made (see the module documentation).
@@ -431,7 +431,7 @@ fn store_fixture_v1_session3_write() {
     let threads = std::num::NonZeroUsize::new(4).unwrap();
     assert!(session.model_fit(&seeds, threads).unwrap().adopted);
     assert!(!session.model_fit(&seeds, threads).unwrap().adopted);
-    let SessionNext::Presented(_) = session.review_next().unwrap() else {
+    let SessionNext::Presented(_) = session.review_next(false).unwrap() else {
         panic!("the learned card is due")
     };
     session.review_shown(1_800_000_100_000).unwrap();
@@ -611,7 +611,7 @@ fn store_fixture_v1_session4_loads() {
     let new = session.predict(REVIEW_CARD_NEW_EARLY).unwrap();
     assert_eq!((new.first_exposures, new.lapses), (1, 0));
     assert_eq!(session.live_verify().unwrap(), Vec::<String>::new());
-    session.review_next().unwrap();
+    session.review_next(false).unwrap();
 }
 
 /// Wrote the fourth fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p ezber-core --test store_fixture_session -- --ignored store_fixture_v1_session4_write`). Kept as a record of how it was made (see the module documentation).
@@ -644,7 +644,7 @@ fn store_fixture_v1_session4_write() {
         let next = if new {
             session.review_new()
         } else {
-            session.review_next()
+            session.review_next(false)
         };
         let SessionNext::Presented(card) = next.unwrap() else {
             panic!("a card is up")
@@ -812,7 +812,7 @@ fn store_fixture_v1_session5_loads() {
     let outlook = session.peek(SchedulerAsk::Next).unwrap();
     assert_eq!(outlook.decision.survey.lapse_returns().pending, 0);
     assert_eq!(session.live_verify().unwrap(), Vec::<String>::new());
-    session.review_next().unwrap();
+    session.review_next(false).unwrap();
 }
 
 /// Wrote the fifth fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p ezber-core --test store_fixture_session -- --ignored store_fixture_v1_session5_write`). Kept as a record of how it was made (see the module documentation).
@@ -841,10 +841,13 @@ fn store_fixture_v1_session5_write() {
             .event
     };
     let presented = |next: SessionNext| match next {
+        SessionNext::BelowGood(below) => {
+            panic!("not asked to stop below a good time, got {below:?}")
+        }
         SessionNext::Presented(card) => card,
         SessionNext::Nothing(nothing) => panic!("expected a card, got {nothing:?}"),
     };
-    let card = presented(session.review_next().unwrap());
+    let card = presented(session.review_next(false).unwrap());
     assert_eq!(
         card.card_id,
         ezber_core::event::card_id_anki(REVIEW_CARD_LEARNED)
@@ -855,24 +858,24 @@ fn store_fixture_v1_session5_write() {
     };
     let lapse_ms = lapse.answered_received_ms.unwrap();
     // While the lapse waits: one new card shown and abandoned, the other learned, then the first.
-    let card = presented(session.review_next().unwrap());
+    let card = presented(session.review_next(false).unwrap());
     assert_eq!(
         card.card_id,
         ezber_core::event::card_id_anki(REVIEW_CARD_NEW_EARLY)
     );
     session.review_shown(1_800_000_103_000).unwrap();
     session.review_abandon(None, vec![]).unwrap();
-    presented(session.review_next().unwrap());
+    presented(session.review_next(false).unwrap());
     grade(&mut session, Grade::Good);
     scene.clock.advance(60_000);
-    let card = presented(session.review_next().unwrap());
+    let card = presented(session.review_next(false).unwrap());
     assert_eq!(
         card.card_id,
         ezber_core::event::card_id_anki(REVIEW_CARD_NEW_EARLY)
     );
     grade(&mut session, Grade::Good);
     scene.clock.set(lapse_ms + SCHEDULER_LAPSE_RETURN_MS);
-    let card = presented(session.review_next().unwrap());
+    let card = presented(session.review_next(false).unwrap());
     assert_eq!(
         card.scheduler.pick_reason,
         Some(EventSchedulerReason::LapseReturn)
@@ -884,7 +887,7 @@ fn store_fixture_v1_session5_write() {
     scene
         .clock
         .set(failed.answered_received_ms.unwrap() + SCHEDULER_LAPSE_RETURN_MS);
-    let card = presented(session.review_next().unwrap());
+    let card = presented(session.review_next(false).unwrap());
     assert_eq!(
         card.scheduler.pick_reason,
         Some(EventSchedulerReason::LapseReturn)
@@ -892,6 +895,9 @@ fn store_fixture_v1_session5_write() {
     grade(&mut session, Grade::Good);
     // Nothing due and no new card left: work ahead once a card's recall has fallen below the limit.
     let card = match session.review_ahead().unwrap() {
+        SessionNext::BelowGood(below) => {
+            panic!("not asked to stop below a good time, got {below:?}")
+        }
         SessionNext::Presented(card) => card,
         SessionNext::Nothing(nothing) => {
             scene.clock.set(nothing.nothing.next_at_ms.unwrap());
@@ -1088,7 +1094,7 @@ fn store_fixture_v1_session6_loads() {
         1
     );
     assert_eq!(session.live_verify().unwrap(), Vec::<String>::new());
-    session.review_next().unwrap();
+    session.review_next(false).unwrap();
 }
 
 /// Wrote the sixth fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p ezber-core --test store_fixture_session -- --ignored store_fixture_v1_session6_write`). Kept as a record of how it was made (see the module documentation).
@@ -1127,7 +1133,7 @@ fn store_fixture_v1_session6_write() {
     let review = |session: &mut Session, ask: SchedulerAsk, grade: Grade, think_ms: i64| {
         let next = match ask {
             SchedulerAsk::New => session.review_new(),
-            _ => session.review_next(),
+            _ => session.review_next(false),
         };
         let SessionNext::Presented(card) = next.unwrap() else {
             panic!("a card is up")
@@ -1222,7 +1228,7 @@ fn store_fixture_v1_session6_write() {
     // Twelve hours on: what is on offer, in order; the late card's follow-up passed, the early card's failed (a lapse).
     scene.clock.advance(12 * 3_600_000 + 15 * 60_000);
     let mut follow_ups = Vec::new();
-    while let SessionNext::Presented(card) = session.review_next().unwrap() {
+    while let SessionNext::Presented(card) = session.review_next(false).unwrap() {
         let reason = card.scheduler.pick_reason.clone().unwrap();
         let grade = if reason == EventSchedulerReason::LearningFollowup
             && card.card_id == ezber_core::event::card_id_anki(REVIEW_CARD_NEW_EARLY)
@@ -1295,6 +1301,7 @@ fn store_fixture_v1_session7_loads() {
             assert!(
                 indicator.memory_saving_minutes.is_some() && indicator.cost_day_card_days.is_some()
             );
+            assert_eq!(indicator.u_ref_kind.is_some(), indicator.u_ref.is_some());
             (
                 record.pick_reason.clone().unwrap(),
                 indicator.level.clone().unwrap(),
@@ -1333,12 +1340,44 @@ fn store_fixture_v1_session7_loads() {
             panic!("seq {}: the pick is made again", events[*index].seq)
         };
         let indicator = session.peek(SchedulerAsk::Next).unwrap().indicator.unwrap();
+        let again = ezber_core::session::indicator_record(&indicator, &pick).unwrap();
+        let read = record.indicator.as_ref().unwrap();
+        // Worked out again the numbers may differ in their last bits from the build that wrote them; what is read back is compared exactly below.
+        let close = |a: Option<f64>, b: Option<f64>| match (a, b) {
+            (Some(a), Some(b)) => (a - b).abs() <= 1e-12 * a.abs().max(b.abs()).max(1.0),
+            (a, b) => a == b,
+        };
+        let seq = events[*index].seq;
         assert_eq!(
-            record.indicator,
-            Some(ezber_core::session::indicator_record(&indicator, &pick).unwrap()),
-            "seq {}",
-            events[*index].seq
+            (&read.level, &read.u_ref_kind),
+            (&again.level, &again.u_ref_kind),
+            "seq {seq}"
         );
+        for (what, read_value, again_value) in [
+            (
+                "memory-saving minutes",
+                read.memory_saving_minutes,
+                again.memory_saving_minutes,
+            ),
+            ("urgent minutes", read.urgent_minutes, again.urgent_minutes),
+            (
+                "new-card minutes",
+                read.new_fit_minutes,
+                again.new_fit_minutes,
+            ),
+            ("reference rate", read.u_ref, again.u_ref),
+            ("card's rate", read.u, again.u),
+            (
+                "cost of waiting",
+                read.cost_day_card_days,
+                again.cost_day_card_days,
+            ),
+        ] {
+            assert!(
+                close(read_value, again_value),
+                "seq {seq}: {what} {read_value:?} against {again_value:?}"
+            );
+        }
     }
     let mut exported = Vec::new();
     event_export_jsonl(&events, &mut exported).unwrap();
@@ -1359,7 +1398,7 @@ fn store_fixture_v1_session7_loads() {
             .is_some()
     );
     assert_eq!(session.live_verify().unwrap(), Vec::<String>::new());
-    session.review_next().unwrap();
+    session.review_next(false).unwrap();
 }
 
 /// Wrote the seventh fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p ezber-core --test store_fixture_session -- --ignored store_fixture_v1_session7_write`). Kept as a record of how it was made (see the module documentation).
@@ -1378,6 +1417,9 @@ fn store_fixture_v1_session7_write() {
     let scene = SessionScene::with_fixture(&support::AnkiFixture::review_deck_wide(40));
     let mut session = scene.session();
     let level = |next: &SessionNext| match next {
+        SessionNext::BelowGood(below) => {
+            panic!("not asked to stop below a good time, got {below:?}")
+        }
         SessionNext::Presented(card) => (
             card.scheduler.pick_reason.clone().unwrap(),
             card.scheduler.indicator.clone().unwrap().level.unwrap(),
@@ -1394,7 +1436,7 @@ fn store_fixture_v1_session7_write() {
             .review_grade(grade, false, 1_800_000_101_200, 1_800_000_102_000, vec![])
             .unwrap();
     };
-    let next = session.review_next().unwrap();
+    let next = session.review_next(false).unwrap();
     assert_eq!(
         level(&next),
         (EventSchedulerReason::Due, EventIndicatorLevel::WorkNow)
@@ -1414,7 +1456,7 @@ fn store_fixture_v1_session7_write() {
     );
     answer(&mut session, Grade::Again);
     scene.clock.advance(60_000);
-    let next = session.review_next().unwrap();
+    let next = session.review_next(false).unwrap();
     assert_eq!(
         level(&next),
         (

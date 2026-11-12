@@ -1,17 +1,18 @@
 //! How long the owner takes to answer a card, by outcome, from his own log: the expected minutes of a review that the usefulness indicator counts work in (`indicator`).
 //!
-//! **Observations.** Every graded row of Anki's current revlog (ease 1 to 4, cram rows included: an answer is an answer), its `time` column capped at `ANSWER_TIME_CAP_MS` (Anki caps it there by default, and Ezber's own study time is capped there too); a row with a negative time is left out and counted. And every Ezber review a person made (not `scripted`), timed as study time times it (`study::StudyShowing::of_review`: from the question shown to the answer, by the core's receipt times, less the time the window was unfocused, capped likewise). A review the history leaves out for an unusable grade is left out here too.
+//! **Observations.** Answers in the review phase only, as the indicator counts the minutes of due cards: a first showing and a first day's steps take a different time. Every graded row of Anki's current revlog of kind Review (`history::ANKI_KIND_REVIEW`; Learning, Relearning, Filtered (cram) and Manual rows are left out), rows of cards no longer in the collection included, its `time` column capped at `ANSWER_TIME_CAP_MS` (Anki caps it there by default, and Ezber's own study time is capped there too); a row with a negative time is left out and counted. And every Ezber review a person made (not `scripted`) of a card past its first day (`history::HistoryCard::ezber_past_first_day`, so a card whose history cannot be built contributes none), timed as study time times it (`study::StudyShowing::of_review`: from the question shown to the answer, by the core's receipt times, less the time the window was unfocused, capped likewise). A review the history leaves out for an unusable grade is left out here too.
 //!
 //! **Outcome.** Anki's Again is not recalled, its other grades recalled. An Ezber review is not recalled when the model counts it so (`history::HistoryInForce::model_grade`: Again, a stuck press or a guess), after its corrections, the latest in the log winning for each of the grade and the mark; a correction with an unusable grade is left out, as the history leaves it out.
 //!
-//! **Medians.** Of each outcome, the median in whole milliseconds (an even count takes the mean of the middle two). With fewer than `ANSWER_TIME_OBSERVATIONS_MIN` observations in all, or none of one outcome, `ANSWER_TIME_DEFAULT_SECONDS` stands for both, and the result says so.
+//! **Medians.** Of each outcome, the median in whole milliseconds (an even count takes the mean of the middle two), floored at `ANSWER_TIME_FLOOR_SECONDS`. With fewer than `ANSWER_TIME_OBSERVATIONS_MIN` observations in all, or none of one outcome, `ANSWER_TIME_DEFAULT_SECONDS` stands for both, and the result says so.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::anki_read::AnkiRevlog;
+use crate::card_history::CardInputs;
 use crate::event::{EventReview, EventReviewCorrection};
 use crate::event_ledger::{EventLedger, LedgerEntry};
-use crate::history::{Grade, HistoryInForce};
+use crate::history::{ANKI_KIND_REVIEW, Grade, HistoryInForce};
 use crate::study::{STUDY_SHOWING_MAX_MS, StudyShowing};
 
 /// Fewer observations than this, in all, and the medians are not trusted.
@@ -19,6 +20,9 @@ pub const ANSWER_TIME_OBSERVATIONS_MIN: usize = 200;
 
 /// **[guess]** The answer seconds used for either outcome until the log holds enough of the owner's own.
 pub const ANSWER_TIME_DEFAULT_SECONDS: f64 = 6.0;
+
+/// The least either median is taken as, so that a review never takes no time.
+pub const ANSWER_TIME_FLOOR_SECONDS: f64 = 0.5;
 
 /// The longest an observation counts, as Anki and Ezber's study time cap it.
 pub const ANSWER_TIME_CAP_MS: i64 = STUDY_SHOWING_MAX_MS;
@@ -65,15 +69,24 @@ pub struct AnswerTimes {
     anki_not_recalled: Vec<i64>,
     /// Anki's graded rows with a negative time, left out.
     pub anki_excluded: usize,
-    /// Ezber's, by review event id.
+    /// Ezber's, by review event id, whatever the card's phase.
     ezber: BTreeMap<String, AnswerEzber>,
+    /// Of each card with Ezber reviews, the review event ids of those made past its first day: only these of `ezber` count.
+    ezber_past_first_day: BTreeMap<i64, BTreeSet<String>>,
 }
 
 impl AnswerTimes {
     /// The observations of the current revlog and the log.
-    pub fn from_log(revlog: &[AnkiRevlog], ledger: &EventLedger) -> AnswerTimes {
+    pub fn from_log(
+        revlog: &[AnkiRevlog],
+        ledger: &EventLedger,
+        cards: &BTreeMap<i64, CardInputs>,
+    ) -> AnswerTimes {
         let mut times = AnswerTimes::default();
         for row in revlog {
+            if row.kind != ANKI_KIND_REVIEW {
+                continue;
+            }
             let Some(grade) = Grade::from_rating(row.ease) else {
                 continue;
             };
@@ -113,7 +126,32 @@ impl AnswerTimes {
                 Step::Correction(entry) => times.correction_add(&entry.payload),
             }
         }
+        for (card_id, inputs) in cards {
+            times.card_update(*card_id, inputs);
+        }
         times
+    }
+
+    /// Takes which of a card's Ezber reviews were made past its first day from its inputs as they now stand; after each review or correction of the card, as either can move its later reviews into or out of its first day.
+    pub fn card_update(&mut self, card_id: i64, inputs: &CardInputs) {
+        // A history that cannot be built leaves its reviews' phases unknown, so none counts; an eligible card's is reported among the excluded cards.
+        let past: BTreeSet<String> = match inputs.history(card_id) {
+            Ok(history) => {
+                let seqs: BTreeSet<i64> = history.ezber_past_first_day().iter().copied().collect();
+                inputs
+                    .reviews
+                    .iter()
+                    .filter(|review| seqs.contains(&review.seq))
+                    .map(|review| review.review_id.clone())
+                    .collect()
+            }
+            Err(_) => BTreeSet::new(),
+        };
+        if past.is_empty() {
+            self.ezber_past_first_day.remove(&card_id);
+        } else {
+            self.ezber_past_first_day.insert(card_id, past);
+        }
     }
 
     /// Adds a review, which comes after every event already added in the log.
@@ -166,7 +204,16 @@ impl AnswerTimes {
     pub fn seconds(&self) -> AnswerSeconds {
         let mut ezber_recalled = Vec::new();
         let mut ezber_not_recalled = Vec::new();
-        for observation in self.ezber.values() {
+        let past: BTreeSet<&str> = self
+            .ezber_past_first_day
+            .values()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        for (event_id, observation) in &self.ezber {
+            if !past.contains(event_id.as_str()) {
+                continue;
+            }
             if observation.in_force.model_grade() == Grade::Again {
                 ezber_not_recalled.push(observation.active_ms);
             } else {
@@ -193,8 +240,8 @@ impl AnswerTimes {
             };
         }
         AnswerSeconds {
-            recalled: median_ms(recalled) / 1_000.0,
-            not_recalled: median_ms(not_recalled) / 1_000.0,
+            recalled: (median_ms(recalled) / 1_000.0).max(ANSWER_TIME_FLOOR_SECONDS),
+            not_recalled: (median_ms(not_recalled) / 1_000.0).max(ANSWER_TIME_FLOOR_SECONDS),
             source: AnswerSecondsSource::Measured,
             observations_recalled,
             observations_not_recalled,

@@ -1,6 +1,7 @@
 <script lang="ts">
 import type { AppModel } from "./app-model.svelte";
 import {
+  cardsText,
   homeNotices,
   INDICATOR_NOTE,
   importPathInitial,
@@ -111,6 +112,7 @@ function count(value: number | undefined): string {
       {@const indicator = outlook.indicator}
       {@const intake = intakeText(outlook.intake, outlook.new_available, nowMs)}
       <p class="level" data-indicator-level={indicator.finishing === undefined ? indicator.level : "finishing"}><strong>{indicatorHeadline(indicator)}</strong></p>
+      <p class="muted" data-indicator-as-of>As of {timeLocalText(indicator.now_ms, nowMs)}.</p>
       <ul class="numbers" data-indicator>
         {#each indicatorLines(indicator, nowMs) as line, index (index)}
           <li>{line}</li>
@@ -118,15 +120,13 @@ function count(value: number | undefined): string {
       </ul>
       {#if intake !== undefined}<p data-intake>{intake}</p>{/if}
       {#if outlook.kind === "ready"}
-        <p class="muted" data-outlook="ready">{outlook.eligible} cards scheduled by Ezber.</p>
+        <p class="muted" data-outlook="ready">{cardsText(outlook.eligible)} scheduled by Ezber.</p>
         <button type="button" class="primary" data-action="start" disabled={busy} onclick={() => run(app.reviewStart(false))}>Start</button>
         {#if outlook.new_available > 0 && outlook.ready > 0}
           <button type="button" data-action="new-card" disabled={busy} onclick={() => run(app.reviewStart(true))}>New card ({outlook.new_available} available)</button>
         {/if}
       {:else}
-        <p class="muted" data-outlook="nothing">
-          Nothing on offer now{outlook.next_at_ms !== undefined ? `; the next card at ${timeLocalText(outlook.next_at_ms, nowMs)}` : "; no card is scheduled to come due"}. {outlook.eligible} cards scheduled by Ezber.
-        </p>
+        <p class="muted" data-outlook="nothing">{cardsText(outlook.eligible)} scheduled by Ezber.</p>
         {#if outlook.new_available > 0}
           <button type="button" data-action="new-card" disabled={busy} onclick={() => run(app.reviewStart(true))}>New card ({outlook.new_available} available)</button>
         {/if}
@@ -135,7 +135,7 @@ function count(value: number | undefined): string {
     {/if}
     {#if notices.length > 0}
       <details class="notices">
-        <summary>{notices.length} notices</summary>
+        <summary>{notices.length} {notices.length === 1 ? "notice" : "notices"}</summary>
         <ul>
           {#each notices as line, index (index)}
             <li>{line}</li>

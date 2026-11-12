@@ -243,9 +243,16 @@ pub struct HistoryCard {
     lapses: usize,
     failure_since_lapse: Option<HistoryFailure>,
     learning: Option<HistoryLearning>,
+    /// The places in the log (`seq`) of the Ezber reviews made with a run open and its first day over, in log order.
+    ezber_past_first_day: Vec<i64>,
 }
 
 impl HistoryCard {
+    /// The places in the log (`seq`) of the Ezber reviews made of the card past its first day: with a run open whose first day was over before the review. Never a first exposure, nor a review of a first day, the one that ends it included.
+    pub fn ezber_past_first_day(&self) -> &[i64] {
+        &self.ezber_past_first_day
+    }
+
     pub fn instances(&self) -> &[HistoryInstance] {
         &self.instances
     }
@@ -333,6 +340,7 @@ impl HistoryCard {
         let mut learning: Option<HistoryLearning> = None;
         // Whether an Anki Learning row here would continue the run rather than start one.
         let mut learning_continues = false;
+        let mut ezber_past_first_day = Vec::new();
         for entry in entries {
             match entry {
                 Entry::Anki(row) => {
@@ -380,6 +388,9 @@ impl HistoryCard {
                     seq,
                     grade,
                 } => {
+                    if open && learning.is_none() {
+                        ezber_past_first_day.push(seq);
+                    }
                     if open {
                         let run = &instance_last(&mut instances).reviews;
                         let recalled = run.iter().any(|review| review.grade != Grade::Again);
@@ -419,6 +430,7 @@ impl HistoryCard {
             lapses,
             failure_since_lapse,
             learning: if open { learning } else { None },
+            ezber_past_first_day,
         })
     }
 

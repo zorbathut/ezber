@@ -936,7 +936,15 @@ event_vocabulary!(
     }
 );
 
-/// What the usefulness indicator said at a decision, so that what the user was told is on record (`indicator::Indicator`). Amounts are in minutes at the expected minutes per card; rates in card-days per minute. Each field is optional only so that a record missing one still loads; this version's writer states every one but `u_ref`, absent when the reference rate was unknown, and `u`, stated exactly on a pick of a due card.
+event_vocabulary!(
+    /// How an indicator's reference rate was taken.
+    EventIndicatorReference {
+        /// The median over the collection's cards past their first day of the rate at the moment each comes due (`indicator::indicator_reference`).
+        CollectionMedian = "collection-median",
+    }
+);
+
+/// What the usefulness indicator said at a decision, so that what the user was told is on record (`indicator::Indicator`). Amounts are in minutes at the expected minutes per card; rates in card-days per minute. Each field is optional only so that a record missing one still loads; this version's writer states every one but `u_ref` and `u_ref_kind`, absent when the reference rate was unknown, and `u`, stated exactly on a pick of a due card.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EventSchedulerIndicator {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -953,6 +961,9 @@ pub struct EventSchedulerIndicator {
     /// The reference rate the urgent cut-off is a multiple of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub u_ref: Option<f64>,
+    /// How `u_ref` was taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub u_ref_kind: Option<EventIndicatorReference>,
     /// The picked card's own rate, for a due pick.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub u: Option<f64>,
@@ -963,7 +974,7 @@ pub struct EventSchedulerIndicator {
     pub extra: EventExtra,
 }
 
-/// A record's indicator: a level this version knows, every amount stated, every number finite and not negative, and the card's own rate exactly on a due pick.
+/// A record's indicator: a level this version knows, every amount stated, every number finite, minutes and the reference rate not negative, the reference rate's kind known and stated exactly with it, and the card's own rate exactly on a due pick.
 fn scheduler_indicator_check(
     record: &EventSchedulerRecord,
     indicator: &EventSchedulerIndicator,
@@ -984,11 +995,14 @@ fn scheduler_indicator_check(
             return Err(format!("an indicator states its {what}"));
         }
     }
-    let optional = [
+    // A card whose review now would leave less recalled over the day than none has a negative rate and cost of waiting; only minutes and the reference rate cannot be negative.
+    let not_negative = [
+        ("memory-saving minutes", indicator.memory_saving_minutes),
+        ("urgent minutes", indicator.urgent_minutes),
+        ("new-card minutes", indicator.new_fit_minutes),
         ("reference rate", indicator.u_ref),
-        ("card's rate", indicator.u),
     ];
-    for (what, value) in stated.into_iter().chain(optional) {
+    for (what, value) in not_negative {
         if let Some(value) = value
             && !(value.is_finite() && value >= 0.0)
         {
@@ -996,6 +1010,28 @@ fn scheduler_indicator_check(
                 "an indicator's {what} of {value} is not a finite number of 0 or more"
             ));
         }
+    }
+    let signed = [
+        ("cost of waiting a day", indicator.cost_day_card_days),
+        ("card's rate", indicator.u),
+    ];
+    for (what, value) in signed {
+        if let Some(value) = value
+            && !value.is_finite()
+        {
+            return Err(format!(
+                "an indicator's {what} of {value} is not a finite number"
+            ));
+        }
+    }
+    if let Some(kind) = &indicator.u_ref_kind {
+        kind.known()?;
+    }
+    if indicator.u_ref.is_some() != indicator.u_ref_kind.is_some() {
+        return Err(
+            "an indicator states how its reference rate was taken exactly when it states one"
+                .to_string(),
+        );
     }
     let due = record.pick_reason == Some(EventSchedulerReason::Due);
     if indicator.u.is_some() != due {

@@ -4,7 +4,7 @@
 //
 // Since the indicator, a review screen that stops below a good time to ask is told to keep going, so the steps follow one another as before.
 //
-// Script `indicator`: the usefulness indicator's states, on the scene `selfdrive_scene_indicator_write` writes (many cards long overdue). Home at work now; the urgent cut-off raised through the settings form, Home at a good time; the minimum raised, Home below a good time; start, show the answer, Good, and the review screen's below-good prompt; Keep going (`k`), the card worked ahead; back, ask for a new card, fail it, and the next card's header while finishing it in learning; back, Home finishing. Each settings change is written to the store, so run it on a scratch copy.
+// Script `indicator`: the usefulness indicator's states, on the scene `selfdrive_scene_indicator_write` writes (many cards long overdue). Home at work now; the urgent cut-off raised through the settings form, Home at a good time; a minimum or maximum just past the memory-saving work, Home with the figure kept to its side of it; the minimum just under the work, Home at a good time; start, show the answer, Good, and the review screen's below-good prompt; Keep going (`k`), the next card; back, Home below a good time; start again, Good, and the next card with no prompt (sat down below a good time); back, ask for a new card, fail it, and the next card's header while finishing it in learning; back, Home finishing. Each settings change is written to the store, so run it on a scratch copy.
 //
 // The scene: the collection `selfdrive_scene_write` writes (`app/src-tauri/tests/selfdrive_scene.rs`), its Turkish deck handed over and a model loaded. Where the script needs the next question at once, after a guessed card, a card never shown must be on offer, since a failed card comes back only after its re-show gap and a lapse later still; the script checks that before it relies on it.
 
@@ -193,6 +193,15 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     return done();
   };
   const level = () => document.querySelector("[data-indicator-level]")?.getAttribute("data-indicator-level") ?? "none";
+  const homeText = () => document.querySelector("[data-indicator]")?.textContent ?? "";
+  /** The memory-saving minutes Home shows the indicator for. */
+  const homeMinutes = (): number => {
+    const outlook = app.model.status?.outlook;
+    if (outlook === undefined || outlook.kind === "unavailable") {
+      throw new Error("Home has no indicator");
+    }
+    return outlook.indicator.memory_saving_minutes;
+  };
   const compact = () => document.querySelector("[data-indicator-compact]")?.textContent?.trim() ?? "(no compact line)";
 
   /** Saves one setting through the form and waits for Home to show the level it gives. */
@@ -210,8 +219,20 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     await snap("home-work-now");
     await settingSave("urgent-reference-multiple", "100", "good-time");
     await snap("home-good-time");
-    await settingSave("amount-min-minutes", "30", "below-good");
-    await snap("home-below-good");
+    // A limit just past the memory-saving work, on the side its rounding to a decimal would reach: the figure keeps to its side.
+    const minutes = homeMinutes();
+    if (Number(minutes.toFixed(1)) > minutes) {
+      await settingSave("amount-min-minutes", (minutes + 0.001).toFixed(3), "below-good");
+      log(`rounding: ${homeText()}`);
+      await snap("home-rounding");
+    } else {
+      await settingSave("amount-max-minutes", (minutes - 0.001).toFixed(3), "work-now");
+      log(`rounding: ${homeText()}`);
+      await snap("home-rounding");
+      await settingSave("amount-max-minutes", "30", "good-time");
+    }
+    // A minimum a review falls below: a good time on Home, and after the first review the prompt.
+    await settingSave("amount-min-minutes", (homeMinutes() - 0.03).toFixed(3), "good-time");
     await click("start");
     await waitFor("a question on screen", questionShown);
     log(`header: ${compact()}`);
@@ -225,6 +246,20 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     await waitFor("a card worked ahead", questionShown);
     log(`kept going: ${describe()}; header ${compact()}`);
     await snap("review-keep-going");
+    await click("back");
+    await waitFor("the home screen below a good time", () => homeReady() && level() === "below-good");
+    log(`home: ${homeText()}`);
+    await snap("home-below-good");
+    // Sat down below a good time: kept going from the first card, with no prompt after it.
+    await click("start");
+    await waitFor("a question on screen", questionShown);
+    const first = frameGeneration();
+    key(" ");
+    await waitFor("the answer on screen", answerLoaded("show"));
+    key("3");
+    await waitFor("the next question, not the prompt", () => (questionShown() && frameGeneration() > first + 1) || (idle() && review()?.kind === "below-good"));
+    log(`sat down below a good time, after the first review: ${describe()}; header ${compact()}`);
+    await snap("review-sat-down-below-good");
     await click("back");
     await waitFor("the home screen again", homeReady);
     await click("new-card");

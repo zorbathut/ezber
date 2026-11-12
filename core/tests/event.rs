@@ -1,10 +1,10 @@
 //! The persisted event kinds: each round trips through its typed view, keeps fields and vocabulary values it does not know (at the top and in nested objects) as their exact text, and treats only the fields added later as optional. Rules across fields and ranges of values are the writer's to enforce (`event_write_check`); the reader takes whatever has the right types, so a later writer's data always loads.
 
 use ezber_core::event::{
-    EventBody, EventDeckHandover, EventIndicatorLevel, EventModelFit, EventModelFitKept,
-    EventPayload, EventRevealButton, EventReview, EventReviewAbandoned, EventReviewCorrection,
-    EventSchedulerReason, EventSettings, card_id_anki, card_id_anki_parse, event_payload_parse,
-    event_payload_write, event_write_check,
+    EventBody, EventDeckHandover, EventIndicatorLevel, EventIndicatorReference, EventModelFit,
+    EventModelFitKept, EventPayload, EventRevealButton, EventReview, EventReviewAbandoned,
+    EventReviewCorrection, EventSchedulerReason, EventSettings, card_id_anki, card_id_anki_parse,
+    event_payload_parse, event_payload_write, event_write_check,
 };
 use serde_json::{Value, json};
 
@@ -265,6 +265,7 @@ fn indicator_json(level: &str, u: Option<f64>) -> Value {
         "urgent_minutes": 0.0,
         "new_fit_minutes": 0.65,
         "u_ref": 0.9258,
+        "u_ref_kind": "collection-median",
         "cost_day_card_days": 0.375
     });
     if let Some(u) = u {
@@ -1732,11 +1733,28 @@ fn the_indicator_s_record_round_trips_keeping_what_a_later_version_adds() {
     );
     assert_eq!(indicator.extra.get("efficiency_90_minutes"), Some("4.5"));
     assert_eq!((indicator.u, indicator.u_ref), (Some(2.5), Some(0.9258)));
+    assert_eq!(
+        indicator.u_ref_kind,
+        Some(EventIndicatorReference::CollectionMedian)
+    );
     // A level this version does not write: the writer refuses it.
     writer_refuses(EventReview::KIND, review);
     assert_eq!(
         EventIndicatorLevel::WORDS,
         ["work-now", "good-time", "below-good", "finishing"]
+    );
+    assert_eq!(EventIndicatorReference::WORDS, ["collection-median"]);
+    // A way of taking the reference this version does not know loads, and is kept.
+    let mut later = review_due_json();
+    later["scheduler"]["indicator"]["u_ref_kind"] = json!("deck-median");
+    let EventBody::Review(parsed) =
+        EventBody::parse(EventReview::KIND, &later.to_string()).unwrap()
+    else {
+        panic!("a review")
+    };
+    assert_eq!(
+        parsed.scheduler.indicator.unwrap().u_ref_kind,
+        Some(EventIndicatorReference::Other("deck-median".to_string()))
     );
 }
 
@@ -1764,7 +1782,7 @@ fn records_written_before_the_indicator_load_without_it_and_one_missing_fields_l
 }
 
 #[test]
-fn the_writer_states_every_amount_finite_and_not_negative_and_the_card_s_rate_exactly_on_a_due_pick()
+fn the_writer_states_every_amount_finite_and_the_minutes_not_negative_and_the_card_s_rate_exactly_on_a_due_pick()
  {
     assert!(written_ok(EventReview::KIND, &review_due_json()));
     for field in [
@@ -1787,7 +1805,22 @@ fn the_writer_states_every_amount_finite_and_not_negative_and_the_card_s_rate_ex
         .as_object_mut()
         .unwrap()
         .remove("u_ref");
+    writer_refuses(EventReview::KIND, unknown.clone());
+    unknown["scheduler"]["indicator"]
+        .as_object_mut()
+        .unwrap()
+        .remove("u_ref_kind");
     assert!(written_ok(EventReview::KIND, &unknown));
+    // A reference rate states how it was taken; a way this version does not know is refused.
+    let mut kindless = review_due_json();
+    kindless["scheduler"]["indicator"]
+        .as_object_mut()
+        .unwrap()
+        .remove("u_ref_kind");
+    writer_refuses(EventReview::KIND, kindless);
+    let mut kind_other = review_due_json();
+    kind_other["scheduler"]["indicator"]["u_ref_kind"] = json!("deck-median");
+    writer_refuses(EventReview::KIND, kind_other);
     for field in [
         "memory_saving_minutes",
         "urgent_minutes",
@@ -1798,7 +1831,12 @@ fn the_writer_states_every_amount_finite_and_not_negative_and_the_card_s_rate_ex
     ] {
         let mut negative = review_due_json();
         negative["scheduler"]["indicator"][field] = json!(-0.5);
-        writer_refuses(EventReview::KIND, negative);
+        // A card whose review would lose memory has a negative rate and cost, which is the truth.
+        if matches!(field, "u" | "cost_day_card_days") {
+            assert!(written_ok(EventReview::KIND, &negative), "{field} of -0.5");
+        } else {
+            writer_refuses(EventReview::KIND, negative);
+        }
         let mut zero = review_due_json();
         zero["scheduler"]["indicator"][field] = json!(0.0);
         assert!(written_ok(EventReview::KIND, &zero), "{field} of 0");

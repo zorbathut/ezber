@@ -1,14 +1,18 @@
-//! The usefulness indicator: κ and the day's gain against hand-checked values and a finer integration, the reference rate, each level's boundary, what counts and what does not, the cost of waiting and its half, decks, and the walk-throughs of stage 0 read through this stage's rules.
+//! The usefulness indicator: κ and the day's gain against hand-checked values and a finer integration, the reference rate, each level's boundary, what counts and what does not, the cost of waiting and its half, decks, and a week away replayed through the session.
+
+mod support;
 
 use ezber_core::answer_time::{AnswerSeconds, AnswerSecondsSource};
+use ezber_core::event::EventRevealButton;
 use ezber_core::history::{Grade, HistoryInstance, HistoryReview};
 use ezber_core::indicator::{
-    INDICATOR_HALF_LISTED_MAX, INDICATOR_KAPPA_EXPONENT, INDICATOR_PANEL_FIRST_DAYS,
-    INDICATOR_REFERENCE_CARDS_MIN, INDICATOR_URGENT_MINUTES_MIN, Indicator, IndicatorAmounts,
-    IndicatorCrossing, IndicatorDay, IndicatorDeck, IndicatorDeckIntake, IndicatorEfficiency,
-    IndicatorFinishing, IndicatorInput, IndicatorLevel, IndicatorMemory, IndicatorReference,
-    IndicatorReturning, IndicatorSettings, indicator_crossing, indicator_day, indicator_integrate,
-    indicator_kappa, indicator_level, indicator_read, indicator_reference,
+    INDICATOR_HALF_LISTED_MAX, INDICATOR_KAPPA_EXPONENT, INDICATOR_LONG_RANGE_DUE_DAYS,
+    INDICATOR_PANEL_FIRST_DAYS, INDICATOR_REFERENCE_CARDS_MIN, INDICATOR_URGENT_MINUTES_MIN,
+    Indicator, IndicatorAmounts, IndicatorCrossing, IndicatorDay, IndicatorDeck,
+    IndicatorDeckIntake, IndicatorEfficiency, IndicatorFinishing, IndicatorInput, IndicatorLevel,
+    IndicatorMemory, IndicatorReference, IndicatorReturning, IndicatorSettings, indicator_cost_day,
+    indicator_crossing, indicator_day, indicator_due, indicator_integrate, indicator_kappa,
+    indicator_level, indicator_read, indicator_reference,
 };
 use ezber_core::model::{MODEL_DAY_MS, MODEL_DEFAULT_PARAMETERS, Model, ModelCrossing, ModelState};
 use ezber_core::scheduler::{
@@ -16,7 +20,9 @@ use ezber_core::scheduler::{
     SchedulerIntakeState, SchedulerKind, SchedulerMemory, SchedulerOffer, SchedulerOffered,
     SchedulerPaced, SchedulerPhase, SchedulerSurvey, SchedulerWait, SchedulerWaiting,
 };
+use ezber_core::session::{Session, SessionNext};
 use ezber_core::study::StudyLog;
+use support::{AnkiFixture, ClockManual, SessionScene};
 
 const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
@@ -127,12 +133,17 @@ struct DueCard {
 
 fn due_card(model: &Model, card_id: &str, reviews: &[(i64, Grade)], last_ago_ms: i64) -> DueCard {
     let state = state_of(model, reviews);
+    let last_review_ms = NOW_MS - last_ago_ms;
     DueCard {
         card_id: card_id.to_string(),
         memory: IndicatorMemory {
             card_id: card_id.to_string(),
             state,
-            last_review_ms: NOW_MS - last_ago_ms,
+            last_review_ms,
+            due_since_ms: model
+                .crossing_time(&state, 0.9)
+                .moment_ms(last_review_ms)
+                .unwrap(),
         },
         recall: model.recall(&state, last_ago_ms as u64),
     }
@@ -469,7 +480,8 @@ fn urgent_minutes_are_the_due_cards_at_or_above_the_cut_off_and_exactly_one_minu
     assert!(at.due[0].urgent);
     assert_eq!((at.amounts.urgent_minutes, at.urgent_cards), (1.0, 1));
     assert_eq!(at.level, IndicatorLevel::WorkNow);
-    assert!(at.caveat_long_range);
+    // Due for under a week: work now, without the caveat.
+    assert!(!at.caveat_long_range);
     // Just above U: not urgent.
     let above = with_multiple_one(known(u.next_up()));
     assert!(!above.due[0].urgent);
@@ -588,9 +600,95 @@ fn held_waiting_and_new_cards_count_for_nothing_but_are_held_in_memory() {
     assert_eq!(indicator.finishing, None);
     // The held card is no returning card soon; the cards waiting are held in memory.
     assert_eq!(indicator.returning_soon, None);
-    assert!((indicator.holdings_card_days - (0.95 + 0.9 + 0.3)).abs() < 1e-6);
+    assert!((indicator.holdings_cards - (0.95 + 0.9 + 0.3)).abs() < 1e-6);
     assert_eq!(indicator.next_on_offer_ms, Some(NOW_MS + 30_000));
     assert_eq!(indicator.efficiency, IndicatorEfficiency::NotEstimated);
+    // The new card the intake holds back is on offer all the same.
+    assert_eq!(indicator.on_offer_cards, 1);
+}
+
+#[test]
+fn the_cards_on_offer_are_every_card_the_scheduler_s_own_choice_offers() {
+    let model = model();
+    let card = due_card(&model, "anki:1", &[(0, Grade::Good)], 6 * DAY_MS);
+    let offered = vec![
+        due_offer(&card),
+        offer(
+            "anki:2",
+            SchedulerOffer::LapseReturn {
+                predicted_recall: 0.5,
+                failed_ms: NOW_MS - HOUR_MS,
+            },
+        ),
+        offer("anki:3", SchedulerOffer::New { order: 1 }),
+    ];
+    let waiting = vec![wait(
+        "anki:4",
+        SchedulerWait::NotDue,
+        Some(NOW_MS + DAY_MS),
+        Some(0.95),
+    )];
+    let indicator = read(
+        &model,
+        &survey(offered, waiting),
+        std::slice::from_ref(&card.memory),
+        minute_each(),
+        known(1.0),
+    );
+    assert_eq!(
+        (indicator.on_offer_cards, indicator.memory_saving_cards),
+        (3, 2)
+    );
+    assert_eq!(
+        read(&model, &survey_empty(), &[], minute_each(), known(1.0)).on_offer_cards,
+        0
+    );
+}
+
+#[test]
+fn the_long_range_caveat_is_set_by_a_due_card_on_offer_due_for_more_than_a_week() {
+    assert_eq!(INDICATOR_LONG_RANGE_DUE_DAYS, 7);
+    let model = model();
+    let caveat = |due_ago_ms: i64| {
+        let mut card = due_card(&model, "anki:1", &[(0, Grade::Good)], 30 * DAY_MS);
+        card.memory.due_since_ms = NOW_MS - due_ago_ms;
+        // An unknown reference: nothing is urgent, so the level is not what sets it.
+        let indicator = read(
+            &model,
+            &survey(vec![due_offer(&card)], vec![]),
+            std::slice::from_ref(&card.memory),
+            minute_each(),
+            IndicatorReference::Unknown { cards: 0 },
+        );
+        assert_ne!(indicator.level, IndicatorLevel::WorkNow);
+        indicator.caveat_long_range
+    };
+    assert!(!caveat(7 * DAY_MS));
+    assert!(caveat(7 * DAY_MS + 1));
+    assert!(!caveat(0));
+}
+
+#[test]
+fn a_card_whose_review_now_would_lose_memory_is_never_urgent_and_costs_nothing_to_wait() {
+    let day = |gain: f64| IndicatorDay {
+        recall: 0.8,
+        gain_card_days: gain,
+        cost_card_days: 2.0 * gain,
+    };
+    // Any rate is at or above a cut-off of minus infinity; only a positive gain can be urgent.
+    let cutoff = Some(f64::NEG_INFINITY);
+    let losing = indicator_due("anki:1", 0.5, day(-0.01), cutoff);
+    assert_eq!(losing.u, -0.04);
+    assert!(!losing.urgent);
+    assert!(!indicator_due("anki:2", 0.5, day(0.0), cutoff).urgent);
+    let gaining = indicator_due("anki:3", 0.5, day(0.01), cutoff);
+    assert!(gaining.urgent);
+    assert!(!indicator_due("anki:3", 0.5, day(0.01), None).urgent);
+    // Each card's cost of waiting counts at 0 or more: a review that loses memory is never a reason to work.
+    assert_eq!(indicator_cost_day(&[losing.clone(), gaining.clone()]), 0.02);
+    assert_eq!(indicator_cost_day(&[losing]), 0.0);
+    assert_eq!(indicator_cost_day(&[]), 0.0);
+    assert!(indicator_cost_day(&[]).is_sign_positive());
 }
 
 #[test]
@@ -840,10 +938,10 @@ fn the_cost_of_waiting_is_the_due_cards_cost_and_half_of_it_the_costliest_first_
     assert_eq!(indicator.cost_half.card_ids, ids);
     // The shares: of what is held, the predicted recall over every card with a memory.
     let held: f64 = cards.iter().map(|card| f64::from(card.recall)).sum();
-    assert!((indicator.holdings_card_days - held).abs() < 1e-12);
+    assert!((indicator.holdings_cards - held).abs() < 1e-12);
     assert_eq!(
         indicator.cost_day_share(),
-        Some(indicator.cost_day_card_days / indicator.holdings_card_days)
+        Some(indicator.cost_day_card_days / indicator.holdings_cards)
     );
     // Nothing due: no cost, no cards, no share of nothing.
     let empty = read(&model, &survey_empty(), &[], minute_each(), known(1.0));
@@ -1026,51 +1124,99 @@ fn the_reading_does_not_depend_on_the_order_of_the_cards_or_the_memories() {
 }
 
 /// Stage 0's three walk-throughs (frozen parameters), every reading's memory-saving, urgent and new-card minutes with the level the simulation showed, and the level this stage gives: the simulation also had the efficiency estimate (its level 4 from 90%-efficient work, and its levels 3 to 1), which this stage has not, so where it showed 4 for that reason or 3 to 1 this stage is below good; its urgent minutes came from a synthetic reference, which the amounts here carry as given.
-#[test]
-fn the_walk_throughs_of_stage_0_read_through_this_stage_s_rule() {
-    use IndicatorLevel::{BelowGood as B, GoodTime as G, WorkNow as W};
-    // (memory-saving, urgent, new-card minutes, the simulation's level, this stage's)
-    let rows: &[(f64, f64, f64, u8, IndicatorLevel)] = &[
-        // A fresh install with one mature deck: day 1 sitting from the start, after it, day 2.
-        (5.7331, 0.179, 0.0, 4, G),
-        (2.6383, 0.0, 0.0, 4, G),
-        (1.9094, 0.0, 0.0, 4, B),
-        (0.0, 0.0, 0.0, 4, B),
-        (0.0, 0.0, 0.0, 3, B),
-        (2.7127, 0.0, 0.0, 4, G),
-        (1.8427, 0.0, 0.0, 3, B),
-        // A brand-new deck, day 1: new cards that fit carry it, then the target is used; day 2.
-        (0.0, 0.0, 19.8409, 4, G),
-        (0.4450, 0.0, 17.9208, 4, G),
-        (0.5393, 0.0, 0.6400, 4, B),
-        (0.0743, 0.0, 0.0, 1, B),
-        (3.8425, 0.0, 0.0, 4, G),
-        (2.2746, 0.0, 0.0, 4, G),
-        (1.7153, 0.0, 0.0, 1, B),
-        (2.5775, 0.0, 1.9201, 4, G),
-        // A week away: the days away, then the return sitting as the urgent work is done.
-        (2.6473, 0.0, 0.0, 4, G),
-        (9.2753, 0.760, 0.0, 4, G),
-        (10.8077, 1.053, 0.0, 5, W),
-        (14.6452, 2.303, 0.0, 5, W),
-        (16.1949, 2.792, 0.0, 5, W),
-        (14.2286, 1.228, 0.0, 5, W),
-        (13.2217, 0.359, 0.0, 4, G),
-        (2.5651, 0.0, 0.0, 4, G),
-        (1.7832, 0.0, 0.0, 4, B),
-        (0.0, 0.0, 0.0, 3, B),
-        (2.2946, 0.0, 0.0, 4, G),
-    ];
-    for &(memory_saving_minutes, urgent_minutes, new_fit_minutes, simulated, expected) in rows {
-        let amounts = IndicatorAmounts {
-            memory_saving_minutes,
-            urgent_minutes,
-            new_fit_minutes,
+/// A deterministic draw in [0, 1) for the `n`th answer (splitmix64).
+fn draw(n: u64) -> f64 {
+    let mut z = n.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// One sitting by the owner's rule: the scheduler's picks, asked to stop below a good time, until it stops or nothing is on offer for a while; each answer drawn against the card's predicted recall. Returns the level of each pick and the reading it stopped at.
+fn sitting(
+    session: &mut Session,
+    clock: &ClockManual,
+    answers: &mut u64,
+) -> (Vec<IndicatorLevel>, Indicator) {
+    let mut levels = Vec::new();
+    loop {
+        let card = match session.review_next(true).unwrap() {
+            SessionNext::Presented(card) => card,
+            SessionNext::BelowGood(below) => return (levels, below.indicator),
+            SessionNext::Nothing(nothing) => match nothing.nothing.any_at_ms() {
+                Some(at_ms) if at_ms - clock.peek() < 15 * MINUTE_MS => {
+                    clock.set(at_ms);
+                    continue;
+                }
+                _ => return (levels, nothing.indicator),
+            },
         };
-        assert_eq!(
-            indicator_level(&amounts, &settings()),
-            expected,
-            "{amounts:?}, simulated {simulated}"
-        );
+        levels.push(card.indicator.level);
+        *answers += 1;
+        let recall = f64::from(card.scheduler.predicted_recall.unwrap());
+        let grade = if draw(*answers) < recall {
+            Grade::Good
+        } else {
+            Grade::Again
+        };
+        session.review_shown(1).unwrap();
+        clock.advance(4_000);
+        session
+            .review_reveal(EventRevealButton::Show, 2, Vec::new())
+            .unwrap();
+        clock.advance(1_000);
+        session
+            .review_grade(grade, false, 3, 4, Vec::new())
+            .unwrap();
+        clock.advance(1_000);
     }
+}
+
+#[test]
+fn a_week_away_from_a_deck_kept_up_daily_reads_work_now_then_a_good_time_then_below_it_and_a_good_time_a_day_later()
+ {
+    // 500 cards learned in Anki, each answer taking 6 seconds; kept up daily in Ezber from when they first come due, by the owner's rule.
+    let mut fixture = AnkiFixture::review_deck_wide(500);
+    for row in &mut fixture.revlog {
+        row.time = 6_000;
+    }
+    let scene = SessionScene::with_fixture(&fixture);
+    let first_due_ms = 1_724_900_000_000;
+    scene.clock.set(first_due_ms);
+    let mut session = scene.session();
+    session.scripted_set(true);
+    scene.clock.step_set(0);
+    let mut answers = 0;
+    for day in 0..20 {
+        scene.clock.set(first_due_ms + day * DAY_MS);
+        let (_, stopped) = sitting(&mut session, &scene.clock, &mut answers);
+        assert!(stopped.stop_offered(), "day {day}: {:?}", stopped.level);
+    }
+    // A week after the last sitting: time to work now.
+    let back_ms = first_due_ms + 26 * DAY_MS;
+    scene.clock.set(back_ms);
+    let back = session.peek(SchedulerAsk::Next).unwrap().indicator.unwrap();
+    assert_eq!(back.level, IndicatorLevel::WorkNow);
+    assert!(back.amounts.urgent_minutes >= 1.0);
+    // The sitting works the urgent cards first, is a good time once they are done, and stops below it.
+    let (levels, stopped) = sitting(&mut session, &scene.clock, &mut answers);
+    assert_eq!(levels.first(), Some(&IndicatorLevel::WorkNow));
+    let good_from = levels
+        .iter()
+        .position(|level| *level == IndicatorLevel::GoodTime)
+        .unwrap();
+    assert!(
+        levels[good_from..]
+            .iter()
+            .all(|level| *level == IndicatorLevel::GoodTime),
+        "{levels:?}"
+    );
+    assert_eq!(
+        (stopped.level, stopped.finishing),
+        (IndicatorLevel::BelowGood, None)
+    );
+    // A day later: a good time again.
+    scene.clock.set(back_ms + DAY_MS);
+    let later = session.peek(SchedulerAsk::Next).unwrap().indicator.unwrap();
+    assert_eq!(later.level, IndicatorLevel::GoodTime);
 }

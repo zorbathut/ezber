@@ -1,9 +1,9 @@
 // The app's state for the views: which screen is up, the home screen's data, the review screen's controller, and the notices shown to the user. Glue between the commands and the views; the logic worth testing lives in `review-screen.ts`, `home-model.ts` and `ipc.ts`.
 
 import type { AppInfo, DeckHandoverRequest, ImportRun, SettingsSetRequest, Status } from "./generated/ipc";
-import { homeWakeAtMs, latestOnly } from "./home-model";
+import { homeWakeAtMs, indicatorBelowGood, latestOnly } from "./home-model";
 import { type CommandRun, ErrorCommand, errorText } from "./ipc";
-import { type ReviewController, type ReviewView, reviewControllerCreate, timerDue, timerIsDue } from "./review-screen";
+import { type ReviewController, type ReviewView, reviewControllerCreate, timerDue } from "./review-screen";
 import type { SoundPlayer } from "./sound-player";
 
 export type Notice = { readonly id: number; readonly level: "error" | "warning"; readonly text: string };
@@ -38,6 +38,9 @@ type AppModelState = {
 };
 
 const MINUTE_MS = 60_000;
+
+/** While Home is showing it reads the status again at least this often, so the indicator and what is on offer never go stale by more. */
+const HOME_REFRESH_MS = 2 * MINUTE_MS;
 
 export type AppModel = ReturnType<typeof appModelCreate>;
 
@@ -86,7 +89,7 @@ export function appModelCreate(deps: AppDeps) {
     outlookTimerCancel = undefined;
   }
 
-  /** Refreshes the home screen's status, and watches for the next card coming due. Only the latest request's answer is used. */
+  /** Refreshes the home screen's status and, while Home is showing, reads it again in `HOME_REFRESH_MS` or when the next card comes, whichever is sooner. Only the latest request's answer is used. */
   async function statusLoad(): Promise<void> {
     const ticket = statusLatest.begin();
     outlookTimerClear();
@@ -98,8 +101,8 @@ export function appModelCreate(deps: AppDeps) {
       }
       model.status = status;
       const outlook = status.outlook;
-      const wakeAtMs = homeWakeAtMs(outlook);
-      if (wakeAtMs !== undefined && model.screen === "home") {
+      const wakeAtMs = Math.min(homeWakeAtMs(outlook) ?? Number.POSITIVE_INFINITY, deps.now() + HOME_REFRESH_MS);
+      if (model.screen === "home") {
         outlookTimerCancel = timerDue(deps, wakeAtMs, () => {
           outlookTimerCancel = undefined;
           if (model.screen === "home") {
@@ -182,10 +185,12 @@ export function appModelCreate(deps: AppDeps) {
       return homeRun(() => writeThenRefresh(async () => (await deps.run("settings_set", request)).warnings));
     },
 
-    /** Opens the review screen; with `newCard`, on a new card rather than the scheduler's pick. */
+    /** Opens the review screen; with `newCard`, on a new card rather than the scheduler's pick. Begun while Home is below a good time, the sitting keeps going from its first card: the owner chose to sit down. */
     reviewStart(newCard: boolean): Promise<void> {
       return homeRun(async () => {
         outlookTimerClear();
+        const outlook = model.status?.outlook;
+        const keepGoing = outlook !== undefined && outlook.kind !== "unavailable" && indicatorBelowGood(outlook.indicator.level);
         const created = reviewControllerCreate({
           run: deps.run,
           sounds,
@@ -207,7 +212,7 @@ export function appModelCreate(deps: AppDeps) {
         });
         controller = created;
         model.screen = "review";
-        await created.start(newCard);
+        await created.start({ newCard, keepGoing });
       });
     },
 
@@ -221,10 +226,8 @@ export function appModelCreate(deps: AppDeps) {
     focusChanged(windowAway: boolean, timeMs: number): void {
       const effective = awaySimulated ?? windowAway;
       controller?.focusChanged(effective, timeMs);
-      // Back after a sleep: the next card on the home screen may be due although no timer has fired yet.
-      const outlook = model.status?.outlook;
-      const wakeAtMs = outlook === undefined ? undefined : homeWakeAtMs(outlook);
-      if (!effective && model.screen === "home" && wakeAtMs !== undefined && timerIsDue(deps, wakeAtMs)) {
+      // Back after a sleep or from another window: what Home shows may be stale although no timer has fired yet.
+      if (!effective && model.screen === "home") {
         statusLoad().catch(errorShow);
       }
       model.nowMs = deps.now();

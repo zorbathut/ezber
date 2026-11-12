@@ -1,13 +1,14 @@
 <script lang="ts">
 import type { AppModel } from "./app-model.svelte";
 import CardFrame from "./card-frame.svelte";
-import { indicatorCompactText, indicatorHeadline, indicatorLines, intakeText, learnersText, timeLocalText } from "./home-model";
+import { cardsText, indicatorCompactText, indicatorHeadline, indicatorLines, intakeText, learnersText, timeLocalText } from "./home-model";
 import {
   type ReviewAction,
   type ReviewView,
   reviewActionId,
   reviewActionKeys,
   reviewActionLabel,
+  reviewKeepGoingText,
   reviewKeyEventAction,
   reviewPreviousText,
   reviewReasonText,
@@ -57,7 +58,7 @@ function frameLoaded(generation: number, timeMs: number): void {
     <span class="muted">
       {#if state.kind === "question" || state.kind === "answer"}
         {@const reason = reviewReasonText(state.card.reason)}
-        {state.card.card_id}{reason === undefined ? "" : ` · ${reason}`} · {state.card.pick === "new" ? "new card" : `predicted recall ${state.card.predicted_recall?.toFixed(3) ?? "?"}, ${state.card.ready} cards ready`}{state.card.user_override ? " · asked for" : ""}
+        {state.card.card_id}{reason === undefined ? "" : ` · ${reason}`} · {state.card.pick === "new" ? "new card" : `predicted recall ${state.card.predicted_recall?.toFixed(3) ?? "?"}, ${cardsText(state.card.ready)} ready`}{state.card.user_override ? " · asked for" : ""}
       {:else if state.kind === "undo"}
         <span data-undo-recorded>Undo for {state.previous.card_id}: {reviewPreviousText(state.previous)} Choose the grade it should have, or leave it as it is.</span>
       {/if}
@@ -85,7 +86,7 @@ function frameLoaded(generation: number, timeMs: number): void {
   {:else if state.kind === "below-good"}
     <div class="message" data-below-good>
       <p><strong>{indicatorHeadline(state.indicator)}</strong></p>
-      <p>Nothing left now is worth sitting down for. Keep going to work ahead, or stop here.</p>
+      <p>{reviewKeepGoingText(state.indicator)}</p>
       <ul>
         {#each indicatorLines(state.indicator, app.model.nowMs) as line, index (index)}
           <li>{line}</li>

@@ -492,7 +492,7 @@ fn merged_anki_and_ezber_histories_match_the_rule_applied_by_hand() {
     for button in [EventRevealButton::Show, EventRevealButton::Stuck] {
         // Long enough each time for the learned card to fall below the threshold.
         scene.clock.advance(3 * 365 * support::DAY_MS);
-        let card = match session.review_next().unwrap() {
+        let card = match session.review_next(false).unwrap() {
             ezber_core::session::SessionNext::Presented(card) => card,
             other => panic!("{other:?}"),
         };

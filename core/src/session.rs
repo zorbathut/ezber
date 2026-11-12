@@ -32,13 +32,14 @@ use crate::deck_handover::{
 };
 use crate::event::{
     EVENT_NEW_NEXT_MAX, EventAssignmentArm, EventAssignmentExperiment, EventCardContent,
-    EventFocusLapse, EventImport, EventIndicatorLevel, EventLearningConfirm, EventModelFit,
-    EventModelFitKept, EventPayload, EventResponseMode, EventRevealButton, EventReview,
-    EventReviewAbandoned, EventReviewCorrection, EventSchedulerAnomaly, EventSchedulerAnomalyKind,
-    EventSchedulerAssignment, EventSchedulerCandidate, EventSchedulerDueOrder,
-    EventSchedulerExcluded, EventSchedulerIndicator, EventSchedulerNewCard,
-    EventSchedulerOfferedCounts, EventSchedulerPick, EventSchedulerReason, EventSchedulerRecord,
-    card_id_anki, card_id_anki_parse, event_candidates_max,
+    EventFocusLapse, EventImport, EventIndicatorLevel, EventIndicatorReference,
+    EventLearningConfirm, EventModelFit, EventModelFitKept, EventPayload, EventResponseMode,
+    EventRevealButton, EventReview, EventReviewAbandoned, EventReviewCorrection,
+    EventSchedulerAnomaly, EventSchedulerAnomalyKind, EventSchedulerAssignment,
+    EventSchedulerCandidate, EventSchedulerDueOrder, EventSchedulerExcluded,
+    EventSchedulerIndicator, EventSchedulerNewCard, EventSchedulerOfferedCounts,
+    EventSchedulerPick, EventSchedulerReason, EventSchedulerRecord, card_id_anki,
+    card_id_anki_parse, event_candidates_max,
 };
 use crate::event_ledger::{EventLedger, LedgerEntry, LedgerUnreadable};
 use crate::history::{Grade, HistoryInForce, HistoryInstance, HistoryLearning};
@@ -309,6 +310,12 @@ impl Live {
             .into_iter()
             .map(|deck| (deck.id, deck.name_human()))
             .collect();
+        // Before the eligible cards' inputs are moved out below.
+        let answer_times = AnswerTimes::from_log(
+            &collected.revlog,
+            &collected.ledger,
+            &collected.inputs.cards,
+        );
         let mut deck_names = BTreeMap::new();
         let mut cards = BTreeMap::new();
         for card in &collected.cards {
@@ -336,7 +343,6 @@ impl Live {
                 },
             );
         }
-        let answer_times = AnswerTimes::from_log(&collected.revlog, &collected.ledger);
         let answer = answer_times.seconds();
         let mut live = Live {
             device_id: store.device_id().to_string(),
@@ -384,10 +390,20 @@ impl Live {
                 .ok_or_else(|| {
                     Error::Internal(format!("card {card_id} is on offer as due with no memory"))
                 })?;
+            let due_since_ms = memory
+                .cached
+                .crossing
+                .moment_ms(memory.last_review_ms)
+                .ok_or_else(|| {
+                    Error::Internal(format!(
+                        "card {card_id} is on offer as due but never falls below the threshold"
+                    ))
+                })?;
             memories.push(IndicatorMemory {
                 card_id: offered.card_id.clone(),
                 state: memory.cached.state,
                 last_review_ms: memory.last_review_ms,
+                due_since_ms,
             });
         }
         let recent_after_ms = survey
@@ -674,19 +690,20 @@ impl Live {
         })
     }
 
-    /// The indicator for the scheduler's own choice now: from `decision` when it is that, otherwise from that decision made too.
-    fn indicator_for(
+    /// The decision for `ask` at `now_ms` and the indicator for the scheduler's own choice at that same moment: from the decision's own survey when it is that choice; otherwise from the survey of that choice made too, at the same `now_ms`, so that both read one state of the cards.
+    fn decide_with_indicator(
         &self,
         now_ms: i64,
         ask: SchedulerAsk,
-        decision: &SchedulerDecision,
-    ) -> Result<Indicator, Error> {
-        match ask {
-            SchedulerAsk::Next => self.indicator(&decision.survey),
+    ) -> Result<(SchedulerDecision, Indicator), Error> {
+        let decision = self.decide(now_ms, ask)?;
+        let indicator = match ask {
+            SchedulerAsk::Next => self.indicator(&decision.survey)?,
             SchedulerAsk::Ahead | SchedulerAsk::New => {
-                self.indicator(&self.decide(now_ms, SchedulerAsk::Next)?.survey)
+                self.indicator(&self.decide(now_ms, SchedulerAsk::Next)?.survey)?
             }
-        }
+        };
+        Ok((decision, indicator))
     }
 }
 
@@ -731,6 +748,10 @@ pub fn indicator_record(
         urgent_minutes: Some(indicator.amounts.urgent_minutes),
         new_fit_minutes: Some(indicator.amounts.new_fit_minutes),
         u_ref: indicator.reference.u_ref(),
+        u_ref_kind: indicator
+            .reference
+            .u_ref()
+            .map(|_| EventIndicatorReference::CollectionMedian),
         u,
         cost_day_card_days: Some(indicator.cost_day_card_days),
         extra: Default::default(),
@@ -907,10 +928,18 @@ pub struct SessionNothing {
     pub indicator: Indicator,
 }
 
+/// Below a good time, with no first day being finished, on a step asked to stop there: no card was put up.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionBelowGood {
+    /// From the survey the pick would have been made from; how many cards are on offer is `Indicator::on_offer_cards`.
+    pub indicator: Indicator,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionNext {
     Presented(Box<SessionPresented>),
     Nothing(Box<SessionNothing>),
+    BelowGood(Box<SessionBelowGood>),
 }
 
 /// A decision as the review step for its ask would make it now, without putting a card up.
@@ -1503,30 +1532,39 @@ impl Session {
         }
     }
 
-    /// The card the scheduler picks now, put up; or when there will be one.
-    pub fn review_next(&mut self) -> Result<SessionNext, Error> {
-        self.present("review_next", SchedulerAsk::Next)
+    /// The card the scheduler picks now, put up; or when there will be one. With `stop_below_good`, a moment below a good time with no first day being finished (`Indicator::stop_offered`) puts no card up and says so instead, read from the survey the pick would have come from.
+    pub fn review_next(&mut self, stop_below_good: bool) -> Result<SessionNext, Error> {
+        self.present("review_next", SchedulerAsk::Next, stop_below_good)
     }
 
     /// The card the scheduler picks now when the user asks to work ahead: cards not yet due are on offer too, after everything else; one of them is recorded as a user override.
     pub fn review_ahead(&mut self) -> Result<SessionNext, Error> {
-        self.present("review_ahead", SchedulerAsk::Ahead)
+        self.present("review_ahead", SchedulerAsk::Ahead, false)
     }
 
     /// A new card on the user's request, whatever else is on offer; recorded as a user override.
     pub fn review_new(&mut self) -> Result<SessionNext, Error> {
-        self.present("review_new", SchedulerAsk::New)
+        self.present("review_new", SchedulerAsk::New, false)
     }
 
-    fn present(&mut self, action: &'static str, ask: SchedulerAsk) -> Result<SessionNext, Error> {
+    fn present(
+        &mut self,
+        action: &'static str,
+        ask: SchedulerAsk,
+        stop_below_good: bool,
+    ) -> Result<SessionNext, Error> {
         if self.showing.is_some() {
             return Err(self.transition_error(action));
         }
         let now_ms = self.store.now().time_ms;
         let live = self.live()?;
-        let decision = live.decide(now_ms, ask)?;
+        let (decision, indicator) = live.decide_with_indicator(now_ms, ask)?;
+        if stop_below_good && indicator.stop_offered() {
+            return Ok(SessionNext::BelowGood(Box::new(SessionBelowGood {
+                indicator,
+            })));
+        }
         let excluded = live.excluded();
-        let indicator = live.indicator_for(now_ms, ask, &decision)?;
         let pick = match decision.choice {
             SchedulerChoice::Nothing(nothing) => {
                 return Ok(SessionNext::Nothing(Box::new(SessionNothing {
@@ -1787,6 +1825,11 @@ impl Session {
             return Some("the live state was not updated (injected for a test)".to_string());
         }
         let live = self.live.as_mut()?;
+        // Whether an answer counts among the answer times needs the card's history, which the live state keeps only for eligible cards; one that left while it was up (an import or a handover meanwhile) is expected, and the live state is built again from the log on next use.
+        if !matches!(answer, WrittenAnswer::None) && !live.cards.contains_key(&card_id) {
+            self.live = None;
+            return None;
+        }
         if let Some(review_event_id) = review_event_id {
             live.review_cards
                 .insert(review_event_id.to_string(), card_id);
@@ -1813,6 +1856,7 @@ impl Session {
             }
             (card.memory, card.crossing) =
                 card_memory(&live.model.model, &live.settings, card_id, &card.inputs);
+            live.answer_times.card_update(card_id, &card.inputs);
         }
         live.reference_refresh();
         let showings = match (after_before, live.showings_after()) {

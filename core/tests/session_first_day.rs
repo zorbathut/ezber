@@ -24,6 +24,9 @@ const HOUR_MS: i64 = 60 * MINUTE_MS;
 
 fn presented(next: SessionNext) -> SessionPresented {
     match next {
+        SessionNext::BelowGood(below) => {
+            panic!("not asked to stop below a good time, got {below:?}")
+        }
         SessionNext::Presented(presented) => *presented,
         SessionNext::Nothing(nothing) => panic!("expected a card, got {nothing:?}"),
     }
@@ -53,7 +56,7 @@ fn review(
     guessed: bool,
     think_ms: i64,
 ) -> (SessionPresented, EventReview) {
-    let card = presented(session.review_next().unwrap());
+    let card = presented(session.review_next(false).unwrap());
     session.review_shown(1).unwrap();
     scene.clock.advance(think_ms);
     session
@@ -130,7 +133,7 @@ fn a_new_card_s_first_day_runs_to_its_hold_and_follow_up_on_each_arm() {
             other => panic!("{other:?}"),
         }
         assert!(matches!(
-            session.review_next().unwrap(),
+            session.review_next(false).unwrap(),
             SessionNext::Nothing(_)
         ));
         scene.clock.advance(MINUTE_MS);
@@ -156,7 +159,7 @@ fn a_new_card_s_first_day_runs_to_its_hold_and_follow_up_on_each_arm() {
         );
         scene.clock.set(recalled_ms + delay_ms - 1_000);
         assert!(matches!(
-            session.review_next().unwrap(),
+            session.review_next(false).unwrap(),
             SessionNext::Nothing(_)
         ));
         scene.clock.set(recalled_ms + delay_ms);
@@ -277,7 +280,7 @@ fn a_guessed_pass_or_a_stuck_press_is_no_recall_in_the_first_day() {
         Err((SchedulerWait::Learning, _, _))
     ));
     scene.clock.advance(MINUTE_MS);
-    presented(session.review_next().unwrap());
+    presented(session.review_next(false).unwrap());
     session.review_shown(1).unwrap();
     session
         .review_reveal(EventRevealButton::Stuck, 2, vec![])
@@ -312,7 +315,7 @@ fn a_learner_left_for_days_is_on_offer_first_when_its_time_has_long_come() {
     let (card, _) = review(&scene, &mut session, Grade::Again, false, 5_000);
     assert_eq!(card.card_id, card_id_anki(REVIEW_CARD_NEW_LATE));
     let outlook = session.peek(SchedulerAsk::Next).unwrap();
-    let SessionNext::Nothing(nothing) = session.review_next().unwrap() else {
+    let SessionNext::Nothing(nothing) = session.review_next(false).unwrap() else {
         panic!("nothing yet")
     };
     assert_eq!(nothing.nothing.learners.waiting, 2);
@@ -441,7 +444,7 @@ fn each_card_s_confirmation_delay_is_its_own_draw_recorded_with_every_learning_p
         assert_eq!(record.learning_confirm_ms, Some(arm.delay_ms()));
     }
     // The follow-up repeats it: it is the experiment's outcome.
-    let SessionNext::Nothing(nothing) = session.review_next().unwrap() else {
+    let SessionNext::Nothing(nothing) = session.review_next(false).unwrap() else {
         panic!("held")
     };
     scene.clock.set(nothing.nothing.next_at_ms.unwrap());
@@ -452,7 +455,7 @@ fn each_card_s_confirmation_delay_is_its_own_draw_recorded_with_every_learning_p
     );
     assert_eq!(card.scheduler.assignment.as_ref(), Some(&expected));
     // A due pick carries no assignment and no delay: the delay is the card's, for its first day.
-    let SessionNext::Nothing(nothing) = session.review_next().unwrap() else {
+    let SessionNext::Nothing(nothing) = session.review_next(false).unwrap() else {
         panic!("not due yet")
     };
     scene.clock.set(nothing.nothing.next_at_ms.unwrap());
@@ -531,7 +534,7 @@ fn new_cards_wait_once_the_day_s_study_leaves_no_room_and_come_back_as_the_windo
     assert_eq!(intake.new_fit, 0);
     let freed_ms = studied.answered_received_ms.unwrap() + 24 * HOUR_MS;
     assert_eq!(intake.admits_at_ms, Some(freed_ms));
-    let SessionNext::Nothing(nothing) = session.review_next().unwrap() else {
+    let SessionNext::Nothing(nothing) = session.review_next(false).unwrap() else {
         panic!("the new cards wait")
     };
     assert_eq!(nothing.nothing.intake, intake);
@@ -662,8 +665,11 @@ fn a_first_day_of_ten_new_cards_follows_its_timeline() {
                     .map_or(f64::NAN, |at| (at - start_ms) as f64 / 1000.0)
             );
         }
-        let next = session.review_next().unwrap();
+        let next = session.review_next(false).unwrap();
         let card = match next {
+            SessionNext::BelowGood(below) => {
+                panic!("not asked to stop below a good time, got {below:?}")
+            }
             SessionNext::Nothing(nothing) => {
                 let at_ms = nothing.nothing.any_at_ms().unwrap();
                 if at_ms - start_ms > 14 * HOUR_MS {
@@ -812,7 +818,7 @@ fn a_card_keeps_the_arm_of_its_first_recorded_assignment() {
             .event_id
             .clone();
         (
-            presented(session.review_next().unwrap()).scheduler,
+            presented(session.review_next(false).unwrap()).scheduler,
             device_id,
             import_event_id,
         )

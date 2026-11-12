@@ -52,7 +52,7 @@ fn payload_of(data: &Path, kind: &str) -> Value {
 fn scene_reviewed() -> SessionScene {
     let scene = SessionScene::new();
     let mut session = scene.session();
-    session.review_next().unwrap();
+    session.review_next(false).unwrap();
     session.review_shown(1).unwrap();
     session
         .review_reveal(EventRevealButton::Show, 2, vec![])
@@ -75,7 +75,7 @@ fn still_works(scene: &SessionScene, check: impl FnOnce(&ezber_core::session::Se
     }
     let status = session.status().expect("status");
     check(&status);
-    let SessionNext::Presented(_) = session.review_next().expect("next") else {
+    let SessionNext::Presented(_) = session.review_next(false).expect("next") else {
         panic!("a card is due")
     };
     session.review_shown(1).unwrap();
@@ -214,7 +214,7 @@ fn a_card_whose_history_cannot_be_used_is_left_out_and_reported_alone() {
     ));
     let scene = SessionScene::with_fixture(&fixture);
     let mut session = scene.session();
-    let card = match session.review_next().unwrap() {
+    let card = match session.review_next(false).unwrap() {
         SessionNext::Presented(card) => card,
         other => panic!("{other:?}"),
     };

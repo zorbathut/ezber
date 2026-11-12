@@ -213,11 +213,50 @@ export function indicatorBelowGood(level: IndicatorLevel): boolean {
   return level !== "work-now" && level !== "good-time";
 }
 
-function minutesText(minutes: number): string {
-  return `${minutes.toFixed(1)} ${minutes.toFixed(1) === "1.0" ? "minute" : "minutes"}`;
+/** At most this many decimals more than asked are added to keep a figure on its side of a limit (`figureBeside`). */
+const FIGURE_EXTRA_DECIMALS_MAX = 3;
+
+/** `value` to `decimals` places, for showing beside the limits it is read against: never on another side of a limit than it lies, so 1.96 beside a minimum of 2 reads 1.96, not 2.0. A decimal is added while rounding would put it across or onto a limit; past `FIGURE_EXTRA_DECIMALS_MAX` more, it is rounded towards its side of the nearest such limit. */
+export function figureBeside(value: number, decimals: number, limits: readonly number[]): string {
+  const honest = (text: string) => limits.every((limit) => Math.sign(Number(text) - limit) === Math.sign(value - limit));
+  for (let places = decimals; places <= decimals + FIGURE_EXTRA_DECIMALS_MAX; places++) {
+    const text = value.toFixed(places);
+    if (honest(text)) {
+      return text;
+    }
+  }
+  const places = decimals + FIGURE_EXTRA_DECIMALS_MAX;
+  const scale = 10 ** places;
+  const others = limits.filter((limit) => limit !== value);
+  const nearest = others.reduce<number | undefined>(
+    (best, limit) => (best === undefined || Math.abs(limit - value) < Math.abs(best - value) ? limit : best),
+    undefined,
+  );
+  const rounded = nearest === undefined ? value : value < nearest ? Math.floor(value * scale) / scale : Math.ceil(value * scale) / scale;
+  return rounded.toFixed(places);
 }
 
-function cardsText(cards: number): string {
+/** Minutes beside the limits they are read against (`figureBeside`), singular for exactly one shown. */
+function minutesText(minutes: number, limits: readonly number[] = []): string {
+  const shown = figureBeside(minutes, 1, limits);
+  return `${shown} ${Number(shown) === 1 ? "minute" : "minutes"}`;
+}
+
+/** What is on offer now and when the next card not yet on offer comes: the one wording of it, so that the time is never read as that of the cards already on offer. */
+export function indicatorOfferText(indicator: Indicator, nowMs: number): string {
+  const cards = indicator.on_offer_cards;
+  const at = indicator.next_on_offer_ms;
+  if (cards === 0) {
+    return at === undefined
+      ? "Nothing is on offer, and no reviewed card is waiting for a time to come on offer."
+      : `Nothing is on offer; the next card comes on offer at ${timeLocalText(at, nowMs)}.`;
+  }
+  const now = `${cardsText(cards)} ${cards === 1 ? "is" : "are"} on offer`;
+  return at === undefined ? `${now}.` : `${now}; the next card not yet on offer comes at ${timeLocalText(at, nowMs)}.`;
+}
+
+/** A count of cards, singular for one. */
+export function cardsText(cards: number): string {
   return `${cards} ${cards === 1 ? "card" : "cards"}`;
 }
 
@@ -244,12 +283,12 @@ export function indicatorReturningText(indicator: Indicator, nowMs: number): str
 /** The numbers behind the level, one line each. */
 export function indicatorLines(indicator: Indicator, nowMs: number): string[] {
   const lines = [
-    `${minutesText(indicator.memory_saving_minutes)} of memory-saving work (${cardsText(indicator.memory_saving_cards)}), against your minimum of ${indicator.amount_min_minutes} and maximum of ${indicator.amount_max_minutes}.`,
+    `${minutesText(indicator.memory_saving_minutes, [indicator.amount_min_minutes, indicator.amount_max_minutes])} of memory-saving work (${cardsText(indicator.memory_saving_cards)}), against your minimum of ${indicator.amount_min_minutes} and maximum of ${indicator.amount_max_minutes}.`,
   ];
   const reference = indicator.reference;
   if (reference.kind === "known") {
     lines.push(
-      `${minutesText(indicator.urgent_minutes)} of it urgent: ${cardsText(indicator.urgent_cards)} saving at least ${reference.urgent_cutoff.toFixed(2)} card-days a minute, where a typical card saves ${reference.u_ref.toFixed(2)} when it comes due.`,
+      `${minutesText(indicator.urgent_minutes, [indicator.urgent_minutes_min])} of it urgent: ${cardsText(indicator.urgent_cards)} saving at least ${reference.urgent_cutoff.toFixed(2)} card-days a minute, where a typical card saves ${reference.u_ref.toFixed(2)} when it comes due.`,
     );
   } else {
     lines.push(`Urgency is not judged yet: it needs ${reference.cards_min} cards past their first day that come due, and there are ${reference.cards}.`);
@@ -260,21 +299,15 @@ export function indicatorLines(indicator: Indicator, nowMs: number): string[] {
   }
   if (indicator.new_fit_cards > 0) {
     lines.push(
-      `${indicator.new_fit_cards} new ${indicator.new_fit_cards === 1 ? "card fits" : "cards fit"} today's target: ${minutesText(indicator.new_fit_minutes)}.`,
+      `${indicator.new_fit_cards} new ${indicator.new_fit_cards === 1 ? "card fits" : "cards fit"} today's target: ${minutesText(indicator.new_fit_minutes, [indicator.amount_min_minutes])}.`,
     );
   }
   if (indicator.cost_day_share !== undefined) {
     lines.push(
-      `Waiting another day costs ${indicator.cost_day_card_days.toFixed(2)} card-days, ${(100 * indicator.cost_day_share).toFixed(2)}% of the ${indicator.holdings_card_days.toFixed(0)} card-days you hold${indicator.cost_half_cards > 0 ? `; half of it is ${cardsText(indicator.cost_half_cards)}` : ""}.`,
+      `Waiting another day costs ${indicator.cost_day_card_days.toFixed(2)} card-days, ${(100 * indicator.cost_day_share).toFixed(2)}% of about ${indicator.holdings_cards.toFixed(0)} cards' worth held${indicator.cost_half_cards > 0 ? `; half of it is ${cardsText(indicator.cost_half_cards)}` : ""}.`,
     );
   }
-  if (indicatorBelowGood(indicator.level)) {
-    lines.push(
-      indicator.next_on_offer_ms === undefined
-        ? "No card is scheduled to come on offer."
-        : `The next card comes on offer at ${timeLocalText(indicator.next_on_offer_ms, nowMs)}.`,
-    );
-  }
+  lines.push(indicatorOfferText(indicator, nowMs));
   for (const deck of indicator.decks) {
     lines.push(
       deck.days_left === undefined
@@ -356,7 +389,9 @@ export function homeNotices(status: Status): string[] {
     lines.push(`Event ${unreadable.seq} (${unreadable.kind}) cannot be read by this version: ${unreadable.reason}`);
   }
   if (status.events_unknown > 0) {
-    lines.push(`${status.events_unknown} events are of kinds this version does not know (kept, not used).`);
+    lines.push(
+      `${status.events_unknown} ${status.events_unknown === 1 ? "event is of a kind" : "events are of kinds"} this version does not know (kept, not used).`,
+    );
   }
   for (const skipped of status.settings_unusable) {
     lines.push(`Settings event ${skipped.event_id}: ${skipped.reason}`);

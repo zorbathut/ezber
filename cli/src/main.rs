@@ -18,8 +18,8 @@ use ezber_core::event::{
 };
 use ezber_core::history::{Grade, HISTORY_LAPSE_GAP_MIN_MS};
 use ezber_core::indicator::{
-    INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_CARDS_MIN, Indicator, IndicatorEfficiency,
-    IndicatorLevel, IndicatorReference,
+    INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_CARDS_MIN, INDICATOR_URGENT_MINUTES_MIN,
+    Indicator, IndicatorEfficiency, IndicatorLevel, IndicatorReference,
 };
 use ezber_core::model::{
     MODEL_DAY_MS, MODEL_FIT_SEEDS_DEFAULT, MODEL_FIT_SEEDS_MAX, ModelCrossing, ModelSeedOutcome,
@@ -571,7 +571,7 @@ fn status_detail_text(out: &mut String, status: &SessionStatus) {
         let latest = &deck.handovers[deck.handovers.len() - 1];
         out_line!(
             out,
-            "  {} {}: handed over {} (event {}){}; {} cards, {} scheduled by Ezber",
+            "  {} {}: handed over {} (event {}){}; {}, {} scheduled by Ezber",
             deck.deck.id,
             deck.deck.name_human(),
             time_text(first.time_ms),
@@ -585,7 +585,7 @@ fn status_detail_text(out: &mut String, status: &SessionStatus) {
             } else {
                 String::new()
             },
-            deck.cards,
+            cards_text(deck.cards as usize),
             deck.eligible
         );
     }
@@ -734,9 +734,9 @@ fn loss_against_text(loss: f64, other: f64) -> String {
 
 fn workload_text(workload: &ModelWorkload) -> String {
     format!(
-        "{:.1} reviews a day over the next {MODEL_WORKLOAD_DAYS} days ({} cards with a history{}{}), assuming every review is passed: a figure for comparing models, not a forecast",
+        "{:.1} reviews a day over the next {MODEL_WORKLOAD_DAYS} days ({} with a history{}{}), assuming every review is passed: a figure for comparing models, not a forecast",
         workload.reviews_per_day,
-        workload.cards,
+        cards_text(workload.cards),
         if workload.cards_unusable > 0 {
             format!(
                 "; {} left out, as this model gives them no memory state",
@@ -1040,7 +1040,7 @@ fn decks_run(data: &DataDir) -> Result<(), Failure> {
     for deck in &status.decks {
         out_line!(
             out,
-            "{} {}{}: {} cards ({} suspended in Anki, {} unsupported); {}",
+            "{} {}{}: {} ({} suspended in Anki, {} unsupported); {}",
             deck.deck.id,
             deck.deck.name_human(),
             if deck.deck.kind == ezber_core::anki_read::AnkiDeckKind::Filtered {
@@ -1048,7 +1048,7 @@ fn decks_run(data: &DataDir) -> Result<(), Failure> {
             } else {
                 ""
             },
-            deck.cards,
+            cards_text(deck.cards as usize),
             deck.suspended,
             deck.unsupported,
             match deck.handovers.first() {
@@ -1077,7 +1077,7 @@ fn handover_run(data: &DataDir, deck: i64) -> Result<(), Failure> {
     };
     let suspended = handover.cards.iter().filter(|card| card.suspended).count();
     stdout_write(&format!(
-        "{} deck {} {} (event {}): {} cards, {suspended} of them suspended in Anki and so not scheduled\n",
+        "{} deck {} {} (event {}): {}, {suspended} of them suspended in Anki and so not scheduled\n",
         if refresh {
             "refreshed the suspensions of already handed-over"
         } else {
@@ -1086,7 +1086,7 @@ fn handover_run(data: &DataDir, deck: i64) -> Result<(), Failure> {
         handover.deck_id,
         handover.deck_name,
         event.event_id,
-        handover.cards.len()
+        cards_text(handover.cards.len())
     ))
 }
 
@@ -1435,11 +1435,11 @@ fn learners_text(learners: &SchedulerLearners) -> String {
 
 fn intake_text(intake: &SchedulerIntakeState) -> String {
     format!(
-        "{:.2} of {} minutes in the last 24 hours (scripted reviews not counted), and {:.2} still to come for {} cards in their first day; new cards {}",
+        "{:.2} of {} minutes in the last 24 hours (scripted reviews not counted), and {:.2} still to come for {} in their first day; new cards {}",
         intake.study_minutes,
         intake.target_minutes,
         intake.learning_minutes,
-        intake.learning_cards,
+        cards_text(intake.learning_cards),
         if intake.admitted {
             "admitted".to_string()
         } else {
@@ -1451,6 +1451,66 @@ fn intake_text(intake: &SchedulerIntakeState) -> String {
             )
         }
     )
+}
+
+/// A count of cards, singular for one.
+fn cards_text(cards: usize) -> String {
+    if cards == 1 {
+        "1 card".to_string()
+    } else {
+        format!("{cards} cards")
+    }
+}
+
+/// At most this many decimals more than asked are added to keep a figure on its side of a limit (`figure_beside`).
+const FIGURE_EXTRA_DECIMALS_MAX: usize = 3;
+
+/// `value` to `decimals` places, for showing beside the limits it is read against: never on another side of a limit than it lies, so 1.95 beside a minimum of 2 reads 1.95, not 2.0. A decimal is added while rounding would put it across or onto a limit; past `FIGURE_EXTRA_DECIMALS_MAX` more, it is rounded towards its side of the nearest such limit.
+fn figure_beside(value: f64, decimals: usize, limits: &[f64]) -> String {
+    let honest = |text: &str| {
+        let shown: f64 = text.parse().expect("a formatted number parses");
+        limits
+            .iter()
+            .all(|limit| shown.partial_cmp(limit) == value.partial_cmp(limit))
+    };
+    for places in decimals..=decimals + FIGURE_EXTRA_DECIMALS_MAX {
+        let text = format!("{value:.places$}");
+        if honest(&text) {
+            return text;
+        }
+    }
+    let places = decimals + FIGURE_EXTRA_DECIMALS_MAX;
+    let scale = 10f64.powi(places as i32);
+    let nearest = limits
+        .iter()
+        .copied()
+        .filter(|&limit| limit != value)
+        .min_by(|a, b| (a - value).abs().total_cmp(&(b - value).abs()));
+    let rounded = match nearest {
+        Some(limit) if value < limit => (value * scale).floor() / scale,
+        Some(_) => (value * scale).ceil() / scale,
+        None => value,
+    };
+    format!("{rounded:.places$}")
+}
+
+/// What is on offer now and when the next card not yet on offer comes, from the indicator's count and its next time: the one wording of it, so that the time is never read as that of the cards already on offer.
+fn indicator_offer_text(on_offer: usize, next_on_offer_ms: Option<i64>) -> String {
+    match (on_offer, next_on_offer_ms) {
+        (0, Some(at_ms)) => format!(
+            "nothing now; the next card comes on offer {}",
+            time_text(at_ms)
+        ),
+        (0, None) => {
+            "nothing now, and no reviewed card is waiting for a time to come on offer".to_string()
+        }
+        (cards, Some(at_ms)) => format!(
+            "{} now; the next card not yet on offer comes {}",
+            cards_text(cards),
+            time_text(at_ms)
+        ),
+        (cards, None) => format!("{} now", cards_text(cards)),
+    }
 }
 
 /// A level's name, as the owner named them.
@@ -1471,8 +1531,8 @@ fn indicator_text(out: &mut String, indicator: &Indicator) {
     match indicator.finishing {
         Some(finishing) => out_line!(
             out,
-            "indicator: finishing {} cards in learning, about {:.1} minutes (below a good time: {})",
-            finishing.cards,
+            "indicator: finishing {} in learning, about {:.1} minutes (below a good time: {})",
+            cards_text(finishing.cards),
             finishing.minutes,
             level_text(indicator.level)
         ),
@@ -1480,18 +1540,23 @@ fn indicator_text(out: &mut String, indicator: &Indicator) {
     }
     out_line!(
         out,
-        "  memory-saving work: {:.1} minutes ({} cards) against a minimum of {} and a maximum of {}",
-        amounts.memory_saving_minutes,
-        indicator.memory_saving_cards,
+        "  memory-saving work: {} minutes ({}) against a minimum of {} and a maximum of {}",
+        figure_beside(
+            amounts.memory_saving_minutes,
+            1,
+            &[indicator.amount_min_minutes, indicator.amount_max_minutes]
+        ),
+        cards_text(indicator.memory_saving_cards),
         indicator.amount_min_minutes,
         indicator.amount_max_minutes
     );
     match (indicator.reference, indicator.urgent_cutoff()) {
         (IndicatorReference::Known { u_ref, cards }, Some(cutoff)) => out_line!(
             out,
-            "  urgent: {:.1} minutes ({} cards) saving at least {cutoff:.3} card-days a minute (the reference {u_ref:.3}, the median over {cards} cards when they come due)",
-            amounts.urgent_minutes,
-            indicator.urgent_cards
+            "  urgent: {} minutes ({}) saving at least {cutoff:.3} card-days a minute (the reference {u_ref:.3}, the median over {} when they come due)",
+            figure_beside(amounts.urgent_minutes, 1, &[INDICATOR_URGENT_MINUTES_MIN]),
+            cards_text(indicator.urgent_cards),
+            cards_text(cards)
         ),
         (reference, _) => out_line!(
             out,
@@ -1504,15 +1569,20 @@ fn indicator_text(out: &mut String, indicator: &Indicator) {
     }
     out_line!(
         out,
-        "  new cards that fit: {}, {:.1} minutes",
+        "  new cards that fit: {}, {} minutes",
         indicator.new_fit_cards,
-        amounts.new_fit_minutes
+        figure_beside(amounts.new_fit_minutes, 1, &[indicator.amount_min_minutes])
     );
     if let Some(returning) = indicator.returning_soon {
         out_line!(
             out,
-            "  returning: {} cards come back, the first {}",
-            returning.cards,
+            "  returning: {} {} back, the first {}",
+            cards_text(returning.cards),
+            if returning.cards == 1 {
+                "comes"
+            } else {
+                "come"
+            },
             time_text(returning.first_at_ms)
         );
     }
@@ -1520,16 +1590,16 @@ fn indicator_text(out: &mut String, indicator: &Indicator) {
         .cost_day_share()
         .map_or("nothing is held".to_string(), |share| {
             format!(
-                "{:.2}% of the {:.1} held",
+                "{:.2}% of about {:.0} cards' worth held",
                 100.0 * share,
-                indicator.holdings_card_days
+                indicator.holdings_cards
             )
         });
     out_line!(
         out,
-        "  cost of waiting another day: {:.2} card-days, {share}; half of it is {} cards{}",
+        "  cost of waiting another day: {:.2} card-days, {share}; half of it is {}{}",
         indicator.cost_day_card_days,
-        indicator.cost_half.cards,
+        cards_text(indicator.cost_half.cards),
         if indicator.cost_half.card_ids.is_empty() {
             String::new()
         } else {
@@ -1538,17 +1608,15 @@ fn indicator_text(out: &mut String, indicator: &Indicator) {
     );
     out_line!(
         out,
-        "  next card on offer: {}",
-        indicator
-            .next_on_offer_ms
-            .map_or("none comes".to_string(), time_text)
+        "  on offer: {}",
+        indicator_offer_text(indicator.on_offer_cards, indicator.next_on_offer_ms)
     );
     for deck in &indicator.decks {
         out_line!(
             out,
-            "  deck {}: {} cards left, {}",
+            "  deck {}: {} left, {}",
             deck.name,
-            deck.cards_left,
+            cards_text(deck.cards_left),
             match deck.days_left {
                 Some(days) => format!(
                     "about {days:.0} days at the last {INDICATOR_DECK_RATE_DAYS} days' rate ({} introduced)",
@@ -1854,7 +1922,7 @@ fn review_once_run(
     let before = session.store().events()?.len();
     let mut clock = ClockSystem;
     let next = match ask {
-        SchedulerAsk::Next => session.review_next()?,
+        SchedulerAsk::Next => session.review_next(false)?,
         SchedulerAsk::Ahead => session.review_ahead()?,
         SchedulerAsk::New => session.review_new()?,
     };
@@ -1872,6 +1940,12 @@ fn review_once_run(
             ));
         }
         SessionNext::Presented(card) => card,
+        SessionNext::BelowGood(_) => {
+            return Err(Error::Internal(
+                "the review step stopped below a good time without being asked to".to_string(),
+            )
+            .into());
+        }
     };
     eprintln!(
         "reviewing {} ({})",
@@ -2422,5 +2496,49 @@ mod tests {
             true,
         );
         assert!(!ahead.contains("indicator: "), "{ahead}");
+    }
+
+    #[test]
+    fn a_figure_beside_a_limit_never_reads_on_its_other_side() {
+        // Rounded as usual when that keeps it on its side.
+        assert_eq!(figure_beside(1.94, 1, &[2.0]), "1.9");
+        assert_eq!(figure_beside(2.0, 1, &[2.0]), "2.0");
+        assert_eq!(figure_beside(2.06, 1, &[2.0, 30.0]), "2.1");
+        assert_eq!(figure_beside(1.96, 1, &[]), "2.0");
+        // Within a rounding of a limit: a decimal more.
+        assert_eq!(figure_beside(1.96, 1, &[2.0]), "1.96");
+        assert!(figure_beside(1.95, 1, &[2.0]).parse::<f64>().unwrap() < 2.0);
+        assert_eq!(figure_beside(2.04, 1, &[2.0]), "2.04");
+        assert_eq!(figure_beside(29.97, 1, &[2.0, 30.0]), "29.97");
+        // Closer than the decimals added can show: towards its side.
+        assert_eq!(figure_beside(1.999_999_9, 1, &[2.0]), "1.9999");
+        assert_eq!(figure_beside(2.000_000_1, 1, &[2.0]), "2.0001");
+    }
+
+    #[test]
+    fn a_count_of_cards_is_singular_for_one() {
+        assert_eq!(cards_text(1), "1 card");
+        assert_eq!(cards_text(0), "0 cards");
+        assert_eq!(cards_text(41), "41 cards");
+    }
+
+    #[test]
+    fn what_is_on_offer_reads_differently_for_cards_on_offer_a_next_time_and_neither() {
+        let texts = [
+            indicator_offer_text(41, Some(1_800_000_000_000)),
+            indicator_offer_text(41, None),
+            indicator_offer_text(0, Some(1_800_000_000_000)),
+            indicator_offer_text(0, None),
+        ];
+        for (index, text) in texts.iter().enumerate() {
+            assert!(!text.is_empty());
+            assert!(
+                texts[index + 1..].iter().all(|other| other != text),
+                "{texts:?}"
+            );
+        }
+        // With cards on offer it says how many; the time it gives is never that of the next card.
+        assert!(texts[0].contains(&cards_text(41)) && texts[1].contains(&cards_text(41)));
+        assert!(!texts[2].contains(&cards_text(0)));
     }
 }

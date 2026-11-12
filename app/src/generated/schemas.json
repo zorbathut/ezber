@@ -360,11 +360,11 @@
               "$ref": "#/$defs/IndicatorAnswerSeconds"
             },
             "caveat_long_range": {
-              "description": "Behind: the cost of the backlog rests on long-range predictions the history cannot confirm.",
+              "description": "A due card on offer has been due for more than a week: the cost of the backlog rests on long-range predictions the history cannot confirm.",
               "type": "boolean"
             },
             "cost_day_card_days": {
-              "description": "Card-days lost by waiting one more day, and what is held (recall now over every card with a memory); the share is absent when nothing is held.",
+              "description": "Card-days lost by waiting one more day, and what is held in cards' worth (recall now summed over every card with a memory); the share is absent when nothing is held.",
               "format": "double",
               "type": "number"
             },
@@ -399,7 +399,7 @@
               "$ref": "#/$defs/IndicatorFinishing",
               "description": "When present, shown in place of the level."
             },
-            "holdings_card_days": {
+            "holdings_cards": {
               "format": "double",
               "type": "number"
             },
@@ -426,12 +426,18 @@
               "type": "number"
             },
             "next_on_offer_ms": {
-              "description": "When the next card not on offer now comes on offer; absent if none ever does.",
+              "description": "When the next reviewed card not on offer now comes on offer; absent if none waits for a time.",
               "format": "int64",
               "type": "integer"
             },
             "now_ms": {
               "format": "int64",
+              "type": "integer"
+            },
+            "on_offer_cards": {
+              "description": "Every card on offer for the scheduler's own choice: due, returning and new.",
+              "format": "uint64",
+              "minimum": 0,
               "type": "integer"
             },
             "reference": {
@@ -449,23 +455,30 @@
             "urgent_minutes": {
               "format": "double",
               "type": "number"
+            },
+            "urgent_minutes_min": {
+              "description": "At least this much urgent work makes it time to work now.",
+              "format": "double",
+              "type": "number"
             }
           },
           "required": [
             "now_ms",
             "level",
+            "on_offer_cards",
             "memory_saving_minutes",
             "memory_saving_cards",
             "amount_min_minutes",
             "amount_max_minutes",
             "urgent_minutes",
             "urgent_cards",
+            "urgent_minutes_min",
             "reference",
             "new_fit_cards",
             "new_fit_minutes",
             "efficiency_estimated",
             "cost_day_card_days",
-            "holdings_card_days",
+            "holdings_cards",
             "cost_half_cards",
             "cost_half_card_ids",
             "decks",
@@ -927,6 +940,24 @@
             "lapse_returns_pending",
             "learners",
             "intake",
+            "indicator"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Asked to stop below a good time, and it is, with no first day being finished: no card was put up. What \"Keep going\" would show is in the indicator (`on_offer_cards`, then cards ahead of time).",
+          "properties": {
+            "indicator": {
+              "$ref": "#/$defs/Indicator"
+            },
+            "kind": {
+              "const": "below-good",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
             "indicator"
           ],
           "type": "object"
@@ -1027,341 +1058,6 @@
       "title": "EventWritten",
       "type": "object"
     },
-    "review_indicator": {
-      "$defs": {
-        "AnswerSecondsSource": {
-          "description": "Where the expected answer seconds come from: the owner's medians, or a default with too few answers.",
-          "enum": [
-            "measured",
-            "default"
-          ],
-          "type": "string"
-        },
-        "IndicatorAnswerSeconds": {
-          "additionalProperties": false,
-          "properties": {
-            "not_recalled": {
-              "format": "double",
-              "type": "number"
-            },
-            "observations_min": {
-              "description": "Fewer observations than this, and the default is used.",
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "observations_not_recalled": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "observations_recalled": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "recalled": {
-              "format": "double",
-              "type": "number"
-            },
-            "source": {
-              "$ref": "#/$defs/AnswerSecondsSource"
-            }
-          },
-          "required": [
-            "recalled",
-            "not_recalled",
-            "source",
-            "observations_recalled",
-            "observations_not_recalled",
-            "observations_min"
-          ],
-          "type": "object"
-        },
-        "IndicatorDeck": {
-          "additionalProperties": false,
-          "description": "A deck's cards not yet seen, and how long they last at the last `rate_days` days' intake (absent when none were introduced then).",
-          "properties": {
-            "cards_left": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "days_left": {
-              "format": "double",
-              "type": "number"
-            },
-            "deck_id": {
-              "format": "int64",
-              "type": "integer"
-            },
-            "introduced_recent": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "name": {
-              "type": "string"
-            },
-            "rate_days": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            }
-          },
-          "required": [
-            "deck_id",
-            "name",
-            "cards_left",
-            "introduced_recent",
-            "rate_days"
-          ],
-          "type": "object"
-        },
-        "IndicatorFinishing": {
-          "additionalProperties": false,
-          "description": "Cards in their first day being finished in a sitting, which the display shows in place of a level below a good time.",
-          "properties": {
-            "cards": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "minutes": {
-              "format": "double",
-              "type": "number"
-            }
-          },
-          "required": [
-            "cards",
-            "minutes"
-          ],
-          "type": "object"
-        },
-        "IndicatorLevel": {
-          "description": "The usefulness indicator's level (`ezber_core::indicator::IndicatorLevel`): the owner's five, and `below-good` until the three lowest can be told apart. A closed set: the core computes it now.",
-          "enum": [
-            "work-now",
-            "good-time",
-            "take-it-or-leave-it",
-            "time-to-burn",
-            "stop",
-            "below-good"
-          ],
-          "type": "string"
-        },
-        "IndicatorReference": {
-          "description": "The reference rate the urgent cut-off is a multiple of: the median over `cards` cards, with the cut-off it gives (the rate at or above which a due card is urgent), or unknown with too few.",
-          "oneOf": [
-            {
-              "additionalProperties": false,
-              "properties": {
-                "cards": {
-                  "format": "uint64",
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "kind": {
-                  "const": "known",
-                  "type": "string"
-                },
-                "u_ref": {
-                  "format": "double",
-                  "type": "number"
-                },
-                "urgent_cutoff": {
-                  "format": "double",
-                  "type": "number"
-                }
-              },
-              "required": [
-                "kind",
-                "u_ref",
-                "cards",
-                "urgent_cutoff"
-              ],
-              "type": "object"
-            },
-            {
-              "additionalProperties": false,
-              "description": "Fewer than `cards_min` cards: nothing is judged urgent.",
-              "properties": {
-                "cards": {
-                  "format": "uint64",
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "cards_min": {
-                  "format": "uint64",
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "kind": {
-                  "const": "unknown",
-                  "type": "string"
-                }
-              },
-              "required": [
-                "kind",
-                "cards",
-                "cards_min"
-              ],
-              "type": "object"
-            }
-          ]
-        },
-        "IndicatorReturning": {
-          "additionalProperties": false,
-          "description": "Returning cards waiting (lapse returns, re-shows, confirmations), and when the first comes back.",
-          "properties": {
-            "cards": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "first_at_ms": {
-              "format": "int64",
-              "type": "integer"
-            }
-          },
-          "required": [
-            "cards",
-            "first_at_ms"
-          ],
-          "type": "object"
-        }
-      },
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "additionalProperties": false,
-      "description": "What the usefulness indicator says for the scheduler's own choice now (`ezber_core::indicator::Indicator`), with the numbers behind it. Minutes are of work at the expected minutes per card; rates are card-days per minute.",
-      "properties": {
-        "amount_max_minutes": {
-          "format": "double",
-          "type": "number"
-        },
-        "amount_min_minutes": {
-          "format": "double",
-          "type": "number"
-        },
-        "answer": {
-          "$ref": "#/$defs/IndicatorAnswerSeconds"
-        },
-        "caveat_long_range": {
-          "description": "Behind: the cost of the backlog rests on long-range predictions the history cannot confirm.",
-          "type": "boolean"
-        },
-        "cost_day_card_days": {
-          "description": "Card-days lost by waiting one more day, and what is held (recall now over every card with a memory); the share is absent when nothing is held.",
-          "format": "double",
-          "type": "number"
-        },
-        "cost_day_share": {
-          "format": "double",
-          "type": "number"
-        },
-        "cost_half_card_ids": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "cost_half_cards": {
-          "description": "The fewest cards carrying half of that cost, and the first of them.",
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "decks": {
-          "description": "Handed-over decks with cards not yet seen, by deck id.",
-          "items": {
-            "$ref": "#/$defs/IndicatorDeck"
-          },
-          "type": "array"
-        },
-        "efficiency_estimated": {
-          "description": "Whether the efficiency of work not due is estimated; it is not yet, so the three lowest levels are not told apart.",
-          "type": "boolean"
-        },
-        "finishing": {
-          "$ref": "#/$defs/IndicatorFinishing",
-          "description": "When present, shown in place of the level."
-        },
-        "holdings_card_days": {
-          "format": "double",
-          "type": "number"
-        },
-        "level": {
-          "$ref": "#/$defs/IndicatorLevel"
-        },
-        "memory_saving_cards": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "memory_saving_minutes": {
-          "format": "double",
-          "type": "number"
-        },
-        "new_fit_cards": {
-          "description": "New cards the day's target admits now, at a new card's first-day minutes each.",
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "new_fit_minutes": {
-          "format": "double",
-          "type": "number"
-        },
-        "next_on_offer_ms": {
-          "description": "When the next card not on offer now comes on offer; absent if none ever does.",
-          "format": "int64",
-          "type": "integer"
-        },
-        "now_ms": {
-          "format": "int64",
-          "type": "integer"
-        },
-        "reference": {
-          "$ref": "#/$defs/IndicatorReference"
-        },
-        "returning_soon": {
-          "$ref": "#/$defs/IndicatorReturning",
-          "description": "Shown beside whatever level applies."
-        },
-        "urgent_cards": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "urgent_minutes": {
-          "format": "double",
-          "type": "number"
-        }
-      },
-      "required": [
-        "now_ms",
-        "level",
-        "memory_saving_minutes",
-        "memory_saving_cards",
-        "amount_min_minutes",
-        "amount_max_minutes",
-        "urgent_minutes",
-        "urgent_cards",
-        "reference",
-        "new_fit_cards",
-        "new_fit_minutes",
-        "efficiency_estimated",
-        "cost_day_card_days",
-        "holdings_card_days",
-        "cost_half_cards",
-        "cost_half_card_ids",
-        "decks",
-        "answer",
-        "caveat_long_range"
-      ],
-      "title": "Indicator",
-      "type": "object"
-    },
     "review_new": {
       "$defs": {
         "AnswerSecondsSource": {
@@ -1388,11 +1084,11 @@
               "$ref": "#/$defs/IndicatorAnswerSeconds"
             },
             "caveat_long_range": {
-              "description": "Behind: the cost of the backlog rests on long-range predictions the history cannot confirm.",
+              "description": "A due card on offer has been due for more than a week: the cost of the backlog rests on long-range predictions the history cannot confirm.",
               "type": "boolean"
             },
             "cost_day_card_days": {
-              "description": "Card-days lost by waiting one more day, and what is held (recall now over every card with a memory); the share is absent when nothing is held.",
+              "description": "Card-days lost by waiting one more day, and what is held in cards' worth (recall now summed over every card with a memory); the share is absent when nothing is held.",
               "format": "double",
               "type": "number"
             },
@@ -1427,7 +1123,7 @@
               "$ref": "#/$defs/IndicatorFinishing",
               "description": "When present, shown in place of the level."
             },
-            "holdings_card_days": {
+            "holdings_cards": {
               "format": "double",
               "type": "number"
             },
@@ -1454,12 +1150,18 @@
               "type": "number"
             },
             "next_on_offer_ms": {
-              "description": "When the next card not on offer now comes on offer; absent if none ever does.",
+              "description": "When the next reviewed card not on offer now comes on offer; absent if none waits for a time.",
               "format": "int64",
               "type": "integer"
             },
             "now_ms": {
               "format": "int64",
+              "type": "integer"
+            },
+            "on_offer_cards": {
+              "description": "Every card on offer for the scheduler's own choice: due, returning and new.",
+              "format": "uint64",
+              "minimum": 0,
               "type": "integer"
             },
             "reference": {
@@ -1477,23 +1179,30 @@
             "urgent_minutes": {
               "format": "double",
               "type": "number"
+            },
+            "urgent_minutes_min": {
+              "description": "At least this much urgent work makes it time to work now.",
+              "format": "double",
+              "type": "number"
             }
           },
           "required": [
             "now_ms",
             "level",
+            "on_offer_cards",
             "memory_saving_minutes",
             "memory_saving_cards",
             "amount_min_minutes",
             "amount_max_minutes",
             "urgent_minutes",
             "urgent_cards",
+            "urgent_minutes_min",
             "reference",
             "new_fit_cards",
             "new_fit_minutes",
             "efficiency_estimated",
             "cost_day_card_days",
-            "holdings_card_days",
+            "holdings_cards",
             "cost_half_cards",
             "cost_half_card_ids",
             "decks",
@@ -1955,6 +1664,24 @@
             "lapse_returns_pending",
             "learners",
             "intake",
+            "indicator"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Asked to stop below a good time, and it is, with no first day being finished: no card was put up. What \"Keep going\" would show is in the indicator (`on_offer_cards`, then cards ahead of time).",
+          "properties": {
+            "indicator": {
+              "$ref": "#/$defs/Indicator"
+            },
+            "kind": {
+              "const": "below-good",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
             "indicator"
           ],
           "type": "object"
@@ -1988,11 +1715,11 @@
               "$ref": "#/$defs/IndicatorAnswerSeconds"
             },
             "caveat_long_range": {
-              "description": "Behind: the cost of the backlog rests on long-range predictions the history cannot confirm.",
+              "description": "A due card on offer has been due for more than a week: the cost of the backlog rests on long-range predictions the history cannot confirm.",
               "type": "boolean"
             },
             "cost_day_card_days": {
-              "description": "Card-days lost by waiting one more day, and what is held (recall now over every card with a memory); the share is absent when nothing is held.",
+              "description": "Card-days lost by waiting one more day, and what is held in cards' worth (recall now summed over every card with a memory); the share is absent when nothing is held.",
               "format": "double",
               "type": "number"
             },
@@ -2027,7 +1754,7 @@
               "$ref": "#/$defs/IndicatorFinishing",
               "description": "When present, shown in place of the level."
             },
-            "holdings_card_days": {
+            "holdings_cards": {
               "format": "double",
               "type": "number"
             },
@@ -2054,12 +1781,18 @@
               "type": "number"
             },
             "next_on_offer_ms": {
-              "description": "When the next card not on offer now comes on offer; absent if none ever does.",
+              "description": "When the next reviewed card not on offer now comes on offer; absent if none waits for a time.",
               "format": "int64",
               "type": "integer"
             },
             "now_ms": {
               "format": "int64",
+              "type": "integer"
+            },
+            "on_offer_cards": {
+              "description": "Every card on offer for the scheduler's own choice: due, returning and new.",
+              "format": "uint64",
+              "minimum": 0,
               "type": "integer"
             },
             "reference": {
@@ -2077,23 +1810,30 @@
             "urgent_minutes": {
               "format": "double",
               "type": "number"
+            },
+            "urgent_minutes_min": {
+              "description": "At least this much urgent work makes it time to work now.",
+              "format": "double",
+              "type": "number"
             }
           },
           "required": [
             "now_ms",
             "level",
+            "on_offer_cards",
             "memory_saving_minutes",
             "memory_saving_cards",
             "amount_min_minutes",
             "amount_max_minutes",
             "urgent_minutes",
             "urgent_cards",
+            "urgent_minutes_min",
             "reference",
             "new_fit_cards",
             "new_fit_minutes",
             "efficiency_estimated",
             "cost_day_card_days",
-            "holdings_card_days",
+            "holdings_cards",
             "cost_half_cards",
             "cost_half_card_ids",
             "decks",
@@ -2555,6 +2295,24 @@
             "lapse_returns_pending",
             "learners",
             "intake",
+            "indicator"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Asked to stop below a good time, and it is, with no first day being finished: no card was put up. What \"Keep going\" would show is in the indicator (`on_offer_cards`, then cards ahead of time).",
+          "properties": {
+            "indicator": {
+              "$ref": "#/$defs/Indicator"
+            },
+            "kind": {
+              "const": "below-good",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
             "indicator"
           ],
           "type": "object"
@@ -3028,11 +2786,11 @@
               "$ref": "#/$defs/IndicatorAnswerSeconds"
             },
             "caveat_long_range": {
-              "description": "Behind: the cost of the backlog rests on long-range predictions the history cannot confirm.",
+              "description": "A due card on offer has been due for more than a week: the cost of the backlog rests on long-range predictions the history cannot confirm.",
               "type": "boolean"
             },
             "cost_day_card_days": {
-              "description": "Card-days lost by waiting one more day, and what is held (recall now over every card with a memory); the share is absent when nothing is held.",
+              "description": "Card-days lost by waiting one more day, and what is held in cards' worth (recall now summed over every card with a memory); the share is absent when nothing is held.",
               "format": "double",
               "type": "number"
             },
@@ -3067,7 +2825,7 @@
               "$ref": "#/$defs/IndicatorFinishing",
               "description": "When present, shown in place of the level."
             },
-            "holdings_card_days": {
+            "holdings_cards": {
               "format": "double",
               "type": "number"
             },
@@ -3094,12 +2852,18 @@
               "type": "number"
             },
             "next_on_offer_ms": {
-              "description": "When the next card not on offer now comes on offer; absent if none ever does.",
+              "description": "When the next reviewed card not on offer now comes on offer; absent if none waits for a time.",
               "format": "int64",
               "type": "integer"
             },
             "now_ms": {
               "format": "int64",
+              "type": "integer"
+            },
+            "on_offer_cards": {
+              "description": "Every card on offer for the scheduler's own choice: due, returning and new.",
+              "format": "uint64",
+              "minimum": 0,
               "type": "integer"
             },
             "reference": {
@@ -3117,23 +2881,30 @@
             "urgent_minutes": {
               "format": "double",
               "type": "number"
+            },
+            "urgent_minutes_min": {
+              "description": "At least this much urgent work makes it time to work now.",
+              "format": "double",
+              "type": "number"
             }
           },
           "required": [
             "now_ms",
             "level",
+            "on_offer_cards",
             "memory_saving_minutes",
             "memory_saving_cards",
             "amount_min_minutes",
             "amount_max_minutes",
             "urgent_minutes",
             "urgent_cards",
+            "urgent_minutes_min",
             "reference",
             "new_fit_cards",
             "new_fit_minutes",
             "efficiency_estimated",
             "cost_day_card_days",
-            "holdings_card_days",
+            "holdings_cards",
             "cost_half_cards",
             "cost_half_card_ids",
             "decks",

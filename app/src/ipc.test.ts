@@ -70,7 +70,7 @@ describe("the IPC boundary", () => {
 
   it("passes a well-formed response through, typed", async () => {
     const run = ipcCreate(invokeReturning({ kind: "presented", card: CARD }));
-    await expect(run("review_next", null)).resolves.toEqual({ kind: "presented", card: CARD });
+    await expect(run("review_next", { stop_below_good: true })).resolves.toEqual({ kind: "presented", card: CARD });
     await expect(ipcCreate(invokeReturning(STATUS))("status", null)).resolves.toEqual(STATUS);
     await expect(ipcCreate(invokeReturning(null))("review_shown", { shown_ms: 1 })).resolves.toBeNull();
   });
@@ -96,10 +96,10 @@ describe("the IPC boundary", () => {
       },
     ];
     for (const value of accepted) {
-      await expect(ipcCreate(invokeReturning(value))("review_next", null)).resolves.toEqual(value);
+      await expect(ipcCreate(invokeReturning(value))("review_next", { stop_below_good: true })).resolves.toEqual(value);
     }
     for (const value of rejected) {
-      await expect(ipcCreate(invokeReturning(value))("review_next", null), JSON.stringify(value)).rejects.toBeInstanceOf(ErrorBoundary);
+      await expect(ipcCreate(invokeReturning(value))("review_next", { stop_below_good: true }), JSON.stringify(value)).rejects.toBeInstanceOf(ErrorBoundary);
     }
     await expect(ipcCreate(invokeReturning({ ...STATUS, outlook: { kind: "ready" } }))("status", null)).rejects.toBeInstanceOf(ErrorBoundary);
   });
@@ -120,7 +120,7 @@ describe("the IPC boundary", () => {
       intake: { study_minutes: 0, target_minutes: 20, learning_cards: 0, learning_minutes: 0, admitted: true, new_fit: 0 },
       indicator: indicatorFixture(),
     };
-    await expect(ipcCreate(invokeReturning(nothing))("review_next", null)).resolves.toEqual(nothing);
+    await expect(ipcCreate(invokeReturning(nothing))("review_next", { stop_below_good: true })).resolves.toEqual(nothing);
     const { lapse_returns_pending: _pending, ...withoutPending } = nothing;
     const { learners: _learners, ...withoutLearners } = nothing;
     const { intake: _intake, ...withoutIntake } = nothing;
@@ -170,7 +170,14 @@ describe("the IPC boundary", () => {
 
   it("checks the indicator reading: its level, the reference's two shapes, and every number it states", async () => {
     const indicator = indicatorFixture();
-    const run = (value: unknown) => ipcCreate(invokeReturning(value))("review_indicator", null);
+    // Carried by the review step's prompt below a good time, as by every outlook.
+    const run = async (value: unknown) => {
+      const next = await ipcCreate(invokeReturning({ kind: "below-good", indicator: value }))("review_next", { stop_below_good: true });
+      if (next.kind !== "below-good") {
+        throw new Error(`expected the prompt, got ${next.kind}`);
+      }
+      return next.indicator;
+    };
     const accepted = [
       indicator,
       indicatorFixture({ level: "work-now", caveat_long_range: true }),

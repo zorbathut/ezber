@@ -17,9 +17,9 @@ use ezber_core::event::{
 use ezber_core::event_ledger::LedgerEntry;
 use ezber_core::history::Grade;
 use ezber_core::indicator::{
-    INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_CARDS_MIN, Indicator as CoreIndicator,
-    IndicatorEfficiency, IndicatorLevel as CoreLevel, IndicatorReference as CoreReference,
-    indicator_urgent_cutoff,
+    INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_CARDS_MIN, INDICATOR_URGENT_MINUTES_MIN,
+    Indicator as CoreIndicator, IndicatorEfficiency, IndicatorLevel as CoreLevel,
+    IndicatorReference as CoreReference, indicator_urgent_cutoff,
 };
 use ezber_core::media::MediaSkipKind as CoreSkipKind;
 use ezber_core::model::ModelCrossing;
@@ -47,10 +47,10 @@ use crate::dto::{
     IndicatorFinishing, IndicatorLevel, IndicatorReference, IndicatorReturning, LearningConfirm,
     MediaSkipKind, MediaSkipped, MediaSound, ModelDue, ModelKind, ModelSource, OutlookIntake,
     OutlookLearners, RevealButton, ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer, ReviewCard,
-    ReviewContinueRequest, ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPick,
-    ReviewPrevious, ReviewPreviousCard, ReviewReason, ReviewRevealRequest, ReviewShownRequest,
-    SchedulerAnomaly, SchedulerAnomalyKind as AnomalyKind, SettingsSetRequest, Status,
-    StatusCardLeft, StatusDeck, StatusMedia, StatusModel, StatusModelComparison,
+    ReviewContinueRequest, ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewNextRequest,
+    ReviewPick, ReviewPrevious, ReviewPreviousCard, ReviewReason, ReviewRevealRequest,
+    ReviewShownRequest, SchedulerAnomaly, SchedulerAnomalyKind as AnomalyKind, SettingsSetRequest,
+    Status, StatusCardLeft, StatusDeck, StatusMedia, StatusModel, StatusModelComparison,
     StatusModelFingerprint, StatusModelKept, StatusModelReplaced, StatusOutlook, StatusSettings,
     StatusUnsupported,
 };
@@ -214,12 +214,14 @@ fn indicator_dto(indicator: &CoreIndicator) -> Indicator {
                 cards: returning.cards as u64,
                 first_at_ms: returning.first_at_ms,
             }),
+        on_offer_cards: indicator.on_offer_cards as u64,
         memory_saving_minutes: amounts.memory_saving_minutes,
         memory_saving_cards: indicator.memory_saving_cards as u64,
         amount_min_minutes: indicator.amount_min_minutes,
         amount_max_minutes: indicator.amount_max_minutes,
         urgent_minutes: amounts.urgent_minutes,
         urgent_cards: indicator.urgent_cards as u64,
+        urgent_minutes_min: INDICATOR_URGENT_MINUTES_MIN,
         reference: match indicator.reference {
             CoreReference::Known { u_ref, cards } => IndicatorReference::Known {
                 u_ref,
@@ -237,7 +239,7 @@ fn indicator_dto(indicator: &CoreIndicator) -> Indicator {
             IndicatorEfficiency::NotEstimated => false,
         },
         cost_day_card_days: indicator.cost_day_card_days,
-        holdings_card_days: indicator.holdings_card_days,
+        holdings_cards: indicator.holdings_cards,
         cost_day_share: indicator.cost_day_share(),
         cost_half_cards: indicator.cost_half.cards as u64,
         cost_half_card_ids: indicator.cost_half.card_ids.clone(),
@@ -684,12 +686,16 @@ fn learning_confirm_core(setting: LearningConfirm) -> EventLearningConfirm {
     }
 }
 
-/// Puts up the card the scheduler picks for `ask`, with how many other new cards can be asked for, so the front end offers "New card" only when one exists.
-fn review_present(state: &AppState, ask: SchedulerAsk) -> Result<ReviewNext, ErrorReport> {
+/// Puts up the card the scheduler picks for `ask`, with how many other new cards can be asked for, so the front end offers "New card" only when one exists; for the scheduler's own choice, unless `stop_below_good` and it is below a good time (`Session::review_next`).
+fn review_present(
+    state: &AppState,
+    ask: SchedulerAsk,
+    stop_below_good: bool,
+) -> Result<ReviewNext, ErrorReport> {
     let mut locked = state.lock()?;
     let new_available = new_available(&mut locked.session)?;
     let next = match ask {
-        SchedulerAsk::Next => locked.session.review_next()?,
+        SchedulerAsk::Next => locked.session.review_next(stop_below_good)?,
         SchedulerAsk::Ahead => locked.session.review_ahead()?,
         SchedulerAsk::New => locked.session.review_new()?,
     };
@@ -702,6 +708,9 @@ fn review_present(state: &AppState, ask: SchedulerAsk) -> Result<ReviewNext, Err
             learners: outlook_learners(nothing.nothing.learners),
             intake: outlook_intake(nothing.nothing.intake),
             indicator: indicator_dto(&nothing.indicator),
+        },
+        SessionNext::BelowGood(below) => ReviewNext::BelowGood {
+            indicator: indicator_dto(&below.indicator),
         },
         SessionNext::Presented(presented) => {
             let scheduler = &presented.scheduler;
@@ -762,25 +771,21 @@ fn review_present(state: &AppState, ask: SchedulerAsk) -> Result<ReviewNext, Err
     })
 }
 
-/// What the usefulness indicator says now for the scheduler's own choice, without putting a card up: the review screen asks after each review whether to go on.
-pub fn review_indicator(state: &AppState) -> Result<Indicator, ErrorReport> {
-    let mut locked = state.lock()?;
-    let outlook = locked.session.peek(SchedulerAsk::Next)?;
-    Ok(outlook_indicator(&outlook)?)
-}
-
-pub fn review_next(state: &AppState) -> Result<ReviewNext, ErrorReport> {
-    review_present(state, SchedulerAsk::Next)
+pub fn review_next(
+    state: &AppState,
+    request: ReviewNextRequest,
+) -> Result<ReviewNext, ErrorReport> {
+    review_present(state, SchedulerAsk::Next, request.stop_below_good)
 }
 
 /// The next card on the user's request to work ahead: a card not yet due when nothing else is on offer.
 pub fn review_ahead(state: &AppState) -> Result<ReviewNext, ErrorReport> {
-    review_present(state, SchedulerAsk::Ahead)
+    review_present(state, SchedulerAsk::Ahead, false)
 }
 
 /// A new card on the user's request, whatever is due.
 pub fn review_new(state: &AppState) -> Result<ReviewNext, ErrorReport> {
-    review_present(state, SchedulerAsk::New)
+    review_present(state, SchedulerAsk::New, false)
 }
 
 pub fn review_shown(state: &AppState, request: ReviewShownRequest) -> Result<(), ErrorReport> {

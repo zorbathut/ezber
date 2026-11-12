@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { IndicatorLevel, Status, StatusModel, StatusModelComparison, StatusModelFingerprint, StatusSettings } from "./generated/ipc";
 import {
+  cardsText,
   durationText,
+  figureBeside,
   homeNotices,
   homeWakeAtMs,
   importPathInitial,
@@ -10,6 +12,7 @@ import {
   indicatorHeadline,
   indicatorLevelText,
   indicatorLines,
+  indicatorOfferText,
   indicatorReturningText,
   intakeText,
   latestOnly,
@@ -29,50 +32,11 @@ import {
   timeLocalText,
 } from "./home-model";
 import { indicatorFixture } from "./test-support/indicator";
+import { settingsFixture, statusFixture } from "./test-support/status";
 
-const SETTINGS: StatusSettings = {
-  recall_threshold: 0.85,
-  reshow_gap_ms: 60_000,
-  learning_confirm: "randomised",
-  amount_min_minutes: 2,
-  amount_max_minutes: 30,
-  urgent_reference_multiple: 1.5,
-  daily_target_minutes: 20,
-  efficiency_good: 0.9,
-  efficiency_fair: 0.7,
-  efficiency_low: 0.4,
-};
+const SETTINGS: StatusSettings = settingsFixture();
 
-const STATUS: Status = {
-  unsupported: [],
-  conflicts_kept: 0,
-  conflicts_dropped: 0,
-  decks: [],
-  cards_left: [],
-  decks_missing: [],
-  models_unusable: [],
-  settings: SETTINGS,
-  settings_unusable: [],
-  reviews: 0,
-  reviews_scripted: 0,
-  cards_excluded: [],
-  cards_unreferenced: [],
-  notices: [],
-  events_unknown: 0,
-  events_unreadable: [],
-  outlook: {
-    kind: "nothing",
-    now_ms: 0,
-    eligible: 0,
-    new_available: 0,
-    lapse_returns_pending: 0,
-    learners: { on_offer: 0, waiting: 0 },
-    intake: { study_minutes: 0, target_minutes: 20, learning_cards: 0, learning_minutes: 0, admitted: true, new_fit: 0 },
-    anomalies: [],
-    cards_excluded: 0,
-    indicator: indicatorFixture(),
-  },
-};
+const STATUS: Status = statusFixture();
 
 describe("the settings form", () => {
   const texts = settingsTexts(SETTINGS);
@@ -391,10 +355,10 @@ describe("what Home says of the indicator", () => {
     for (const text of texts) {
       expect(text.length).toBeGreaterThan(0);
     }
-    // Below a good time it says when the next card comes, with a date only when it is not today.
-    const below = indicatorLines(states.belowGood, now);
-    expect(below.some((line) => line.includes(timeLocalText(states.belowGood.next_on_offer_ms ?? 0, now)))).toBe(true);
-    expect(indicatorLines(states.good, now).some((line) => line.includes(timeLocalText(states.good.next_on_offer_ms ?? 0, now)))).toBe(false);
+    // What is on offer, in every state, in the one wording of it.
+    for (const indicator of Object.values(states)) {
+      expect(indicatorLines(indicator, now)).toContain(indicatorOfferText(indicator, now));
+    }
     // The caveat only when behind; the default answer seconds only when in use; a deck's days left.
     const lineCount = (indicator: (typeof states)[keyof typeof states]) => indicatorLines(indicator, now).length;
     expect(lineCount(states.workNow)).toBe(lineCount(states.good) + 1);
@@ -402,6 +366,45 @@ describe("what Home says of the indicator", () => {
     expect(lineCount(states.newCards)).toBe(lineCount(states.good) + 2);
     // Nothing held: no share of it to give.
     expect(lineCount(indicatorFixture({ cost_day_share: undefined }))).toBe(lineCount(states.good) - 1);
+  });
+
+  it("says how many cards are on offer, and when the next one not yet on offer comes only as that", () => {
+    const at = now + 10 * 60_000;
+    const texts = [
+      indicatorOfferText(indicatorFixture({ on_offer_cards: 41, next_on_offer_ms: at }), now),
+      indicatorOfferText(indicatorFixture({ on_offer_cards: 41, next_on_offer_ms: undefined }), now),
+      indicatorOfferText(indicatorFixture({ on_offer_cards: 0, next_on_offer_ms: at }), now),
+      indicatorOfferText(indicatorFixture({ on_offer_cards: 0, next_on_offer_ms: undefined }), now),
+    ];
+    expect(new Set(texts).size).toBe(4);
+    expect(texts[0]).toContain(cardsText(41));
+    expect(texts[1]).toContain(cardsText(41));
+    expect(texts[0]).toContain(timeLocalText(at, now));
+    expect(texts[2]).toContain(timeLocalText(at, now));
+    expect(texts[2]).not.toContain(cardsText(0));
+  });
+
+  it("never rounds a figure across or onto a limit it is beside", () => {
+    expect(figureBeside(1.94, 1, [2])).toBe("1.9");
+    expect(figureBeside(2, 1, [2])).toBe("2.0");
+    expect(figureBeside(2.06, 1, [2, 30])).toBe("2.1");
+    expect(figureBeside(1.96, 1, [])).toBe("2.0");
+    expect(figureBeside(1.96, 1, [2])).toBe("1.96");
+    expect(Number(figureBeside(1.95, 1, [2]))).toBeLessThan(2);
+    expect(figureBeside(2.04, 1, [2])).toBe("2.04");
+    expect(figureBeside(29.97, 1, [2, 30])).toBe("29.97");
+    expect(figureBeside(1.9999999, 1, [2])).toBe("1.9999");
+    expect(figureBeside(2.0000001, 1, [2])).toBe("2.0001");
+    // Beside the minimum, memory-saving work just short of it does not read as reaching it.
+    const short = indicatorLines(indicatorFixture({ level: "below-good", memory_saving_minutes: 1.96, memory_saving_cards: 20 }), now);
+    expect(short[0]).toContain("1.96");
+    expect(short[0]).not.toContain("2.0 minutes");
+  });
+
+  it("counts cards in the singular for one", () => {
+    expect(cardsText(1)).toBe("1 card");
+    expect(cardsText(0)).toBe("0 cards");
+    expect(cardsText(41)).toBe("41 cards");
   });
 
   it("says how many cards come back and how soon, and nothing when none waits", () => {

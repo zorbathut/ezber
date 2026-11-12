@@ -609,33 +609,37 @@ pub struct Indicator {
     /// Shown beside whatever level applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub returning_soon: Option<IndicatorReturning>,
+    /// Every card on offer for the scheduler's own choice: due, returning and new.
+    pub on_offer_cards: u64,
     pub memory_saving_minutes: f64,
     pub memory_saving_cards: u64,
     pub amount_min_minutes: f64,
     pub amount_max_minutes: f64,
     pub urgent_minutes: f64,
     pub urgent_cards: u64,
+    /// At least this much urgent work makes it time to work now.
+    pub urgent_minutes_min: f64,
     pub reference: IndicatorReference,
     /// New cards the day's target admits now, at a new card's first-day minutes each.
     pub new_fit_cards: u64,
     pub new_fit_minutes: f64,
     /// Whether the efficiency of work not due is estimated; it is not yet, so the three lowest levels are not told apart.
     pub efficiency_estimated: bool,
-    /// Card-days lost by waiting one more day, and what is held (recall now over every card with a memory); the share is absent when nothing is held.
+    /// Card-days lost by waiting one more day, and what is held in cards' worth (recall now summed over every card with a memory); the share is absent when nothing is held.
     pub cost_day_card_days: f64,
-    pub holdings_card_days: f64,
+    pub holdings_cards: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_day_share: Option<f64>,
     /// The fewest cards carrying half of that cost, and the first of them.
     pub cost_half_cards: u64,
     pub cost_half_card_ids: Vec<String>,
-    /// When the next card not on offer now comes on offer; absent if none ever does.
+    /// When the next reviewed card not on offer now comes on offer; absent if none waits for a time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_on_offer_ms: Option<i64>,
     /// Handed-over decks with cards not yet seen, by deck id.
     pub decks: Vec<IndicatorDeck>,
     pub answer: IndicatorAnswerSeconds,
-    /// Behind: the cost of the backlog rests on long-range predictions the history cannot confirm.
+    /// A due card on offer has been due for more than a week: the cost of the backlog rests on long-range predictions the history cannot confirm.
     pub caveat_long_range: bool,
 }
 
@@ -839,6 +843,17 @@ pub enum ReviewNext {
         intake: OutlookIntake,
         indicator: Indicator,
     },
+    /// Asked to stop below a good time, and it is, with no first day being finished: no card was put up. What "Keep going" would show is in the indicator (`on_offer_cards`, then cards ahead of time).
+    BelowGood {
+        indicator: Indicator,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewNextRequest {
+    /// Whether a moment below a good time, with no first day being finished, puts no card up and says so instead (`ReviewNext::BelowGood`).
+    pub stop_below_good: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
