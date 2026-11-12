@@ -353,25 +353,31 @@ impl EfficiencyTable {
     /// The pooled slope's sums for a card in `state` whose predicted recall now is `recall` (see the module documentation). Nearest first, ties in grid order.
     pub fn slope_parts(&self, state: &ModelState, recall: f32) -> EfficiencySlopeParts {
         let (ln_stability, difficulty) = efficiency_place(state);
-        let mut nearest: Vec<(f64, usize)> = self
-            .places
-            .iter()
-            .enumerate()
-            .map(|(index, &(entry_ln_stability, entry_difficulty))| {
-                let along_stability =
-                    (ln_stability - entry_ln_stability) / EFFICIENCY_DISTANCE_LN_STABILITY;
-                let along_difficulty =
-                    (difficulty - entry_difficulty) / EFFICIENCY_DISTANCE_DIFFICULTY;
-                (
-                    (along_stability.powi(2) + along_difficulty.powi(2)).sqrt(),
-                    index,
-                )
-            })
-            .collect();
-        nearest.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        // The nearest kept in order as the grid is walked, a partial selection: a card is looked up at every decision, and sorting the whole grid each time was most of a decision's cost.
+        let before = |a: &(f64, usize), b: &(f64, usize)| {
+            a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)) == std::cmp::Ordering::Less
+        };
+        let mut nearest = [(f64::INFINITY, usize::MAX); EFFICIENCY_NEIGHBOURS];
+        let mut kept = 0;
+        for (index, &(entry_ln_stability, entry_difficulty)) in self.places.iter().enumerate() {
+            let along_stability =
+                (ln_stability - entry_ln_stability) / EFFICIENCY_DISTANCE_LN_STABILITY;
+            let along_difficulty = (difficulty - entry_difficulty) / EFFICIENCY_DISTANCE_DIFFICULTY;
+            let candidate = (
+                (along_stability.powi(2) + along_difficulty.powi(2)).sqrt(),
+                index,
+            );
+            if kept == EFFICIENCY_NEIGHBOURS && !before(&candidate, &nearest[kept - 1]) {
+                continue;
+            }
+            let at = nearest[..kept].partition_point(|kept| before(kept, &candidate));
+            kept = (kept + 1).min(EFFICIENCY_NEIGHBOURS);
+            nearest.copy_within(at..kept - 1, at + 1);
+            nearest[at] = candidate;
+        }
         let (below, above) = efficiency_bracket(recall);
         let mut parts = EfficiencySlopeParts::default();
-        for &(distance, index) in nearest.iter().take(EFFICIENCY_NEIGHBOURS) {
+        for &(distance, index) in &nearest[..kept] {
             let weight = 1.0 / (distance + EFFICIENCY_WEIGHT_OFFSET);
             let entry = &self.entries[index];
             parts.add(EfficiencySlopeParts {
@@ -1048,6 +1054,62 @@ pub enum EfficiencyError {
 mod tests {
     use super::*;
     use crate::model::MODEL_DEFAULT_PARAMETERS;
+
+    /// A table over a grid of states with many ties in distance, each entry's amounts telling it apart.
+    fn table_tied() -> EfficiencyTable {
+        let mut entries = Vec::new();
+        for stability in [1.0_f32, 2.0, 4.0, 8.0, 16.0] {
+            for difficulty in [2.0_f32, 4.0, 6.0, 8.0] {
+                let index = entries.len() as f64;
+                entries.push(EfficiencyEntry {
+                    state: ModelState::new(stability, difficulty, stability),
+                    knowledge: std::array::from_fn(|at| index * 10.0 + at as f64),
+                    minutes: std::array::from_fn(|at| index + at as f64 * 0.5),
+                });
+            }
+        }
+        EfficiencyTable::new(
+            EfficiencyKey::new("test", 0.85, 60_000, efficiency_recipe()),
+            entries,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_lookup_takes_the_nearest_states_as_a_full_sort_would() {
+        let table = table_tied();
+        for state in [
+            ModelState::new(2.0, 4.0, 2.0),
+            ModelState::new(2.828, 5.0, 2.828),
+            ModelState::new(0.01, 9.0, 0.01),
+            ModelState::new(100.0, 1.0, 100.0),
+        ] {
+            let (ln_stability, difficulty) = efficiency_place(&state);
+            let mut sorted: Vec<(f64, usize)> = table
+                .places
+                .iter()
+                .enumerate()
+                .map(|(index, &(s, d))| {
+                    let along_s = (ln_stability - s) / EFFICIENCY_DISTANCE_LN_STABILITY;
+                    let along_d = (difficulty - d) / EFFICIENCY_DISTANCE_DIFFICULTY;
+                    ((along_s.powi(2) + along_d.powi(2)).sqrt(), index)
+                })
+                .collect();
+            sorted.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            let (below, above) = efficiency_bracket(0.9);
+            let mut expected = EfficiencySlopeParts::default();
+            for &(distance, index) in sorted.iter().take(EFFICIENCY_NEIGHBOURS) {
+                let weight = 1.0 / (distance + EFFICIENCY_WEIGHT_OFFSET);
+                let entry = &table.entries[index];
+                expected.add(EfficiencySlopeParts {
+                    knowledge: weight * (entry.knowledge[above] - entry.knowledge[below]),
+                    minutes: weight * (entry.minutes[above] - entry.minutes[below]),
+                    weight,
+                });
+            }
+            assert_eq!(table.slope_parts(&state, 0.9), expected, "{state:?}");
+        }
+    }
 
     #[test]
     fn a_review_before_the_one_before_is_an_error_not_a_review_at_no_interval() {
