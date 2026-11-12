@@ -476,7 +476,7 @@ The plan is `~/.claude/plans/delightful-snacking-parnas.md` on the owner's machi
 - **Most of the best early cards score above 100%**, up to 280%: efficiency is measured against an average minute at the threshold, and young cards beat that average before they are due. One threshold for every card is not the model's optimum.
 - **The minimum applies to what is left.** The last two minutes or so of good work, due or early, leave the level below "good time" before they are done.
 - **The reference minute drifts** about 0.1% per review, since it is pooled over the whole collection; a card's efficiency moves slightly with unrelated reviews.
-- **The event log is copied whole as a backup on each open after it has grown, and old copies are never removed.** Six hundred command-line runs left 1.5 GB. No pruning rule exists.
+- **The event log is copied whole as a backup on each open after it has grown, and old copies are never removed.** Six hundred command-line runs left 1.5 GB. No pruning rule exists; the owner has said not to worry about it for now (2026-11-12).
 - **Status reads the whole log once per call**: 0.19 s after 400 reviews, 0.68 s at 1,500.
 
 ### One ordering by value per minute: measured, not adopted (2026-11-12)
@@ -500,6 +500,3 @@ The owner asked whether ordering every card by value per minute, instead of by g
 
 1. Whether the follow-up review at the end of the hold is worth its extra review per new card.
 2. Whether a marked guess should stay as harsh as a lapse.
-3. Whether a sitting should finish all due cards instead of stopping under the minimum.
-4. Whether early reviews should stop counting toward the daily target, so that they do not hold new cards back. Decided 2026-11-12: they stop counting (see "Intake" above).
-5. What rule, if any, should remove old backups of the event log.
