@@ -3,3 +3,7 @@ resolver = "3"
 members = ["core", "cli", "app/src-tauri"]
 # The research driver is built on its own, pinned to the fsrs-rs revision the backtest used.
 exclude = ["research/fsrs-driver"]
+
+# Dependencies optimised in development builds: the model's arithmetic lives in fsrs-rs, and the session tests that build efficiency tables take about 60% of the time with it optimised. Our own crates stay unoptimised, for debugging.
+[profile.dev.package."*"]
+opt-level = 2
