@@ -10,7 +10,9 @@
 //!
 //! **Early work** (`IndicatorEarly`): of the cards whose efficiency is estimated, those not of the guessable kind at or above each of the settings' three cut-offs (good, fair, low), in cards and expected minutes; the guessable kind at or above the lowest cut-off is counted apart, as left out. Cards of the guessable kind never count towards a level; the scheduler offers them after every card whose efficiency is estimated.
 //!
-//! **Levels** (`indicator_level`), from the amounts in minutes: work now when at least `INDICATOR_URGENT_MINUTES_MIN` of due work is at or above the urgent cut-off, or memory-saving work exceeds the maximum; a good time when memory-saving work and early work at the good cut-off together, or the new cards the intake admits (`scheduler::SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES` each), reach the minimum. Below that, once efficiency is estimated: take it or leave it when memory-saving work and early work at the fair cut-off together reach the minimum; time to burn when they do at the low cut-off; otherwise stop. While efficiency is not estimated the three are not told apart (`IndicatorLevel::BelowGood`). The level is a reading only: what is on offer does not depend on it. Below good, cards in their first day on offer or due back within the re-show gap, or a lapse return on offer, make the display "finishing" instead (`IndicatorFinishing`).
+//! **Levels** (`indicator_level`), from the amounts in minutes: work now when at least `INDICATOR_URGENT_MINUTES_MIN` of due work is at or above the urgent cut-off, or memory-saving work exceeds the maximum; a good time when memory-saving work and early work at the good cut-off together, or the new cards the intake admits (`scheduler::SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES` each), reach the minimum in force. Below that, once efficiency is estimated: take it or leave it when memory-saving work and early work at the fair cut-off together reach it; time to burn when they do at the low cut-off; otherwise stop. Work reaches a minimum when it is more than none and at least the minimum. While efficiency is not estimated the three are not told apart (`IndicatorLevel::BelowGood`). The level is a reading only: what is on offer does not depend on it. Below good, cards in their first day on offer or due back within the re-show gap, or a lapse return on offer, make the display "finishing" instead (`IndicatorFinishing`).
+//!
+//! **Two readings** (`IndicatorMinimum`): deciding whether to start, the minimum in force is the setting's, as sitting down costs something; while reviewing, there is none, as going on costs nothing. So while reviewing it is a good time as long as any due or returning card, any card not yet due at the good cut-off, or a new card that fits is on offer, and "finishing" stands in for a lower level only while cards in their first day wait out their re-show gap. Work now is read the same way in both.
 
 use std::collections::BTreeMap;
 
@@ -315,21 +317,45 @@ pub struct IndicatorSettings {
     pub efficiency_low: f64,
 }
 
-/// The level by the owner's rule (see the module documentation); urgent work counts only when the reference rate is known, which the caller has seen to in `amounts.urgent_minutes`.
-pub fn indicator_level(amounts: &IndicatorAmounts, settings: &IndicatorSettings) -> IndicatorLevel {
+/// Which minimum amount of work a reading holds the levels below work now to (see the module documentation).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndicatorMinimum {
+    /// The setting's (`IndicatorSettings::amount_min_minutes`): the reading for deciding whether to start.
+    Setting,
+    /// None: the reading while reviewing, where going on costs nothing.
+    Zero,
+}
+
+impl IndicatorMinimum {
+    /// The minimum in force, in minutes, for the setting's `amount_min_minutes`.
+    pub fn minutes(self, amount_min_minutes: f64) -> f64 {
+        match self {
+            IndicatorMinimum::Setting => amount_min_minutes,
+            IndicatorMinimum::Zero => 0.0,
+        }
+    }
+}
+
+/// The level by the owner's rule under `minimum` (see the module documentation); urgent work counts only when the reference rate is known, which the caller has seen to in `amounts.urgent_minutes`.
+pub fn indicator_level(
+    amounts: &IndicatorAmounts,
+    settings: &IndicatorSettings,
+    minimum: IndicatorMinimum,
+) -> IndicatorLevel {
+    let minimum_minutes = minimum.minutes(settings.amount_min_minutes);
+    // More than none as well: against no minimum, no work at all would otherwise reach it.
+    let reach = |minutes: f64| minutes > 0.0 && minutes >= minimum_minutes;
     if amounts.urgent_minutes >= INDICATOR_URGENT_MINUTES_MIN
         || amounts.memory_saving_minutes > settings.amount_max_minutes
     {
         IndicatorLevel::WorkNow
-    } else if amounts.memory_saving_minutes + amounts.early.map_or(0.0, |early| early.good.minutes)
-        >= settings.amount_min_minutes
-        || amounts.new_fit_minutes >= settings.amount_min_minutes
+    } else if reach(
+        amounts.memory_saving_minutes + amounts.early.map_or(0.0, |early| early.good.minutes),
+    ) || reach(amounts.new_fit_minutes)
     {
         IndicatorLevel::GoodTime
     } else if let Some(early) = amounts.early {
-        let reach = |band: IndicatorBand| {
-            amounts.memory_saving_minutes + band.minutes >= settings.amount_min_minutes
-        };
+        let reach = |band: IndicatorBand| reach(amounts.memory_saving_minutes + band.minutes);
         if reach(early.fair) {
             IndicatorLevel::TakeItOrLeaveIt
         } else if reach(early.low) {
@@ -395,6 +421,8 @@ pub struct IndicatorInput<'a> {
     pub reference: IndicatorReference,
     pub decks: &'a [IndicatorDeckIntake],
     pub efficiency: IndicatorEfficiencyInput<'a>,
+    /// The reading's.
+    pub minimum: IndicatorMinimum,
 }
 
 /// Cards being finished in a sitting: they take the place of a level below a good time.
@@ -556,8 +584,11 @@ pub struct Indicator {
     /// Due cards and returning cards on offer.
     pub memory_saving_cards: usize,
     pub urgent_cards: usize,
+    /// The setting's minimum, whatever the reading applied.
     pub amount_min_minutes: f64,
     pub amount_max_minutes: f64,
+    /// The minimum the reading applied (`Indicator::minimum_minutes`).
+    pub minimum: IndicatorMinimum,
     pub reference: IndicatorReference,
     /// The setting the urgent cut-off is a multiple of the reference by (`Indicator::urgent_cutoff`).
     pub urgent_reference_multiple: f64,
@@ -597,6 +628,11 @@ impl Indicator {
     /// The cost of waiting a day as a share of what is held; None when nothing is.
     pub fn cost_day_share(&self) -> Option<f64> {
         (self.holdings_cards > 0.0).then(|| self.cost_day_card_days / self.holdings_cards)
+    }
+
+    /// The minimum in force for the reading's levels, in minutes: the setting's, or none while reviewing.
+    pub fn minimum_minutes(&self) -> f64 {
+        self.minimum.minutes(self.amount_min_minutes)
     }
 
     /// The efficiency estimate, when there is one.
@@ -703,7 +739,7 @@ pub fn indicator_read(input: &IndicatorInput) -> Result<Indicator, IndicatorErro
             IndicatorEfficiency::NotReady(_) | IndicatorEfficiency::Unreferenced { .. } => None,
         },
     };
-    let level = indicator_level(&amounts, &input.settings);
+    let level = indicator_level(&amounts, &input.settings, input.minimum);
     let learners = survey.learners();
     let finishing_due = learners.on_offer > 0
         || returns_cards > 0
@@ -772,6 +808,7 @@ pub fn indicator_read(input: &IndicatorInput) -> Result<Indicator, IndicatorErro
         urgent_cards,
         amount_min_minutes: input.settings.amount_min_minutes,
         amount_max_minutes: input.settings.amount_max_minutes,
+        minimum: input.minimum,
         reference: input.reference,
         urgent_reference_multiple: input.settings.urgent_reference_multiple,
         new_fit_cards,

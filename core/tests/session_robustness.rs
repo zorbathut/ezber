@@ -7,6 +7,7 @@ use std::path::Path;
 use ezber_core::ErrorUser;
 use ezber_core::event::{EventRevealButton, card_id_anki};
 use ezber_core::history::Grade;
+use ezber_core::indicator::IndicatorMinimum;
 use ezber_core::model_source::ModelInUse;
 use ezber_core::scheduler::SchedulerAsk;
 use ezber_core::session::SessionNext;
@@ -66,7 +67,9 @@ fn scene_reviewed() -> SessionScene {
 /// Everything a session does still works, and `check` sees the status.
 fn still_works(scene: &SessionScene, check: impl FnOnce(&ezber_core::session::SessionStatus)) {
     let mut session = scene.session_bare();
-    session.peek(SchedulerAsk::Next).expect("peek");
+    session
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+        .expect("peek");
     session.predict(REVIEW_CARD_LEARNED).expect("predict");
     match session.model_fit(&[1], std::num::NonZeroUsize::new(1).unwrap()) {
         Ok(_) => {}

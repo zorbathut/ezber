@@ -51,8 +51,8 @@ use crate::history::{Grade, HistoryInForce, HistoryInstance, HistoryLearning};
 use crate::indicator::{
     INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_COLLECTION_MIN, Indicator, IndicatorCrossing,
     IndicatorDeckIntake, IndicatorEfficiencyInput, IndicatorInput, IndicatorLevel, IndicatorMemory,
-    IndicatorReference, IndicatorReferenceKind, IndicatorReferenceUnknown, IndicatorSettings,
-    indicator_crossing, indicator_read, indicator_reference,
+    IndicatorMinimum, IndicatorReference, IndicatorReferenceKind, IndicatorReferenceUnknown,
+    IndicatorSettings, indicator_crossing, indicator_read, indicator_reference,
 };
 use crate::media::MediaResolver;
 use crate::model::{MODEL_DAY_MS, Model, ModelCrossing, ModelFitBest, ModelState, model_fit};
@@ -595,8 +595,12 @@ impl Live {
         }))
     }
 
-    /// What the indicator says for `survey`, the scheduler's own choice at its moment.
-    fn indicator(&self, survey: &SchedulerSurvey) -> Result<Indicator, Error> {
+    /// What the indicator says for `survey`, the scheduler's own choice at its moment, read against `minimum`.
+    fn indicator(
+        &self,
+        survey: &SchedulerSurvey,
+        minimum: IndicatorMinimum,
+    ) -> Result<Indicator, Error> {
         let mut memories = Vec::new();
         for offered in &survey.offered {
             if offered.offer.reason().tier() != SchedulerTier::Due {
@@ -707,6 +711,7 @@ impl Live {
             reference: self.reference,
             decks: &decks,
             efficiency,
+            minimum,
         })
         .map_err(|error| Error::Internal(format!("the indicator: {error}")))
     }
@@ -964,17 +969,18 @@ impl Live {
         })
     }
 
-    /// The decision for `ask` at `now_ms` and the indicator for the scheduler's own choice at that same moment: from the decision's own survey when it is that choice; otherwise from the survey of that choice made too, at the same `now_ms`, so that both read one state of the cards.
+    /// The decision for `ask` at `now_ms` and the indicator for the scheduler's own choice at that same moment, read against `minimum`: from the decision's own survey when it is that choice; otherwise from the survey of that choice made too, at the same `now_ms`, so that both read one state of the cards.
     fn decide_with_indicator(
         &self,
         now_ms: i64,
         ask: SchedulerAsk,
+        minimum: IndicatorMinimum,
     ) -> Result<(SchedulerDecision, Indicator), Error> {
         let decision = self.decide(now_ms, ask)?;
         let indicator = match ask {
-            SchedulerAsk::Next => self.indicator(&decision.survey)?,
+            SchedulerAsk::Next => self.indicator(&decision.survey, minimum)?,
             SchedulerAsk::New => {
-                self.indicator(&self.decide(now_ms, SchedulerAsk::Next)?.survey)?
+                self.indicator(&self.decide(now_ms, SchedulerAsk::Next)?.survey, minimum)?
             }
         };
         Ok((decision, indicator))
@@ -1781,13 +1787,17 @@ impl Session {
 
     // Queries.
 
-    /// The decision the review step for `ask` (`review_next` or `review_new`) would make now; changes nothing.
-    pub fn peek(&mut self, ask: SchedulerAsk) -> Result<SessionOutlook, Error> {
+    /// The decision the review step for `ask` (`review_next` or `review_new`) would make now, and for `SchedulerAsk::Next` the indicator read against `minimum`; changes nothing. For `SchedulerAsk::New` there is no indicator, and `minimum` is not read.
+    pub fn peek(
+        &mut self,
+        ask: SchedulerAsk,
+        minimum: IndicatorMinimum,
+    ) -> Result<SessionOutlook, Error> {
         let now_ms = self.store.now().time_ms;
         let live = self.live()?;
         let decision = live.decide(now_ms, ask)?;
         let indicator = match ask {
-            SchedulerAsk::Next => Some(live.indicator(&decision.survey)?),
+            SchedulerAsk::Next => Some(live.indicator(&decision.survey, minimum)?),
             SchedulerAsk::New => None,
         };
         Ok(SessionOutlook {
@@ -2030,7 +2040,8 @@ impl Session {
         }
         let now_ms = self.store.now().time_ms;
         let live = self.live()?;
-        let (decision, indicator) = live.decide_with_indicator(now_ms, ask)?;
+        let (decision, indicator) =
+            live.decide_with_indicator(now_ms, ask, IndicatorMinimum::Setting)?;
         let excluded = live.excluded();
         let pick = match decision.choice {
             SchedulerChoice::Nothing(nothing) => {

@@ -9,6 +9,7 @@ use ezber_core::event::{
     EventBody, EventFocusLapse, EventLearningConfirm, EventRevealButton, EventSchedulerReason,
 };
 use ezber_core::history::Grade;
+use ezber_core::indicator::IndicatorMinimum;
 use ezber_core::scheduler::{SchedulerAsk, SchedulerWait};
 use ezber_core::session::{Session, SessionNext};
 use ezber_core::settings::SettingsChange;
@@ -91,7 +92,7 @@ struct Reached {
 
 fn lapse_returns_pending(session: &mut Session) -> usize {
     session
-        .peek(SchedulerAsk::Next)
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
         .unwrap()
         .decision
         .survey
@@ -154,7 +155,9 @@ fn run(
         }
         // Then everything on offer for memory's sake, and new cards, passed, until the next card would be one not due.
         let clear = |session: &mut Session| loop {
-            let outlook = session.peek(SchedulerAsk::Next).unwrap();
+            let outlook = session
+                .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+                .unwrap();
             let ezber_core::scheduler::SchedulerChoice::Card(pick) = &outlook.decision.choice
             else {
                 return;
@@ -346,7 +349,7 @@ fn run(
             Vec::<String>::new(),
             "{label}: the live state drifted from the log"
         );
-        if let Ok(outlook) = session.peek(SchedulerAsk::Next) {
+        if let Ok(outlook) = session.peek(SchedulerAsk::Next, IndicatorMinimum::Setting) {
             let indicator = outlook.indicator.as_ref().unwrap();
             match &indicator.efficiency {
                 ezber_core::indicator::IndicatorEfficiency::Ready(efficient) => {
@@ -382,26 +385,31 @@ fn run(
     // Then, past any hold, a few of the scheduler's own picks, so that cards held after their confirmation come back for their follow-ups.
     acceptable(session.review_abandon(None, Vec::new()), "the end");
     // To the end of the last hold, however far the clock stepped back since it began.
-    let hold_end_ms = session.peek(SchedulerAsk::Next).ok().and_then(|outlook| {
-        outlook
-            .decision
-            .survey
-            .waiting
-            .iter()
-            .filter(|waiting| matches!(waiting.wait, SchedulerWait::LearningHold { .. }))
-            .filter_map(|waiting| waiting.until_ms)
-            .max()
-    });
+    let hold_end_ms = session
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+        .ok()
+        .and_then(|outlook| {
+            outlook
+                .decision
+                .survey
+                .waiting
+                .iter()
+                .filter(|waiting| matches!(waiting.wait, SchedulerWait::LearningHold { .. }))
+                .filter_map(|waiting| waiting.until_ms)
+                .max()
+        });
     match hold_end_ms {
         Some(at_ms) => scene.clock.set(at_ms),
         None => scene.clock.advance(13 * 3_600_000),
     }
-    reached.followup_offered += session.peek(SchedulerAsk::Next).map_or(0, |outlook| {
-        outlook
-            .decision
-            .survey
-            .offered_count(ezber_core::scheduler::SchedulerReason::LearningFollowup)
-    }) as u64;
+    reached.followup_offered += session
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+        .map_or(0, |outlook| {
+            outlook
+                .decision
+                .survey
+                .offered_count(ezber_core::scheduler::SchedulerReason::LearningFollowup)
+        }) as u64;
     for step in 0..4 {
         if let Ok(SessionNext::Presented(_)) = session.review_next() {
             session.review_shown(1).unwrap();

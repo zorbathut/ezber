@@ -11,7 +11,8 @@ use ezber_core::efficiency::{
 use ezber_core::event::{EventBody, EventIndicatorReference, EventRevealButton};
 use ezber_core::history::Grade;
 use ezber_core::indicator::{
-    Indicator, IndicatorEfficiency, IndicatorEfficient, IndicatorReference, IndicatorReferenceKind,
+    Indicator, IndicatorEfficiency, IndicatorEfficient, IndicatorMinimum, IndicatorReference,
+    IndicatorReferenceKind,
 };
 use ezber_core::model::{MODEL_DEFAULT_PARAMETERS, Model, ModelState};
 use ezber_core::scheduler::{SCHEDULER_AHEAD_RECALL_MAX, SchedulerAsk};
@@ -50,7 +51,11 @@ fn session_small(scene: &SessionScene) -> Session {
 }
 
 fn indicator_now(session: &mut Session) -> Indicator {
-    session.peek(SchedulerAsk::Next).unwrap().indicator.unwrap()
+    session
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+        .unwrap()
+        .indicator
+        .unwrap()
 }
 
 fn efficient(indicator: &Indicator) -> &IndicatorEfficient {

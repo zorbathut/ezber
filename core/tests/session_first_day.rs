@@ -7,6 +7,7 @@ use ezber_core::event::{
     EventRevealButton, EventReview, EventSchedulerReason, card_id_anki,
 };
 use ezber_core::history::Grade;
+use ezber_core::indicator::IndicatorMinimum;
 use ezber_core::scheduler::{
     SCHEDULER_LEARNING_HOLD_MS, SchedulerAsk, SchedulerConfirmArm, SchedulerKind, SchedulerWait,
     scheduler_confirm_draw,
@@ -69,7 +70,11 @@ fn standing(
     session: &mut Session,
     card_id: i64,
 ) -> Result<EventSchedulerReason, (SchedulerWait, Option<i64>, SchedulerKind)> {
-    let survey = session.peek(SchedulerAsk::Next).unwrap().decision.survey;
+    let survey = session
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+        .unwrap()
+        .decision
+        .survey;
     let card_id = card_id_anki(card_id);
     if let Some(offered) = survey
         .offered
@@ -186,7 +191,9 @@ fn a_new_card_s_first_day_runs_to_its_hold_and_follow_up_on_each_arm() {
             }
             other => panic!("{other:?}"),
         }
-        let outlook = session.peek(SchedulerAsk::Next).unwrap();
+        let outlook = session
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+            .unwrap();
         assert!(
             outlook.decision.survey.offered.is_empty(),
             "not even as a card not yet due"
@@ -311,7 +318,9 @@ fn a_learner_left_for_days_is_on_offer_first_when_its_time_has_long_come() {
     assert_eq!(card.card_id, card_id_anki(REVIEW_CARD_NEW_EARLY));
     let (card, _) = review(&scene, &mut session, Grade::Again, false, 5_000);
     assert_eq!(card.card_id, card_id_anki(REVIEW_CARD_NEW_LATE));
-    let outlook = session.peek(SchedulerAsk::Next).unwrap();
+    let outlook = session
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+        .unwrap();
     let SessionNext::Nothing(nothing) = session.review_next().unwrap() else {
         panic!("nothing yet")
     };
@@ -324,7 +333,11 @@ fn a_learner_left_for_days_is_on_offer_first_when_its_time_has_long_come() {
         .clock
         .set(recalled.answered_received_ms.unwrap() + 3 * DAY_MS);
     scene.clock.step_set(0);
-    let survey = session.peek(SchedulerAsk::Next).unwrap().decision.survey;
+    let survey = session
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+        .unwrap()
+        .decision
+        .survey;
     let offered: Vec<(String, EventSchedulerReason)> = survey
         .offered
         .iter()
@@ -349,7 +362,11 @@ fn a_learner_left_for_days_is_on_offer_first_when_its_time_has_long_come() {
         ezber_core::template::MediaBase::new(SESSION_MEDIA_BASE).unwrap(),
     );
     assert_eq!(
-        fresh.peek(SchedulerAsk::Next).unwrap().decision.survey,
+        fresh
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+            .unwrap()
+            .decision
+            .survey,
         survey
     );
 }
@@ -511,7 +528,7 @@ fn new_cards_wait_once_the_day_s_study_leaves_no_room_and_come_back_as_the_windo
         .unwrap();
     assert_eq!(
         session
-            .peek(SchedulerAsk::Next)
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
             .unwrap()
             .decision
             .survey
@@ -524,7 +541,7 @@ fn new_cards_wait_once_the_day_s_study_leaves_no_room_and_come_back_as_the_windo
     assert_eq!(card.card_id, card_id_anki(REVIEW_CARD_LEARNED));
     let studied_ms = studied.answered_received_ms.unwrap() - studied.shown_received_ms;
     let intake = session
-        .peek(SchedulerAsk::Next)
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
         .unwrap()
         .decision
         .survey
@@ -563,7 +580,7 @@ fn new_cards_wait_once_the_day_s_study_leaves_no_room_and_come_back_as_the_windo
         ezber_core::template::MediaBase::new(SESSION_MEDIA_BASE).unwrap(),
     );
     let intake = fresh
-        .peek(SchedulerAsk::Next)
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
         .unwrap()
         .decision
         .survey
@@ -580,7 +597,7 @@ fn a_script_s_reviews_are_no_study() {
     review(&scene, &mut session, Grade::Good, false, 30_000);
     assert_eq!(
         session
-            .peek(SchedulerAsk::Next)
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
             .unwrap()
             .decision
             .survey
@@ -591,7 +608,7 @@ fn a_script_s_reviews_are_no_study() {
     session.scripted_set(false);
     review(&scene, &mut session, Grade::Again, false, 30_000);
     let study = session
-        .peek(SchedulerAsk::Next)
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
         .unwrap()
         .decision
         .survey
@@ -638,7 +655,9 @@ fn a_first_day_of_ten_new_cards_follows_its_timeline() {
     let mut first_day_study: f64 = 0.0;
     let mut follow_ups: Vec<(usize, i64)> = Vec::new();
     for _ in 0..200 {
-        let outlook = session.peek(SchedulerAsk::Next).unwrap();
+        let outlook = session
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+            .unwrap();
         let survey = &outlook.decision.survey;
         let intake = survey.intake;
         let held_back = survey
@@ -745,7 +764,7 @@ fn a_first_day_of_ten_new_cards_follows_its_timeline() {
             _ => {}
         }
         let study = session
-            .peek(SchedulerAsk::Next)
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
             .unwrap()
             .decision
             .survey
@@ -925,7 +944,7 @@ fn reviews_of_cards_not_yet_due_leave_room_for_the_next_new_card_and_the_old_rul
         );
         let after: Vec<&EventSchedulerReason> = reasons[reshow + 1..].iter().collect();
         let intake = session
-            .peek(SchedulerAsk::Next)
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
             .unwrap()
             .decision
             .survey
@@ -1014,7 +1033,7 @@ fn reviews_of_cards_not_yet_due_leave_room_for_the_next_new_card_and_the_old_rul
     );
     let intake = |again: &mut Session| {
         again
-            .peek(SchedulerAsk::Next)
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
             .unwrap()
             .decision
             .survey

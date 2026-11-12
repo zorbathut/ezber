@@ -14,10 +14,10 @@ use ezber_core::indicator::{
     INDICATOR_PANEL_FIRST_DAYS, INDICATOR_REFERENCE_CARDS_MIN, INDICATOR_URGENT_MINUTES_MIN,
     Indicator, IndicatorAmounts, IndicatorBand, IndicatorCrossing, IndicatorDay, IndicatorDeck,
     IndicatorDeckIntake, IndicatorEarly, IndicatorEfficiency, IndicatorEfficiencyInput,
-    IndicatorFinishing, IndicatorInput, IndicatorLevel, IndicatorMemory, IndicatorReference,
-    IndicatorReferenceKind, IndicatorReferenceUnknown, IndicatorReturning, IndicatorSettings,
-    indicator_cost_day, indicator_crossing, indicator_day, indicator_due, indicator_integrate,
-    indicator_kappa, indicator_level, indicator_read, indicator_reference,
+    IndicatorFinishing, IndicatorInput, IndicatorLevel, IndicatorMemory, IndicatorMinimum,
+    IndicatorReference, IndicatorReferenceKind, IndicatorReferenceUnknown, IndicatorReturning,
+    IndicatorSettings, indicator_cost_day, indicator_crossing, indicator_day, indicator_due,
+    indicator_integrate, indicator_kappa, indicator_level, indicator_read, indicator_reference,
 };
 use ezber_core::model::{MODEL_DAY_MS, MODEL_DEFAULT_PARAMETERS, Model, ModelCrossing, ModelState};
 use ezber_core::scheduler::{
@@ -184,6 +184,7 @@ fn read(
         reference,
         decks: &[],
         efficiency: IndicatorEfficiencyInput::NotReady(&EfficiencyNotReady::Absent),
+        minimum: IndicatorMinimum::Setting,
     })
     .unwrap()
 }
@@ -446,6 +447,7 @@ fn each_level_boundary_falls_where_the_rule_says() {
                 early: None,
             },
             &settings(),
+            IndicatorMinimum::Setting,
         )
     };
     // Urgent work: exactly a minute is enough.
@@ -503,6 +505,7 @@ fn urgent_minutes_are_the_due_cards_at_or_above_the_cut_off_and_exactly_one_minu
             reference,
             decks: &[],
             efficiency: IndicatorEfficiencyInput::NotReady(&EfficiencyNotReady::Absent),
+            minimum: IndicatorMinimum::Setting,
         })
         .unwrap()
     };
@@ -1142,6 +1145,7 @@ fn a_deck_s_days_left_are_its_unseen_cards_at_the_last_week_s_rate_and_unknown_w
         reference: known(1.0),
         decks: &decks,
         efficiency: IndicatorEfficiencyInput::NotReady(&EfficiencyNotReady::Absent),
+        minimum: IndicatorMinimum::Setting,
     })
     .unwrap();
     assert_eq!(
@@ -1186,6 +1190,7 @@ fn a_due_card_on_offer_without_its_memory_is_an_internal_error() {
         reference: known(1.0),
         decks: &[],
         efficiency: IndicatorEfficiencyInput::NotReady(&EfficiencyNotReady::Absent),
+        minimum: IndicatorMinimum::Setting,
     })
     .unwrap_err();
     assert!(error.to_string().contains("anki:1"), "{error}");
@@ -1272,7 +1277,9 @@ struct SittingEnd {
 fn sitting(session: &mut Session, clock: &ClockManual, answers: &mut u64) -> SittingEnd {
     let mut levels = Vec::new();
     loop {
-        let outlook = session.peek(SchedulerAsk::Next).unwrap();
+        let outlook = session
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+            .unwrap();
         let indicator = outlook.indicator.unwrap();
         let on_offer = matches!(outlook.decision.choice, SchedulerChoice::Card(_));
         if on_offer && !indicator.level.good_or_better() && indicator.finishing.is_none() {
@@ -1347,7 +1354,11 @@ fn a_week_away_from_a_deck_kept_up_daily_reads_work_now_then_a_good_time_then_be
     // A week after the last sitting: time to work now.
     let back_ms = first_due_ms + 26 * DAY_MS;
     scene.clock.set(back_ms);
-    let back = session.peek(SchedulerAsk::Next).unwrap().indicator.unwrap();
+    let back = session
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+        .unwrap()
+        .indicator
+        .unwrap();
     assert_eq!(back.level, IndicatorLevel::WorkNow);
     assert!(back.amounts.urgent_minutes >= 1.0);
     // The sitting works the urgent cards first, is a good time once they are done, and falls below it with cards still on offer.
@@ -1371,7 +1382,11 @@ fn a_week_away_from_a_deck_kept_up_daily_reads_work_now_then_a_good_time_then_be
     );
     // A day later: a good time again.
     scene.clock.set(back_ms + DAY_MS);
-    let later = session.peek(SchedulerAsk::Next).unwrap().indicator.unwrap();
+    let later = session
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+        .unwrap()
+        .indicator
+        .unwrap();
     assert_eq!(later.level, IndicatorLevel::GoodTime);
 }
 
@@ -1389,6 +1404,7 @@ fn read_efficiency(
         reference: known(1.0),
         decks: &[],
         efficiency,
+        minimum: IndicatorMinimum::Setting,
     })
 }
 
@@ -1581,6 +1597,7 @@ fn level_early(
             }),
         },
         &settings(),
+        IndicatorMinimum::Setting,
     )
 }
 
@@ -1670,6 +1687,7 @@ fn memory_saving_work_and_early_work_at_the_good_cut_off_make_a_good_time_togeth
             reference: known(1.0),
             decks: &[],
             efficiency: ready(),
+            minimum: IndicatorMinimum::Setting,
         })
         .unwrap()
     };
@@ -1824,5 +1842,301 @@ fn a_reference_taken_over_the_grid_says_so() {
             kind,
             why: IndicatorReferenceUnknown::TooFew
         }
+    );
+}
+
+/// The level for memory-saving, urgent and new-card minutes and, when estimated, early minutes at the good, fair and low cut-offs (each band holding the ones above it), under `minimum`.
+fn level_under(
+    minimum: IndicatorMinimum,
+    memory_saving: f64,
+    urgent: f64,
+    new_fit: f64,
+    early: Option<[f64; 3]>,
+) -> IndicatorLevel {
+    indicator_level(
+        &IndicatorAmounts {
+            memory_saving_minutes: memory_saving,
+            urgent_minutes: urgent,
+            new_fit_minutes: new_fit,
+            early: early.map(|[good, fair, low]| IndicatorEarly {
+                good: band(0.9, good),
+                fair: band(0.7, fair),
+                low: band(0.4, low),
+                guessable: band(0.4, 0.0),
+            }),
+        },
+        &settings(),
+        minimum,
+    )
+}
+
+#[test]
+fn at_no_minimum_any_work_more_than_none_reaches_its_level_and_none_reaches_none() {
+    use IndicatorLevel::{BelowGood, GoodTime, Stop, TakeItOrLeaveIt, TimeToBurn};
+    use IndicatorMinimum::Zero;
+    let tiny = f64::MIN_POSITIVE;
+    // Nothing at all: no level is reached, estimated or not.
+    assert_eq!(level_under(Zero, 0.0, 0.0, 0.0, None), BelowGood);
+    assert_eq!(level_under(Zero, 0.0, 0.0, 0.0, Some([0.0; 3])), Stop);
+    // Any memory-saving work, any early work at the good cut-off, or any new card that fits: a good time.
+    assert_eq!(level_under(Zero, tiny, 0.0, 0.0, None), GoodTime);
+    assert_eq!(level_under(Zero, tiny, 0.0, 0.0, Some([0.0; 3])), GoodTime);
+    assert_eq!(
+        level_under(Zero, 0.0, 0.0, 0.0, Some([tiny, tiny, tiny])),
+        GoodTime
+    );
+    assert_eq!(level_under(Zero, 0.0, 0.0, tiny, None), GoodTime);
+    // Early work only at the fair or the low cut-off.
+    assert_eq!(
+        level_under(Zero, 0.0, 0.0, 0.0, Some([0.0, tiny, tiny])),
+        TakeItOrLeaveIt
+    );
+    assert_eq!(
+        level_under(Zero, 0.0, 0.0, 0.0, Some([0.0, 0.0, tiny])),
+        TimeToBurn
+    );
+}
+
+#[test]
+fn work_now_reads_the_same_under_either_minimum() {
+    use IndicatorLevel::{GoodTime, WorkNow};
+    for minimum in [IndicatorMinimum::Setting, IndicatorMinimum::Zero] {
+        // A minute of urgent work is work now; just under it is not, whatever the minimum.
+        assert_eq!(level_under(minimum, 1.0, 1.0, 0.0, None), WorkNow);
+        assert_eq!(
+            level_under(minimum, 2.0, 1.0_f64.next_down(), 0.0, None),
+            GoodTime,
+            "{minimum:?}"
+        );
+        // More memory-saving work than the maximum is work now; exactly the maximum is not.
+        assert_eq!(
+            level_under(minimum, 30.0_f64.next_up(), 0.0, 0.0, None),
+            WorkNow
+        );
+        assert_eq!(level_under(minimum, 30.0, 0.0, 0.0, None), GoodTime);
+    }
+}
+
+#[test]
+fn the_same_work_under_the_minimum_reads_lower_when_deciding_to_start_than_while_reviewing() {
+    use IndicatorLevel::{BelowGood, GoodTime, Stop, TakeItOrLeaveIt, TimeToBurn};
+    use IndicatorMinimum::{Setting, Zero};
+    let cases = [
+        // A minute and a half of memory-saving work, under the minimum of two.
+        ((1.5, 0.0, None), (BelowGood, GoodTime)),
+        ((1.5, 0.0, Some([0.0; 3])), (Stop, GoodTime)),
+        // New cards that fit, under the minimum.
+        ((0.0, 1.3, None), (BelowGood, GoodTime)),
+        // Early work under the minimum at each cut-off.
+        ((0.0, 0.0, Some([0.5, 0.5, 0.5])), (Stop, GoodTime)),
+        ((0.0, 0.0, Some([0.0, 0.5, 0.5])), (Stop, TakeItOrLeaveIt)),
+        ((0.0, 0.0, Some([0.0, 0.0, 0.5])), (Stop, TimeToBurn)),
+    ];
+    for ((memory_saving, new_fit, early), expected) in cases {
+        let read = |minimum| level_under(minimum, memory_saving, 0.0, new_fit, early);
+        assert_eq!(
+            (read(Setting), read(Zero)),
+            expected,
+            "{memory_saving} {new_fit} {early:?}"
+        );
+    }
+    // Each amount at or above the minimum alone: both read alike.
+    for minimum in [Setting, Zero] {
+        assert_eq!(level_under(minimum, 2.0, 0.0, 0.0, None), GoodTime);
+        assert_eq!(
+            level_under(minimum, 0.0, 0.0, 0.0, Some([0.0, 2.0, 2.0])),
+            TakeItOrLeaveIt
+        );
+    }
+}
+
+/// The reading of `offered`, efficiency estimated, with `new_fit` new cards admitted, under `minimum`.
+fn read_one(
+    model: &Model,
+    offered: Vec<SchedulerOffered>,
+    memories: &[IndicatorMemory],
+    new_fit: usize,
+    minimum: IndicatorMinimum,
+) -> Indicator {
+    let mut survey = survey(offered, Vec::new());
+    survey.intake.new_fit = new_fit;
+    indicator_read(&IndicatorInput {
+        survey: &survey,
+        model,
+        memories,
+        settings: settings(),
+        answer: answer(3.0, 6.0),
+        reference: unknown(3),
+        decks: &[],
+        efficiency: ready(),
+        minimum,
+    })
+    .unwrap()
+}
+
+#[test]
+fn while_reviewing_exactly_one_card_on_offer_reaches_its_level_where_deciding_to_start_it_does_not()
+{
+    use IndicatorLevel::{GoodTime, Stop, TakeItOrLeaveIt, TimeToBurn};
+    let model = model();
+    let due = due_card(&model, "anki:1", &[(0, Grade::Good)], 6 * DAY_MS);
+    let lapse = offer(
+        "anki:2",
+        SchedulerOffer::LapseReturn {
+            predicted_recall: 0.4,
+            failed_ms: NOW_MS - 11 * MINUTE_MS,
+        },
+    );
+    let new = offer("anki:3", SchedulerOffer::New { order: 1 });
+    let memories = std::slice::from_ref(&due.memory);
+    let cases: Vec<(&str, Vec<SchedulerOffered>, usize, IndicatorLevel)> = vec![
+        ("nothing", vec![], 0, Stop),
+        ("a due card", vec![due_offer(&due)], 0, GoodTime),
+        ("a lapse return", vec![lapse], 0, GoodTime),
+        ("a new card that fits", vec![new.clone()], 1, GoodTime),
+        ("a new card the intake holds back", vec![], 0, Stop),
+        (
+            "an early card at the good cut-off",
+            vec![early("anki:4", 0.9, 0.95)],
+            0,
+            GoodTime,
+        ),
+        (
+            "an early card at the fair cut-off",
+            vec![early("anki:4", 0.9, 0.8)],
+            0,
+            TakeItOrLeaveIt,
+        ),
+        (
+            "an early card at the low cut-off",
+            vec![early("anki:4", 0.9, 0.5)],
+            0,
+            TimeToBurn,
+        ),
+        (
+            "an early card below the low cut-off",
+            vec![early("anki:4", 0.9, 0.3)],
+            0,
+            Stop,
+        ),
+        (
+            "a guessable card",
+            vec![guessable("anki:4", 0.9, Some(2.0))],
+            0,
+            Stop,
+        ),
+        (
+            "a card with no estimate",
+            vec![unestimated("anki:4", 0.9)],
+            0,
+            Stop,
+        ),
+    ];
+    for (what, offered, new_fit, reviewing) in cases {
+        let zero = read_one(
+            &model,
+            offered.clone(),
+            memories,
+            new_fit,
+            IndicatorMinimum::Zero,
+        );
+        let setting = read_one(
+            &model,
+            offered,
+            memories,
+            new_fit,
+            IndicatorMinimum::Setting,
+        );
+        assert_eq!(zero.level, reviewing, "{what}");
+        // One card is far under the minimum of two: deciding whether to start, it is time to stop.
+        assert_eq!(setting.level, Stop, "{what}");
+        // The two readings differ in their level and the minimum they say they applied, nothing else.
+        assert_eq!(
+            (
+                zero.minimum,
+                zero.minimum_minutes(),
+                setting.minimum,
+                setting.minimum_minutes()
+            ),
+            (IndicatorMinimum::Zero, 0.0, IndicatorMinimum::Setting, 2.0)
+        );
+        assert_eq!(
+            (zero.amount_min_minutes, setting.amount_min_minutes),
+            (2.0, 2.0)
+        );
+        assert_eq!(
+            Indicator {
+                level: setting.level,
+                minimum: setting.minimum,
+                finishing: setting.finishing,
+                ..zero
+            },
+            setting,
+            "{what}"
+        );
+    }
+}
+
+#[test]
+fn while_reviewing_cards_being_finished_stand_in_only_below_a_good_time() {
+    let model = model();
+    let read = |offered: Vec<SchedulerOffered>, waiting: Vec<SchedulerWaiting>, minimum| {
+        let survey = survey(offered, waiting);
+        indicator_read(&IndicatorInput {
+            survey: &survey,
+            model: &model,
+            memories: &[],
+            settings: settings(),
+            answer: answer(3.0, 6.0),
+            reference: unknown(3),
+            decks: &[],
+            efficiency: ready(),
+            minimum,
+        })
+        .unwrap()
+    };
+    // A lapse return on offer: finishing below a good time to start; while reviewing it is work enough, a good time, and nothing stands in.
+    let lapse = || {
+        vec![offer(
+            "anki:1",
+            SchedulerOffer::LapseReturn {
+                predicted_recall: 0.4,
+                failed_ms: NOW_MS - 11 * MINUTE_MS,
+            },
+        )]
+    };
+    let starting = read(lapse(), Vec::new(), IndicatorMinimum::Setting);
+    assert_eq!(starting.level, IndicatorLevel::Stop);
+    assert!(starting.finishing.is_some());
+    let reviewing = read(lapse(), Vec::new(), IndicatorMinimum::Zero);
+    assert_eq!(
+        (reviewing.level, reviewing.finishing),
+        (IndicatorLevel::GoodTime, None)
+    );
+    // A learner back within the gap, with only an early card at the fair cut-off on offer: below a good time while reviewing too, and finishing stands in.
+    let learner = || {
+        vec![wait(
+            "anki:2",
+            SchedulerWait::Learning,
+            Some(NOW_MS + 30_000),
+            Some(0.4),
+        )]
+    };
+    let reviewing = read(
+        vec![early("anki:3", 0.9, 0.8)],
+        learner(),
+        IndicatorMinimum::Zero,
+    );
+    assert_eq!(reviewing.level, IndicatorLevel::TakeItOrLeaveIt);
+    assert!(reviewing.finishing.is_some());
+    // With the early card at the good cut-off instead: a good time, and nothing stands in.
+    let reviewing = read(
+        vec![early("anki:3", 0.9, 0.95)],
+        learner(),
+        IndicatorMinimum::Zero,
+    );
+    assert_eq!(
+        (reviewing.level, reviewing.finishing),
+        (IndicatorLevel::GoodTime, None)
     );
 }

@@ -5,14 +5,18 @@ mod support;
 use ezber_core::answer_time::AnswerSecondsSource;
 use ezber_core::event::{EventBody, EventIndicatorLevel, EventRevealButton, EventSchedulerReason};
 use ezber_core::history::Grade;
-use ezber_core::indicator::{Indicator, IndicatorLevel, IndicatorReference};
+use ezber_core::indicator::{Indicator, IndicatorLevel, IndicatorMinimum, IndicatorReference};
 use ezber_core::scheduler::{SchedulerAsk, SchedulerChoice};
 use ezber_core::session::{Session, SessionNext, SessionPhase, SessionPresented, indicator_record};
 use ezber_core::settings::SettingsChange;
 use support::{AnkiFixture, FIT_FLAT_PARAMETERS, FIXTURE_DECK_TURKISH, SessionScene, revlog_kind};
 
 fn indicator_now(session: &mut Session) -> Indicator {
-    session.peek(SchedulerAsk::Next).unwrap().indicator.unwrap()
+    session
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+        .unwrap()
+        .indicator
+        .unwrap()
 }
 
 fn presented(next: SessionNext) -> SessionPresented {
@@ -85,7 +89,11 @@ fn every_review_and_abandonment_records_what_the_indicator_said_for_the_schedule
     let card = presented(session.review_next().unwrap());
     assert_eq!(card.scheduler.pick_reason, Some(EventSchedulerReason::Due));
     assert_eq!(card.indicator, indicator);
-    let SchedulerChoice::Card(pick) = session.peek(SchedulerAsk::Next).unwrap().decision.choice
+    let SchedulerChoice::Card(pick) = session
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+        .unwrap()
+        .decision
+        .choice
     else {
         panic!("a card is on offer")
     };
@@ -245,8 +253,11 @@ fn below_a_good_time_the_step_still_puts_the_scheduler_s_pick_up_with_the_readin
         (before.level, before.finishing, before.on_offer_cards),
         (IndicatorLevel::BelowGood, None, 3)
     );
-    let ezber_core::scheduler::SchedulerChoice::Card(pick) =
-        session.peek(SchedulerAsk::Next).unwrap().decision.choice
+    let ezber_core::scheduler::SchedulerChoice::Card(pick) = session
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+        .unwrap()
+        .decision
+        .choice
     else {
         panic!("a card is on offer")
     };

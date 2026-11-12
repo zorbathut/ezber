@@ -22,7 +22,7 @@ use ezber_core::event::{
 use ezber_core::history::{Grade, HISTORY_LAPSE_GAP_MIN_MS};
 use ezber_core::indicator::{
     INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_CARDS_MIN, INDICATOR_REFERENCE_COLLECTION_MIN,
-    INDICATOR_URGENT_MINUTES_MIN, Indicator, IndicatorEfficiency, IndicatorLevel,
+    INDICATOR_URGENT_MINUTES_MIN, Indicator, IndicatorEfficiency, IndicatorLevel, IndicatorMinimum,
     IndicatorReference, IndicatorReferenceKind, IndicatorReferenceUnknown, indicator_urgent_cutoff,
 };
 use ezber_core::model::{
@@ -924,7 +924,7 @@ fn model_status_text(out: &mut String, model: &SessionModelStatus, threshold: f3
 
 /// What `status` says of the usefulness indicator: its reading for the scheduler's own choice now, or why there is none.
 fn status_indicator_text(out: &mut String, session: &mut Session) -> Result<(), Failure> {
-    match session.peek(SchedulerAsk::Next) {
+    match session.peek(SchedulerAsk::Next, IndicatorMinimum::Setting) {
         Ok(outlook) => {
             let indicator = outlook.indicator.ok_or_else(|| {
                 Failure::Bug(Error::Internal(
@@ -1934,7 +1934,7 @@ fn efficiency_build_run(data: &DataDir) -> Result<(), Failure> {
 
 fn next_run(data: &DataDir) -> Result<(), Failure> {
     let mut session = session_open(data, StoreOpenMode::ReadOnly)?;
-    let outlook = session.peek(SchedulerAsk::Next)?;
+    let outlook = session.peek(SchedulerAsk::Next, IndicatorMinimum::Setting)?;
     let indicator = outlook.indicator.clone().ok_or_else(|| {
         Error::Internal("the scheduler's own choice has no indicator".to_string())
     })?;
@@ -2644,7 +2644,7 @@ mod tests {
             .unwrap_or_else(|_| panic!("review-once"));
         let outlook = session_open(&data, StoreOpenMode::ReadOnly)
             .unwrap_or_else(|_| panic!("open"))
-            .peek(SchedulerAsk::Next)
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
             .unwrap_or_else(|_| panic!("peek"));
         let text = next_text(&outlook, "", outlook.indicator.as_ref().unwrap());
         assert_eq!(outlook.decision.survey.learners().waiting, 1);
@@ -2722,7 +2722,7 @@ mod tests {
         let mut status = String::new();
         status_indicator_text(&mut status, &mut session).unwrap_or_else(|_| panic!("status"));
         let outlook = session
-            .peek(SchedulerAsk::Next)
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
             .unwrap_or_else(|_| panic!("peek"));
         let next = next_text(&outlook, "", outlook.indicator.as_ref().unwrap());
         for text in [&status, &next] {
@@ -2998,7 +2998,7 @@ mod tests {
         let mut session =
             session_open(&data, StoreOpenMode::ReadOnly).unwrap_or_else(|_| panic!("open"));
         let indicator = session
-            .peek(SchedulerAsk::Next)
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
             .unwrap_or_else(|_| panic!("peek"))
             .indicator
             .unwrap();

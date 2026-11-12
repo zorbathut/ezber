@@ -1253,7 +1253,9 @@ fn record_rebuilt(
         (EventSchedulerReason::New, true) => SchedulerAsk::New,
         _ => SchedulerAsk::Next,
     };
-    let outlook = again.peek(ask).unwrap();
+    let outlook = again
+        .peek(ask, ezber_core::indicator::IndicatorMinimum::Setting)
+        .unwrap();
     let decision = outlook.decision;
     let survey = &decision.survey;
     same!(record.decided_ms, survey.now_ms, "the moment");
@@ -1295,7 +1297,14 @@ fn record_rebuilt(
     );
     // What the indicator said, for the scheduler's own choice at that moment whatever was asked.
     clock.set(record.decided_ms);
-    let indicator = again.peek(SchedulerAsk::Next).unwrap().indicator.unwrap();
+    let indicator = again
+        .peek(
+            SchedulerAsk::Next,
+            ezber_core::indicator::IndicatorMinimum::Setting,
+        )
+        .unwrap()
+        .indicator
+        .unwrap();
     same!(
         record.indicator,
         Some(ezber_core::session::indicator_record(&indicator, pick).unwrap()),
@@ -1437,7 +1446,14 @@ pub fn early_sitting_prepare(scene: &SessionScene, session: &mut ezber_core::ses
         learned += 1;
     }
     assert_eq!(learned, 9);
-    let survey = session.peek(SchedulerAsk::Next).unwrap().decision.survey;
+    let survey = session
+        .peek(
+            SchedulerAsk::Next,
+            ezber_core::indicator::IndicatorMinimum::Setting,
+        )
+        .unwrap()
+        .decision
+        .survey;
     let early_at_ms = survey
         .waiting
         .iter()
@@ -1446,7 +1462,14 @@ pub fn early_sitting_prepare(scene: &SessionScene, session: &mut ezber_core::ses
         .max()
         .unwrap();
     scene.clock.set(early_at_ms.max(start_ms + 25 * 3_600_000));
-    let survey = session.peek(SchedulerAsk::Next).unwrap().decision.survey;
+    let survey = session
+        .peek(
+            SchedulerAsk::Next,
+            ezber_core::indicator::IndicatorMinimum::Setting,
+        )
+        .unwrap()
+        .decision
+        .survey;
     assert_eq!(
         (
             survey.offered_count(SchedulerReason::Due),

@@ -8,6 +8,7 @@ use ezber_core::event::{
     card_id_anki,
 };
 use ezber_core::history::Grade;
+use ezber_core::indicator::IndicatorMinimum;
 use ezber_core::model_source::ModelInUse;
 use ezber_core::scheduler::SchedulerAsk;
 use ezber_core::session::{Session, SessionNext, SessionPhase, SessionPresented};
@@ -65,7 +66,7 @@ fn ids(session: &mut Session) -> (String, String) {
 fn assert_schedulable(session: &mut Session) {
     assert_eq!(session.live_verify().unwrap(), Vec::<String>::new());
     session
-        .peek(SchedulerAsk::Next)
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
         .expect("the log can be scheduled");
 }
 
@@ -82,7 +83,9 @@ fn session_without_an_import_or_a_model_refuses_clearly() {
     for result in [
         session.review_next().map(|_| ()),
         session.review_new().map(|_| ()),
-        session.peek(SchedulerAsk::Next).map(|_| ()),
+        session
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+            .map(|_| ()),
     ] {
         assert!(matches!(error_user(result), ErrorUser::ModelNone));
     }
@@ -94,7 +97,9 @@ fn session_without_an_import_or_a_model_refuses_clearly() {
 fn peek_counts_the_new_cards_available_now() {
     let scene = SessionScene::new();
     let mut session = scene.session();
-    let outlook = session.peek(SchedulerAsk::Next).unwrap();
+    let outlook = session
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+        .unwrap();
     assert!(matches!(
         outlook.decision.choice,
         ezber_core::scheduler::SchedulerChoice::Card(_)
@@ -112,7 +117,7 @@ fn peek_counts_the_new_cards_available_now() {
     session.review_abandon(None, Vec::new()).unwrap();
     assert_eq!(
         session
-            .peek(SchedulerAsk::Next)
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
             .unwrap()
             .decision
             .survey
@@ -600,7 +605,9 @@ fn corrections_at_one_clock_reading_or_after_a_step_back_never_stop_scheduling()
         session.into_store(),
         ezber_core::template::MediaBase::new(SESSION_MEDIA_BASE).unwrap(),
     );
-    fresh.peek(SchedulerAsk::Next).unwrap();
+    fresh
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+        .unwrap();
     // The last correction in the log counts, though the clock said it came first.
     let review_good = fresh.predict(REVIEW_CARD_LEARNED).unwrap();
     let scene_good = SessionScene::new();
@@ -646,7 +653,9 @@ fn a_clock_stepping_back_between_reviews_of_one_card_keeps_it_schedulable() {
             .unwrap();
         // Back before the previous review, then far enough on for the card to be due again at 0.99.
         scene.clock.set(start - 86_400_000 * (step + 1));
-        session.peek(SchedulerAsk::Next).unwrap();
+        session
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+            .unwrap();
         scene.clock.set(start + 86_400_000 * (step + 1));
     }
     assert_schedulable(&mut session);
@@ -1440,7 +1449,7 @@ fn answer(session: &mut Session, grade: Grade) -> EventRecord {
 
 fn lapse_returns(session: &mut Session) -> ezber_core::scheduler::SchedulerLapseReturns {
     session
-        .peek(SchedulerAsk::Next)
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
         .unwrap()
         .decision
         .survey
@@ -1451,7 +1460,11 @@ fn lapse_returns(session: &mut Session) -> ezber_core::scheduler::SchedulerLapse
 fn learned_standing(
     session: &mut Session,
 ) -> Result<ezber_core::scheduler::SchedulerReason, ezber_core::scheduler::SchedulerWait> {
-    let survey = session.peek(SchedulerAsk::Next).unwrap().decision.survey;
+    let survey = session
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+        .unwrap()
+        .decision
+        .survey;
     let card_id = card_id_anki(REVIEW_CARD_LEARNED);
     if let Some(offered) = survey
         .offered
@@ -1571,7 +1584,11 @@ fn a_lapse_returns_after_thirty_showings_of_other_cards_when_they_come_sooner() 
         .unwrap();
     let lapse_ms = learned_lapse(&mut session);
     for showings in 0..SCHEDULER_LAPSE_RETURN_SHOWINGS {
-        let survey = session.peek(SchedulerAsk::Next).unwrap().decision.survey;
+        let survey = session
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+            .unwrap()
+            .decision
+            .survey;
         let waiting = survey
             .waiting
             .iter()
@@ -1606,7 +1623,11 @@ fn a_lapse_returns_after_thirty_showings_of_other_cards_when_they_come_sooner() 
 /// The learned card's lapse return, if one is waiting: the showings of other cards since its lapse.
 fn learned_lapse_showings(session: &mut Session) -> Option<u64> {
     use ezber_core::scheduler::SchedulerWait;
-    let survey = session.peek(SchedulerAsk::Next).unwrap().decision.survey;
+    let survey = session
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+        .unwrap()
+        .decision
+        .survey;
     survey
         .waiting
         .iter()
@@ -1817,7 +1838,7 @@ fn a_record_s_full_survey_is_worked_out_again_from_the_log_before_it() {
     assert_eq!(own.scheduler.pick_reason, Some(EventSchedulerReason::New));
     assert!(
         session
-            .peek(SchedulerAsk::Next)
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
             .unwrap()
             .decision
             .survey

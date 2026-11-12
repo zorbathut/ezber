@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 
 use ezber_core::event::{EventBody, EventModelSource, EventRevealButton};
 use ezber_core::history::Grade;
+use ezber_core::indicator::IndicatorMinimum;
 use ezber_core::scheduler::SchedulerAsk;
 use ezber_core::session::{Session, SessionNext, session_record_study_counted};
 use ezber_core::store::{StoreOpenMode, StorePaths};
@@ -185,7 +186,9 @@ fn store_fixture_v1_session_loads() {
     assert!(session.store().index_inconsistencies().unwrap().is_empty());
     let prediction = session.predict(REVIEW_CARD_LEARNED).unwrap();
     assert_eq!(prediction.memory.unwrap().reviews, 3);
-    session.peek(SchedulerAsk::Next).unwrap();
+    session
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+        .unwrap();
 }
 
 #[test]
@@ -842,7 +845,9 @@ fn store_fixture_v1_session5_loads() {
         "the failed return, ten minutes on, is no lapse of its own"
     );
     // Its second return was passed: nothing is pending.
-    let outlook = session.peek(SchedulerAsk::Next).unwrap();
+    let outlook = session
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+        .unwrap();
     assert_eq!(outlook.decision.survey.lapse_returns().pending, 0);
     assert_eq!(session.live_verify().unwrap(), Vec::<String>::new());
     session.review_next().unwrap();
@@ -1090,7 +1095,7 @@ fn store_fixture_v1_session6_loads() {
     // Under the rule the record states for the study counted against the target.
     replay.study_counted_set(session_record_study_counted(&asked.scheduler).unwrap());
     let intake = replay
-        .peek(SchedulerAsk::Next)
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
         .unwrap()
         .decision
         .survey
@@ -1115,7 +1120,7 @@ fn store_fixture_v1_session6_loads() {
     assert_eq!(session.predict(REVIEW_CARD_NEW_EARLY).unwrap().lapses, 1);
     assert_eq!(
         session
-            .peek(SchedulerAsk::Next)
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
             .unwrap()
             .decision
             .survey
@@ -1238,7 +1243,7 @@ fn store_fixture_v1_session6_write() {
     assert_eq!(reason, EventSchedulerReason::LearningConfirm);
     // The day's study leaves no room for the last new card: it is not offered, but asked for, it comes.
     let intake = session
-        .peek(SchedulerAsk::Next)
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
         .unwrap()
         .decision
         .survey
@@ -1365,12 +1370,19 @@ fn store_fixture_v1_session7_loads() {
         } else {
             SchedulerAsk::Next
         };
-        let ezber_core::scheduler::SchedulerChoice::Card(pick) =
-            session.peek(ask).unwrap().decision.choice
+        let ezber_core::scheduler::SchedulerChoice::Card(pick) = session
+            .peek(ask, IndicatorMinimum::Setting)
+            .unwrap()
+            .decision
+            .choice
         else {
             panic!("seq {}: the pick is made again", events[*index].seq)
         };
-        let indicator = session.peek(SchedulerAsk::Next).unwrap().indicator.unwrap();
+        let indicator = session
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+            .unwrap()
+            .indicator
+            .unwrap();
         let again = ezber_core::session::indicator_record(&indicator, &pick).unwrap();
         let read = record.indicator.as_ref().unwrap();
         // Worked out again the numbers may differ in their last bits from the build that wrote them; what is read back is compared exactly below.
@@ -1423,7 +1435,7 @@ fn store_fixture_v1_session7_loads() {
     );
     assert!(
         session
-            .peek(SchedulerAsk::Next)
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
             .unwrap()
             .indicator
             .is_some()
@@ -1580,7 +1592,11 @@ fn store_fixture_v1_session8_loads() {
     session
         .efficiency_build(std::num::NonZeroUsize::new(2).unwrap())
         .unwrap();
-    let indicator = session.peek(SchedulerAsk::Next).unwrap().indicator.unwrap();
+    let indicator = session
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+        .unwrap()
+        .indicator
+        .unwrap();
     assert!(matches!(
         indicator.reference,
         IndicatorReference::Known {
@@ -1603,7 +1619,7 @@ fn store_fixture_v1_session8_loads() {
     );
     assert!(
         session
-            .peek(SchedulerAsk::Next)
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
             .unwrap()
             .indicator
             .is_some()
@@ -1831,7 +1847,9 @@ fn store_fixture_v1_session9_write() {
         );
     }
     let clear = |session: &mut Session| loop {
-        let outlook = session.peek(SchedulerAsk::Next).unwrap();
+        let outlook = session
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+            .unwrap();
         let SchedulerChoice::Card(pick) = &outlook.decision.choice else {
             return;
         };
@@ -1853,7 +1871,11 @@ fn store_fixture_v1_session9_write() {
         scene.clock.set(start + at_ms);
         clear(&mut session);
     }
-    let indicator = session.peek(SchedulerAsk::Next).unwrap().indicator.unwrap();
+    let indicator = session
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+        .unwrap()
+        .indicator
+        .unwrap();
     let mut values: Vec<f64> = indicator
         .efficient()
         .unwrap()
@@ -1873,7 +1895,7 @@ fn store_fixture_v1_session9_write() {
         })
         .unwrap();
     let good_minutes = session
-        .peek(SchedulerAsk::Next)
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
         .unwrap()
         .indicator
         .unwrap()
@@ -2010,7 +2032,7 @@ fn store_fixture_v1_session10_loads() {
     );
     let intake = |session: &mut Session| {
         session
-            .peek(SchedulerAsk::Next)
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
             .unwrap()
             .decision
             .survey

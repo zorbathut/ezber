@@ -23,9 +23,9 @@ use ezber_core::history::Grade;
 use ezber_core::indicator::{
     INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_CARDS_MIN, INDICATOR_REFERENCE_COLLECTION_MIN,
     INDICATOR_URGENT_MINUTES_MIN, Indicator as CoreIndicator, IndicatorBand as CoreBand,
-    IndicatorEfficiency, IndicatorLevel as CoreLevel, IndicatorReference as CoreReference,
-    IndicatorReferenceKind, IndicatorReferenceUnknown as CoreReferenceUnknown,
-    indicator_urgent_cutoff,
+    IndicatorEfficiency, IndicatorLevel as CoreLevel, IndicatorMinimum as CoreMinimum,
+    IndicatorReference as CoreReference, IndicatorReferenceKind,
+    IndicatorReferenceUnknown as CoreReferenceUnknown, indicator_urgent_cutoff,
 };
 use ezber_core::media::MediaSkipKind as CoreSkipKind;
 use ezber_core::model::ModelCrossing;
@@ -173,7 +173,7 @@ fn anomalies(outlook: &SessionOutlook) -> Vec<SchedulerAnomaly> {
 /// How many new cards can be shown now when one is asked for, the day's target or not.
 fn new_available(session: &mut Session) -> Result<u64, Error> {
     Ok(session
-        .peek(SchedulerAsk::New)?
+        .peek(SchedulerAsk::New, CoreMinimum::Setting)?
         .decision
         .survey
         .offered_count(SchedulerReason::New) as u64)
@@ -734,7 +734,7 @@ pub fn status(state: &AppState) -> Result<Status, ErrorReport> {
     let status = locked.session.status()?;
     let outlook = locked
         .session
-        .peek(SchedulerAsk::Next)
+        .peek(SchedulerAsk::Next, CoreMinimum::Setting)
         .and_then(|outlook| Ok((outlook, new_available(&mut locked.session)?)));
     status_of(status, outlook, efficiency_build)
 }

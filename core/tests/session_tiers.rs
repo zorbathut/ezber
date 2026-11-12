@@ -8,7 +8,7 @@ use std::num::NonZeroUsize;
 use ezber_core::efficiency::EfficiencyRecipe;
 use ezber_core::event::{EventRevealButton, EventSchedulerReason};
 use ezber_core::history::Grade;
-use ezber_core::indicator::IndicatorLevel;
+use ezber_core::indicator::{IndicatorLevel, IndicatorMinimum};
 use ezber_core::scheduler::SchedulerAsk;
 use ezber_core::session::{Session, SessionNext};
 use ezber_core::settings::SettingsChange;
@@ -44,7 +44,9 @@ fn answer(session: &mut Session, grade: Grade) {
 /// Reviews, passing them, every card on offer for memory's sake (returning and due), stopping before any card not due.
 fn clear_due(session: &mut Session) {
     loop {
-        let outlook = session.peek(SchedulerAsk::Next).unwrap();
+        let outlook = session
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+            .unwrap();
         let ezber_core::scheduler::SchedulerChoice::Card(pick) = &outlook.decision.choice else {
             return;
         };
@@ -116,7 +118,9 @@ fn fixture_tiers(extra_new: i64) -> AnkiFixture {
 /// Reviews, passing them, every card the scheduler puts up for as long as it puts up a returning one (lapse returns, learners, confirmations, follow-ups), advancing the clock to each one's time.
 fn clear_returning(scene: &SessionScene, session: &mut Session) {
     loop {
-        let outlook = session.peek(SchedulerAsk::Next).unwrap();
+        let outlook = session
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+            .unwrap();
         match &outlook.decision.choice {
             ezber_core::scheduler::SchedulerChoice::Card(pick)
                 if pick.offer.reason().tier()
@@ -172,7 +176,11 @@ fn one_sitting_offers_every_tier_in_order_and_every_review_it_makes_is_saved_and
 {
     use ezber_core::scheduler::SchedulerTier;
     let (scene, mut session) = scene_tiers();
-    let survey = session.peek(SchedulerAsk::Next).unwrap().decision.survey;
+    let survey = session
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+        .unwrap()
+        .decision
+        .survey;
     let count = |reason| survey.offered_count(reason);
     use ezber_core::scheduler::SchedulerReason as Reason;
     assert_eq!(
