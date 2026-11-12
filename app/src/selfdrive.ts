@@ -231,7 +231,9 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     await waitFor("the guess mark", guessMarked);
     const before = review();
     if (before?.kind !== "answer" || before.card.new_available_other === 0) {
-      throw new Error("the scene has no card left that was never shown, so no question would follow the guessed card at once; see the scene at the top of this file");
+      throw new Error(
+        "the scene has no card left that was never shown, so no question would follow the guessed card at once; see the scene at the top of this file",
+      );
     }
     const gradedFrame = frameGeneration();
     key("3");
