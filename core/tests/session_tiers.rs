@@ -491,3 +491,55 @@ fn an_early_record_round_trips_and_words_and_fields_of_a_later_version_load() {
         "our writer writes none of them"
     );
 }
+
+#[test]
+fn a_record_states_which_study_its_intake_counted_and_one_without_or_with_a_later_word_loads() {
+    use ezber_core::event::{
+        EventSchedulerIntakeStudy, EventSchedulerRecord, event_payload_parse, event_payload_write,
+        event_write_check,
+    };
+    use ezber_core::session::session_record_study_counted;
+    use ezber_core::study::StudyCounted;
+    let record = early_record();
+    assert_eq!(
+        record.intake_study,
+        Some(EventSchedulerIntakeStudy::ExceptEarly)
+    );
+    assert_eq!(
+        session_record_study_counted(&record),
+        Ok(StudyCounted::ExceptEarly)
+    );
+    let text = event_payload_write(&record).unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(json["intake_study"], "except-early");
+    // Written before the field existed: every showing counted.
+    json.as_object_mut().unwrap().remove("intake_study");
+    let before: EventSchedulerRecord = event_payload_parse(&json.to_string()).unwrap();
+    assert_eq!(before.intake_study, None);
+    assert_eq!(session_record_study_counted(&before), Ok(StudyCounted::All));
+    assert!(
+        event_write_check(&before).is_err(),
+        "our writer states the rule in every paced record"
+    );
+    // Stated as every showing, as the session writes under the earlier rule.
+    json["intake_study"] = serde_json::json!("all");
+    let all: EventSchedulerRecord = event_payload_parse(&json.to_string()).unwrap();
+    assert_eq!(all.intake_study, Some(EventSchedulerIntakeStudy::All));
+    assert_eq!(session_record_study_counted(&all), Ok(StudyCounted::All));
+    assert_eq!(event_write_check(&all), Ok(()));
+    // A later version's rule loads and is written back unchanged, but cannot be worked out again here, and our writer writes none.
+    json["intake_study"] = serde_json::json!("except-weekends");
+    let later: EventSchedulerRecord = event_payload_parse(&json.to_string()).unwrap();
+    assert_eq!(
+        later.intake_study,
+        Some(EventSchedulerIntakeStudy::Other(
+            "except-weekends".to_string()
+        ))
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&event_payload_write(&later).unwrap()).unwrap(),
+        json
+    );
+    assert!(session_record_study_counted(&later).is_err());
+    assert!(event_write_check(&later).is_err());
+}

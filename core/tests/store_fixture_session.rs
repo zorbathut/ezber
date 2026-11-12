@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use ezber_core::event::{EventBody, EventModelSource, EventRevealButton};
 use ezber_core::history::Grade;
 use ezber_core::scheduler::SchedulerAsk;
-use ezber_core::session::{Session, SessionNext};
+use ezber_core::session::{Session, SessionNext, session_record_study_counted};
 use ezber_core::store::{StoreOpenMode, StorePaths};
 use ezber_core::store_event::event_export_jsonl;
 use ezber_core::template::MediaBase;
@@ -1078,15 +1078,18 @@ fn store_fixture_v1_session6_loads() {
     let again = tempfile::tempdir().unwrap();
     support::store_copy_before(&data, events[*asked_index].seq, &again.path().join("data"));
     let clock = support::ClockManual::new(asked.scheduler.decided_ms, 0);
-    let intake = Session::new(
+    let mut replay = Session::new(
         support::store_open_clock(&again.path().join("data"), &clock, 9),
         MediaBase::new(SESSION_MEDIA_BASE).unwrap(),
-    )
-    .peek(SchedulerAsk::Next)
-    .unwrap()
-    .decision
-    .survey
-    .intake;
+    );
+    // Under the rule the record states for the study counted against the target.
+    replay.study_counted_set(session_record_study_counted(&asked.scheduler).unwrap());
+    let intake = replay
+        .peek(SchedulerAsk::Next)
+        .unwrap()
+        .decision
+        .survey
+        .intake;
     assert!(!intake.admitted, "{intake:?}");
     assert!(intake.learning_cards > 0);
     let mut exported = Vec::new();
@@ -1351,6 +1354,7 @@ fn store_fixture_v1_session7_loads() {
             support::store_open_clock(&again.path().join("data"), &clock, 9),
             MediaBase::new(SESSION_MEDIA_BASE).unwrap(),
         );
+        session.study_counted_set(session_record_study_counted(record).unwrap());
         let ask = if record.user_override {
             SchedulerAsk::New
         } else {
@@ -1566,6 +1570,7 @@ fn store_fixture_v1_session8_loads() {
         support::store_open_clock(&again.path().join("data"), &clock, 9),
         MediaBase::new(SESSION_MEDIA_BASE).unwrap(),
     );
+    session.study_counted_set(session_record_study_counted(record).unwrap());
     session.efficiency_recipe_set(fixture8_recipe());
     session
         .efficiency_build(std::num::NonZeroUsize::new(2).unwrap())

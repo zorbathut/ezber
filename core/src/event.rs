@@ -802,6 +802,16 @@ event_vocabulary!(
     }
 );
 
+event_vocabulary!(
+    /// Which study in the last 24 hours the intake counted against the day's target (`study::StudyCounted`). A record without one counted every showing, as `all` says.
+    EventSchedulerIntakeStudy {
+        /// Every showing: the rule of records written before this field existed, which leave it out.
+        All = "all",
+        /// Every showing but those of cards picked for exactly these four reasons: `early`, `early-guessable`, `early-unestimated` and `ahead`. The set is part of the word's meaning: a new reason for a card not yet due needs a new word, so that records of this one are still worked out again with these four.
+        ExceptEarly = "except-early",
+    }
+);
+
 /// A candidate of a decision: a card on offer, with why. A paced record lists only the first cards of each reason (see `EventSchedulerRecord`); a candidate is about 80 bytes, so listing them all would make every event of a large collection tens of kilobytes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EventSchedulerCandidate {
@@ -1266,7 +1276,7 @@ fn scheduler_indicator_check(
 
 /// What the scheduler did to put a card in front of the user.
 ///
-/// **What a paced record holds, and why that is enough.** How many cards were on offer for each reason (`offered_counts`), and the first `EVENT_CANDIDATES_TIER_MAX` in offer order of each tier (`event_paced_tier`): returning cards (lapse returns, learners, confirmations and follow-ups, which share one tier and are listed together in offer order), due cards, new cards, and the three tiers of cards not yet due; the pick is among them, listed after the first ones of its tier should it lie beyond them, and `place` says where it stood among every card on offer. The rest is not lost: the scheduler is a pure function of the log as it stood at the decision (every event before this one in the log, less any appended while the card was up: corrections, imports, handovers, settings or a model, which the session allows then and the decision did not see), of `decided_ms`, of the model and settings in use, which the record names, and of the efficiency table, which lives in the index and not the log: `efficiency` names it by its key's digest, or is absent when there was none ready. A table is a pure function of its key, so a verifier builds the table of that key and must find the same decision; one whose key digest differs (another version of the table's code or of the model library) cannot check the efficiencies, and a record without `efficiency` is checked with no table (`session::session_record_efficiency`; `session` tests do so).
+/// **What a paced record holds, and why that is enough.** How many cards were on offer for each reason (`offered_counts`), and the first `EVENT_CANDIDATES_TIER_MAX` in offer order of each tier (`event_paced_tier`): returning cards (lapse returns, learners, confirmations and follow-ups, which share one tier and are listed together in offer order), due cards, new cards, and the three tiers of cards not yet due; the pick is among them, listed after the first ones of its tier should it lie beyond them, and `place` says where it stood among every card on offer. The rest is not lost: the scheduler is a pure function of the log as it stood at the decision (every event before this one in the log, less any appended while the card was up: corrections, imports, handovers, settings or a model, which the session allows then and the decision did not see), of `decided_ms`, of the model and settings in use, which the record names, of the rule its intake counted study by (`intake_study`; a verifier decides again under the same rule), and of the efficiency table, which lives in the index and not the log: `efficiency` names it by its key's digest, or is absent when there was none ready. A table is a pure function of its key, so a verifier builds the table of that key and must find the same decision; one whose key digest differs (another version of the table's code or of the model library) cannot check the efficiencies, and a record without `efficiency` is checked with no table (`session::session_record_efficiency`; `session` tests do so).
 ///
 /// **Records of the `threshold` scheduler**, written before this one: `due_order` is absent and means highest recall first; the candidates are the due cards in that order and, from the version that recorded reasons, for a new-card pick the new cards on offer after them; `offered_counts` and `place` are absent.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1334,6 +1344,9 @@ pub struct EventSchedulerRecord {
     /// The order due cards are offered in; required in a paced record. Absent from records of the `threshold` scheduler, whose order was highest recall first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due_order: Option<EventSchedulerDueOrder>,
+    /// Which study the intake counted against the day's target, as `EventSchedulerIntakeStudy` says; required in a paced record. Absent from records written before it existed, whose intake counted every showing (`all`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intake_study: Option<EventSchedulerIntakeStudy>,
     /// How many new cards could be shown then, and the first of them in order (at most `EVENT_NEW_NEXT_MAX`); stated for every new-card pick (the pick first), and allowed on any other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_available: Option<u64>,
@@ -1509,6 +1522,12 @@ fn scheduler_paced_check(record: &EventSchedulerRecord) -> Result<(), String> {
         || record.learning_hold_ms.is_none()
     {
         return Err("a paced record states its lapse-return spacing and showings, its ahead-of-time limit and its learning re-show and hold".to_string());
+    }
+    if record.intake_study.is_none() {
+        return Err(
+            "a paced record states which study its intake counted against the day's target"
+                .to_string(),
+        );
     }
     scheduler_confirm_check(record)?;
     let counts = record
@@ -1764,6 +1783,9 @@ fn scheduler_constants_check(record: &EventSchedulerRecord) -> Result<(), String
     }
     if let Some(order) = &record.due_order {
         order.known()?;
+    }
+    if let Some(intake_study) = &record.intake_study {
+        intake_study.known()?;
     }
     Ok(())
 }

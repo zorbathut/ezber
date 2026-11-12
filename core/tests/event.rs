@@ -165,6 +165,7 @@ fn review_paced_json() -> Value {
         ("learning_hold_ms", json!(43_200_000)),
         ("ahead_recall_max", json!(0.97)),
         ("due_order", json!("lowest-first")),
+        ("intake_study", json!("except-early")),
     ] {
         scheduler.insert(field.to_string(), value);
     }
@@ -1618,6 +1619,15 @@ fn a_paced_record_refuses_what_the_paced_scheduler_never_writes() {
         ("highest first", |json| {
             json["scheduler"]["due_order"] = json!("highest-first")
         }),
+        ("no intake study", |json| {
+            json["scheduler"]
+                .as_object_mut()
+                .unwrap()
+                .remove("intake_study");
+        }),
+        ("an intake study of a later version", |json| {
+            json["scheduler"]["intake_study"] = json!("except-weekends")
+        }),
         ("no lapse-return spacing", |json| {
             json["scheduler"]
                 .as_object_mut()
@@ -1832,6 +1842,7 @@ fn a_new_card_pick_records_the_assignment_its_first_showing_fixes() {
         ("learning_hold_ms", json!(43_200_000)),
         ("ahead_recall_max", json!(0.97)),
         ("due_order", json!("lowest-first")),
+        ("intake_study", json!("except-early")),
     ] {
         scheduler.insert(field.to_string(), value);
     }

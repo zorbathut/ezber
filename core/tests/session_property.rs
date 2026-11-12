@@ -74,8 +74,9 @@ struct Reached {
     held: u64,
     intake_closed: u64,
     assigned: u64,
-    /// Decisions made with study counted against the target.
+    /// Decisions made with study counted against the target, and with study of cards picked as not yet due left out of it.
     studied: u64,
+    early_left_out: u64,
     /// Decisions with the indicator's reference rate known, and steps that changed it.
     reference_known: u64,
     reference_changed: u64,
@@ -365,6 +366,8 @@ fn run(
             let survey = &outlook.decision.survey;
             reached.intake_closed += u64::from(!survey.intake.admitted);
             reached.studied += u64::from(survey.intake.study_minutes > 0.0);
+            reached.early_left_out +=
+                u64::from(survey.intake.study_counted_minutes < survey.intake.study_minutes);
             reached.held += u64::from(
                 survey
                     .waiting
@@ -475,9 +478,10 @@ fn live_state_always_equals_a_fresh_build_from_the_log() {
         total.intake_closed += reached.intake_closed;
         total.assigned += reached.assigned;
         total.studied += reached.studied;
+        total.early_left_out += reached.early_left_out;
     }
     eprintln!(
-        "reached: {} guessed, {} lapse returns, {} cards not due with no estimate, {} corrections starting or ending a return, {} learning, {} confirmations, {} follow-ups ({} decisions with one on offer), {} decisions with a card held, {} with the intake closed, {} with study counted, {} reviews with an assignment",
+        "reached: {} guessed, {} lapse returns, {} cards not due with no estimate, {} corrections starting or ending a return, {} learning, {} confirmations, {} follow-ups ({} decisions with one on offer), {} decisions with a card held, {} with the intake closed, {} with study counted ({} leaving out study of cards not yet due), {} reviews with an assignment",
         total.reviews_guessed,
         total.lapse_returns,
         total.unestimated,
@@ -489,6 +493,7 @@ fn live_state_always_equals_a_fresh_build_from_the_log() {
         total.held,
         total.intake_closed,
         total.studied,
+        total.early_left_out,
         total.assigned
     );
     assert!(
@@ -520,6 +525,10 @@ fn live_state_always_equals_a_fresh_build_from_the_log() {
     );
     assert!(total.intake_closed > 0, "the steps closed the intake");
     assert!(total.studied > 0, "the steps counted study");
+    assert!(
+        total.early_left_out > 0,
+        "the steps left study of cards not yet due out of the intake"
+    );
     assert!(total.assigned > 0, "the steps recorded assignments");
 }
 
@@ -585,6 +594,7 @@ fn live_state_with_the_efficiency_table_built_always_equals_a_fresh_build_from_t
         total.guessable += reached.guessable;
         total.efficiency_stale += reached.efficiency_stale;
         total.rebuilt += reached.rebuilt;
+        total.early_left_out += reached.early_left_out;
         decisions += STEPS_TABLED as u64;
     }
     eprintln!(
@@ -608,5 +618,10 @@ fn live_state_with_the_efficiency_table_built_always_equals_a_fresh_build_from_t
         total.early
     );
     assert!(total.efficiency_stale > 0, "the table went stale");
+    assert!(
+        total.early_left_out > 0,
+        "the steps left study of cards not yet due out of the intake: {}",
+        total.early_left_out
+    );
     assert!(total.rebuilt > 0, "stale tables were built again");
 }

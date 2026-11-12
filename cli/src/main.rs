@@ -1505,8 +1505,9 @@ fn learners_text(learners: &SchedulerLearners) -> String {
 
 fn intake_text(intake: &SchedulerIntakeState) -> String {
     format!(
-        "{:.2} of {} minutes in the last 24 hours (scripted reviews not counted), and {:.2} still to come for {} in their first day; new cards {}",
+        "{:.2} minutes studied in the last 24 hours (scripted reviews left out); {:.2} of them toward the daily target of {} minutes (showings of cards not yet due are not), and {:.2} still to come for {} in their first day; new cards {}",
         intake.study_minutes,
+        intake.study_counted_minutes,
         intake.target_minutes,
         intake.learning_minutes,
         cards_text(intake.learning_cards),

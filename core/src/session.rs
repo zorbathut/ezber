@@ -42,9 +42,9 @@ use crate::event::{
     EventResponseMode, EventRevealButton, EventReview, EventReviewAbandoned, EventReviewCorrection,
     EventSchedulerAnomaly, EventSchedulerAnomalyKind, EventSchedulerAssignment,
     EventSchedulerCandidate, EventSchedulerDueOrder, EventSchedulerEfficiency,
-    EventSchedulerExcluded, EventSchedulerIndicator, EventSchedulerNewCard,
-    EventSchedulerOfferedCounts, EventSchedulerPick, EventSchedulerReason, EventSchedulerRecord,
-    card_id_anki, card_id_anki_parse,
+    EventSchedulerExcluded, EventSchedulerIndicator, EventSchedulerIntakeStudy,
+    EventSchedulerNewCard, EventSchedulerOfferedCounts, EventSchedulerPick, EventSchedulerReason,
+    EventSchedulerRecord, card_id_anki, card_id_anki_parse,
 };
 use crate::event_ledger::{EventLedger, LedgerEntry, LedgerUnreadable};
 use crate::history::{Grade, HistoryInForce, HistoryInstance, HistoryLearning};
@@ -167,8 +167,10 @@ struct Live {
     review_cards: HashMap<String, i64>,
     /// The showings in the log after the earliest pending return's failure (`Live::showings_after`), in log order; none while no return is pending. Only these can count towards a return.
     showings: Vec<CardShowing>,
-    /// The study that counts against the day's target.
+    /// The study of the log, which counts against the day's target as `study_counted` says.
     study: StudyLog,
+    /// Which study counts against the day's target: the session's (`Session::study_counted_set`).
+    study_counted: StudyCounted,
     /// Each card's first assignment to the confirmation-delay experiment in the log, its arm and draw (`card_assignments`).
     assignments: BTreeMap<i64, (SchedulerConfirmArm, f64)>,
     /// The owner's answer times, the expected answer seconds they give, and the indicator's reference rate under them over the cards' `crossing`s: worked out again after each change to a card or to the answer times, never at a decision (`Live::reference_refresh`).
@@ -423,7 +425,11 @@ fn showings_since(showings: &[CardShowing], seq: i64, card_id: i64) -> u64 {
 }
 
 impl Live {
-    fn build(store: &mut Store, recipe: &EfficiencyRecipe) -> Result<Live, Error> {
+    fn build(
+        store: &mut Store,
+        recipe: &EfficiencyRecipe,
+        study_counted: StudyCounted,
+    ) -> Result<Live, Error> {
         if store.index()?.import_latest()?.is_none() {
             return Err(ErrorUser::ImportNone.into());
         }
@@ -482,6 +488,7 @@ impl Live {
             review_cards: reviews_card(&collected.ledger),
             showings: Vec::new(),
             study: StudyLog::from_ledger(&collected.ledger),
+            study_counted,
             assignments: card_assignments(&collected.ledger),
             model,
             settings,
@@ -808,7 +815,7 @@ impl Live {
                 SchedulerIntake {
                     target_minutes: self.settings.daily_target_minutes,
                     study: &self.study,
-                    counted: StudyCounted::All,
+                    counted: self.study_counted,
                 },
                 efficiency
                     .as_ref()
@@ -936,6 +943,10 @@ impl Live {
             learning_hold_ms: Some(SCHEDULER_LEARNING_HOLD_MS),
             ahead_recall_max: Some(SCHEDULER_AHEAD_RECALL_MAX),
             due_order: Some(EventSchedulerDueOrder::LowestFirst),
+            intake_study: Some(match self.study_counted {
+                StudyCounted::All => EventSchedulerIntakeStudy::All,
+                StudyCounted::ExceptEarly => EventSchedulerIntakeStudy::ExceptEarly,
+            }),
             new_available,
             new_next,
             anomalies: survey.anomalies.iter().map(anomaly_record).collect(),
@@ -1062,6 +1073,17 @@ pub fn session_record_efficiency(
     } else {
         SessionRecordEfficiency::Other { recorded, here }
     })
+}
+
+/// Which study a record's decision counted against the day's target (`EventSchedulerRecord::intake_study`), so that it can be worked out again under the same rule: every showing for `all` and for a record that states none, as before the field existed; why not, for a rule this version does not know.
+pub fn session_record_study_counted(record: &EventSchedulerRecord) -> Result<StudyCounted, String> {
+    match &record.intake_study {
+        None | Some(EventSchedulerIntakeStudy::All) => Ok(StudyCounted::All),
+        Some(EventSchedulerIntakeStudy::ExceptEarly) => Ok(StudyCounted::ExceptEarly),
+        Some(EventSchedulerIntakeStudy::Other(word)) => Err(format!(
+            "the record's intake counted study by the rule {word:?}, which this version does not know"
+        )),
+    }
 }
 
 /// A reason as the log records it, and as front ends name it.
@@ -1386,6 +1408,8 @@ pub struct Session {
     media_base: MediaBase,
     /// The recipe of the efficiency table the session looks for and builds: `efficiency::efficiency_recipe` but in a test.
     efficiency_recipe: EfficiencyRecipe,
+    /// Which study counts against the day's target: `StudyCounted::ExceptEarly` but where a decision is worked out again under the rule its record states.
+    study_counted: StudyCounted,
     live: Option<Live>,
     media_resolver: Option<MediaResolver>,
     showing: Option<Showing>,
@@ -1401,6 +1425,7 @@ impl Session {
             store,
             media_base,
             efficiency_recipe: efficiency_recipe(),
+            study_counted: StudyCounted::ExceptEarly,
             live: None,
             media_resolver: None,
             showing: None,
@@ -1448,6 +1473,13 @@ impl Session {
         self.live = None;
     }
 
+    /// Makes the session's decisions count study against the day's target by `counted` instead of the rule in force, so that a verifier works out a record's decision again under the rule the record states (`session_record_study_counted`). Reviews written meanwhile record the rule they were decided by.
+    #[doc(hidden)]
+    pub fn study_counted_set(&mut self, counted: StudyCounted) {
+        self.study_counted = counted;
+        self.live = None;
+    }
+
     /// Makes the next update of the live state after a write fail, as a test seam for that path.
     #[doc(hidden)]
     pub fn fault_refresh_next(&mut self) {
@@ -1456,7 +1488,11 @@ impl Session {
 
     fn live(&mut self) -> Result<&mut Live, Error> {
         if self.live.is_none() {
-            self.live = Some(Live::build(&mut self.store, &self.efficiency_recipe)?);
+            self.live = Some(Live::build(
+                &mut self.store,
+                &self.efficiency_recipe,
+                self.study_counted,
+            )?);
         }
         self.live
             .as_mut()
@@ -1469,7 +1505,7 @@ impl Session {
         let Some(live) = &self.live else {
             return Ok(Vec::new());
         };
-        let fresh = Live::build(&mut self.store, &self.efficiency_recipe)?;
+        let fresh = Live::build(&mut self.store, &self.efficiency_recipe, self.study_counted)?;
         let mut differences = Vec::new();
         if live.model.entry.event_id != fresh.model.entry.event_id {
             differences.push("model in use".to_string());
@@ -2595,6 +2631,7 @@ mod tests {
             review_cards: HashMap::new(),
             showings: Vec::new(),
             study: StudyLog::default(),
+            study_counted: StudyCounted::ExceptEarly,
             assignments: BTreeMap::new(),
             answer_times: AnswerTimes::default(),
             answer: AnswerTimes::default().seconds(),

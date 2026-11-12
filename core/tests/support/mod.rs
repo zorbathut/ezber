@@ -1110,9 +1110,11 @@ pub struct RecordRebuilt {
     pub reason: ezber_core::event::EventSchedulerReason,
     pub user_override: bool,
     pub efficiency: ezber_core::session::SessionRecordEfficiency,
+    /// The rule it was worked out under.
+    pub counted: ezber_core::study::StudyCounted,
 }
 
-/// Works every review's decision in `events` (the log of the store at `data`) out again from the log before it, and checks that the record says what that gives: the pick, its place and recall, the counts, the first cards of each reason with their efficiencies, the confirmation delay and assignment, the indicator, and the efficiency estimate. The table, which lives in the index, is built again (with `recipe`, the one the session looked for) when the record names one, or taken from `tables` when one of its key was built before (and kept there when built here); a record that names none is worked out with no table. A record naming a table of another key than the one built here cannot have its efficiencies checked, and the check fails, since here the same code wrote it.
+/// Works every review's decision in `events` (the log of the store at `data`) out again from the log before it, under the rule its record states for the study counted against the day's target, and checks that the record says what that gives: the pick, its place and recall, the counts, the first cards of each reason with their efficiencies, the confirmation delay and assignment, the indicator, and the efficiency estimate. The table, which lives in the index, is built again (with `recipe`, the one the session looked for) when the record names one, or taken from `tables` when one of its key was built before (and kept there when built here); a record that names none is worked out with no table. A record naming a table of another key than the one built here cannot have its efficiencies checked, and the check fails, since here the same code wrote it.
 ///
 /// The log before a review is everything before it less what was appended while its card was up (`session` allows imports, handovers, settings and models then, and corrections), which the decision did not see. The log does not say when a card was put up, so each cut through the run of such events just before the review is tried, the latest first; the record must be worked out exactly at one of them.
 pub fn records_rebuilt_check(
@@ -1205,6 +1207,10 @@ fn record_rebuilt(
     if let Some(recipe) = recipe {
         again.efficiency_recipe_set(recipe.clone());
     }
+    // Under the rule the decision counted study against the day's target by, as its record states.
+    let counted = ezber_core::session::session_record_study_counted(record)
+        .map_err(|why| format!("seq {seq}: {why}"))?;
+    again.study_counted_set(counted);
     let status = again.efficiency_status().unwrap();
     let check = session_record_efficiency(record, &status).unwrap();
     match &check {
@@ -1365,5 +1371,134 @@ fn record_rebuilt(
         reason,
         user_override: record.user_override,
         efficiency: check,
+        counted,
     })
+}
+
+/// The target of the early sitting (`early_sitting`): room for one first day at the start, none once the first new card has failed its first showing, and room again once it is recalled, unless the early reviews count.
+pub const EARLY_SITTING_TARGET_MINUTES: f64 = 1.25;
+
+/// The scene of the early sitting: the review deck with eight more learned cards.
+pub fn early_sitting_fixture() -> AnkiFixture {
+    AnkiFixture::review_deck_wide(8)
+}
+
+/// A review of the card `next` put up, thought about for `think_ms`, graded `grade`; its reason.
+fn early_sitting_review(
+    scene: &SessionScene,
+    session: &mut ezber_core::session::Session,
+    next: ezber_core::session::SessionNext,
+    think_ms: i64,
+    grade: ezber_core::history::Grade,
+) -> ezber_core::event::EventSchedulerReason {
+    let ezber_core::session::SessionNext::Presented(card) = next else {
+        panic!("a card is up")
+    };
+    session.review_shown(1_800_000_100_000).unwrap();
+    scene.clock.advance(think_ms);
+    session
+        .review_reveal(
+            ezber_core::event::EventRevealButton::Show,
+            1_800_000_101_000,
+            vec![],
+        )
+        .unwrap();
+    session
+        .review_grade(grade, false, 1_800_000_101_200, 1_800_000_102_000, vec![])
+        .unwrap();
+    card.scheduler.pick_reason.clone().unwrap()
+}
+
+/// Before the early sitting, with no new cards by themselves: every learned card reviewed and passed; then, a day or more later, when every one of them is on offer not yet due and none is due, the target set to `EARLY_SITTING_TARGET_MINUTES`.
+pub fn early_sitting_prepare(scene: &SessionScene, session: &mut ezber_core::session::Session) {
+    use ezber_core::scheduler::{SchedulerAsk, SchedulerReason};
+    use ezber_core::session::SessionNext;
+    session
+        .settings_set(&ezber_core::settings::SettingsChange {
+            daily_target_minutes: Some(0.0),
+            ..Default::default()
+        })
+        .unwrap();
+    let start_ms = scene.clock.peek();
+    let mut learned = 0;
+    loop {
+        let next = session.review_next().unwrap();
+        if let SessionNext::Nothing(_) = next {
+            break;
+        }
+        let reason = early_sitting_review(
+            scene,
+            session,
+            next,
+            5_000,
+            ezber_core::history::Grade::Good,
+        );
+        assert_eq!(reason, ezber_core::event::EventSchedulerReason::Due);
+        learned += 1;
+    }
+    assert_eq!(learned, 9);
+    let survey = session.peek(SchedulerAsk::Next).unwrap().decision.survey;
+    let early_at_ms = survey
+        .waiting
+        .iter()
+        .filter(|waiting| waiting.kind != ezber_core::scheduler::SchedulerKind::New)
+        .map(|waiting| waiting.until_ms.unwrap())
+        .max()
+        .unwrap();
+    scene.clock.set(early_at_ms.max(start_ms + 25 * 3_600_000));
+    let survey = session.peek(SchedulerAsk::Next).unwrap().decision.survey;
+    assert_eq!(
+        (
+            survey.offered_count(SchedulerReason::Due),
+            survey.offered_count(SchedulerReason::EarlyUnestimated)
+        ),
+        (0, 9),
+        "{survey:?}"
+    );
+    session
+        .settings_set(&ezber_core::settings::SettingsChange {
+            daily_target_minutes: Some(EARLY_SITTING_TARGET_MINUTES),
+            ..Default::default()
+        })
+        .unwrap();
+}
+
+/// The early sitting, after `early_sitting_prepare`: the first new card, failed; cards not yet due, passed, while it waits out its re-show gap; its re-show, passed; then the scheduler's next picks, passed, up to and including a second new card or two picks, whichever comes first. Returns the reasons picked, in order. Under the rule in force the second new card comes at once after the re-show: the early reviews did not count toward the target. Had they counted, it would not have.
+pub fn early_sitting(
+    scene: &SessionScene,
+    session: &mut ezber_core::session::Session,
+) -> Vec<ezber_core::event::EventSchedulerReason> {
+    use ezber_core::event::EventSchedulerReason;
+    use ezber_core::history::Grade;
+    let mut reasons = Vec::new();
+    let next = session.review_next().unwrap();
+    reasons.push(early_sitting_review(
+        scene,
+        session,
+        next,
+        10_000,
+        Grade::Again,
+    ));
+    assert_eq!(reasons[0], EventSchedulerReason::New);
+    let mut after_reshow = None;
+    while after_reshow.is_none_or(|picks| picks < 2) {
+        let next = session.review_next().unwrap();
+        let think_ms = match &next {
+            ezber_core::session::SessionNext::Presented(card) => match card.scheduler.pick_reason {
+                Some(EventSchedulerReason::EarlyUnestimated) => 15_000,
+                _ => 3_000,
+            },
+            ezber_core::session::SessionNext::Nothing(nothing) => {
+                panic!("nothing on offer: {nothing:?}")
+            }
+        };
+        let reason = early_sitting_review(scene, session, next, think_ms, Grade::Good);
+        reasons.push(reason.clone());
+        match reason {
+            EventSchedulerReason::Learning => after_reshow = Some(0),
+            EventSchedulerReason::New => break,
+            _ => after_reshow = after_reshow.map(|picks| picks + 1),
+        }
+    }
+    reasons
 }

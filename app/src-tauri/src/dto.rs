@@ -505,7 +505,7 @@ pub struct OutlookLearners {
     pub first_at_ms: Option<i64>,
 }
 
-/// The day's target and what holds new cards back (`ezber_core::scheduler::SchedulerIntakeState`): study minutes in the last 24 hours, the minutes the cards in their first day still cost, whether new cards come by themselves, how many fit, and when they come again if not now.
+/// The day's target and what holds new cards back (`ezber_core::scheduler::SchedulerIntakeState`): study minutes in the last 24 hours (every showing, those of cards not yet due included, which the intake does not count: this is not the figure that holds new cards back), the minutes the cards in their first day still cost, whether new cards come by themselves, how many fit, and when they come again if not now.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[ts(optional_fields)]

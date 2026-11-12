@@ -893,3 +893,138 @@ fn a_card_keeps_the_arm_of_its_first_recorded_assignment() {
     );
     assert_eq!(session.live_verify().unwrap(), Vec::<String>::new());
 }
+
+#[test]
+fn reviews_of_cards_not_yet_due_leave_room_for_the_next_new_card_and_the_old_rule_s_records_are_worked_out_under_it()
+ {
+    use EventSchedulerReason::{EarlyUnestimated, Learning, New};
+    use ezber_core::study::StudyCounted;
+    use support::{early_sitting, early_sitting_fixture, early_sitting_prepare};
+    let mut runs = Vec::new();
+    for counted in [StudyCounted::ExceptEarly, StudyCounted::All] {
+        let scene = SessionScene::with_fixture(&early_sitting_fixture());
+        let mut session = scene.session();
+        early_sitting_prepare(&scene, &mut session);
+        let sitting_from = session.store().events().unwrap().len();
+        session.study_counted_set(counted);
+        let reasons = early_sitting(&scene, &mut session);
+        let early = reasons
+            .iter()
+            .filter(|reason| **reason == EarlyUnestimated)
+            .count();
+        assert!(early >= 2, "{counted:?}: {reasons:?}");
+        let reshow = reasons
+            .iter()
+            .position(|reason| *reason == Learning)
+            .unwrap();
+        assert!(
+            reasons[1..reshow]
+                .iter()
+                .all(|reason| *reason == EarlyUnestimated),
+            "{reasons:?}"
+        );
+        let after: Vec<&EventSchedulerReason> = reasons[reshow + 1..].iter().collect();
+        let intake = session
+            .peek(SchedulerAsk::Next)
+            .unwrap()
+            .decision
+            .survey
+            .intake;
+        assert!(
+            intake.study_minutes > intake.study_counted_minutes || counted == StudyCounted::All,
+            "{intake:?}"
+        );
+        match counted {
+            // The early reviews counted nothing: the re-show's recall left room for a second first day at once.
+            StudyCounted::ExceptEarly => assert_eq!(after, [&New]),
+            // Counted, they leave none: the sitting goes on with cards not yet due.
+            StudyCounted::All => assert_eq!(after, [&EarlyUnestimated, &EarlyUnestimated]),
+        }
+        assert_eq!(session.live_verify().unwrap(), Vec::<String>::new());
+        let events = session.store().events().unwrap();
+        // Each rule's records say which it is.
+        for event in &events[sitting_from..] {
+            let EventBody::Review(review) = event.body().unwrap() else {
+                continue;
+            };
+            assert_eq!(
+                review.scheduler.intake_study,
+                Some(match counted {
+                    StudyCounted::All => ezber_core::event::EventSchedulerIntakeStudy::All,
+                    StudyCounted::ExceptEarly => {
+                        ezber_core::event::EventSchedulerIntakeStudy::ExceptEarly
+                    }
+                })
+            );
+        }
+        drop(session);
+        let checked = support::records_rebuilt_check(
+            &scene.scene.data,
+            &events,
+            None,
+            &mut Default::default(),
+        );
+        let sitting: Vec<StudyCounted> = checked[checked.len() - reasons.len()..]
+            .iter()
+            .map(|checked| checked.counted)
+            .collect();
+        assert_eq!(sitting, vec![counted; reasons.len()]);
+        runs.push((scene, events, reasons));
+    }
+    // The old rule's records with the rule left out, as records written before the field existed: worked out again under the old rule, and found again.
+    let (scene, _, reasons) = &runs[1];
+    let unstated = tempfile::tempdir().unwrap();
+    let unstated_data = unstated.path().join("data");
+    support::store_copy_before(&scene.scene.data, i64::MAX, &unstated_data);
+    let connection = rusqlite::Connection::open(unstated_data.join("ezber.db")).unwrap();
+    connection
+        .execute_batch(
+            "DROP TRIGGER event_append_only_update;
+             UPDATE event SET payload = json_remove(payload, '$.scheduler.intake_study') WHERE kind IN ('review', 'review-abandoned');",
+        )
+        .unwrap();
+    drop(connection);
+    let events = support::store_open(&unstated_data).events().unwrap();
+    for event in &events {
+        if let Ok(EventBody::Review(review)) = event.body() {
+            assert_eq!(review.scheduler.intake_study, None);
+        }
+    }
+    let checked =
+        support::records_rebuilt_check(&unstated_data, &events, None, &mut Default::default());
+    assert!(
+        checked[checked.len() - reasons.len()..]
+            .iter()
+            .all(|checked| checked.counted == StudyCounted::All)
+    );
+    // A record is worked out only under its own rule: the second new card's, under the old rule, is not what that rule would have picked.
+    let (scene, events, _) = &runs[0];
+    let event = events
+        .iter()
+        .rev()
+        .find(|event| matches!(event.body(), Ok(EventBody::Review(review)) if review.scheduler.pick_reason == Some(New)))
+        .unwrap();
+    let review = review_of(event);
+    let before = tempfile::tempdir().unwrap();
+    support::store_copy_before(&scene.scene.data, event.seq, &before.path().join("data"));
+    let clock = support::ClockManual::new(review.scheduler.decided_ms, 0);
+    let mut again = Session::new(
+        support::store_open_clock(&before.path().join("data"), &clock, 9),
+        ezber_core::template::MediaBase::new(SESSION_MEDIA_BASE).unwrap(),
+    );
+    let intake = |again: &mut Session| {
+        again
+            .peek(SchedulerAsk::Next)
+            .unwrap()
+            .decision
+            .survey
+            .intake
+    };
+    let new = intake(&mut again);
+    assert!(new.admitted, "{new:?}");
+    again.study_counted_set(StudyCounted::All);
+    let old = intake(&mut again);
+    assert!(!old.admitted, "{old:?}");
+    assert!(old.study_counted_minutes > new.study_counted_minutes);
+    assert_eq!(old.study_minutes, new.study_minutes);
+}
