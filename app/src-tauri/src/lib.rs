@@ -4,6 +4,7 @@ pub mod app_state;
 pub mod commands;
 pub mod data_dir;
 pub mod dto;
+pub mod efficiency_build;
 pub mod generate;
 pub mod ipc;
 pub mod media_scheme;
@@ -18,6 +19,7 @@ use tauri::{Manager, RunEvent};
 use crate::app_state::{AppStartup, AppState, BACKUP_EVERY_WRITES};
 use crate::data_dir::{DataDirEnv, data_dir_current};
 use crate::dto::ErrorReport;
+use crate::efficiency_build::efficiency_runner_default;
 use crate::media_scheme::{MEDIA_SCHEME, media_respond};
 
 struct ClockSystem;
@@ -59,6 +61,11 @@ fn collection_path_default(env: &DataDirEnv, selfdriving: bool) -> Option<String
     )
 }
 
+/// Whether the app builds the efficiency table by itself: always, but while self-driving a script other than `efficiency` (`app/src/selfdrive.ts` names the scripts), so that what such a script is offered never depends on when a build lands.
+fn efficiency_builds_on(selfdrive: Option<&str>) -> bool {
+    selfdrive.is_none_or(|script| script.split(':').next() == Some("efficiency"))
+}
+
 fn app_open(selfdrive: Option<&str>) -> Result<AppState, ErrorReport> {
     let env = DataDirEnv::current();
     let dir = data_dir_current(&env)?;
@@ -69,6 +76,7 @@ fn app_open(selfdrive: Option<&str>) -> Result<AppState, ErrorReport> {
         selfdrive.is_some(),
         BACKUP_EVERY_WRITES,
         collection_path_default(&env, selfdrive.is_some()),
+        efficiency_builds_on(selfdrive).then(efficiency_runner_default),
     )?;
     state.info_mut().selfdrive = selfdrive.map(str::to_string);
     Ok(state)
@@ -182,5 +190,13 @@ mod tests {
         };
         assert!(collection_path_default(&env, false).is_some());
         assert_eq!(collection_path_default(&env, true), None);
+    }
+
+    #[test]
+    fn a_self_driving_app_builds_the_efficiency_table_only_for_the_efficiency_script() {
+        assert!(efficiency_builds_on(None));
+        assert!(efficiency_builds_on(Some("efficiency")));
+        assert!(!efficiency_builds_on(Some("indicator")));
+        assert!(!efficiency_builds_on(Some("stage4:threshold=0.9")));
     }
 }

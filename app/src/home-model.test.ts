@@ -1,14 +1,29 @@
 import { describe, expect, it } from "vitest";
-import type { IndicatorLevel, Status, StatusModel, StatusModelComparison, StatusModelFingerprint, StatusSettings } from "./generated/ipc";
+import type {
+  EfficiencyBuild,
+  IndicatorEfficiency,
+  IndicatorLevel,
+  Status,
+  StatusModel,
+  StatusModelComparison,
+  StatusModelFingerprint,
+  StatusSettings,
+} from "./generated/ipc";
 import {
   cardsText,
   durationText,
   figureBeside,
+  HOME_BUILD_POLL_MS,
+  homeBuildWakeAtMs,
+  homeNewCardOffered,
   homeNotices,
   homeWakeAtMs,
+  INDICATOR_ESTIMATE_MARK,
+  INDICATOR_NOTE,
   importPathInitial,
-  indicatorBelowGood,
   indicatorCompactText,
+  indicatorEfficiencyLines,
+  indicatorEstimating,
   indicatorHeadline,
   indicatorLevelText,
   indicatorLines,
@@ -31,12 +46,21 @@ import {
   shellQuote,
   timeLocalText,
 } from "./home-model";
-import { indicatorFixture } from "./test-support/indicator";
+import { efficiencyReadyFixture, indicatorFixture } from "./test-support/indicator";
 import { settingsFixture, statusFixture } from "./test-support/status";
 
 const SETTINGS: StatusSettings = settingsFixture();
 
 const STATUS: Status = statusFixture();
+
+/** The fixture's outlook: nothing on offer now. */
+function nothingOutlook(): Extract<Status["outlook"], { kind: "nothing" }> {
+  const outlook = statusFixture().outlook;
+  if (outlook.kind !== "nothing") {
+    throw new Error("the fixture's outlook is nothing now");
+  }
+  return outlook;
+}
 
 describe("the settings form", () => {
   const texts = settingsTexts(SETTINGS);
@@ -318,11 +342,10 @@ describe("what Home says of the indicator", () => {
   const now = 1_800_000_000_000;
   const LEVELS: readonly IndicatorLevel[] = ["work-now", "good-time", "take-it-or-leave-it", "time-to-burn", "stop", "below-good"];
 
-  it("names every level differently, and only the top two are a good time or better", () => {
+  it("names every level differently", () => {
     const names = LEVELS.map(indicatorLevelText);
     expect(new Set(names).size).toBe(LEVELS.length);
     expect(names.every((name) => name.length > 0)).toBe(true);
-    expect(LEVELS.filter((level) => !indicatorBelowGood(level))).toEqual(["work-now", "good-time"]);
   });
 
   it("leads with the level, or with the cards being finished in its place", () => {
@@ -340,7 +363,13 @@ describe("what Home says of the indicator", () => {
       workNow: indicatorFixture({ level: "work-now", urgent_minutes: 2.5, urgent_cards: 25, caveat_long_range: true }),
       belowGood: indicatorFixture({ level: "below-good", memory_saving_minutes: 0.6, memory_saving_cards: 6 }),
       finishing: indicatorFixture({ level: "below-good", finishing: { cards: 2, minutes: 0.8 }, returning_soon: { cards: 2, first_at_ms: now + 40_000 } }),
-      unknown: indicatorFixture({ reference: { kind: "unknown", cards: 4, cards_min: 30 } }),
+      unknown: indicatorFixture({ reference: { kind: "unknown", cards: 4, cards_min: 30, over: { kind: "collection" }, why: { kind: "too-few" } } }),
+      notPositive: indicatorFixture({
+        reference: { kind: "unknown", cards: 400, cards_min: 30, over: { kind: "collection" }, why: { kind: "not-positive", median: -0.3 } },
+      }),
+      grid: indicatorFixture({
+        reference: { kind: "known", u_ref: 1.07, cards: 130, urgent_cutoff: 1.6, over: { kind: "model-grid", collection_cards: 12, collection_min: 50 } },
+      }),
       newCards: indicatorFixture({
         new_fit_cards: 4,
         new_fit_minutes: 2.6,
@@ -368,20 +397,32 @@ describe("what Home says of the indicator", () => {
     expect(lineCount(indicatorFixture({ cost_day_share: undefined }))).toBe(lineCount(states.good) - 1);
   });
 
-  it("says how many cards are on offer, and when the next one not yet on offer comes only as that", () => {
+  it("says how many cards due, returning or new and how many not yet due are on offer, and when the next one not yet on offer comes only as that", () => {
     const at = now + 10 * 60_000;
-    const texts = [
-      indicatorOfferText(indicatorFixture({ on_offer_cards: 41, next_on_offer_ms: at }), now),
-      indicatorOfferText(indicatorFixture({ on_offer_cards: 41, next_on_offer_ms: undefined }), now),
-      indicatorOfferText(indicatorFixture({ on_offer_cards: 0, next_on_offer_ms: at }), now),
-      indicatorOfferText(indicatorFixture({ on_offer_cards: 0, next_on_offer_ms: undefined }), now),
-    ];
-    expect(new Set(texts).size).toBe(4);
-    expect(texts[0]).toContain(cardsText(41));
-    expect(texts[1]).toContain(cardsText(41));
-    expect(texts[0]).toContain(timeLocalText(at, now));
-    expect(texts[2]).toContain(timeLocalText(at, now));
-    expect(texts[2]).not.toContain(cardsText(0));
+    const offer = (cards: number, notDue: number, nextMs: number | undefined) =>
+      indicatorOfferText(indicatorFixture({ on_offer_cards: cards, not_due_cards: notDue, next_on_offer_ms: nextMs }), now);
+    const counts = [
+      [41, 0],
+      [41, 7],
+      [0, 7],
+      [0, 0],
+    ] as const;
+    const texts = counts.flatMap(([cards, notDue]) => [offer(cards, notDue, at), offer(cards, notDue, undefined)]);
+    expect(new Set(texts).size).toBe(texts.length);
+    for (const [cards, notDue] of counts) {
+      for (const text of [offer(cards, notDue, at), offer(cards, notDue, undefined)]) {
+        if (cards > 0) {
+          expect(text).toContain(cardsText(cards));
+        }
+        if (notDue > 0) {
+          expect(text).toContain(cardsText(notDue));
+        }
+        expect(text).not.toContain(cardsText(0));
+      }
+      expect(offer(cards, notDue, at)).toContain(timeLocalText(at, now));
+    }
+    // Cards not yet due on offer never read as nothing on offer.
+    expect(offer(0, 7, at)).not.toBe(offer(0, 0, at));
   });
 
   it("never rounds a figure across or onto a limit it is beside", () => {
@@ -425,5 +466,72 @@ describe("what Home says of the indicator", () => {
     expect(returning.length).toBeGreaterThan(plain.length);
     expect(finishing).toContain(indicatorHeadline(indicatorFixture({ level: "below-good", finishing: { cards: 2, minutes: 0.8 } })));
     expect(plain.includes("\n")).toBe(false);
+  });
+});
+
+describe("what Home says of the efficiency of work not yet due", () => {
+  const ready = efficiencyReadyFixture();
+  const idle: EfficiencyBuild = { kind: "idle" };
+  const pair = (efficiency: IndicatorEfficiency, build: EfficiencyBuild): [IndicatorEfficiency, EfficiencyBuild] => [efficiency, build];
+  const states = {
+    ready: pair(ready, idle),
+    building: pair({ kind: "not-ready", why: "absent", detail: "no table has been built for the model in use" }, { kind: "running" }),
+    absent: pair({ kind: "not-ready", why: "absent", detail: "no table has been built for the model in use" }, idle),
+    stale: pair({ kind: "not-ready", why: "stale", detail: "the model changed since the last estimate" }, idle),
+    unreadable: pair({ kind: "not-ready", why: "unreadable", detail: "the table cannot be read: damaged" }, idle),
+    unsupported: pair({ kind: "not-ready", why: "unsupported", detail: "the efficiency table is built only for a recall threshold from 0.30 to 0.97" }, idle),
+    unreferenced: pair({ kind: "unreferenced", grid_states: 134, over: { kind: "collection" }, detail: "it comes to -0.100 card-days a minute" }, idle),
+    failed: pair({ kind: "not-ready", why: "stale", detail: "the model changed since the last estimate" }, { kind: "failed" }),
+    grid: pair({ ...ready, over: { kind: "model-grid", collection_cards: 12, collection_min: 50 } }, idle),
+  };
+
+  it("reads differently in each state, and the estimate's every band and the cards left out are shown, marked as the model's estimate", () => {
+    const texts = Object.values(states).map(([efficiency, build]) => indicatorEfficiencyLines(efficiency, build, 2).join("\n"));
+    expect(new Set(texts).size).toBe(texts.length);
+    const lines = indicatorEfficiencyLines(ready, idle, 2);
+    for (const band of [ready.good, ready.fair, ready.low, ready.guessable]) {
+      expect(
+        lines.some(
+          (line) => line.includes(`${(100 * band.cutoff).toFixed(0)}%`) && line.includes(cardsText(band.cards)) && line.includes(INDICATOR_ESTIMATE_MARK),
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it("shows estimating while a build runs or is about to, never for a threshold no table supports, and reads the status again soon meanwhile", () => {
+    const estimating = Object.entries(states)
+      .filter(([, [efficiency, build]]) => indicatorEstimating(efficiency, build))
+      .map(([name]) => name);
+    expect(estimating).toEqual(["building", "absent", "stale", "unreadable"]);
+    const now = 1_000;
+    const status = (efficiency: IndicatorEfficiency, build: EfficiencyBuild) =>
+      statusFixture({ efficiency_build: build, outlook: { ...nothingOutlook(), indicator: indicatorFixture({ efficiency }) } });
+    expect(homeBuildWakeAtMs(status(...states.building), now)).toBe(now + HOME_BUILD_POLL_MS);
+    expect(homeBuildWakeAtMs(status(...states.ready), now)).toBeUndefined();
+    expect(homeBuildWakeAtMs(status(...states.failed), now)).toBeUndefined();
+    expect(homeBuildWakeAtMs(status(...states.unsupported), now)).toBeUndefined();
+  });
+
+  it("states the estimate's weaknesses in words, quoting no figures", () => {
+    expect(INDICATOR_NOTE.length).toBeGreaterThan(0);
+    expect(INDICATOR_NOTE).not.toMatch(/\d/);
+  });
+
+  it("offers New card whenever one can be asked for, unless Start would put one up itself", () => {
+    const nothing = nothingOutlook();
+    const ready = (readyCards: number, onOffer: number, newAvailable: number) =>
+      homeNewCardOffered({
+        ...nothing,
+        kind: "ready",
+        ready: readyCards,
+        new_available: newAvailable,
+        indicator: indicatorFixture({ on_offer_cards: onOffer }),
+      });
+    expect(ready(3, 5, 2), "cards ready come first").toBe(true);
+    expect(ready(0, 2, 2), "Start puts up a new card").toBe(false);
+    expect(ready(0, 0, 2), "only cards not yet due are on offer, the new ones held back").toBe(true);
+    expect(ready(3, 3, 0), "no new card to ask for").toBe(false);
+    expect(homeNewCardOffered({ ...nothing, new_available: 2, indicator: indicatorFixture({ on_offer_cards: 0, not_due_cards: 0 }) })).toBe(true);
+    expect(homeNewCardOffered({ ...nothing, new_available: 0 })).toBe(false);
   });
 });

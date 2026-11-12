@@ -412,7 +412,7 @@ pub struct StatusSettings {
     pub recall_threshold: f32,
     pub reshow_gap_ms: i64,
     pub learning_confirm: LearningConfirm,
-    /// The usefulness indicator's settings (see `ezber_core::settings::Settings`); the efficiency cut-offs do not yet set the level.
+    /// The usefulness indicator's settings (see `ezber_core::settings::Settings`).
     pub amount_min_minutes: f64,
     pub amount_max_minutes: f64,
     /// A multiple of the indicator's reference rate, not a rate.
@@ -520,7 +520,7 @@ pub struct OutlookIntake {
     pub admits_at_ms: Option<i64>,
 }
 
-/// The usefulness indicator's level (`ezber_core::indicator::IndicatorLevel`): the owner's five, and `below-good` until the three lowest can be told apart. A closed set: the core computes it now.
+/// The usefulness indicator's level (`ezber_core::indicator::IndicatorLevel`): the owner's five, and `below-good` while the three lowest cannot be told apart (the efficiency of work not due is not estimated). A closed set: the core computes it now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum IndicatorLevel {
@@ -548,7 +548,30 @@ pub struct IndicatorReturning {
     pub first_at_ms: i64,
 }
 
-/// The reference rate the urgent cut-off is a multiple of: the median over `cards` cards, with the cut-off it gives (the rate at or above which a due card is urgent), or unknown with too few.
+/// What a reference (the reference rate of urgency, or the reference minute of efficiency) was taken over (`ezber_core::indicator::IndicatorReferenceKind`): the collection's cards, or the efficiency table's grid states, the model's own, when the collection had only `collection_cards` (fewer than `collection_min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[schemars(deny_unknown_fields)]
+pub enum ReferenceOver {
+    Collection,
+    ModelGrid {
+        collection_cards: u64,
+        collection_min: u64,
+    },
+}
+
+/// Why there is no reference rate (`ezber_core::indicator::IndicatorReferenceUnknown`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[schemars(deny_unknown_fields)]
+pub enum ReferenceUnknownWhy {
+    /// Fewer than the `cards_min` it needs.
+    TooFew,
+    /// The median is not positive, as at a threshold so high that a review when due mostly loses memory: a cut-off from it would make every due card urgent.
+    NotPositive { median: f64 },
+}
+
+/// The reference rate the urgent cut-off is a multiple of: the median over `cards` cards (or grid states, as `over` says), with the cut-off it gives (the rate at or above which a due card is urgent), or unknown and why.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 #[schemars(deny_unknown_fields)]
@@ -557,9 +580,67 @@ pub enum IndicatorReference {
         u_ref: f64,
         cards: u64,
         urgent_cutoff: f64,
+        over: ReferenceOver,
     },
-    /// No reference rate, so nothing is judged urgent: fewer than `cards_min` cards to take it over, or, with at least that many, a median that is not positive.
-    Unknown { cards: u64, cards_min: u64 },
+    /// No reference rate, so nothing is judged urgent.
+    Unknown {
+        cards: u64,
+        cards_min: u64,
+        over: ReferenceOver,
+        why: ReferenceUnknownWhy,
+    },
+}
+
+/// Cards not due of one kind at or above an efficiency cut-off, and their expected minutes (`ezber_core::indicator::IndicatorBand`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IndicatorBand {
+    pub cutoff: f64,
+    pub cards: u64,
+    pub minutes: f64,
+}
+
+/// Why the efficiency table for the model and settings in use is not ready (`ezber_core::efficiency::EfficiencyNotReady`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum EfficiencyNotReadyWhy {
+    /// None has been built.
+    Absent,
+    /// The one there was built for another model or settings.
+    Stale,
+    /// The one there cannot be read.
+    Unreadable,
+    /// None can be built for these settings.
+    Unsupported,
+}
+
+/// The model's estimate of the efficiency of work not due (`ezber_core::indicator::IndicatorEfficiency`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[schemars(deny_unknown_fields)]
+pub enum IndicatorEfficiency {
+    /// Not estimated: the table is not ready; `detail` says why in words.
+    NotReady {
+        why: EfficiencyNotReadyWhy,
+        detail: String,
+    },
+    /// The table is ready, but what `over` says gives no reference minute; `detail` says why.
+    Unreferenced {
+        grid_states: u64,
+        over: ReferenceOver,
+        detail: String,
+    },
+    /// Estimated, relative to the reference minute (card-days a minute of a review at the threshold, pooled over `reference_states` states as `over` says): the cards not of the guessable kind at the good, fair and low cut-offs (each band holds the ones above it), and those of the guessable kind at the low one, left out as they could be answered by guessing.
+    Ready {
+        reference: f64,
+        reference_states: u64,
+        over: ReferenceOver,
+        grid_states: u64,
+        good: IndicatorBand,
+        fair: IndicatorBand,
+        low: IndicatorBand,
+        guessable: IndicatorBand,
+    },
 }
 
 /// A deck's cards not yet seen, and how long they last at the last `rate_days` days' intake (absent when none were introduced then).
@@ -609,8 +690,10 @@ pub struct Indicator {
     /// Shown beside whatever level applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub returning_soon: Option<IndicatorReturning>,
-    /// Every card on offer for the scheduler's own choice: due, returning and new.
+    /// The cards on offer for the scheduler's own choice that are due, returning or new.
     pub on_offer_cards: u64,
+    /// The cards on offer for the scheduler's own choice that are not yet due, which it offers after all of those.
+    pub not_due_cards: u64,
     pub memory_saving_minutes: f64,
     pub memory_saving_cards: u64,
     pub amount_min_minutes: f64,
@@ -623,8 +706,8 @@ pub struct Indicator {
     /// New cards the day's target admits now, at a new card's first-day minutes each.
     pub new_fit_cards: u64,
     pub new_fit_minutes: f64,
-    /// Whether the efficiency of work not due is estimated: the efficiency table for the model and settings in use is built and gives a reference minute. The three lowest levels are not yet told apart either way.
-    pub efficiency_estimated: bool,
+    /// The model's estimate of the efficiency of work not due, which tells the three lowest levels apart; or why there is none.
+    pub efficiency: IndicatorEfficiency,
     /// Card-days lost by waiting one more day, and what is held in cards' worth (recall now summed over every card with a memory); the share is absent when nothing is held.
     pub cost_day_card_days: f64,
     pub holdings_cards: f64,
@@ -633,7 +716,7 @@ pub struct Indicator {
     /// The fewest cards carrying half of that cost, and the first of them.
     pub cost_half_cards: u64,
     pub cost_half_card_ids: Vec<String>,
-    /// When the next reviewed card not on offer now comes on offer; absent if none waits for a time.
+    /// When the next reviewed card not on offer now comes on offer, due or not; absent if none waits for a time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_on_offer_ms: Option<i64>,
     /// Handed-over decks with cards not yet seen, by deck id.
@@ -651,7 +734,7 @@ pub struct Indicator {
 pub enum StatusOutlook {
     /// Nothing can be scheduled: nothing imported, no model, or another failure (in `error`).
     Unavailable { error: ErrorReport },
-    /// A card would be put up now: `ready` cards are ready for review (lapse returns, learners and due cards on offer), or, with none, a new card.
+    /// A card would be put up now: `ready` cards are ready for review (lapse returns, learners and due cards on offer), or, with none, a new card or a card not yet due.
     Ready {
         now_ms: i64,
         eligible: u64,
@@ -666,7 +749,7 @@ pub enum StatusOutlook {
         cards_excluded: u64,
         indicator: Indicator,
     },
-    /// Nothing to show now; `next_at_ms` is when there will be, a lapse return and a learner included, absent if never. `lapse_returns_pending` lapsed cards wait to come back, the first at `lapse_return_first_at_ms`; `learners` says how many cards in their first day wait and when the first comes; `intake` whether the day's target holds new cards back. `new_available` new cards can be asked for, whatever the target says.
+    /// Nothing at all to show now, due or not; `next_at_ms` is when there will be, a lapse return and a learner included, absent if never. `lapse_returns_pending` lapsed cards wait to come back, the first at `lapse_return_first_at_ms`; `learners` says how many cards in their first day wait and when the first comes; `intake` whether the day's target holds new cards back. `new_available` new cards can be asked for, whatever the target says.
     Nothing {
         now_ms: i64,
         eligible: u64,
@@ -714,6 +797,20 @@ pub struct Status {
     pub events_unknown: u64,
     pub events_unreadable: Vec<EventUnreadable>,
     pub outlook: StatusOutlook,
+    /// Where the app's building of the efficiency table stands.
+    pub efficiency_build: EfficiencyBuild,
+}
+
+/// The app's building of the efficiency table for the model and settings in use, which it starts by itself whenever the table is missing, stale or unreadable (`efficiency_build`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[schemars(deny_unknown_fields)]
+pub enum EfficiencyBuild {
+    Idle,
+    /// A build is under way on a worker thread.
+    Running,
+    /// The last build for these model and settings failed, or reading where their table stands did; the app's log says why. A build is tried again when they change or the app restarts.
+    Failed,
 }
 
 // Decks and settings
@@ -793,8 +890,12 @@ pub enum ReviewReason {
     LearningFollowup,
     Due,
     New,
-    /// Not yet due, on the user's request to work ahead.
-    Ahead,
+    /// Not yet due, its efficiency estimated (the model's estimate), and not of the guessable kind.
+    Early,
+    /// Not yet due, of the guessable kind (passed at its first showing and never failed on a later day), offered after every early card.
+    EarlyGuessable,
+    /// Not yet due, with no efficiency estimate, offered after the guessable ones.
+    EarlyUnestimated,
 }
 
 /// A card put up: its question side, and what the decision was.
@@ -813,9 +914,12 @@ pub struct ReviewCard {
     pub predicted_recall: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rank: Option<u64>,
+    /// Its efficiency, the model's estimate, for a card not yet due that has one: relative to a review at the recall threshold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub efficiency: Option<f64>,
     /// Cards ready for review at the decision: lapse returns, learners and due cards on offer, as Home counts them.
     pub ready: u64,
-    /// Whether the user's request chose the card: a new card asked for, or a card worked ahead.
+    /// Whether the user's request chose the card: a new card asked for.
     pub user_override: bool,
     /// New cards other than this one that could be shown now.
     pub new_available_other: u64,
@@ -831,7 +935,7 @@ pub enum ReviewNext {
     Presented {
         card: ReviewCard,
     },
-    /// Nothing to show now: as `StatusOutlook::Nothing` says.
+    /// Nothing at all to show now, due or not: as `StatusOutlook::Nothing` says.
     Nothing {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next_at_ms: Option<i64>,
@@ -843,17 +947,6 @@ pub enum ReviewNext {
         intake: OutlookIntake,
         indicator: Indicator,
     },
-    /// Asked to stop below a good time, and it is, with no first day being finished: no card was put up. What "Keep going" would show is in the indicator (`on_offer_cards`, then cards ahead of time).
-    BelowGood {
-        indicator: Indicator,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReviewNextRequest {
-    /// Whether a moment below a good time, with no first day being finished, puts no card up and says so instead (`ReviewNext::BelowGood`).
-    pub stop_below_good: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]

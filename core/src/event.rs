@@ -8,7 +8,7 @@
 //!
 //! To add a kind: a payload struct with an `#[serde(skip)] extra: EventExtra` field and an optional `client`, an `EventFields` impl and an `event_payload!` line naming its kind, and a variant in `EventBody` matched in `EventBody::parse`. A nested object type gets the `extra` field and an `EventFields` impl too.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 
 use serde::de::{DeserializeOwned, MapAccess, Visitor};
@@ -783,7 +783,13 @@ event_vocabulary!(
         LearningFollowup = "learning-followup",
         /// A card with no model history.
         New = "new",
-        /// A card not yet due, reviewed ahead of time.
+        /// A card not yet due, its efficiency estimated, not of the guessable kind.
+        Early = "early",
+        /// A card not yet due of the guessable kind, offered after every early one.
+        EarlyGuessable = "early-guessable",
+        /// A card not yet due with no efficiency estimate, offered after the guessable ones.
+        EarlyUnestimated = "early-unestimated",
+        /// A card not yet due, reviewed ahead of time on the user's request: written by versions that offered cards not due only when asked, never by this one.
         Ahead = "ahead",
     }
 );
@@ -806,6 +812,9 @@ pub struct EventSchedulerCandidate {
     /// Why it was on offer; absent from events written before the field existed, whose candidates were all due.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<EventSchedulerReason>,
+    /// Its estimated efficiency (`EventSchedulerEfficiency`): stated on every early candidate, and on a guessable one that has one; absent from events written before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub efficiency: Option<f64>,
     #[serde(skip)]
     pub extra: EventExtra,
 }
@@ -880,16 +889,13 @@ pub struct EventSchedulerAssignment {
     pub extra: EventExtra,
 }
 
-/// The new cards a new-card pick chose among: at most this many, first in order, are recorded; and at most this many new cards are listed among the candidates.
+/// The new cards a new-card pick chose among: at most this many, first in order, are recorded.
 pub const EVENT_NEW_NEXT_MAX: usize = 10;
 
-/// At most this many due cards are listed among the candidates, the first in offer order.
-pub const EVENT_CANDIDATES_DUE_MAX: usize = 100;
+/// At most this many cards of each tier (`event_paced_tier`) are listed among the candidates, the first in offer order. Records written before this cap list every returning card and up to 100 due cards; they are read the same way, as a list of the first cards of each tier.
+pub const EVENT_CANDIDATES_TIER_MAX: usize = 10;
 
-/// At most this many cards ahead of time are listed among the candidates, the first in offer order.
-pub const EVENT_CANDIDATES_AHEAD_MAX: usize = 10;
-
-/// How many cards were on offer at a decision, by why. Each field is optional only so that a record missing one still loads; this version's writer states every one. Records written before learners were counted have no `learning`, `learning-confirm` or `learning-followup`: none were on offer then, so their absence reads as 0 (`count`).
+/// How many cards were on offer at a decision, by why. Each field is optional only so that a record missing one still loads; this version's writer states every one but `ahead`. Records written before learners, or cards not yet due, were counted have no `learning`, `learning-confirm`, `learning-followup`, `early`, `early-guessable` or `early-unestimated`: none were on offer then, so their absence reads as 0 (`count`); and this version, which offers no card ahead of time, writes no `ahead`, which reads as 0 too.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EventSchedulerOfferedCounts {
     #[serde(
@@ -917,6 +923,20 @@ pub struct EventSchedulerOfferedCounts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub early: Option<u64>,
+    #[serde(
+        rename = "early-guessable",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub early_guessable: Option<u64>,
+    #[serde(
+        rename = "early-unestimated",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub early_unestimated: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ahead: Option<u64>,
     #[serde(skip)]
     pub extra: EventExtra,
@@ -929,7 +949,13 @@ event_vocabulary!(
         WorkNow = "work-now",
         /// "This is a good time to work".
         GoodTime = "good-time",
-        /// Below a good time; which of the three lowest levels was not yet estimated.
+        /// "Take it or leave it".
+        TakeItOrLeaveIt = "take-it-or-leave-it",
+        /// "If you have time to burn".
+        TimeToBurn = "time-to-burn",
+        /// "Seriously, stop".
+        Stop = "stop",
+        /// Below a good time, with the efficiency of work not due not estimated, so the three lowest levels were not told apart.
         BelowGood = "below-good",
         /// Below a good time, in a sitting finishing cards in their first day.
         Finishing = "finishing",
@@ -946,7 +972,17 @@ event_vocabulary!(
     }
 );
 
-/// What the usefulness indicator said at a decision, so that what the user was told is on record (`indicator::Indicator`). Amounts are in minutes at the expected minutes per card; rates in card-days per minute. Each field is optional only so that a record missing one still loads; this version's writer states every one but `u_ref` and `u_ref_kind`, absent when the reference rate was unknown, and `u`, stated exactly on a pick of a due card.
+event_vocabulary!(
+    /// What the reference minute of efficiency was pooled over (`indicator::IndicatorReferenceKind`).
+    EventEfficiencyReference {
+        /// The collection's cards with a memory.
+        Collection = "collection",
+        /// The efficiency table's grid states, for a collection with too few cards to take it over.
+        ModelGrid = "model-grid",
+    }
+);
+
+/// What the usefulness indicator said at a decision, so that what the user was told is on record (`indicator::Indicator`). Amounts are in minutes at the expected minutes per card; rates in card-days per minute. Each field is optional only so that a record missing one still loads; this version's writer states every one but `u_ref` and `u_ref_kind`, absent when the reference rate was unknown, `u`, stated exactly on a pick of a due card, the early minutes, stated exactly when the efficiency of work not due was estimated (the record's `efficiency`), and `efficiency`, stated exactly when the record's states the picked card's.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EventSchedulerIndicator {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -972,8 +1008,122 @@ pub struct EventSchedulerIndicator {
     /// Card-days lost by waiting one more day: the due cards on offer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_day_card_days: Option<f64>,
+    /// Cards not due, not of the guessable kind, at or above the good, fair and low efficiency cut-offs; and those of the guessable kind at or above the low one, left out (`indicator::IndicatorEarly`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub early_good_minutes: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub early_fair_minutes: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub early_low_minutes: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub early_guessable_minutes: Option<f64>,
+    /// The picked card's own estimated efficiency.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub efficiency: Option<f64>,
     #[serde(skip)]
     pub extra: EventExtra,
+}
+
+/// The efficiency table a decision read, and the estimate it ordered the cards not yet due by, so that it can be checked again (`EventSchedulerRecord`). The table's digest and version are stated whenever the table was ready, as its grid may have given the indicator's reference rate; the reference minute, with what and how many states it was taken over, when there was one, as the estimate needs it; `card` on a pick of an early card, and of a guessable one that has an efficiency. Each is optional only so that a record missing one still loads.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EventSchedulerEfficiency {
+    /// The SHA-256, in lower-case hex, of the key of the table read (`efficiency::EfficiencyKey::digest`). A table is a pure function of its key, the same on any machine and number of threads, so a table of the same digest gives the same efficiencies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_key_sha256: Option<String>,
+    /// The table's version (`efficiency::EFFICIENCY_TABLE_VERSION`), part of the key, stated for a reader without the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_version: Option<u32>,
+    /// The reference minute, card-days per minute of a review at the threshold, what it was pooled over, and over how many card states.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_kind: Option<EventEfficiencyReference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_states: Option<u64>,
+    /// The picked card's efficiency.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<f64>,
+    #[serde(skip)]
+    pub extra: EventExtra,
+}
+
+impl EventSchedulerEfficiency {
+    /// Whether the decision estimated efficiency: the table was ready and gave a reference minute.
+    pub fn estimated(&self) -> bool {
+        self.reference.is_some()
+    }
+}
+
+/// Whether a record's decision estimated efficiency (`EventSchedulerEfficiency::estimated`).
+fn scheduler_estimated(record: &EventSchedulerRecord) -> bool {
+    record
+        .efficiency
+        .as_ref()
+        .is_some_and(EventSchedulerEfficiency::estimated)
+}
+
+/// A record's efficiency: the table's digest a SHA-256 and its version stated; the reference minute, what and how many states it was taken over stated together and the minute positive; the picked card's efficiency finite, stated on an early pick, allowed on a guessable one, and only with an estimate.
+fn scheduler_efficiency_check(
+    record: &EventSchedulerRecord,
+    efficiency: &EventSchedulerEfficiency,
+) -> Result<(), String> {
+    let digest = efficiency
+        .table_key_sha256
+        .as_deref()
+        .ok_or("an efficiency record names its table's key")?;
+    if !(digest.len() == 64
+        && digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
+    {
+        return Err(format!(
+            "an efficiency table's key digest {digest:?} is not a SHA-256 in lower-case hex"
+        ));
+    }
+    if efficiency.table_version.is_none() {
+        return Err("an efficiency record states its table's version".to_string());
+    }
+    match (
+        efficiency.reference,
+        &efficiency.reference_kind,
+        efficiency.reference_states,
+    ) {
+        (None, None, None) => {}
+        (Some(reference), Some(kind), Some(_)) => {
+            kind.known()?;
+            if !(reference.is_finite() && reference > 0.0) {
+                return Err(format!(
+                    "an efficiency reference minute of {reference} is not a positive number"
+                ));
+            }
+        }
+        _ => {
+            return Err(
+                "an efficiency record states its reference minute with what and how many states it was taken over, or none of them"
+                    .to_string(),
+            );
+        }
+    }
+    match (&record.pick_reason, efficiency.card) {
+        (_, Some(_)) if !efficiency.estimated() => {
+            Err("a card's efficiency is stated only with a reference minute".to_string())
+        }
+        (Some(EventSchedulerReason::Early), None) => {
+            Err("an early pick states the card's efficiency".to_string())
+        }
+        (Some(EventSchedulerReason::Early | EventSchedulerReason::EarlyGuessable), Some(card))
+            if !card.is_finite() =>
+        {
+            Err(format!(
+                "a card's efficiency of {card} is not a finite number"
+            ))
+        }
+        (Some(EventSchedulerReason::Early | EventSchedulerReason::EarlyGuessable), _)
+        | (_, None) => Ok(()),
+        (Some(_) | None, Some(_)) => {
+            Err("only an early pick or a guessable one states the card's efficiency".to_string())
+        }
+    }
 }
 
 /// A record's indicator: a level this version knows, every amount stated, every number finite, minutes and the reference rate not negative, the reference rate's kind known and stated exactly with it, and the card's own rate exactly on a due pick.
@@ -1039,12 +1189,84 @@ fn scheduler_indicator_check(
     if indicator.u.is_some() != due {
         return Err("an indicator states the card's own rate exactly on a due pick".to_string());
     }
+    let early = [
+        (
+            "early minutes at the good cut-off",
+            indicator.early_good_minutes,
+        ),
+        (
+            "early minutes at the fair cut-off",
+            indicator.early_fair_minutes,
+        ),
+        (
+            "early minutes at the low cut-off",
+            indicator.early_low_minutes,
+        ),
+        (
+            "guessable minutes left out",
+            indicator.early_guessable_minutes,
+        ),
+    ];
+    let estimated = scheduler_estimated(record);
+    for (what, value) in early {
+        match value {
+            None if estimated => {
+                return Err(format!(
+                    "an indicator states its {what} when the efficiency was estimated"
+                ));
+            }
+            Some(_) if !estimated => {
+                return Err(format!(
+                    "an indicator states {what} only when the efficiency was estimated"
+                ));
+            }
+            Some(value) if !(value.is_finite() && value >= 0.0) => {
+                return Err(format!(
+                    "an indicator's {what} of {value} is not a finite number of 0 or more"
+                ));
+            }
+            _ => {}
+        }
+    }
+    let level = indicator
+        .level
+        .as_ref()
+        .ok_or("an indicator states its level")?;
+    match level {
+        EventIndicatorLevel::TakeItOrLeaveIt
+        | EventIndicatorLevel::TimeToBurn
+        | EventIndicatorLevel::Stop
+            if !estimated =>
+        {
+            return Err(format!(
+                "an indicator reads {:?} only when the efficiency was estimated",
+                level.as_str()
+            ));
+        }
+        EventIndicatorLevel::BelowGood if estimated => {
+            return Err(
+                "an indicator with the efficiency estimated tells the levels below a good time apart"
+                    .to_string(),
+            );
+        }
+        _ => {}
+    }
+    let card = record
+        .efficiency
+        .as_ref()
+        .and_then(|efficiency| efficiency.card);
+    if indicator.efficiency != card {
+        return Err(
+            "an indicator states the card's own efficiency exactly as the record's estimate does"
+                .to_string(),
+        );
+    }
     Ok(())
 }
 
 /// What the scheduler did to put a card in front of the user.
 ///
-/// **What a paced record holds, and why that is enough.** How many cards were on offer for each reason (`offered_counts`), and the first in offer order: every returning card (lapse returns, learners, confirmations and follow-ups, which share one tier, `event_paced_tier`, and are listed together in offer order), then at most `EVENT_CANDIDATES_DUE_MAX` due cards, `EVENT_NEW_NEXT_MAX` new cards and `EVENT_CANDIDATES_AHEAD_MAX` cards ahead of time (`event_candidates_max`); the pick is among them, listed after the first ones of its reason should it lie beyond them, and `place` says where it stood among every card on offer. The rest is not lost: the scheduler is a pure function of the log as it stood at the decision (every event before this one in the log, less any appended while the card was up: corrections, imports, handovers, settings or a model, which the session allows then and the decision did not see), of `decided_ms`, and of the model and settings in use, which the record names; so the whole decision can be worked out again (`session` tests do so).
+/// **What a paced record holds, and why that is enough.** How many cards were on offer for each reason (`offered_counts`), and the first `EVENT_CANDIDATES_TIER_MAX` in offer order of each tier (`event_paced_tier`): returning cards (lapse returns, learners, confirmations and follow-ups, which share one tier and are listed together in offer order), due cards, new cards, and the three tiers of cards not yet due; the pick is among them, listed after the first ones of its tier should it lie beyond them, and `place` says where it stood among every card on offer. The rest is not lost: the scheduler is a pure function of the log as it stood at the decision (every event before this one in the log, less any appended while the card was up: corrections, imports, handovers, settings or a model, which the session allows then and the decision did not see), of `decided_ms`, of the model and settings in use, which the record names, and of the efficiency table, which lives in the index and not the log: `efficiency` names it by its key's digest, or is absent when there was none ready. A table is a pure function of its key, so a verifier builds the table of that key and must find the same decision; one whose key digest differs (another version of the table's code or of the model library) cannot check the efficiencies, and a record without `efficiency` is checked with no table (`session::session_record_efficiency`; `session` tests do so).
 ///
 /// **Records of the `threshold` scheduler**, written before this one: `due_order` is absent and means highest recall first; the candidates are the due cards in that order and, from the version that recorded reasons, for a new-card pick the new cards on offer after them; `offered_counts` and `place` are absent.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1093,7 +1315,7 @@ pub struct EventSchedulerRecord {
         with = "event_part_option"
     )]
     pub assignment: Option<EventSchedulerAssignment>,
-    /// Whether the card came from the user's request (for a new card, or to work ahead) rather than the scheduler's own choice.
+    /// Whether the card came from the user's request (for a new card; in earlier versions' records also to work ahead) rather than the scheduler's own choice.
     pub user_override: bool,
     /// The paced scheduler's constants, each absent from a record whose scheduler had no such rule. Durations in milliseconds: how long after a lapse in Ezber (or a failure since, before it is recalled again) a review card returns, or after how many showings of other cards, whichever comes first; how long a learning card waits before it is shown again (the re-show gap), the picked card's own delay before its confirmation (stated only on a pick of a card in or entering its first day, and then the delay that applies to it), and how long a card is held after a passed confirmation before its follow-up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1106,7 +1328,7 @@ pub struct EventSchedulerRecord {
     pub learning_confirm_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub learning_hold_ms: Option<i64>,
-    /// No card is reviewed ahead of time until its predicted recall has fallen below this.
+    /// No card not yet due is offered until its predicted recall has fallen below this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ahead_recall_max: Option<f32>,
     /// The order due cards are offered in; required in a paced record. Absent from records of the `threshold` scheduler, whose order was highest recall first.
@@ -1130,6 +1352,13 @@ pub struct EventSchedulerRecord {
         with = "event_part_option"
     )]
     pub indicator: Option<EventSchedulerIndicator>,
+    /// The efficiency table the decision read and the estimate it made with it; absent when no table for the model and settings in use was ready, and from records written before it existed.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "event_part_option"
+    )]
+    pub efficiency: Option<EventSchedulerEfficiency>,
     #[serde(skip)]
     pub extra: EventExtra,
 }
@@ -1186,18 +1415,21 @@ fn scheduler_ranked_check(record: &EventSchedulerRecord, card_id: &str) -> Resul
     Ok(())
 }
 
-/// The reasons a paced record counts, in the order cards are offered: by tier (`event_paced_tier`), the returning reasons sharing the first.
-pub const EVENT_PACED_REASONS: [EventSchedulerReason; 7] = [
+/// The reasons a paced record counts, in the order cards are offered: by tier (`event_paced_tier`), the returning reasons sharing the first. `Ahead`, which only earlier versions' records count, is last.
+pub const EVENT_PACED_REASONS: [EventSchedulerReason; 10] = [
     EventSchedulerReason::LapseReturn,
     EventSchedulerReason::Learning,
     EventSchedulerReason::LearningConfirm,
     EventSchedulerReason::LearningFollowup,
     EventSchedulerReason::Due,
     EventSchedulerReason::New,
+    EventSchedulerReason::Early,
+    EventSchedulerReason::EarlyGuessable,
+    EventSchedulerReason::EarlyUnestimated,
     EventSchedulerReason::Ahead,
 ];
 
-/// The tier a reason's cards are offered in, 0 first: returning cards (lapse returns, learners and confirmations, ranked together by the moment their time came), then due cards, new cards and cards ahead of time. An error for a reason the paced scheduler does not count.
+/// The tier a reason's cards are offered in, 0 first: returning cards (lapse returns, learners and confirmations, ranked together by the moment their time came), then due cards, new cards, early cards, guessable ones and those with no estimate; cards ahead of time, which earlier versions offered after everything else and never with cards not due of the other kinds, last. An error for a reason the paced scheduler does not count.
 pub fn event_paced_tier(reason: &EventSchedulerReason) -> Result<usize, String> {
     match reason {
         EventSchedulerReason::LapseReturn
@@ -1206,24 +1438,10 @@ pub fn event_paced_tier(reason: &EventSchedulerReason) -> Result<usize, String> 
         | EventSchedulerReason::LearningFollowup => Ok(0),
         EventSchedulerReason::Due => Ok(1),
         EventSchedulerReason::New => Ok(2),
-        EventSchedulerReason::Ahead => Ok(3),
-        other => Err(format!(
-            "the paced scheduler counts no cards on offer for {:?}",
-            other.as_str()
-        )),
-    }
-}
-
-/// How many cards on offer for `reason` a paced record lists at most, the first in offer order; None for every one, as for every returning card, whose tier mixes reasons. An error for a reason the paced scheduler does not count.
-pub fn event_candidates_max(reason: &EventSchedulerReason) -> Result<Option<usize>, String> {
-    match reason {
-        EventSchedulerReason::LapseReturn
-        | EventSchedulerReason::Learning
-        | EventSchedulerReason::LearningConfirm
-        | EventSchedulerReason::LearningFollowup => Ok(None),
-        EventSchedulerReason::Due => Ok(Some(EVENT_CANDIDATES_DUE_MAX)),
-        EventSchedulerReason::New => Ok(Some(EVENT_NEW_NEXT_MAX)),
-        EventSchedulerReason::Ahead => Ok(Some(EVENT_CANDIDATES_AHEAD_MAX)),
+        EventSchedulerReason::Early => Ok(3),
+        EventSchedulerReason::EarlyGuessable => Ok(4),
+        EventSchedulerReason::EarlyUnestimated => Ok(5),
+        EventSchedulerReason::Ahead => Ok(6),
         other => Err(format!(
             "the paced scheduler counts no cards on offer for {:?}",
             other.as_str()
@@ -1232,7 +1450,7 @@ pub fn event_candidates_max(reason: &EventSchedulerReason) -> Result<Option<usiz
 }
 
 impl EventSchedulerOfferedCounts {
-    /// The count for one of `EVENT_PACED_REASONS`; a learner count a record leaves out is 0.
+    /// The count for one of `EVENT_PACED_REASONS`; a count of learners, of cards not yet due or of cards ahead of time that a record leaves out is 0 (see the type's documentation).
     pub fn count(&self, reason: &EventSchedulerReason) -> Result<u64, String> {
         let count = match reason {
             EventSchedulerReason::LapseReturn => self.lapse_return,
@@ -1242,7 +1460,10 @@ impl EventSchedulerOfferedCounts {
             EventSchedulerReason::LearningFollowup => Some(self.learning_followup.unwrap_or(0)),
             EventSchedulerReason::Due => self.due,
             EventSchedulerReason::New => self.new,
-            EventSchedulerReason::Ahead => self.ahead,
+            EventSchedulerReason::Early => Some(self.early.unwrap_or(0)),
+            EventSchedulerReason::EarlyGuessable => Some(self.early_guessable.unwrap_or(0)),
+            EventSchedulerReason::EarlyUnestimated => Some(self.early_unestimated.unwrap_or(0)),
+            EventSchedulerReason::Ahead => Some(self.ahead.unwrap_or(0)),
             other => {
                 return Err(format!(
                     "the paced scheduler counts no cards on offer for {:?}",
@@ -1259,34 +1480,24 @@ impl EventSchedulerOfferedCounts {
     }
 }
 
-/// Of a paced record's candidates for `reason`: how many it lists at most without an appended pick (the count on offer, or the cap if that is smaller).
-fn paced_reason_listed(
-    counts: &EventSchedulerOfferedCounts,
-    reason: &EventSchedulerReason,
-) -> Result<u64, String> {
-    let count = counts.count(reason)?;
-    Ok(event_candidates_max(reason)?.map_or(count, |max| count.min(max as u64)))
-}
-
-/// Of a paced record's candidates in `tier`: how many cards were on offer in it, how many it lists at most without an appended pick, and where its place among every card on offer starts.
+/// Of a paced record's candidates in `tier`: how many cards were on offer in it, how many it lists at most without an appended pick (the count, or `EVENT_CANDIDATES_TIER_MAX` if that is smaller), and where its place among every card on offer starts.
 fn paced_tier_span(
     counts: &EventSchedulerOfferedCounts,
     tier: usize,
 ) -> Result<(u64, u64, u64), String> {
-    let (mut count, mut listed, mut offset) = (0, 0, 0);
+    let (mut count, mut offset) = (0, 0);
     for reason in &EVENT_PACED_REASONS {
         let reason_tier = event_paced_tier(reason)?;
         if reason_tier < tier {
             offset += counts.count(reason)?;
         } else if reason_tier == tier {
             count += counts.count(reason)?;
-            listed += paced_reason_listed(counts, reason)?;
         }
     }
-    Ok((count, listed, offset))
+    Ok((count, count.min(EVENT_CANDIDATES_TIER_MAX as u64), offset))
 }
 
-/// A paced record states its constants, the cards on offer by reason, and the pick's place; it lists, in offer order, every returning card and the first cards of each other reason up to its cap (the pick appended after them if it lies beyond), and a pick of the scheduler's own is the first card on offer. Its confirmation delay is one of the arms', and an assignment, which only a new-card, learning or confirmation pick carries, agrees with it.
+/// A paced record states its constants, the cards on offer by reason, and the pick's place; it lists, in offer order, the first cards of each tier up to the cap (the pick appended after them if it lies beyond), and a pick of the scheduler's own is the first card on offer. Its confirmation delay is one of the arms', and an assignment, which only a new-card, learning or confirmation pick carries, agrees with it.
 fn scheduler_paced_check(record: &EventSchedulerRecord) -> Result<(), String> {
     if record.due_order != Some(EventSchedulerDueOrder::LowestFirst) {
         return Err("a paced record offers due cards lowest recall first, and says so".to_string());
@@ -1307,8 +1518,17 @@ fn scheduler_paced_check(record: &EventSchedulerRecord) -> Result<(), String> {
     if counts.learning.is_none()
         || counts.learning_confirm.is_none()
         || counts.learning_followup.is_none()
+        || counts.early.is_none()
+        || counts.early_guessable.is_none()
+        || counts.early_unestimated.is_none()
     {
-        return Err("a paced record counts every reason, learners included".to_string());
+        return Err(
+            "a paced record counts every reason, learners and cards not yet due included"
+                .to_string(),
+        );
+    }
+    if counts.ahead.is_some() {
+        return Err("only earlier versions' records count cards ahead of time".to_string());
     }
     let place = record
         .place
@@ -1318,6 +1538,7 @@ fn scheduler_paced_check(record: &EventSchedulerRecord) -> Result<(), String> {
     }
     let mut tier_last = 0;
     let mut due_recall_last = f32::NEG_INFINITY;
+    let mut early_last = f64::INFINITY;
     for candidate in &record.candidates {
         let reason = candidate
             .reason
@@ -1337,26 +1558,49 @@ fn scheduler_paced_check(record: &EventSchedulerRecord) -> Result<(), String> {
             }
             due_recall_last = recall;
         }
+        if *reason == EventSchedulerReason::Early {
+            let efficiency = candidate
+                .efficiency
+                .ok_or("an early candidate states its efficiency")?;
+            if efficiency > early_last {
+                return Err("early candidates are listed highest efficiency first".to_string());
+            }
+            early_last = efficiency;
+        }
+    }
+    let estimated_offered = counts.count(&EventSchedulerReason::Early)? > 0
+        || counts.count(&EventSchedulerReason::EarlyGuessable)? > 0;
+    if estimated_offered && !scheduler_estimated(record) {
+        return Err(
+            "a record with early or guessable cards on offer states the efficiency estimate they were ordered by"
+                .to_string(),
+        );
     }
     let pick_reason = record
         .pick_reason
         .as_ref()
         .ok_or("the pick states its reason")?;
-    for reason in &EVENT_PACED_REASONS {
-        let listed_max = paced_reason_listed(counts, reason)?;
+    let pick_tier = event_paced_tier(pick_reason)?;
+    let tiers: BTreeSet<usize> = EVENT_PACED_REASONS
+        .iter()
+        .map(event_paced_tier)
+        .collect::<Result<_, _>>()?;
+    for tier in tiers {
+        let (count, listed_max, _) = paced_tier_span(counts, tier)?;
         let listed = record
             .candidates
             .iter()
-            .filter(|candidate| candidate.reason.as_ref() == Some(reason))
+            .filter(|candidate| {
+                candidate
+                    .reason
+                    .as_ref()
+                    .is_some_and(|reason| event_paced_tier(reason) == Ok(tier))
+            })
             .count() as u64;
-        let appended = reason == pick_reason
-            && listed == listed_max + 1
-            && listed_max < counts.count(reason)?;
+        let appended = tier == pick_tier && listed == listed_max + 1 && listed_max < count;
         if listed != listed_max && !appended {
             return Err(format!(
-                "{listed} candidates listed for {:?} where {} are on offer and at most {listed_max} are listed",
-                reason.as_str(),
-                counts.count(reason)?
+                "{listed} candidates listed for tier {tier} where {count} are on offer and at most {listed_max} are listed"
             ));
         }
     }
@@ -1385,6 +1629,19 @@ fn scheduler_paced_pick_check(record: &EventSchedulerRecord, card_id: &str) -> R
     {
         return Err(format!(
             "the card put up, {card_id}, is listed with the reason and recall its pick records"
+        ));
+    }
+    let card_efficiency = record
+        .efficiency
+        .as_ref()
+        .and_then(|efficiency| efficiency.card);
+    if matches!(
+        reason,
+        EventSchedulerReason::Early | EventSchedulerReason::EarlyGuessable
+    ) && listed.efficiency != card_efficiency
+    {
+        return Err(format!(
+            "the card put up, {card_id}, is listed with the efficiency its pick records"
         ));
     }
     let tier = event_paced_tier(reason)?;
@@ -1535,6 +1792,28 @@ event_fields_checked!(EventSchedulerRecord, |record| {
                 candidate.card_id
             ));
         }
+        match (reason, candidate.efficiency) {
+            (
+                EventSchedulerReason::Early | EventSchedulerReason::EarlyGuessable,
+                Some(efficiency),
+            ) if !efficiency.is_finite() => {
+                return Err(format!(
+                    "candidate {}'s efficiency of {efficiency} is not a finite number",
+                    candidate.card_id
+                ));
+            }
+            (EventSchedulerReason::Early | EventSchedulerReason::EarlyGuessable, _) | (_, None) => {
+            }
+            (_, Some(_)) => {
+                return Err(format!(
+                    "candidate {} states an efficiency, which only an early or guessable card has",
+                    candidate.card_id
+                ));
+            }
+        }
+    }
+    if let Some(efficiency) = &record.efficiency {
+        scheduler_efficiency_check(record, efficiency)?;
     }
     if let Some(assignment) = &record.assignment {
         assignment_check(assignment)?;
@@ -1567,11 +1846,16 @@ event_fields_checked!(EventSchedulerRecord, |record| {
             }
             return Ok(());
         }
-        // A user may ask for a new card or to work ahead; every other pick is the scheduler's own. Until the scheduler offers cards ahead of time by itself (stage 4b of the plan), a card ahead of time is always the user's request.
-        EventSchedulerReason::Ahead if !record.user_override => {
-            return Err("a card ahead of time is picked on the user's request".to_string());
+        // A user may ask for a new card; every other pick is the scheduler's own, cards not yet due included. Only earlier versions, which offered cards not due on request alone, picked a card ahead of time.
+        EventSchedulerReason::Ahead => {
+            return Err(
+                "a card ahead of time is picked only by earlier versions, which offered cards not due on request"
+                    .to_string(),
+            );
         }
-        EventSchedulerReason::Ahead => {}
+        EventSchedulerReason::Early if !scheduler_estimated(record) => {
+            return Err("an early pick states the efficiency estimate it was made by".to_string());
+        }
         _ if record.user_override => {
             return Err(format!(
                 "a pick for {:?} is the scheduler's own, not the user's request",
@@ -1817,6 +2101,7 @@ event_fields_plain!(
     EventSchedulerAssignment,
     EventSchedulerOfferedCounts,
     EventSchedulerIndicator,
+    EventSchedulerEfficiency,
 );
 
 /// The typed view of an event's kind and payload.

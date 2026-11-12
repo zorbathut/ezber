@@ -2,7 +2,7 @@
 //!
 //! **Live state.** Built on first use from the log and the index: the model in use, the settings, the store's device id (which a card's confirmation-delay draw is made from), for every eligible card (see `deck_handover`) its history inputs, its memory state with the threshold crossing for the current threshold (cached, so a decision only evaluates each card's recall now), the failure whose lapse return is pending if it has one, where it stands in its first day, when it was last shown and its new-card order, the study that can still count against the day's target (`study::StudyLog`), the efficiency table for the model and settings in use as the index holds it (`efficiency`; read when the live state is built, so building one drops the live state), and the log's showings (`card_history::CardShowing`) since the earliest pending failure, from which each pending return's count of other showings is worked out at each decision (none are kept while no return is pending; a correction that makes an earlier failure pending reads them from the log again). A card whose history cannot be used is left out of decisions and reported (in each decision's `cards_excluded` and in `status`); it never stops the others. A review, correction or abandonment this session appends updates just that card and, for a showing, the list of showings; anything else this session appends (an import, a handover, settings, a model) drops the live state, which is rebuilt from the log on next use. The live state is only ever a cache of the log: `live_verify` compares it with a fresh build.
 //!
-//! **Steps.** `review_next`, `review_ahead` or `review_new` puts a card up (its question); then `review_shown` (the question frame has loaded), `review_reveal` (which gives the answer) and either `review_grade`, or, after a stuck press, `review_continue`. `review_abandon` takes a card down. A step out of order is `Error::SessionTransition`, and nothing is written for it. Each step that can carry focus lapses carries those since the previous step; nothing a step is given is dropped (a step that would have to drop something is refused).
+//! **Steps.** `review_next` or `review_new` puts a card up (its question); then `review_shown` (the question frame has loaded), `review_reveal` (which gives the answer) and either `review_grade`, or, after a stuck press, `review_continue`. `review_abandon` takes a card down. A step out of order is `Error::SessionTransition`, and nothing is written for it. Each step that can carry focus lapses carries those since the previous step; nothing a step is given is dropped (a step that would have to drop something is refused).
 //!
 //! **Writing.** A review is written when it ends: at the grade, at the continue after a stuck press, or, for a stuck press, at abandoning the card; an abandonment otherwise writes a `review-abandoned`. Each writing step builds its event from copies, changes the session only after the append succeeded (a failed append leaves the step to be retried), and once the append has succeeded never fails: if bringing the live state up to date fails, the live state is dropped and rebuilt from the log on next use, and the outcome (`SessionWritten`) says so.
 //!
@@ -33,27 +33,26 @@ use crate::deck_handover::{
 use crate::efficiency::{
     EfficiencyError, EfficiencyKey, EfficiencyNotReady, EfficiencyRecipe, EfficiencyReference,
     EfficiencyReferenceNone, EfficiencyStatus, EfficiencyTable, efficiency_guessable,
-    efficiency_recipe, efficiency_reference, efficiency_table_build,
+    efficiency_of, efficiency_recipe, efficiency_reference, efficiency_table_build,
 };
 use crate::event::{
-    EVENT_NEW_NEXT_MAX, EventAssignmentArm, EventAssignmentExperiment, EventCardContent,
-    EventFocusLapse, EventImport, EventIndicatorLevel, EventIndicatorReference,
-    EventLearningConfirm, EventModelFit, EventModelFitKept, EventPayload, EventResponseMode,
-    EventRevealButton, EventReview, EventReviewAbandoned, EventReviewCorrection,
+    EVENT_CANDIDATES_TIER_MAX, EVENT_NEW_NEXT_MAX, EventAssignmentArm, EventAssignmentExperiment,
+    EventCardContent, EventEfficiencyReference, EventFocusLapse, EventImport, EventIndicatorLevel,
+    EventIndicatorReference, EventLearningConfirm, EventModelFit, EventModelFitKept, EventPayload,
+    EventResponseMode, EventRevealButton, EventReview, EventReviewAbandoned, EventReviewCorrection,
     EventSchedulerAnomaly, EventSchedulerAnomalyKind, EventSchedulerAssignment,
-    EventSchedulerCandidate, EventSchedulerDueOrder, EventSchedulerExcluded,
-    EventSchedulerIndicator, EventSchedulerNewCard, EventSchedulerOfferedCounts,
-    EventSchedulerPick, EventSchedulerReason, EventSchedulerRecord, card_id_anki,
-    card_id_anki_parse, event_candidates_max,
+    EventSchedulerCandidate, EventSchedulerDueOrder, EventSchedulerEfficiency,
+    EventSchedulerExcluded, EventSchedulerIndicator, EventSchedulerNewCard,
+    EventSchedulerOfferedCounts, EventSchedulerPick, EventSchedulerReason, EventSchedulerRecord,
+    card_id_anki, card_id_anki_parse,
 };
 use crate::event_ledger::{EventLedger, LedgerEntry, LedgerUnreadable};
 use crate::history::{Grade, HistoryInForce, HistoryInstance, HistoryLearning};
 use crate::indicator::{
     INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_COLLECTION_MIN, Indicator, IndicatorCrossing,
     IndicatorDeckIntake, IndicatorEfficiencyInput, IndicatorInput, IndicatorLevel, IndicatorMemory,
-    IndicatorNotDueMemory, IndicatorReference, IndicatorReferenceKind, IndicatorReferenceUnknown,
-    IndicatorSettings, indicator_crossing, indicator_efficiency_estimated, indicator_read,
-    indicator_reference,
+    IndicatorReference, IndicatorReferenceKind, IndicatorReferenceUnknown, IndicatorSettings,
+    indicator_crossing, indicator_read, indicator_reference,
 };
 use crate::media::MediaResolver;
 use crate::model::{MODEL_DAY_MS, Model, ModelCrossing, ModelFitBest, ModelState, model_fit};
@@ -66,9 +65,9 @@ use crate::scheduler::{
     SCHEDULER_AHEAD_RECALL_MAX, SCHEDULER_CONFIRM_ARM_PROBABILITY, SCHEDULER_LAPSE_RETURN_MS,
     SCHEDULER_LAPSE_RETURN_SHOWINGS, SCHEDULER_LEARNING_HOLD_MS, SCHEDULER_PACED_NAME,
     SchedulerAnomaly, SchedulerAnomalyKind, SchedulerAsk, SchedulerCard, SchedulerChoice,
-    SchedulerConfirmArm, SchedulerDecision, SchedulerIntake, SchedulerMemory, SchedulerNothing,
-    SchedulerOffer, SchedulerPaced, SchedulerPhase, SchedulerPick, SchedulerReason,
-    SchedulerRecall, SchedulerSurvey, SchedulerTier, scheduler_confirm_draw,
+    SchedulerConfirmArm, SchedulerDecision, SchedulerEfficiency, SchedulerIntake, SchedulerMemory,
+    SchedulerNothing, SchedulerOffer, SchedulerPaced, SchedulerPhase, SchedulerPick,
+    SchedulerReason, SchedulerRecall, SchedulerSurvey, SchedulerTier, scheduler_confirm_draw,
 };
 use crate::settings::{EventUnusable, Settings, SettingsChange};
 use crate::store::{AnkiImportPrepared, AnkiImported, Store};
@@ -113,6 +112,20 @@ impl SchedulerRecall for RecallCached<'_> {
         } else {
             self.model.crossing_time(&state.state, threshold)
         }
+    }
+}
+
+/// The efficiency table and reference minute as the scheduler reads them (`efficiency::efficiency_of`).
+struct EfficiencyCached<'a> {
+    table: &'a EfficiencyTable,
+    reference: EfficiencyReference,
+}
+
+impl SchedulerEfficiency for EfficiencyCached<'_> {
+    type State = MemoryCached;
+
+    fn efficiency(&self, state: &MemoryCached, predicted_recall: f32) -> Option<f64> {
+        efficiency_of(self.table, &self.reference, &state.state, predicted_recall)
     }
 }
 
@@ -531,31 +544,48 @@ impl Live {
         }
     }
 
-    /// The memories of the cards whose efficiency is estimated in `survey` (`indicator::indicator_efficiency_estimated`).
-    fn not_due_memories(
-        &self,
-        survey: &SchedulerSurvey,
-    ) -> Result<Vec<IndicatorNotDueMemory>, Error> {
-        let mut memories = Vec::new();
-        for waiting in &survey.waiting {
-            if indicator_efficiency_estimated(waiting).is_none() {
-                continue;
-            }
-            let card_id = card_id_anki_parse(&waiting.card_id).map_err(Error::Internal)?;
-            let memory = self
-                .cards
-                .get(&card_id)
-                .and_then(|card| card.memory.as_ref().ok()?.as_ref())
-                .ok_or_else(|| {
-                    Error::Internal(format!("card {card_id} is not due with no memory"))
-                })?;
-            memories.push(IndicatorNotDueMemory {
-                card_id: waiting.card_id.clone(),
-                state: memory.cached.state,
-                guessable: memory.guessable,
-            });
+    /// The efficiency table and reference minute decisions estimate efficiency by, when both are there.
+    fn efficiency_cached(&self) -> Option<EfficiencyCached<'_>> {
+        match &self.efficiency {
+            LiveEfficiency::Ready {
+                table,
+                minute:
+                    LiveMinute {
+                        minute: Ok(reference),
+                        ..
+                    },
+                ..
+            } => Some(EfficiencyCached {
+                table,
+                reference: *reference,
+            }),
+            LiveEfficiency::Ready { .. } | LiveEfficiency::NotReady(_) => None,
         }
-        Ok(memories)
+    }
+
+    /// What a record keeps of the efficiency table a decision read and the estimate it made with it; None when no table was ready. The table's key is named whenever it was ready, as its grid may have given the reference rate even with no reference minute.
+    fn efficiency_record(
+        &self,
+        pick: &SchedulerPick,
+    ) -> Result<Option<EventSchedulerEfficiency>, Error> {
+        let LiveEfficiency::Ready { table, minute, .. } = &self.efficiency else {
+            return Ok(None);
+        };
+        let reference = minute.minute.ok();
+        Ok(Some(EventSchedulerEfficiency {
+            table_key_sha256: Some(table.key().digest().map_err(|error| {
+                Error::Internal(format!("the efficiency table's key: {error}"))
+            })?),
+            table_version: Some(table.key().version),
+            reference: reference.map(|reference| reference.card_days_per_minute),
+            reference_kind: reference.map(|_| match minute.kind {
+                IndicatorReferenceKind::Collection => EventEfficiencyReference::Collection,
+                IndicatorReferenceKind::ModelGrid { .. } => EventEfficiencyReference::ModelGrid,
+            }),
+            reference_states: reference.map(|reference| reference.states as u64),
+            card: pick.offer.efficiency(),
+            extra: Default::default(),
+        }))
     }
 
     /// What the indicator says for `survey`, the scheduler's own choice at its moment.
@@ -624,7 +654,6 @@ impl Live {
             }
         }
         let decks: Vec<IndicatorDeckIntake> = decks.into_values().collect();
-        let not_due;
         let efficiency = match &self.efficiency {
             LiveEfficiency::NotReady(not_ready) => IndicatorEfficiencyInput::NotReady(not_ready),
             LiveEfficiency::Ready {
@@ -648,15 +677,11 @@ impl Live {
                         minute: Ok(reference),
                     },
                 ..
-            } => {
-                not_due = self.not_due_memories(survey)?;
-                IndicatorEfficiencyInput::Ready {
-                    table,
-                    reference: *reference,
-                    reference_kind: *kind,
-                    memories: &not_due,
-                }
-            }
+            } => IndicatorEfficiencyInput::Ready {
+                grid_states: table.entries().len(),
+                reference: *reference,
+                reference_kind: *kind,
+            },
         };
         indicator_read(&IndicatorInput {
             survey,
@@ -667,6 +692,9 @@ impl Live {
                 amount_max_minutes: self.settings.amount_max_minutes,
                 urgent_reference_multiple: self.settings.urgent_reference_multiple,
                 reshow_gap_ms: self.settings.reshow_gap_ms,
+                efficiency_good: self.settings.efficiency_good,
+                efficiency_fair: self.settings.efficiency_fair,
+                efficiency_low: self.settings.efficiency_low,
             },
             answer: self.answer,
             reference: self.reference,
@@ -724,6 +752,7 @@ impl Live {
                 Some(memory) => Some(SchedulerMemory {
                     state: memory.cached,
                     last_review_ms: memory.last_review_ms,
+                    guessable: memory.guessable,
                     phase: match (memory.failure_seq, memory.learning) {
                         (Some(seq), _) => SchedulerPhase::LapseReturn {
                             showings_since: showings_since(&self.showings, seq, *card_id),
@@ -764,10 +793,12 @@ impl Live {
             .collect()
     }
 
+    /// The decision for `ask` at `now_ms`, the cards not due ordered by their efficiency when it is estimated.
     fn decide(&self, now_ms: i64, ask: SchedulerAsk) -> Result<SchedulerDecision, Error> {
         let recall = RecallCached {
             model: &self.model.model,
         };
+        let efficiency = self.efficiency_cached();
         self.scheduler
             .decide(
                 &recall,
@@ -778,11 +809,14 @@ impl Live {
                     target_minutes: self.settings.daily_target_minutes,
                     study: &self.study,
                 },
+                efficiency
+                    .as_ref()
+                    .map(|efficiency| efficiency as &dyn SchedulerEfficiency<State = MemoryCached>),
             )
             .map_err(|error| Error::Internal(format!("scheduling: {error}")))
     }
 
-    /// What the review of a card picked from `survey` records of the decision: how many cards were on offer for each reason, and of each reason the first in offer order up to its cap (`event::event_candidates_max`), the pick appended after them should it lie beyond; the constants, the picked card's confirmation delay, and its assignment if the pick fixes or uses that delay and it is randomised. The rest can be worked out again from the log (see `event::EventSchedulerRecord`).
+    /// What the review of a card picked from `survey` records of the decision: how many cards were on offer for each reason, and of each tier the first in offer order up to the cap (`event::EVENT_CANDIDATES_TIER_MAX`), the pick appended after them should it lie beyond; the constants, the picked card's confirmation delay, and its assignment if the pick fixes or uses that delay and it is randomised. The rest can be worked out again from the log (see `event::EventSchedulerRecord`).
     fn scheduler_record(
         &self,
         now_ms: i64,
@@ -791,19 +825,23 @@ impl Live {
         excluded: &[CardProblem],
         indicator: &Indicator,
     ) -> Result<EventSchedulerRecord, Error> {
-        // In offer order, each reason's first up to its cap, and the pick wherever it lies: as the tiers are contiguous, a pick beyond its reason's cap comes right after that reason's first ones.
+        // In offer order, each tier's first up to the cap, and the pick wherever it lies: as the tiers are contiguous, a pick beyond its tier's cap comes right after that tier's first ones.
         let mut candidates = Vec::new();
-        let mut listed: BTreeMap<SchedulerReason, usize> = BTreeMap::new();
+        let mut rank = None;
+        let mut listed: BTreeMap<SchedulerTier, usize> = BTreeMap::new();
         for (place, offered) in survey.offered.iter().enumerate() {
             let reason = EventSchedulerReason::from(offered.offer.reason());
-            let max = event_candidates_max(&reason).map_err(Error::Internal)?;
-            let so_far = listed.entry(offered.offer.reason()).or_default();
-            if max.is_none_or(|max| *so_far < max) || place == pick.place {
+            let so_far = listed.entry(offered.offer.reason().tier()).or_default();
+            if *so_far < EVENT_CANDIDATES_TIER_MAX || place == pick.place {
                 *so_far += 1;
+                if place == pick.place {
+                    rank = Some(candidates.len() as u64);
+                }
                 candidates.push(EventSchedulerCandidate {
                     card_id: offered.card_id.clone(),
                     predicted_recall: offered.offer.predicted_recall(),
                     reason: Some(reason),
+                    efficiency: offered.offer.efficiency(),
                     extra: Default::default(),
                 });
             }
@@ -816,7 +854,10 @@ impl Live {
             learning_followup: count(SchedulerReason::LearningFollowup),
             due: count(SchedulerReason::Due),
             new: count(SchedulerReason::New),
-            ahead: count(SchedulerReason::Ahead),
+            early: count(SchedulerReason::Early),
+            early_guessable: count(SchedulerReason::EarlyGuessable),
+            early_unestimated: count(SchedulerReason::EarlyUnestimated),
+            ahead: None,
             extra: Default::default(),
         };
         let reason = pick.offer.reason();
@@ -865,7 +906,9 @@ impl Live {
             | SchedulerReason::LearningConfirm
             | SchedulerReason::LearningFollowup
             | SchedulerReason::Due
-            | SchedulerReason::Ahead => (EventSchedulerPick::Review, None, Vec::new()),
+            | SchedulerReason::Early
+            | SchedulerReason::EarlyGuessable
+            | SchedulerReason::EarlyUnestimated => (EventSchedulerPick::Review, None, Vec::new()),
         };
         Ok(EventSchedulerRecord {
             name: SCHEDULER_PACED_NAME.to_string(),
@@ -876,8 +919,8 @@ impl Live {
             pick: pick_kind,
             pick_reason: Some(reason.into()),
             predicted_recall: pick.offer.predicted_recall(),
-            // Only due cards are ranked by recall; the rank is the pick's place in the record's own list, which a due pick shares with its place among every card on offer, as no card comes before it but returning ones, every one of which is listed.
-            rank: (reason == SchedulerReason::Due).then_some(pick.place as u64),
+            // Only due cards are ranked by recall; the rank is the pick's place in the record's own list.
+            rank: rank.filter(|_| reason == SchedulerReason::Due),
             candidates,
             offered_counts: Some(offered_counts),
             place: Some(pick.place as u64),
@@ -904,6 +947,7 @@ impl Live {
                 })
                 .collect(),
             indicator: Some(indicator_record(indicator, pick)?),
+            efficiency: self.efficiency_record(pick)?,
             extra: Default::default(),
         })
     }
@@ -917,7 +961,7 @@ impl Live {
         let decision = self.decide(now_ms, ask)?;
         let indicator = match ask {
             SchedulerAsk::Next => self.indicator(&decision.survey)?,
-            SchedulerAsk::Ahead | SchedulerAsk::New => {
+            SchedulerAsk::New => {
                 self.indicator(&self.decide(now_ms, SchedulerAsk::Next)?.survey)?
             }
         };
@@ -925,7 +969,7 @@ impl Live {
     }
 }
 
-/// What a record keeps of the indicator at a pick: the level (or the display state in its place), the amounts, the reference rate and, for a due pick, the card's own rate.
+/// What a record keeps of the indicator at a pick: the level (or the display state in its place), the amounts, the reference rate, the early work at each cut-off, and, for a due pick, the card's own rate, for a card not due with an efficiency, its efficiency.
 pub fn indicator_record(
     indicator: &Indicator,
     pick: &SchedulerPick,
@@ -934,18 +978,12 @@ pub fn indicator_record(
         (Some(_), _) => EventIndicatorLevel::Finishing,
         (None, IndicatorLevel::WorkNow) => EventIndicatorLevel::WorkNow,
         (None, IndicatorLevel::GoodTime) => EventIndicatorLevel::GoodTime,
+        (None, IndicatorLevel::TakeItOrLeaveIt) => EventIndicatorLevel::TakeItOrLeaveIt,
+        (None, IndicatorLevel::TimeToBurn) => EventIndicatorLevel::TimeToBurn,
+        (None, IndicatorLevel::Stop) => EventIndicatorLevel::Stop,
         (None, IndicatorLevel::BelowGood) => EventIndicatorLevel::BelowGood,
-        (
-            None,
-            level @ (IndicatorLevel::TakeItOrLeaveIt
-            | IndicatorLevel::TimeToBurn
-            | IndicatorLevel::Stop),
-        ) => {
-            return Err(Error::Internal(format!(
-                "the indicator gave {level:?}, which this version does not work out"
-            )));
-        }
     };
+    let early = indicator.amounts.early;
     let u = match pick.offer.reason() {
         SchedulerReason::Due => Some(
             indicator
@@ -979,7 +1017,49 @@ pub fn indicator_record(
         },
         u,
         cost_day_card_days: Some(indicator.cost_day_card_days),
+        early_good_minutes: early.map(|early| early.good.minutes),
+        early_fair_minutes: early.map(|early| early.fair.minutes),
+        early_low_minutes: early.map(|early| early.low.minutes),
+        early_guessable_minutes: early.map(|early| early.guessable.minutes),
+        efficiency: indicator
+            .efficient()
+            .and_then(|efficient| efficient.card(&pick.card_id))
+            .and_then(|card| card.efficiency),
         extra: Default::default(),
+    })
+}
+
+/// Whether a record's efficiencies can be checked against the table at hand (`efficiency`, where the table for the record's model and settings stands where the check is made).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionRecordEfficiency {
+    /// The decision read no efficiency table: it is checked with none.
+    NotEstimated,
+    /// The decision read the table of this key: built again, it gives the same efficiencies, which must be found again.
+    Same,
+    /// The decision read the table of another key (another version of the table's code, or of the model library): its efficiencies cannot be checked here.
+    Other { recorded: String, here: String },
+}
+
+/// What `SessionRecordEfficiency` a record's efficiency estimate is against the key at hand.
+pub fn session_record_efficiency(
+    record: &EventSchedulerRecord,
+    efficiency: &SessionEfficiency,
+) -> Result<SessionRecordEfficiency, Error> {
+    let Some(recorded) = record
+        .efficiency
+        .as_ref()
+        .and_then(|efficiency| efficiency.table_key_sha256.clone())
+    else {
+        return Ok(SessionRecordEfficiency::NotEstimated);
+    };
+    let here = efficiency
+        .key
+        .digest()
+        .map_err(|error| Error::Internal(format!("the efficiency table's key: {error}")))?;
+    Ok(if here == recorded {
+        SessionRecordEfficiency::Same
+    } else {
+        SessionRecordEfficiency::Other { recorded, here }
     })
 }
 
@@ -993,7 +1073,9 @@ impl From<SchedulerReason> for EventSchedulerReason {
             SchedulerReason::LearningFollowup => EventSchedulerReason::LearningFollowup,
             SchedulerReason::Due => EventSchedulerReason::Due,
             SchedulerReason::New => EventSchedulerReason::New,
-            SchedulerReason::Ahead => EventSchedulerReason::Ahead,
+            SchedulerReason::Early => EventSchedulerReason::Early,
+            SchedulerReason::EarlyGuessable => EventSchedulerReason::EarlyGuessable,
+            SchedulerReason::EarlyUnestimated => EventSchedulerReason::EarlyUnestimated,
         }
     }
 }
@@ -1153,18 +1235,10 @@ pub struct SessionNothing {
     pub indicator: Indicator,
 }
 
-/// Below a good time, with no first day being finished, on a step asked to stop there: no card was put up.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SessionBelowGood {
-    /// From the survey the pick would have been made from; how many cards are on offer is `Indicator::on_offer_cards`.
-    pub indicator: Indicator,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionNext {
     Presented(Box<SessionPresented>),
     Nothing(Box<SessionNothing>),
-    BelowGood(Box<SessionBelowGood>),
 }
 
 /// A decision as the review step for its ask would make it now, without putting a card up.
@@ -1670,14 +1744,14 @@ impl Session {
 
     // Queries.
 
-    /// The decision the review step for `ask` (`review_next`, `review_ahead` or `review_new`) would make now; changes nothing.
+    /// The decision the review step for `ask` (`review_next` or `review_new`) would make now; changes nothing.
     pub fn peek(&mut self, ask: SchedulerAsk) -> Result<SessionOutlook, Error> {
         let now_ms = self.store.now().time_ms;
         let live = self.live()?;
         let decision = live.decide(now_ms, ask)?;
         let indicator = match ask {
             SchedulerAsk::Next => Some(live.indicator(&decision.survey)?),
-            SchedulerAsk::Ahead | SchedulerAsk::New => None,
+            SchedulerAsk::New => None,
         };
         Ok(SessionOutlook {
             now_ms,
@@ -1903,38 +1977,23 @@ impl Session {
         }
     }
 
-    /// The card the scheduler picks now, put up; or when there will be one. With `stop_below_good`, a moment below a good time with no first day being finished (`Indicator::stop_offered`) puts no card up and says so instead, read from the survey the pick would have come from.
-    pub fn review_next(&mut self, stop_below_good: bool) -> Result<SessionNext, Error> {
-        self.present("review_next", SchedulerAsk::Next, stop_below_good)
-    }
-
-    /// The card the scheduler picks now when the user asks to work ahead: cards not yet due are on offer too, after everything else; one of them is recorded as a user override.
-    pub fn review_ahead(&mut self) -> Result<SessionNext, Error> {
-        self.present("review_ahead", SchedulerAsk::Ahead, false)
+    /// The card the scheduler picks now, put up; or when there will be one. Every card that may be shown is on offer, the cards not yet due after everything else; the indicator only reads how useful the work is.
+    pub fn review_next(&mut self) -> Result<SessionNext, Error> {
+        self.present("review_next", SchedulerAsk::Next)
     }
 
     /// A new card on the user's request, whatever else is on offer; recorded as a user override.
     pub fn review_new(&mut self) -> Result<SessionNext, Error> {
-        self.present("review_new", SchedulerAsk::New, false)
+        self.present("review_new", SchedulerAsk::New)
     }
 
-    fn present(
-        &mut self,
-        action: &'static str,
-        ask: SchedulerAsk,
-        stop_below_good: bool,
-    ) -> Result<SessionNext, Error> {
+    fn present(&mut self, action: &'static str, ask: SchedulerAsk) -> Result<SessionNext, Error> {
         if self.showing.is_some() {
             return Err(self.transition_error(action));
         }
         let now_ms = self.store.now().time_ms;
         let live = self.live()?;
         let (decision, indicator) = live.decide_with_indicator(now_ms, ask)?;
-        if stop_below_good && indicator.stop_offered() {
-            return Ok(SessionNext::BelowGood(Box::new(SessionBelowGood {
-                indicator,
-            })));
-        }
         let excluded = live.excluded();
         let pick = match decision.choice {
             SchedulerChoice::Nothing(nothing) => {
@@ -2469,7 +2528,12 @@ mod tests {
         assert!(tiers.is_sorted(), "tiers in priority order");
         let recorded: Vec<EventSchedulerReason> =
             reasons.iter().map(|reason| (*reason).into()).collect();
-        assert_eq!(recorded, EVENT_PACED_REASONS);
+        // The log counts every reason this scheduler offers for, in its order, and after them only `ahead`, which earlier versions offered.
+        assert_eq!(recorded[..], EVENT_PACED_REASONS[..recorded.len()]);
+        assert_eq!(
+            EVENT_PACED_REASONS[recorded.len()..],
+            [EventSchedulerReason::Ahead]
+        );
         // The log's tiers are the scheduler's: two reasons share one exactly when they share one there.
         for a in reasons {
             for b in reasons {
@@ -2482,16 +2546,6 @@ mod tests {
                     a.tier() < b.tier(),
                     event_paced_tier(&a.into()).unwrap() < event_paced_tier(&b.into()).unwrap()
                 );
-            }
-        }
-        // A tier with several reasons lists every card of each: the record's place arithmetic relies on it.
-        for reason in reasons {
-            let shared = reasons
-                .iter()
-                .filter(|other| other.tier() == reason.tier())
-                .count();
-            if shared > 1 {
-                assert_eq!(event_candidates_max(&reason.into()), Ok(None), "{reason:?}");
             }
         }
     }

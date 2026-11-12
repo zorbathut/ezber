@@ -14,10 +14,11 @@ use ezber_core::scheduler::{
     SCHEDULER_LAPSE_RETURN_SHOWINGS, SCHEDULER_LEARNING_HOLD_MS,
     SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES, SCHEDULER_RESHOW_GAP_MAX_MS, SchedulerAnomaly,
     SchedulerAnomalyKind, SchedulerAsk, SchedulerCard, SchedulerChoice, SchedulerConfirmArm,
-    SchedulerDecision, SchedulerError, SchedulerIntake, SchedulerIntakeState, SchedulerKind,
-    SchedulerLapseReturns, SchedulerLearners, SchedulerMemory, SchedulerNothing, SchedulerOffer,
-    SchedulerOffered, SchedulerPaced, SchedulerPhase, SchedulerPick, SchedulerReason,
-    SchedulerRecall, SchedulerTier, SchedulerWait, SchedulerWaiting, scheduler_confirm_draw,
+    SchedulerDecision, SchedulerEfficiency, SchedulerError, SchedulerIntake, SchedulerIntakeState,
+    SchedulerKind, SchedulerLapseReturns, SchedulerLearners, SchedulerMemory, SchedulerNothing,
+    SchedulerOffer, SchedulerOffered, SchedulerPaced, SchedulerPhase, SchedulerPick,
+    SchedulerReason, SchedulerRecall, SchedulerSurvey, SchedulerTier, SchedulerWait,
+    SchedulerWaiting, scheduler_confirm_draw,
 };
 use ezber_core::study::{STUDY_WINDOW_MS, StudyLog, StudyShowing};
 
@@ -34,7 +35,7 @@ impl SchedulerRecall for CurveLinear {
 
 const GAP_MS: i64 = 60_000;
 const NOW_MS: i64 = 1_000_000_000;
-const ASKS: [SchedulerAsk; 3] = [SchedulerAsk::Next, SchedulerAsk::Ahead, SchedulerAsk::New];
+const ASKS: [SchedulerAsk; 2] = [SchedulerAsk::Next, SchedulerAsk::New];
 
 fn paced() -> SchedulerPaced {
     SchedulerPaced::new(0.5, GAP_MS).unwrap()
@@ -45,6 +46,7 @@ fn reviewed(card_id: &str, length_ms: u64, elapsed_ms: i64) -> SchedulerCard<u64
     SchedulerCard {
         card_id: card_id.to_string(),
         memory: Some(SchedulerMemory {
+            guessable: false,
             state: length_ms,
             last_review_ms: NOW_MS - elapsed_ms,
             phase: SchedulerPhase::Review,
@@ -92,14 +94,38 @@ fn decide_with(
     cards: &[SchedulerCard<u64>],
     ask: SchedulerAsk,
 ) -> SchedulerDecision {
-    paced().decide(recall, NOW_MS, cards, ask, open()).unwrap()
+    paced()
+        .decide(recall, NOW_MS, cards, ask, open(), None)
+        .unwrap()
 }
 
-fn decide(cards: &[SchedulerCard<u64>], ask: SchedulerAsk) -> SchedulerDecision {
-    let decision = decide_with(&CurveLinear, cards, ask);
-    answer_check(cards, ask, &decision);
+/// A decision on the linear curve made with `efficiency`, checked by `answer_check`.
+fn decide_by(
+    cards: &[SchedulerCard<u64>],
+    ask: SchedulerAsk,
+    efficiency: Option<&dyn SchedulerEfficiency<State = u64>>,
+) -> SchedulerDecision {
+    let decision = paced()
+        .decide(&CurveLinear, NOW_MS, cards, ask, open(), efficiency)
+        .unwrap();
+    answer_check(cards, ask, &decision, efficiency);
     decision
 }
+
+/// With no efficiency estimate.
+fn decide(cards: &[SchedulerCard<u64>], ask: SchedulerAsk) -> SchedulerDecision {
+    decide_by(cards, ask, None)
+}
+
+/// With the fake estimate `EfficiencyByLength`.
+fn decide_estimated(cards: &[SchedulerCard<u64>], ask: SchedulerAsk) -> SchedulerDecision {
+    decide_by(cards, ask, Some(&EfficiencyByLength))
+}
+
+type Decider = fn(&[SchedulerCard<u64>], SchedulerAsk) -> SchedulerDecision;
+
+/// Both ways of deciding: without an estimate and with one.
+const DECIDERS: [Decider; 2] = [decide, decide_estimated];
 
 fn next(cards: &[SchedulerCard<u64>]) -> SchedulerDecision {
     decide(cards, SchedulerAsk::Next)
@@ -172,8 +198,26 @@ fn recall_of(length_ms: u64, elapsed_ms: u64) -> f32 {
     CurveLinear.recall(&length_ms, elapsed_ms)
 }
 
-/// Every reading of a decision agrees with its survey: each card stands in exactly one place, the pick is the first card on offer for the ask, `Nothing` comes exactly when nothing is on offer for it and its times are those of the cards waiting, and working ahead only adds cards not yet due after everything else.
-fn answer_check(cards: &[SchedulerCard<u64>], ask: SchedulerAsk, decision: &SchedulerDecision) {
+/// Every reading of a decision agrees with its survey, `efficiency` the estimate it was made with: each card stands in exactly one place, the tiers come in order and each is ranked by its own key, a card not yet due is on offer exactly when the rules allow and in the tier its guessable kind and the estimate put it in, the pick is the first card on offer for the ask, `Nothing` comes exactly when nothing is on offer for it and its times are those of the cards waiting, and an estimate only re-sorts the cards not yet due.
+fn answer_check(
+    cards: &[SchedulerCard<u64>],
+    ask: SchedulerAsk,
+    decision: &SchedulerDecision,
+    efficiency: Option<&dyn SchedulerEfficiency<State = u64>>,
+) {
+    let redecide = |ask, efficiency: Option<&dyn SchedulerEfficiency<State = u64>>| {
+        paced()
+            .decide(&CurveLinear, NOW_MS, cards, ask, open(), efficiency)
+            .unwrap()
+            .survey
+    };
+    let threshold = paced().recall_threshold();
+    let card_of = |card_id: &str| {
+        cards
+            .iter()
+            .find(|card| card.card_id == card_id)
+            .unwrap_or_else(|| panic!("{card_id} was not given"))
+    };
     let survey = &decision.survey;
     let mut seen: Vec<&str> = survey
         .offered
@@ -203,9 +247,7 @@ fn answer_check(cards: &[SchedulerCard<u64>], ask: SchedulerAsk, decision: &Sche
         if let Some(until_ms) = waiting.until_ms {
             assert!(until_ms > survey.now_ms, "{waiting:?} comes on offer later");
         }
-        let new = cards
-            .iter()
-            .any(|card| card.card_id == waiting.card_id && card.memory.is_none());
+        let new = card_of(&waiting.card_id).memory.is_none();
         assert_eq!(
             new,
             waiting.kind == SchedulerKind::New,
@@ -219,16 +261,44 @@ fn answer_check(cards: &[SchedulerCard<u64>], ask: SchedulerAsk, decision: &Sche
         .collect();
     let tiers: Vec<SchedulerTier> = reasons.iter().map(|reason| reason.tier()).collect();
     assert!(tiers.is_sorted(), "offered in priority order: {reasons:?}");
-    // Returning cards by the moment their time came, which has come.
-    let returning: Vec<i64> = survey
-        .offered
-        .iter()
-        .filter_map(|offered| offered.offer.returning_ms())
-        .collect();
-    assert!(
-        returning.is_sorted(),
-        "returning cards oldest first: {returning:?}"
-    );
+    // Within a tier, each by its own key, then by card id.
+    for pair in survey.offered.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        let order = match (&a.offer, &b.offer) {
+            (
+                SchedulerOffer::Due {
+                    predicted_recall: x,
+                },
+                SchedulerOffer::Due {
+                    predicted_recall: y,
+                },
+            ) => x.total_cmp(y),
+            (SchedulerOffer::New { order: x }, SchedulerOffer::New { order: y }) => x.cmp(y),
+            (
+                SchedulerOffer::Early { efficiency: x, .. },
+                SchedulerOffer::Early { efficiency: y, .. },
+            ) => y.total_cmp(x),
+            (
+                SchedulerOffer::EarlyGuessable { due_at_ms: x, .. },
+                SchedulerOffer::EarlyGuessable { due_at_ms: y, .. },
+            )
+            | (
+                SchedulerOffer::EarlyUnestimated { due_at_ms: x, .. },
+                SchedulerOffer::EarlyUnestimated { due_at_ms: y, .. },
+            ) => (x.is_none(), x).cmp(&(y.is_none(), y)),
+            _ if a.offer.reason().tier() == SchedulerTier::Returning
+                && b.offer.reason().tier() == SchedulerTier::Returning =>
+            {
+                a.offer.returning_ms().cmp(&b.offer.returning_ms())
+            }
+            _ => continue,
+        };
+        assert_eq!(
+            order.then(a.card_id.cmp(&b.card_id)),
+            std::cmp::Ordering::Less,
+            "{a:?} before {b:?}"
+        );
+    }
     for offered in &survey.offered {
         // A lapse return can come early, by showings; a learner's time has always come.
         if let SchedulerOffer::Learning { due_ms, .. }
@@ -275,16 +345,90 @@ fn answer_check(cards: &[SchedulerCard<u64>], ask: SchedulerAsk, decision: &Sche
                 .filter(|waiting| waiting.wait.learner())
                 .count()
     );
+    // A reviewed card under the threshold rule, out of its re-show gap: due below the threshold, on offer not yet due below the limit, and waiting for the limit's crossing at or above it.
+    let gap_free = |card: &SchedulerCard<u64>| {
+        let memory = card.memory.as_ref().unwrap();
+        card.last_shown_ms
+            .max(Some(memory.last_review_ms))
+            .unwrap()
+            .saturating_add(GAP_MS)
+            <= survey.now_ms
+    };
     for offered in &survey.offered {
-        match offered.offer {
-            SchedulerOffer::Due { predicted_recall } => assert!(predicted_recall < 0.5),
-            SchedulerOffer::Ahead {
-                predicted_recall, ..
-            } => {
-                assert_eq!(ask, SchedulerAsk::Ahead, "ahead only on request");
-                assert!((0.5..SCHEDULER_AHEAD_RECALL_MAX).contains(&predicted_recall));
+        let card = card_of(&offered.card_id);
+        let reason = offered.offer.reason();
+        if reason == SchedulerReason::Due {
+            assert!(offered.offer.predicted_recall().unwrap() < threshold);
+        }
+        if !reason.not_due() {
+            continue;
+        }
+        let memory = card.memory.as_ref().unwrap();
+        assert_eq!(
+            memory.phase,
+            SchedulerPhase::Review,
+            "{offered:?}: only a card under the threshold rule is offered before it is due"
+        );
+        assert!(gap_free(card), "{offered:?} is out of its gap");
+        let predicted_recall = offered.offer.predicted_recall().unwrap();
+        assert!(
+            (threshold..SCHEDULER_AHEAD_RECALL_MAX).contains(&predicted_recall),
+            "{offered:?}"
+        );
+        let due_at_ms = CurveLinear
+            .crossing(&memory.state, threshold)
+            .moment_ms(memory.last_review_ms);
+        let unestimated = SchedulerOffer::EarlyUnestimated {
+            predicted_recall,
+            due_at_ms,
+        };
+        let expected = match efficiency {
+            None => unestimated,
+            Some(efficiency) => {
+                let taken = efficiency.efficiency(&memory.state, predicted_recall);
+                match (memory.guessable, taken) {
+                    (true, efficiency) => SchedulerOffer::EarlyGuessable {
+                        predicted_recall,
+                        due_at_ms,
+                        efficiency,
+                    },
+                    (false, Some(efficiency)) => SchedulerOffer::Early {
+                        predicted_recall,
+                        efficiency,
+                    },
+                    (false, None) => unestimated,
+                }
             }
-            _ => {}
+        };
+        assert_eq!(offered.offer, expected, "{}", offered.card_id);
+        assert_eq!(offered.offer.efficiency(), expected.efficiency());
+    }
+    for waiting in &survey.waiting {
+        let card = card_of(&waiting.card_id);
+        let Some(memory) = &card.memory else {
+            continue;
+        };
+        if memory.phase != SchedulerPhase::Review {
+            continue;
+        }
+        let SchedulerKind::Reviewed { predicted_recall } = waiting.kind else {
+            panic!("{waiting:?} has a history");
+        };
+        if gap_free(card) {
+            assert_eq!(waiting.wait, SchedulerWait::RecallHigh, "{waiting:?}");
+            assert!(
+                predicted_recall >= SCHEDULER_AHEAD_RECALL_MAX,
+                "{waiting:?}"
+            );
+            assert_eq!(
+                waiting.until_ms,
+                CurveLinear
+                    .crossing(&memory.state, SCHEDULER_AHEAD_RECALL_MAX)
+                    .moment_ms(memory.last_review_ms),
+                "{waiting:?} waits for its recall to fall below the limit"
+            );
+        } else {
+            assert_eq!(waiting.wait, SchedulerWait::ReshowGap, "{waiting:?}");
         }
     }
     let first = match ask {
@@ -292,7 +436,7 @@ fn answer_check(cards: &[SchedulerCard<u64>], ask: SchedulerAsk, decision: &Sche
             .offered
             .iter()
             .position(|offered| offered.offer.reason() == SchedulerReason::New),
-        SchedulerAsk::Next | SchedulerAsk::Ahead => (!survey.offered.is_empty()).then_some(0),
+        SchedulerAsk::Next => (!survey.offered.is_empty()).then_some(0),
     };
     let pending = survey
         .offered
@@ -312,10 +456,7 @@ fn answer_check(cards: &[SchedulerCard<u64>], ask: SchedulerAsk, decision: &Sche
                 (&pick.card_id, &pick.offer, pick.place),
                 (card_id, offer, place)
             );
-            assert_eq!(
-                pick.user_override,
-                ask == SchedulerAsk::New || offer.reason() == SchedulerReason::Ahead
-            );
+            assert_eq!(pick.user_override, ask == SchedulerAsk::New);
         }
         (SchedulerChoice::Nothing(nothing), None) => {
             let next_at_ms = survey
@@ -323,7 +464,7 @@ fn answer_check(cards: &[SchedulerCard<u64>], ask: SchedulerAsk, decision: &Sche
                 .iter()
                 .filter(|waiting| match ask {
                     SchedulerAsk::New => waiting.kind == SchedulerKind::New,
-                    SchedulerAsk::Next | SchedulerAsk::Ahead => {
+                    SchedulerAsk::Next => {
                         !matches!(waiting.wait, SchedulerWait::LapseReturn { .. })
                             && !waiting.wait.learner()
                     }
@@ -355,22 +496,32 @@ fn answer_check(cards: &[SchedulerCard<u64>], ask: SchedulerAsk, decision: &Sche
             .filter(|reason| **reason == SchedulerReason::New)
             .count()
     );
-    if ask == SchedulerAsk::Ahead {
-        let ordinary = decide_with(&CurveLinear, cards, SchedulerAsk::Next).survey;
-        assert_eq!(
-            survey.offered[..ordinary.offered.len()],
-            ordinary.offered[..],
-            "working ahead keeps everything else on offer, first"
-        );
-        assert!(
-            survey.offered[ordinary.offered.len()..]
+    if efficiency.is_some() {
+        // An estimate only re-sorts the cards not yet due: everything above them is on offer as it was, the same cards are not yet due, and the same wait.
+        let plain = redecide(ask, None);
+        let above = |survey: &SchedulerSurvey| -> Vec<SchedulerOffered> {
+            survey
+                .offered
                 .iter()
-                .all(|offered| offered.offer.reason() == SchedulerReason::Ahead)
-        );
+                .filter(|offered| !offered.offer.reason().not_due())
+                .cloned()
+                .collect()
+        };
+        let not_due = |survey: &SchedulerSurvey| -> BTreeSet<String> {
+            survey
+                .offered
+                .iter()
+                .filter(|offered| offered.offer.reason().not_due())
+                .map(|offered| offered.card_id.clone())
+                .collect()
+        };
+        assert_eq!(above(survey), above(&plain));
+        assert_eq!(not_due(survey), not_due(&plain));
+        assert_eq!(survey.waiting, plain.waiting);
     }
     if ask == SchedulerAsk::New {
         // Asked for a new card: everything on offer for the scheduler's own choice is on offer, in the same order, and any card on offer only now is a new one (one the intake held back).
-        let ordinary = decide_with(&CurveLinear, cards, SchedulerAsk::Next).survey;
+        let ordinary = redecide(SchedulerAsk::Next, efficiency);
         let mut asked = survey.offered.iter();
         for offered in &ordinary.offered {
             assert!(
@@ -406,21 +557,24 @@ fn settings_out_of_range_are_refused() {
 
 #[test]
 fn recall_equal_to_the_threshold_is_not_below_it() {
-    // Recall exactly 0.5 against a threshold of 0.5; one millisecond later it is below.
+    // Recall exactly 0.5 against a threshold of 0.5: on offer, but not yet due; one millisecond later it is below, and due.
     let decision = next(&[reviewed("a", 2_000_000, 1_000_000)]);
-    assert_eq!(nothing(&decision), nothing_at(Some(NOW_MS + 1)));
     assert_eq!(
-        waiting(&decision, "a"),
-        &SchedulerWaiting {
+        decision.survey.offered,
+        [SchedulerOffered {
             card_id: "a".to_string(),
-            wait: SchedulerWait::NotDue,
-            until_ms: Some(NOW_MS + 1),
-            kind: SchedulerKind::Reviewed {
-                predicted_recall: 0.5
+            offer: SchedulerOffer::EarlyUnestimated {
+                predicted_recall: 0.5,
+                due_at_ms: Some(NOW_MS + 1),
             },
-        }
+        }]
     );
-    assert_eq!(picked(&next(&[reviewed("a", 2_000_000, 1_000_001)])), "a");
+    assert_eq!(
+        pick(&next(&[reviewed("a", 2_000_000, 1_000_001)]))
+            .offer
+            .reason(),
+        SchedulerReason::Due
+    );
 }
 
 #[test]
@@ -451,6 +605,14 @@ fn due_cards_are_offered_lowest_recall_first_with_ties_by_card_id() {
                 card_id: "new".to_string(),
                 offer: SchedulerOffer::New { order: 0 },
             },
+            // Not yet due: it falls below the threshold 500_001 ms after its review.
+            SchedulerOffered {
+                card_id: "above".to_string(),
+                offer: SchedulerOffer::EarlyUnestimated {
+                    predicted_recall: recall_of(1_000_000, 100_000),
+                    due_at_ms: Some(NOW_MS - 100_000 + 500_001),
+                },
+            },
         ]
     );
     assert_eq!(
@@ -464,28 +626,17 @@ fn due_cards_are_offered_lowest_recall_first_with_ties_by_card_id() {
             user_override: false,
         }
     );
-    // "above" falls below the threshold 500_001 ms after its review.
-    assert_eq!(
-        decision.survey.waiting,
-        vec![SchedulerWaiting {
-            card_id: "above".to_string(),
-            wait: SchedulerWait::NotDue,
-            until_ms: Some(NOW_MS - 100_000 + 500_001),
-            kind: SchedulerKind::Reviewed {
-                predicted_recall: recall_of(1_000_000, 100_000)
-            },
-        }]
-    );
+    assert!(decision.survey.waiting.is_empty());
 }
 
 #[test]
-fn lapse_returns_come_first_then_due_then_new_then_ahead_only_on_request() {
+fn lapse_returns_come_first_then_due_then_new_then_not_due() {
     // Its return has come, though the model is all but certain of it.
     let returned = lapsed("returned", 1_000_000_000, SCHEDULER_LAPSE_RETURN_MS, 0);
     let due = reviewed("due", 1_000_000, 600_000);
     let new = new_card("new", 1);
-    let ahead = reviewed("ahead", 1_000_000, 100_000);
-    let all = [ahead.clone(), new.clone(), due.clone(), returned.clone()];
+    let not_due = reviewed("not-due", 1_000_000, 100_000);
+    let all = [not_due.clone(), new.clone(), due.clone(), returned.clone()];
     let ordinary = next(&all);
     assert_eq!(
         offered(&ordinary),
@@ -493,47 +644,27 @@ fn lapse_returns_come_first_then_due_then_new_then_ahead_only_on_request() {
             ("returned", SchedulerReason::LapseReturn),
             ("due", SchedulerReason::Due),
             ("new", SchedulerReason::New),
+            ("not-due", SchedulerReason::EarlyUnestimated),
         ]
     );
-    assert_eq!(waiting(&ordinary, "ahead").wait, SchedulerWait::NotDue);
     assert_eq!(picked(&ordinary), "returned");
-    let asked = decide(&all, SchedulerAsk::Ahead);
     assert_eq!(
-        offered(&asked),
-        [
-            ("returned", SchedulerReason::LapseReturn),
-            ("due", SchedulerReason::Due),
-            ("new", SchedulerReason::New),
-            ("ahead", SchedulerReason::Ahead),
-        ]
-    );
-    assert_eq!(
-        (picked(&asked), pick(&asked).user_override),
-        ("returned", false),
-        "asking to work ahead does not skip anything above"
-    );
-    assert_eq!(
-        picked(&next(&[ahead.clone(), new.clone(), due.clone()])),
+        picked(&next(&[not_due.clone(), new.clone(), due.clone()])),
         "due"
     );
-    assert_eq!(picked(&next(&[ahead.clone(), new.clone()])), "new");
+    assert_eq!(picked(&next(&[not_due.clone(), new.clone()])), "new");
+    // Alone, the card not yet due is the scheduler's own pick.
+    let alone = next(std::slice::from_ref(&not_due));
     assert_eq!(
-        picked(&decide(&[ahead.clone(), new.clone()], SchedulerAsk::Ahead)),
-        "new"
-    );
-    let alone = std::slice::from_ref(&ahead);
-    assert!(matches!(next(alone).choice, SchedulerChoice::Nothing(_)));
-    let asked = decide(alone, SchedulerAsk::Ahead);
-    assert_eq!(
-        pick(&asked),
+        pick(&alone),
         &SchedulerPick {
-            card_id: "ahead".to_string(),
-            offer: SchedulerOffer::Ahead {
+            card_id: "not-due".to_string(),
+            offer: SchedulerOffer::EarlyUnestimated {
                 predicted_recall: recall_of(1_000_000, 100_000),
                 due_at_ms: Some(NOW_MS - 100_000 + 500_001),
             },
             place: 0,
-            user_override: true,
+            user_override: false,
         }
     );
     let new_asked = decide(&all, SchedulerAsk::New);
@@ -696,66 +827,77 @@ fn lapse_returns_are_offered_oldest_lapse_first_with_ties_by_card_id() {
 }
 
 #[test]
-fn working_ahead_offers_cards_soonest_due_first_never_inside_the_gap_or_near_certain() {
-    let mut gap = reviewed("gap", 1_000_000, 400_000);
-    gap.last_shown_ms = Some(NOW_MS - 10_000);
+fn cards_not_due_are_offered_soonest_due_first_never_inside_the_gap_or_near_certain() {
+    let shown = |mut card: SchedulerCard<u64>| {
+        card.last_shown_ms = Some(NOW_MS - 10_000);
+        card
+    };
     let cards = [
         reviewed("late", 2_000_000, 400_000),
         reviewed("soon", 1_000_000, 400_000),
         reviewed("a-soon", 1_000_000, 400_000),
-        // Exactly the limit, and just above it, both out of their re-show gap.
+        // Just below the limit, exactly at it, and above it, all out of their re-show gap.
+        reviewed("below", 10_000_000, 300_001),
         reviewed("edge", 10_000_000, 300_000),
         reviewed("near", 10_000_000, 290_000),
-        gap,
+        // Inside the gap, which ends 50 s from now: below the limit, falling below it before the gap ends, and after.
+        shown(reviewed("gap", 1_000_000, 400_000)),
+        shown(reviewed("gap-near", 10_000_000, 290_000)),
+        shown(reviewed("gap-nearer", 10_000_000, 200_000)),
         reviewed("due", 1_000_000, 600_000),
     ];
-    let decision = decide(&cards, SchedulerAsk::Ahead);
+    let decision = next(&cards);
     assert_eq!(
         offered(&decision),
         [
             ("due", SchedulerReason::Due),
-            ("a-soon", SchedulerReason::Ahead),
-            ("soon", SchedulerReason::Ahead),
-            ("late", SchedulerReason::Ahead),
+            ("a-soon", SchedulerReason::EarlyUnestimated),
+            ("soon", SchedulerReason::EarlyUnestimated),
+            ("late", SchedulerReason::EarlyUnestimated),
+            ("below", SchedulerReason::EarlyUnestimated),
         ]
     );
     assert_eq!(
         decision.survey.offered[1].offer,
-        SchedulerOffer::Ahead {
+        SchedulerOffer::EarlyUnestimated {
             predicted_recall: recall_of(1_000_000, 400_000),
             due_at_ms: Some(NOW_MS + 100_001),
         }
     );
-    let waits: Vec<(&str, SchedulerWait, Option<i64>)> = decision
-        .survey
-        .waiting
-        .iter()
-        .map(|waiting| (waiting.card_id.as_str(), waiting.wait, waiting.until_ms))
-        .collect();
-    // Their recall falls below 0.97 at 300_001 ms after the review; "gap" is free when its gap ends.
+    // With an estimate the same cards are on offer, ranked by it.
+    let estimated = decide_estimated(&cards, SchedulerAsk::Next);
     assert_eq!(
-        waits,
+        offered(&estimated)[1..],
         [
-            ("edge", SchedulerWait::AheadRecallHigh, Some(NOW_MS + 1)),
-            ("gap", SchedulerWait::ReshowGap, Some(NOW_MS + 50_000)),
-            (
-                "near",
-                SchedulerWait::AheadRecallHigh,
-                Some(NOW_MS + 10_001)
-            ),
+            ("a-soon", SchedulerReason::Early),
+            ("below", SchedulerReason::Early),
+            ("late", SchedulerReason::Early),
+            ("soon", SchedulerReason::Early),
         ]
     );
-    // Without the request none of them is on offer, and each waits to come due.
-    let ordinary = next(&cards);
-    assert_eq!(offered(&ordinary), [("due", SchedulerReason::Due)]);
-    assert_eq!(
-        (
-            waiting(&ordinary, "soon").wait,
-            waiting(&ordinary, "soon").until_ms
-        ),
-        (SchedulerWait::NotDue, Some(NOW_MS + 100_001))
-    );
-    assert_eq!(waiting(&ordinary, "gap").until_ms, Some(NOW_MS + 100_001));
+    // Their recall falls below 0.97 at 300_001 ms after the review; inside the gap, a card waits for the later of that and the gap's end.
+    for decision in [decision, estimated] {
+        let waits: Vec<(&str, SchedulerWait, Option<i64>)> = decision
+            .survey
+            .waiting
+            .iter()
+            .map(|waiting| (waiting.card_id.as_str(), waiting.wait, waiting.until_ms))
+            .collect();
+        assert_eq!(
+            waits,
+            [
+                ("edge", SchedulerWait::RecallHigh, Some(NOW_MS + 1)),
+                ("gap", SchedulerWait::ReshowGap, Some(NOW_MS + 50_000)),
+                ("gap-near", SchedulerWait::ReshowGap, Some(NOW_MS + 50_000)),
+                (
+                    "gap-nearer",
+                    SchedulerWait::ReshowGap,
+                    Some(NOW_MS + 100_001)
+                ),
+                ("near", SchedulerWait::RecallHigh, Some(NOW_MS + 10_001)),
+            ]
+        );
+    }
 }
 
 #[test]
@@ -773,31 +915,50 @@ fn the_ahead_limit_is_timed_by_its_own_crossing_not_the_threshold_s() {
             }
         }
     }
+    // Below 0.97 at 300_000 ms after its review, below the threshold at 5_000_000: it is on offer at the first, and nothing comes sooner.
     let near = reviewed("near", 10_000_000, 290_000);
-    let asked = decide_with(
-        &CurveByThreshold,
-        std::slice::from_ref(&near),
-        SchedulerAsk::Ahead,
-    );
-    assert_eq!(
-        waiting(&asked, "near").until_ms,
-        Some(NOW_MS - 290_000 + 300_000)
-    );
-    let ordinary = decide_with(
+    let decision = decide_with(
         &CurveByThreshold,
         std::slice::from_ref(&near),
         SchedulerAsk::Next,
     );
     assert_eq!(
-        waiting(&ordinary, "near").until_ms,
-        Some(NOW_MS - 290_000 + 5_000_000)
+        (
+            waiting(&decision, "near").wait,
+            waiting(&decision, "near").until_ms
+        ),
+        (SchedulerWait::RecallHigh, Some(NOW_MS - 290_000 + 300_000))
+    );
+    assert_eq!(
+        nothing(&decision),
+        nothing_at(Some(NOW_MS - 290_000 + 300_000))
+    );
+    // Under a threshold above the limit a card comes due before its recall falls below the limit, and waits for that.
+    let nearer = reviewed("nearer", 10_000_000, 100_000);
+    let decision = SchedulerPaced::new(0.98, GAP_MS)
+        .unwrap()
+        .decide(
+            &CurveByThreshold,
+            NOW_MS,
+            std::slice::from_ref(&nearer),
+            SchedulerAsk::Next,
+            open(),
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            waiting(&decision, "nearer").wait,
+            waiting(&decision, "nearer").until_ms
+        ),
+        (SchedulerWait::RecallHigh, Some(NOW_MS - 100_000 + 200_000))
     );
 }
 
 #[test]
 fn nothing_now_says_when_and_how_many_lapse_returns_wait() {
-    // "crossing" comes due 1000 ms from now, "lapse" returns in 540 s, the new card "gap" is free in 50 s.
-    let crossing = reviewed("crossing", 2_000_000, 999_001);
+    // "crossing" falls below the limit, and so comes on offer, 1001 ms from now; "lapse" returns in 540 s, the new card "gap" is free in 50 s.
+    let crossing = reviewed("crossing", 10_000_000, 299_000);
     let lapse = lapsed("lapse", 1_000_000_000, 60_000, 3);
     let mut gap = new_card("gap", 1);
     gap.last_shown_ms = Some(NOW_MS - 10_000);
@@ -809,12 +970,12 @@ fn nothing_now_says_when_and_how_many_lapse_returns_wait() {
     assert_eq!(
         nothing(&decision),
         SchedulerNothing {
-            next_at_ms: Some(NOW_MS + 1000),
+            next_at_ms: Some(NOW_MS + 1001),
             lapse_returns: returns,
             ..nothing_at(None)
         }
     );
-    assert_eq!(nothing(&decision).any_at_ms(), Some(NOW_MS + 1000));
+    assert_eq!(nothing(&decision).any_at_ms(), Some(NOW_MS + 1001));
     let only_lapse = nothing(&next(std::slice::from_ref(&lapse)));
     assert_eq!(
         only_lapse,
@@ -885,7 +1046,7 @@ fn a_card_shown_within_the_reshow_gap_waits() {
         (SchedulerWait::ReshowGap, Some(NOW_MS + 1))
     );
     assert_eq!(nothing(&next(&[recent])), nothing_at(Some(NOW_MS + 1)));
-    // Comes due in 1000 ms but was shown 1 s ago: on offer only when the gap ends, in 59 s.
+    // Not due and below the limit, but shown 1 s ago: on offer only when the gap ends, in 59 s.
     let mut binds = reviewed("binds", 2_000_000, 999_001);
     binds.last_shown_ms = Some(NOW_MS - 1_000);
     let decision = next(&[binds]);
@@ -948,79 +1109,121 @@ fn new_cards_are_offered_in_order_with_ties_by_card_id_and_wait_out_the_gap() {
             kind: SchedulerKind::New,
         }
     );
-    // A card with history that comes due sooner sets the time instead.
-    let soon = reviewed("soon", 2_000_000, 999_001);
+    // A card with history that comes on offer sooner sets the time instead.
+    let soon = reviewed("soon", 10_000_000, 299_000);
     assert_eq!(
         nothing(&next(&[abandoned, soon])),
-        nothing_at(Some(NOW_MS + 1000))
+        nothing_at(Some(NOW_MS + 1001))
     );
 }
 
 #[test]
-fn a_card_that_never_crosses_gives_no_next_time_and_comes_last_ahead() {
-    struct CurveFlat;
-    impl SchedulerRecall for CurveFlat {
-        type State = u64;
-        fn recall(&self, _: &u64, _: u64) -> f32 {
-            0.9
-        }
-    }
-    let cards = [reviewed("flat", 1, 100_000), reviewed("a", 1, 100_000)];
-    let decision = decide_with(&CurveFlat, &cards, SchedulerAsk::Next);
-    assert_eq!(decision.choice, SchedulerChoice::Nothing(nothing_at(None)));
-    assert_eq!(waiting(&decision, "flat").until_ms, None);
-    let flat_asked = decide_with(&CurveFlat, &cards, SchedulerAsk::Ahead);
-    assert_eq!(
-        flat_asked.survey.offered,
-        vec![
-            SchedulerOffered {
-                card_id: "a".to_string(),
-                offer: SchedulerOffer::Ahead {
-                    predicted_recall: 0.9,
-                    due_at_ms: None
-                },
-            },
-            SchedulerOffered {
-                card_id: "flat".to_string(),
-                offer: SchedulerOffer::Ahead {
-                    predicted_recall: 0.9,
-                    due_at_ms: None
-                },
-            },
-        ]
-    );
-    let soon_and_never = [
-        reviewed("z-soon", 1_000_000, 100_000),
-        reviewed("never", 1, 100_000),
-    ];
+fn a_card_that_never_crosses_gives_no_next_time_and_comes_last_among_those_not_due() {
+    // Recall stays at 0.99 for a length of 1, at 0.9 for any other length under 1000 ms; a longer one falls linearly.
     struct CurveSplit;
     impl SchedulerRecall for CurveSplit {
         type State = u64;
         fn recall(&self, length_ms: &u64, elapsed_ms: u64) -> f32 {
-            if *length_ms == 1 {
-                0.9
-            } else {
-                CurveLinear.recall(length_ms, elapsed_ms)
+            match *length_ms {
+                1 => 0.99,
+                2..1_000 => 0.9,
+                _ => CurveLinear.recall(length_ms, elapsed_ms),
             }
         }
     }
+    // Above the limit for good: waiting, with no time.
+    let decision = decide_with(
+        &CurveSplit,
+        &[reviewed("flat", 1, 100_000)],
+        SchedulerAsk::Next,
+    );
+    assert_eq!(decision.choice, SchedulerChoice::Nothing(nothing_at(None)));
     assert_eq!(
-        offered(&decide_with(
+        (
+            waiting(&decision, "flat").wait,
+            waiting(&decision, "flat").until_ms
+        ),
+        (SchedulerWait::RecallHigh, None)
+    );
+    // Below the limit for good: on offer, after every card not due that comes due, ties by card id. "g-soon" comes due 100_001 ms from now, "u-soon" 200_500; the fake efficiency has none for a length ending in 999.
+    let guessable = |mut card: SchedulerCard<u64>| {
+        card.memory.as_mut().unwrap().guessable = true;
+        card
+    };
+    let cards = [
+        reviewed("u-never-b", 999, 100_000),
+        guessable(reviewed("g-never", 999, 100_000)),
+        reviewed("u-never-a", 999, 100_000),
+        reviewed("u-soon", 1_000_999, 300_000),
+        guessable(reviewed("g-soon", 1_000_000, 400_000)),
+    ];
+    let unestimated = paced()
+        .decide(
             &CurveSplit,
-            &soon_and_never,
-            SchedulerAsk::Ahead
-        )),
+            NOW_MS,
+            &cards,
+            SchedulerAsk::Next,
+            open(),
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        offered(&unestimated),
         [
-            ("z-soon", SchedulerReason::Ahead),
-            ("never", SchedulerReason::Ahead)
-        ],
-        "a card that never comes due comes after every card that does"
+            ("g-soon", SchedulerReason::EarlyUnestimated),
+            ("u-soon", SchedulerReason::EarlyUnestimated),
+            ("g-never", SchedulerReason::EarlyUnestimated),
+            ("u-never-a", SchedulerReason::EarlyUnestimated),
+            ("u-never-b", SchedulerReason::EarlyUnestimated),
+        ]
+    );
+    let estimated = paced()
+        .decide(
+            &CurveSplit,
+            NOW_MS,
+            &cards,
+            SchedulerAsk::Next,
+            open(),
+            Some(&EfficiencyByLength),
+        )
+        .unwrap();
+    assert_eq!(
+        offered(&estimated),
+        [
+            ("g-soon", SchedulerReason::EarlyGuessable),
+            ("g-never", SchedulerReason::EarlyGuessable),
+            ("u-soon", SchedulerReason::EarlyUnestimated),
+            ("u-never-a", SchedulerReason::EarlyUnestimated),
+            ("u-never-b", SchedulerReason::EarlyUnestimated),
+        ]
+    );
+    let due_at = |decision: &SchedulerDecision| -> Vec<Option<i64>> {
+        decision
+            .survey
+            .offered
+            .iter()
+            .map(|offered| match offered.offer {
+                SchedulerOffer::EarlyGuessable { due_at_ms, .. }
+                | SchedulerOffer::EarlyUnestimated { due_at_ms, .. } => due_at_ms,
+                _ => panic!("{offered:?}"),
+            })
+            .collect()
+    };
+    assert_eq!(
+        due_at(&estimated),
+        [
+            Some(NOW_MS + 100_001),
+            None,
+            Some(NOW_MS + 200_500),
+            None,
+            None
+        ]
     );
 }
 
 #[test]
 fn next_times_come_from_the_recall_seam_s_crossing() {
-    // A caller may answer crossings itself (from a cache); the scheduler must use that answer.
+    // A caller may answer crossings itself (from a cache); the scheduler must use that answer, for the limit as for the threshold.
     struct CurveCached;
     impl SchedulerRecall for CurveCached {
         type State = u64;
@@ -1033,10 +1236,18 @@ fn next_times_come_from_the_recall_seam_s_crossing() {
             }
         }
     }
-    let card = reviewed("a", 2_000_000, 999_001);
+    let near = reviewed("near", 10_000_000, 1_000);
     assert_eq!(
-        nothing(&decide_with(&CurveCached, &[card], SchedulerAsk::Next)),
-        nothing_at(Some(NOW_MS - 999_001 + 123_456_789))
+        nothing(&decide_with(&CurveCached, &[near], SchedulerAsk::Next)),
+        nothing_at(Some(NOW_MS - 1_000 + 123_456_789))
+    );
+    let not_due = reviewed("not-due", 2_000_000, 999_001);
+    assert_eq!(
+        pick(&decide_with(&CurveCached, &[not_due], SchedulerAsk::Next)).offer,
+        SchedulerOffer::EarlyUnestimated {
+            predicted_recall: recall_of(2_000_000, 999_001),
+            due_at_ms: Some(NOW_MS - 999_001 + 123_456_789),
+        }
     );
 }
 
@@ -1086,7 +1297,8 @@ fn a_card_listed_twice_is_refused() {
                 NOW_MS,
                 &[new_card("a", 1), reviewed("a", 1_000, 10)],
                 ask,
-                open()
+                open(),
+                None
             ),
             Err(SchedulerError::CardDuplicate {
                 card_id: "a".to_string()
@@ -1153,6 +1365,7 @@ fn extreme_times_do_not_overflow() {
     let ancient = SchedulerCard {
         card_id: "ancient".to_string(),
         memory: Some(SchedulerMemory {
+            guessable: false,
             state: 1_000,
             last_review_ms: i64::MIN,
             phase: SchedulerPhase::Review,
@@ -1170,8 +1383,9 @@ fn extreme_times_do_not_overflow() {
             &CurveLinear,
             i64::MAX,
             &[ancient, ancient_lapse],
-            SchedulerAsk::Ahead,
+            SchedulerAsk::Next,
             open(),
+            None,
         )
         .unwrap();
     assert_eq!(
@@ -1187,6 +1401,7 @@ fn extreme_times_do_not_overflow() {
     let mut late_reviewed = late.clone();
     late_reviewed.card_id = "late-reviewed".to_string();
     late_reviewed.memory = Some(SchedulerMemory {
+        guessable: false,
         state: 1_000,
         last_review_ms: i64::MAX - 10,
         phase: SchedulerPhase::LapseReturn { showings_since: 0 },
@@ -1199,6 +1414,7 @@ fn extreme_times_do_not_overflow() {
                 &[late.clone(), late_reviewed.clone()],
                 ask,
                 open(),
+                None,
             )
             .unwrap();
         assert_eq!(decision.survey.anomalies.len(), 3);
@@ -1249,6 +1465,7 @@ fn card_real(
     SchedulerCard {
         card_id: card_id.to_string(),
         memory: Some(SchedulerMemory {
+            guessable: false,
             state: model.state(instance.run()).unwrap(),
             last_review_ms: instance.last_review_ms(),
             phase: phase_of(&history, showings_since),
@@ -1275,6 +1492,7 @@ fn the_real_model_schedules_a_failed_new_card_after_the_gap() {
             std::slice::from_ref(&failed),
             SchedulerAsk::Next,
             open(),
+            None,
         )
         .unwrap();
     assert_eq!(
@@ -1313,10 +1531,18 @@ fn the_real_model_schedules_a_failed_new_card_after_the_gap() {
             &[known, failed],
             SchedulerAsk::Next,
             open(),
+            None,
         )
         .unwrap();
-    assert_eq!(offered(&both), [("failed", SchedulerReason::Learning)]);
-    assert!(3 * 86_400_000 + elapsed_ms as i64 > NOW_MS);
+    // "known" is not yet due: on offer after it, as a card not yet due.
+    assert_eq!(
+        offered(&both),
+        [
+            ("failed", SchedulerReason::Learning),
+            ("known", SchedulerReason::EarlyUnestimated)
+        ]
+    );
+    assert!(3 * 86_400_000 + elapsed_ms as i64 > NOW_MS + 2 * GAP_MS);
 }
 
 #[test]
@@ -1340,6 +1566,7 @@ fn the_real_model_brings_a_lapse_back_once_and_then_follows_the_threshold() {
                 std::slice::from_ref(card),
                 SchedulerAsk::Next,
                 open(),
+                None,
             )
             .unwrap()
     };
@@ -1350,7 +1577,7 @@ fn the_real_model_brings_a_lapse_back_once_and_then_follows_the_threshold() {
     );
     let returned = decide(&card, lapse_ms + SCHEDULER_LAPSE_RETURN_MS);
     assert_eq!(offered(&returned), [("a", SchedulerReason::LapseReturn)]);
-    // Passed at its return: the return is over, and it waits to come due.
+    // Passed at its return: the return is over, and the threshold rule decides: not yet due, and above the limit.
     let back_ms = lapse_ms + SCHEDULER_LAPSE_RETURN_MS;
     let mut passed = history.to_vec();
     passed.push((back_ms, Grade::Good));
@@ -1360,7 +1587,7 @@ fn the_real_model_brings_a_lapse_back_once_and_then_follows_the_threshold() {
         SchedulerPhase::Review
     );
     let after = decide(&passed, back_ms + 2 * GAP_MS);
-    assert_eq!(waiting(&after, "a").wait, SchedulerWait::NotDue);
+    assert_eq!(waiting(&after, "a").wait, SchedulerWait::RecallHigh);
     // Failed again at its return: not recalled since the lapse, so it waits for its return again, timed from this failure, though the model has it due once the gap ends...
     let mut failed = history.to_vec();
     failed.push((back_ms, Grade::Again));
@@ -1378,7 +1605,7 @@ fn the_real_model_brings_a_lapse_back_once_and_then_follows_the_threshold() {
         offered(&decide(&failed_card, back_ms + SCHEDULER_LAPSE_RETURN_MS)),
         [("a", SchedulerReason::LapseReturn)]
     );
-    // ...until it is recalled: then the threshold decides.
+    // ...until it is recalled: then the threshold rule decides, here not yet due and below the limit.
     let again_ms = back_ms + SCHEDULER_LAPSE_RETURN_MS;
     failed.push((again_ms, Grade::Good));
     let recalled = card_real(&model, "a", &failed, 0);
@@ -1387,8 +1614,8 @@ fn the_real_model_brings_a_lapse_back_once_and_then_follows_the_threshold() {
         SchedulerPhase::Review
     );
     assert_eq!(
-        waiting(&decide(&recalled, again_ms + 2 * GAP_MS), "a").wait,
-        SchedulerWait::NotDue
+        offered(&decide(&recalled, again_ms + 2 * GAP_MS)),
+        [("a", SchedulerReason::EarlyUnestimated)]
     );
 }
 
@@ -1420,8 +1647,10 @@ fn every_card_stands_in_one_place_whatever_is_asked() {
     for cards in &sets {
         let mut ids = BTreeSet::new();
         assert!(cards.iter().all(|card| ids.insert(card.card_id.clone())));
-        for ask in ASKS {
-            decide(cards, ask);
+        for decide in DECIDERS {
+            for ask in ASKS {
+                decide(cards, ask);
+            }
         }
     }
 }
@@ -1440,6 +1669,7 @@ fn report_snapshot_scheduler() {
         .map(|card| SchedulerCard {
             card_id: format!("anki:{}", card.card_id),
             memory: card.history.current().map(|instance| SchedulerMemory {
+                guessable: false,
                 state: model.state(instance.run()).unwrap(),
                 last_review_ms: instance.last_review_ms(),
                 // The snapshot is Anki's alone: no lapse in Ezber, but a card may be in its first day.
@@ -1506,7 +1736,7 @@ fn report_snapshot_scheduler() {
     println!("predicted recall at deciles 0..=10: {}", deciles.join(" "));
     let decision = SchedulerPaced::new(0.85, 60_000)
         .unwrap()
-        .decide(&model, now_ms, &cards, SchedulerAsk::Next, open())
+        .decide(&model, now_ms, &cards, SchedulerAsk::Next, open(), None)
         .unwrap();
     assert_eq!(decision.survey.anomalies, vec![]);
     let due: Vec<&SchedulerOffered> = decision
@@ -1579,7 +1809,7 @@ fn a_learner_comes_back_once_its_reshow_gap_has_passed_whatever_the_model_predic
         ),
         (SchedulerWait::Learning, Some(NOW_MS + 1))
     );
-    // Out of it: on offer as a learner whether the model has its recall high (a card it could not lose) or gone, never as due or ahead.
+    // Out of it: on offer as a learner whether the model has its recall high (a card it could not lose) or gone, never as due or not yet due.
     for length_ms in [1_000, 1_000_000_000] {
         for ask in ASKS {
             let decision = decide(&[learner("a", length_ms, GAP_MS)], ask);
@@ -1609,11 +1839,14 @@ fn a_learner_comes_back_once_its_reshow_gap_has_passed_whatever_the_model_predic
 fn a_confirmation_comes_once_its_delay_after_the_recall_has_passed() {
     for arm in [SchedulerConfirmArm::Minute1, SchedulerConfirmArm::Minutes10] {
         let delay_ms = arm.delay_ms();
-        // Not before its delay, though the model may have it due.
-        for length_ms in [1_000, 1_000_000_000] {
+        // Not before its delay, though the model may have it due or not yet due, whatever the estimate.
+        for (length_ms, decide) in [1_000, 1_000_000_000]
+            .into_iter()
+            .flat_map(|length_ms| DECIDERS.map(|decide| (length_ms, decide)))
+        {
             let decision = decide(
                 &[confirming("a", length_ms, delay_ms - 1, delay_ms)],
-                SchedulerAsk::Ahead,
+                SchedulerAsk::Next,
             );
             assert_eq!(
                 (
@@ -1849,16 +2082,15 @@ fn nothing_now_counts_the_learners_waiting_and_when_the_first_returns() {
         held("held", 1_000, 60_000),
         reviewed("later", 1_000_000_000_000, 1_000_000),
     ];
-    for ask in [SchedulerAsk::Next, SchedulerAsk::Ahead] {
-        let nothing = nothing(&decide(&cards, ask));
+    for decide in DECIDERS {
+        let nothing = nothing(&decide(&cards, SchedulerAsk::Next));
         assert_eq!(
             nothing.learners,
             SchedulerLearners {
                 on_offer: 0,
                 waiting: 2,
                 first_at_ms: Some(NOW_MS - 20_000 + GAP_MS)
-            },
-            "{ask:?}"
+            }
         );
         // The rest, the held card among them, come later.
         assert_eq!(
@@ -1899,7 +2131,7 @@ fn decide_studied(
         study,
     };
     let decision = paced()
-        .decide(&CurveLinear, NOW_MS, cards, ask, intake)
+        .decide(&CurveLinear, NOW_MS, cards, ask, intake, None)
         .unwrap();
     // The readings agree whatever the intake: the checks that do not depend on it.
     answer_check_intake(cards, ask, &decision, intake);
@@ -1919,7 +2151,14 @@ fn answer_check_intake(
     }
     if ask == SchedulerAsk::New {
         let ordinary = paced()
-            .decide(&CurveLinear, NOW_MS, cards, SchedulerAsk::Next, intake)
+            .decide(
+                &CurveLinear,
+                NOW_MS,
+                cards,
+                SchedulerAsk::Next,
+                intake,
+                None,
+            )
             .unwrap()
             .survey;
         for offered in &survey.offered {
@@ -1944,30 +2183,28 @@ fn new_cards_are_offered_only_while_the_day_s_study_leaves_room_for_a_first_day(
     assert!((intake.study_minutes - 19.35).abs() < 1e-9);
     // A little more and there is none: the new cards wait, for when the oldest study leaves the window.
     let full = studied(&[(19.36, 3_600_000)]);
-    for ask in [SchedulerAsk::Next, SchedulerAsk::Ahead] {
-        let decision = decide_studied(&cards, ask, &full, TARGET_MINUTES);
-        let nothing = nothing(&decision);
-        assert!(!nothing.intake.admitted);
-        assert_eq!(nothing.intake.new_fit, 0);
-        assert_eq!(
-            nothing.intake.admits_at_ms,
+    let decision = decide_studied(&cards, SchedulerAsk::Next, &full, TARGET_MINUTES);
+    let held_back = nothing(&decision);
+    assert!(!held_back.intake.admitted);
+    assert_eq!(held_back.intake.new_fit, 0);
+    assert_eq!(
+        held_back.intake.admits_at_ms,
+        Some(NOW_MS - 3_600_000 + STUDY_WINDOW_MS)
+    );
+    assert_eq!(
+        (
+            waiting(&decision, "a").wait,
+            waiting(&decision, "a").until_ms
+        ),
+        (
+            SchedulerWait::Intake,
             Some(NOW_MS - 3_600_000 + STUDY_WINDOW_MS)
-        );
-        assert_eq!(
-            (
-                waiting(&decision, "a").wait,
-                waiting(&decision, "a").until_ms
-            ),
-            (
-                SchedulerWait::Intake,
-                Some(NOW_MS - 3_600_000 + STUDY_WINDOW_MS)
-            )
-        );
-        assert_eq!(
-            nothing.next_at_ms,
-            Some(NOW_MS - 3_600_000 + STUDY_WINDOW_MS)
-        );
-    }
+        )
+    );
+    assert_eq!(
+        held_back.next_at_ms,
+        Some(NOW_MS - 3_600_000 + STUDY_WINDOW_MS)
+    );
     // Past the target altogether: the same.
     let past = studied(&[(25.0, 3_600_000)]);
     assert!(
@@ -2028,6 +2265,7 @@ fn the_rolling_window_frees_room_as_study_ages_and_a_target_too_small_never_admi
                 target_minutes: TARGET_MINUTES,
                 study: &study,
             },
+            None,
         )
         .unwrap();
     assert!(later.survey.intake.admitted);
@@ -2156,8 +2394,332 @@ fn every_card_stands_in_one_place_with_learners_whatever_is_asked() {
         ],
     ];
     for cards in &sets {
-        for ask in ASKS {
-            decide(cards, ask);
+        for decide in DECIDERS {
+            for ask in ASKS {
+                decide(cards, ask);
+            }
         }
+    }
+}
+
+/// The fake efficiency: a card's length modulo 1000, in hundredths (`1_000_095` is 0.95); none for a length ending in 999.
+struct EfficiencyByLength;
+
+impl SchedulerEfficiency for EfficiencyByLength {
+    type State = u64;
+
+    fn efficiency(&self, length_ms: &u64, _predicted_recall: f32) -> Option<f64> {
+        let hundredths = length_ms % 1_000;
+        (hundredths != 999).then_some(hundredths as f64 / 100.0)
+    }
+}
+
+/// A card under the threshold rule, not due, out of its gap and below the ahead limit (recall 0.8), whose fake efficiency is `hundredths` / 100 (999 for none). The lower `hundredths`, the sooner it comes due.
+fn early(card_id: &str, hundredths: u64, guessable: bool) -> SchedulerCard<u64> {
+    let length_ms = 1_000_000 + hundredths;
+    let mut card = reviewed(card_id, length_ms, (length_ms / 5) as i64);
+    card.memory.as_mut().unwrap().guessable = guessable;
+    card
+}
+
+/// Returning, due and new cards as in the other tests, and cards not due at several efficiencies.
+fn early_scene() -> Vec<SchedulerCard<u64>> {
+    vec![
+        lapsed("lapse", 1_000_000, 11 * 60_000, 0),
+        reviewed("due", 1_000_000, 600_000),
+        new_card("new", 1),
+        early("e95-c", 95, false),
+        early("e99", 99, false),
+        early("e95-a", 95, false),
+        early("e90", 90, false),
+        early("e80", 80, false),
+        early("e45", 45, false),
+        early("e30", 30, false),
+        early("guess", 99, true),
+        early("none", 999, false),
+    ]
+}
+
+#[test]
+fn every_tier_comes_in_order_in_one_decision_with_ties_by_card_id() {
+    let cards = [
+        // Returning: "relearn" and "a-confirm" at the same moment, two minutes ago; "lapse" a minute ago.
+        lapsed("lapse", 1_000_000, 11 * 60_000, 0),
+        learner("relearn", 1_000_000_000, 3 * 60_000),
+        confirming("a-confirm", 1_000_000_000, 3 * 60_000, 60_000),
+        reviewed("due-b", 1_000_000, 600_000),
+        reviewed("due-low", 1_000_000, 900_000),
+        reviewed("due-a", 1_000_000, 600_000),
+        new_card("new-b", 1),
+        new_card("new-first", 0),
+        new_card("new-a", 1),
+        early("e95-c", 95, false),
+        early("e30", 30, false),
+        early("e99", 99, false),
+        early("e95-a", 95, false),
+        // Of the guessable kind: by when they come due, whatever their efficiency, an efficiency that cannot be taken included.
+        early("guess-none", 999, true),
+        early("guess-b", 99, true),
+        early("guess-sooner", 10, true),
+        early("guess-a", 99, true),
+        // With no efficiency: by when they come due.
+        early("none-b", 999, false),
+        reviewed("none-soon", 1_000_999, 400_000),
+        early("none-a", 999, false),
+        // Above the limit: waiting.
+        reviewed("near", 10_000_000, 290_000),
+    ];
+    let decision = decide_estimated(&cards, SchedulerAsk::Next);
+    assert_eq!(
+        offered(&decision),
+        [
+            ("a-confirm", SchedulerReason::LearningConfirm),
+            ("relearn", SchedulerReason::Learning),
+            ("lapse", SchedulerReason::LapseReturn),
+            ("due-low", SchedulerReason::Due),
+            ("due-a", SchedulerReason::Due),
+            ("due-b", SchedulerReason::Due),
+            ("new-first", SchedulerReason::New),
+            ("new-a", SchedulerReason::New),
+            ("new-b", SchedulerReason::New),
+            ("e99", SchedulerReason::Early),
+            ("e95-a", SchedulerReason::Early),
+            ("e95-c", SchedulerReason::Early),
+            ("e30", SchedulerReason::Early),
+            ("guess-sooner", SchedulerReason::EarlyGuessable),
+            ("guess-a", SchedulerReason::EarlyGuessable),
+            ("guess-b", SchedulerReason::EarlyGuessable),
+            ("guess-none", SchedulerReason::EarlyGuessable),
+            ("none-soon", SchedulerReason::EarlyUnestimated),
+            ("none-a", SchedulerReason::EarlyUnestimated),
+            ("none-b", SchedulerReason::EarlyUnestimated),
+        ]
+    );
+    let efficiencies: Vec<Option<f64>> = decision
+        .survey
+        .offered
+        .iter()
+        .filter(|offered| offered.offer.reason().not_due())
+        .map(|offered| offered.offer.efficiency())
+        .collect();
+    assert_eq!(
+        efficiencies,
+        [
+            Some(0.99),
+            Some(0.95),
+            Some(0.95),
+            Some(0.3),
+            Some(0.1),
+            Some(0.99),
+            Some(0.99),
+            None,
+            None,
+            None,
+            None,
+        ]
+    );
+    assert_eq!(
+        decision.survey.offered[9].offer,
+        SchedulerOffer::Early {
+            predicted_recall: recall_of(1_000_099, 200_019),
+            efficiency: 0.99,
+        }
+    );
+    assert_eq!(
+        decision
+            .survey
+            .waiting
+            .iter()
+            .map(|waiting| (waiting.card_id.as_str(), waiting.wait))
+            .collect::<Vec<_>>(),
+        [("near", SchedulerWait::RecallHigh)]
+    );
+    assert_eq!(
+        (picked(&decision), pick(&decision).user_override),
+        ("a-confirm", false)
+    );
+    // A new card asked for is still the first new card, whatever is on offer after it.
+    let asked = decide_estimated(&cards, SchedulerAsk::New);
+    assert_eq!(
+        (
+            picked(&asked),
+            pick(&asked).place,
+            pick(&asked).user_override
+        ),
+        ("new-first", 6, true)
+    );
+    // With only cards not due, the best of them is the scheduler's own pick.
+    let alone: Vec<SchedulerCard<u64>> = cards
+        .iter()
+        .filter(|card| {
+            ["e30", "e95-a", "guess-sooner", "none-soon"].contains(&card.card_id.as_str())
+        })
+        .cloned()
+        .collect();
+    let decision = decide_estimated(&alone, SchedulerAsk::Next);
+    assert_eq!(
+        (
+            picked(&decision),
+            pick(&decision).user_override,
+            pick(&decision).place
+        ),
+        ("e95-a", false, 0)
+    );
+}
+
+#[test]
+fn an_early_card_of_tiny_zero_or_negative_efficiency_is_still_on_offer_last_among_the_early() {
+    /// Hundredths as `EfficiencyByLength`, but a length ending in 1 to 4 is a tiny, a zero, a negative and the least efficiency.
+    struct EfficiencyLow;
+    impl SchedulerEfficiency for EfficiencyLow {
+        type State = u64;
+        fn efficiency(&self, length_ms: &u64, _: f32) -> Option<f64> {
+            Some(match length_ms % 1_000 {
+                1 => 1e-12,
+                2 => 0.0,
+                3 => -0.5,
+                4 => f64::MIN,
+                hundredths => hundredths as f64 / 100.0,
+            })
+        }
+    }
+    let cards = [
+        early("least", 4, false),
+        early("zero", 2, false),
+        early("high", 90, false),
+        early("negative", 3, false),
+        early("tiny", 1, false),
+        early("guess", 50, true),
+        reviewed("due", 1_000_000, 600_000),
+    ];
+    let decision = decide_by(&cards, SchedulerAsk::Next, Some(&EfficiencyLow));
+    assert_eq!(
+        offered(&decision),
+        [
+            ("due", SchedulerReason::Due),
+            ("high", SchedulerReason::Early),
+            ("tiny", SchedulerReason::Early),
+            ("zero", SchedulerReason::Early),
+            ("negative", SchedulerReason::Early),
+            ("least", SchedulerReason::Early),
+            ("guess", SchedulerReason::EarlyGuessable),
+        ]
+    );
+}
+
+#[test]
+fn no_card_is_offered_early_inside_its_gap_near_certain_in_its_first_day_or_awaiting_its_lapse_return()
+ {
+    let mut gap = early("gap", 99, false);
+    gap.last_shown_ms = Some(NOW_MS - 10_000);
+    // Recall 0.99, above the ahead limit.
+    let near = reviewed("near", 10_000_000, 100_000);
+    let mut held = early("held", 99, false);
+    held.memory.as_mut().unwrap().phase = SchedulerPhase::LearningHold {
+        confirmed_ms: NOW_MS - 1_000,
+    };
+    let mut confirm = early("confirm", 99, false);
+    confirm.memory.as_mut().unwrap().phase = SchedulerPhase::LearningConfirm {
+        recalled_ms: NOW_MS - 1_000,
+        confirm_ms: 600_000,
+    };
+    let mut learner = early("learner", 99, false);
+    learner.memory.as_mut().unwrap().phase = SchedulerPhase::Learning;
+    learner.last_shown_ms = Some(NOW_MS - 10_000);
+    // Recall 0.94, its return a minute after its failure still to come.
+    let lapse = lapsed("lapse", 1_000_099, 60_000, 0);
+    let cards = [gap, near, held, confirm, learner, lapse];
+    for decide in DECIDERS {
+        for ask in ASKS {
+            let decision = decide(&cards, ask);
+            assert!(
+                decision.survey.offered.is_empty(),
+                "{ask:?}: {:?}",
+                decision.survey.offered
+            );
+            let waits: Vec<(&str, SchedulerWait)> = decision
+                .survey
+                .waiting
+                .iter()
+                .map(|waiting| (waiting.card_id.as_str(), waiting.wait))
+                .collect();
+            assert_eq!(
+                waits,
+                [
+                    (
+                        "confirm",
+                        SchedulerWait::LearningConfirm {
+                            recalled_ms: NOW_MS - 1_000
+                        }
+                    ),
+                    ("gap", SchedulerWait::ReshowGap),
+                    (
+                        "held",
+                        SchedulerWait::LearningHold {
+                            confirmed_ms: NOW_MS - 1_000
+                        }
+                    ),
+                    (
+                        "lapse",
+                        SchedulerWait::LapseReturn {
+                            failed_ms: NOW_MS - 60_000,
+                            showings_since: 0
+                        }
+                    ),
+                    ("learner", SchedulerWait::Learning),
+                    ("near", SchedulerWait::RecallHigh),
+                ],
+                "{ask:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn without_an_estimate_every_card_not_due_is_offered_unestimated_soonest_due_first() {
+    let decision = decide(&early_scene(), SchedulerAsk::Next);
+    assert_eq!(
+        offered(&decision)[3..],
+        [
+            ("e30", SchedulerReason::EarlyUnestimated),
+            ("e45", SchedulerReason::EarlyUnestimated),
+            ("e80", SchedulerReason::EarlyUnestimated),
+            ("e90", SchedulerReason::EarlyUnestimated),
+            ("e95-a", SchedulerReason::EarlyUnestimated),
+            ("e95-c", SchedulerReason::EarlyUnestimated),
+            ("e99", SchedulerReason::EarlyUnestimated),
+            ("guess", SchedulerReason::EarlyUnestimated),
+            ("none", SchedulerReason::EarlyUnestimated),
+        ]
+    );
+    assert!(
+        decision
+            .survey
+            .offered
+            .iter()
+            .all(|offered| offered.offer.efficiency().is_none())
+    );
+    // With one, the guessable kind is apart, and a card whose own efficiency cannot be taken has none.
+    let estimated = decide_estimated(&early_scene(), SchedulerAsk::Next);
+    assert_eq!(
+        offered(&estimated)[10..],
+        [
+            ("guess", SchedulerReason::EarlyGuessable),
+            ("none", SchedulerReason::EarlyUnestimated),
+        ]
+    );
+}
+
+#[test]
+fn early_cards_do_not_depend_on_input_order() {
+    for ask in ASKS {
+        let cards = early_scene();
+        let mut reversed = cards.clone();
+        reversed.reverse();
+        assert_eq!(
+            decide_estimated(&cards, ask),
+            decide_estimated(&reversed, ask),
+            "{ask:?}"
+        );
     }
 }

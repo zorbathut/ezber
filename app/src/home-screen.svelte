@@ -2,9 +2,12 @@
 import type { AppModel } from "./app-model.svelte";
 import {
   cardsText,
+  homeNewCardOffered,
   homeNotices,
   INDICATOR_NOTE,
   importPathInitial,
+  indicatorEfficiencyLines,
+  indicatorEstimating,
   indicatorHeadline,
   indicatorLines,
   intakeText,
@@ -67,7 +70,7 @@ const SETTINGS_GROUPS: readonly { readonly group: SettingsGroup; readonly headin
   {
     group: "efficiency",
     heading: "Efficiency cut-offs (the model's estimate, relative to a review at the threshold)",
-    note: "Not used yet: they wait for the model's estimate of efficiency.",
+    note: "Once the model's estimate is ready, they tell the three levels below a good time apart.",
   },
 ];
 
@@ -118,18 +121,18 @@ function count(value: number | undefined): string {
           <li>{line}</li>
         {/each}
       </ul>
+      <ul class="numbers" data-indicator-efficiency={indicatorEstimating(indicator.efficiency, status.efficiency_build) ? "estimating" : indicator.efficiency.kind}>
+        {#each indicatorEfficiencyLines(indicator.efficiency, status.efficiency_build, indicator.amount_min_minutes) as line, index (index)}
+          <li>{line}</li>
+        {/each}
+      </ul>
       {#if intake !== undefined}<p data-intake>{intake}</p>{/if}
+      <p class="muted" data-outlook={outlook.kind}>{cardsText(outlook.eligible)} scheduled by Ezber.</p>
       {#if outlook.kind === "ready"}
-        <p class="muted" data-outlook="ready">{cardsText(outlook.eligible)} scheduled by Ezber.</p>
         <button type="button" class="primary" data-action="start" disabled={busy} onclick={() => run(app.reviewStart(false))}>Start</button>
-        {#if outlook.new_available > 0 && outlook.ready > 0}
-          <button type="button" data-action="new-card" disabled={busy} onclick={() => run(app.reviewStart(true))}>New card ({outlook.new_available} available)</button>
-        {/if}
-      {:else}
-        <p class="muted" data-outlook="nothing">{cardsText(outlook.eligible)} scheduled by Ezber.</p>
-        {#if outlook.new_available > 0}
-          <button type="button" data-action="new-card" disabled={busy} onclick={() => run(app.reviewStart(true))}>New card ({outlook.new_available} available)</button>
-        {/if}
+      {/if}
+      {#if homeNewCardOffered(outlook)}
+        <button type="button" data-action="new-card" disabled={busy} onclick={() => run(app.reviewStart(true))}>New card ({outlook.new_available} available)</button>
       {/if}
       <p class="muted" data-indicator-note>{INDICATOR_NOTE}</p>
     {/if}

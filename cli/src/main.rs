@@ -146,9 +146,6 @@ enum Command {
     Next {
         #[command(flatten)]
         data: DataDir,
-        /// As if asked to work ahead: cards not yet due are on offer too, after everything else.
-        #[arg(long)]
-        ahead: bool,
     },
     /// Show the model's view of one card now.
     Predict {
@@ -158,7 +155,7 @@ enum Command {
         #[arg(long)]
         card: String,
     },
-    /// Run one whole review of the card the scheduler picks (or, with --new, a new card; with --ahead, working ahead), timing every step by the clock, and print the events it appended. The review is marked as scripted.
+    /// Run one whole review of the card the scheduler picks (or, with --new, a new card), timing every step by the clock, and print the events it appended. The review is marked as scripted.
     ReviewOnce {
         #[command(flatten)]
         data: DataDir,
@@ -170,9 +167,6 @@ enum Command {
         /// Ask for a new card, whatever is due.
         #[arg(long)]
         new: bool,
-        /// Ask to work ahead: a card not yet due when nothing else is on offer.
-        #[arg(long, conflicts_with = "new")]
-        ahead: bool,
         /// Mark the grade as a guess; refused with --reveal stuck.
         #[arg(long)]
         guessed: bool,
@@ -504,7 +498,7 @@ fn settings_text(settings: &Settings) -> String {
         .map(|(name, value)| format!("{name} {value}"))
         .collect();
     format!(
-        "{} (the scheduler's from {}, the indicator's from {}; the efficiency cut-offs do not yet set the level, only the minutes reported at each)",
+        "{} (the scheduler's from {}, the indicator's from {})",
         values.join(", "),
         source(&settings.scheduler_event_id),
         source(&settings.indicator_event_id)
@@ -1172,6 +1166,52 @@ fn model_default_run(data: &DataDir) -> Result<(), Failure> {
     model_print(&written.event)
 }
 
+/// What follows a command that changes the model or the settings: the efficiency table built for those in use (`efficiency_follow`), when there is a model.
+fn efficiency_follow_run(data: &DataDir) -> Result<(), Failure> {
+    let mut session = session_open(data, StoreOpenMode::Existing)?;
+    if session.status()?.model.is_none() {
+        return Ok(());
+    }
+    efficiency_follow(&mut session)
+}
+
+/// After a change of model or settings: builds the efficiency table for those in use when it is missing, stale or unreadable, saying so first, as it takes seconds; says why when none can be built.
+fn efficiency_follow(session: &mut Session) -> Result<(), Failure> {
+    let efficiency = session.efficiency_status()?;
+    match &efficiency.status {
+        EfficiencyStatus::Ready { .. } => Ok(()),
+        EfficiencyStatus::NotReady(EfficiencyNotReady::Unsupported { reason }) => {
+            eprintln!("no efficiency table for these settings: {reason}");
+            Ok(())
+        }
+        EfficiencyStatus::NotReady(not_ready) => {
+            eprintln!(
+                "building the efficiency table for the model and settings in use, as {}; this takes some seconds",
+                match not_ready {
+                    EfficiencyNotReady::Absent => "there is none".to_string(),
+                    other => efficiency_not_ready_text(other),
+                }
+            );
+            efficiency_build_report(session)
+        }
+    }
+}
+
+/// Builds the efficiency table for the model and settings in use on every processor, and reports where it stands.
+fn efficiency_build_report(session: &mut Session) -> Result<(), Failure> {
+    let threads = std::thread::available_parallelism()
+        .map_err(|error| Failure::Bug(Error::Internal(format!("counting processors: {error}"))))?;
+    let started = std::time::Instant::now();
+    let efficiency = session.efficiency_build(threads)?;
+    eprintln!(
+        "efficiency table built in {:.2} s on {threads} threads",
+        started.elapsed().as_secs_f64()
+    );
+    let mut out = String::new();
+    efficiency_status_text(&mut out, &efficiency);
+    stdout_write(&out)
+}
+
 fn fit_run(data: &DataDir, seeds: u64) -> Result<(), Failure> {
     let mut session = session_open(data, StoreOpenMode::Existing)?;
     let available = std::thread::available_parallelism()
@@ -1386,7 +1426,26 @@ fn offer_text(offer: &SchedulerOffer) -> String {
             format!("{reason}, predicted recall {predicted_recall:.4}")
         }
         SchedulerOffer::New { order } => format!("{reason}, order {order}"),
-        SchedulerOffer::Ahead {
+        SchedulerOffer::Early {
+            predicted_recall,
+            efficiency,
+        } => format!(
+            "{reason}, predicted recall {predicted_recall:.4}, efficiency {} (the model's estimate)",
+            percent_text(efficiency)
+        ),
+        SchedulerOffer::EarlyGuessable {
+            predicted_recall,
+            due_at_ms,
+            efficiency,
+        } => format!(
+            "{reason}, predicted recall {predicted_recall:.4}, due {}{}",
+            due_at_ms.map_or("never".to_string(), time_text),
+            efficiency.map_or(String::new(), |efficiency| format!(
+                ", efficiency {} (the model's estimate)",
+                percent_text(efficiency)
+            ))
+        ),
+        SchedulerOffer::EarlyUnestimated {
             predicted_recall,
             due_at_ms,
         } => format!(
@@ -1415,9 +1474,8 @@ fn wait_text(wait: SchedulerWait) -> String {
         ),
         SchedulerWait::Intake => "new, no room left in the day's target".to_string(),
         SchedulerWait::ReshowGap => "re-show gap".to_string(),
-        SchedulerWait::NotDue => "not due".to_string(),
-        SchedulerWait::AheadRecallHigh => {
-            format!("predicted recall not yet below {SCHEDULER_AHEAD_RECALL_MAX}")
+        SchedulerWait::RecallHigh => {
+            format!("not due, predicted recall not yet below {SCHEDULER_AHEAD_RECALL_MAX}")
         }
     }
 }
@@ -1507,21 +1565,37 @@ fn figure_beside(value: f64, decimals: usize, limits: &[f64]) -> String {
 }
 
 /// What is on offer now and when the next card not yet on offer comes, from the indicator's count and its next time: the one wording of it, so that the time is never read as that of the cards already on offer.
-fn indicator_offer_text(on_offer: usize, next_on_offer_ms: Option<i64>) -> String {
-    match (on_offer, next_on_offer_ms) {
-        (0, Some(at_ms)) => format!(
-            "nothing now; the next card comes on offer {}",
-            time_text(at_ms)
-        ),
-        (0, None) => {
-            "nothing now, and no reviewed card is waiting for a time to come on offer".to_string()
-        }
-        (cards, Some(at_ms)) => format!(
-            "{} now; the next card not yet on offer comes {}",
+/// What is on offer: the cards due, returning or new, and those not yet due, counted apart; and when the next card not on offer comes on offer.
+fn indicator_offer_text(on_offer: usize, not_due: usize, next_on_offer_ms: Option<i64>) -> String {
+    let now = match (on_offer, not_due) {
+        (0, 0) => "nothing now".to_string(),
+        (cards, 0) => format!("{} due, returning or new now", cards_text(cards)),
+        (0, not_due) => format!("{} not yet due now, nothing else", cards_text(not_due)),
+        (cards, not_due) => format!(
+            "{} due, returning or new and {} not yet due now",
             cards_text(cards),
+            cards_text(not_due)
+        ),
+    };
+    match next_on_offer_ms {
+        Some(at_ms) => format!(
+            "{now}; the next card not yet on offer comes {}",
             time_text(at_ms)
         ),
-        (cards, None) => format!("{} now", cards_text(cards)),
+        None => format!("{now}; no other reviewed card is waiting for a time to come on offer"),
+    }
+}
+
+/// An efficiency as a percentage of a review at the threshold.
+fn percent_text(efficiency: f64) -> String {
+    format!("{:.0}%", 100.0 * efficiency)
+}
+
+/// A level with its number, as the owner named them; the three lowest not told apart have none.
+fn level_numbered_text(level: IndicatorLevel) -> String {
+    match level.number() {
+        Some(number) => format!("{number} \"{}\"", level_text(level)),
+        None => level_text(level).to_string(),
     }
 }
 
@@ -1578,7 +1652,7 @@ fn efficiency_key_changes_text(changes: &[EfficiencyKeyPart]) -> String {
 /// Why there is no efficiency table, in a phrase.
 fn efficiency_not_ready_text(not_ready: &EfficiencyNotReady) -> String {
     match not_ready {
-        EfficiencyNotReady::Absent => "no table has been built (run efficiency-build)".to_string(),
+        EfficiencyNotReady::Absent => "the index holds none (none has been built, or the index has been rebuilt since, which leaves it out); it needs building: run `ezber-cli efficiency-build` with the same --data-dir".to_string(),
         EfficiencyNotReady::Stale { changes } => format!(
             "the table there was built for {} (run efficiency-build)",
             efficiency_key_changes_text(changes)
@@ -1604,9 +1678,9 @@ fn efficiency_status_text(out: &mut String, efficiency: &SessionEfficiency) {
     );
 }
 
-/// The efficiency of work not due: minutes at each of the settings' cut-offs, with and without the cards of the guessable kind; or why it is not estimated.
-fn efficiency_text(out: &mut String, efficiency: &IndicatorEfficiency, settings: &Settings) {
-    match efficiency {
+/// The efficiency of work not due: minutes at each of the settings' cut-offs of the cards not of the guessable kind, and those of the guessable kind left out; or why it is not estimated.
+fn efficiency_text(out: &mut String, indicator: &Indicator, settings: &Settings) {
+    match &indicator.efficiency {
         IndicatorEfficiency::NotReady(EfficiencyNotReady::Unsupported { reason }) => out_line!(
             out,
             "  efficiency of work not due: no efficiency estimate at this threshold ({reason}), so the levels below a good time are not told apart"
@@ -1615,7 +1689,8 @@ fn efficiency_text(out: &mut String, efficiency: &IndicatorEfficiency, settings:
             out,
             "  efficiency of work not due: estimating ({}), so the levels below a good time are not told apart",
             match not_ready {
-                EfficiencyNotReady::Absent => "no table for the model in use".to_string(),
+                EfficiencyNotReady::Absent =>
+                    "no table in the index; it needs building, with efficiency-build".to_string(),
                 EfficiencyNotReady::Stale { .. } =>
                     "the table is for another model or settings".to_string(),
                 EfficiencyNotReady::Unreadable { detail } =>
@@ -1664,32 +1739,29 @@ fn efficiency_text(out: &mut String, efficiency: &IndicatorEfficiency, settings:
                     String::new()
                 }
             );
-            for cutoff in [
-                settings.efficiency_good,
-                settings.efficiency_fair,
-                settings.efficiency_low,
-            ] {
-                let count = |with_guessable: bool| {
-                    efficient
-                        .cards
-                        .iter()
-                        .filter(|card| with_guessable || !card.guessable)
-                        .filter(|card| {
-                            card.efficiency
-                                .is_some_and(|efficiency| efficiency >= cutoff)
-                        })
-                        .count()
-                };
+            let Some(early) = indicator.amounts.early else {
                 out_line!(
                     out,
-                    "    at {:.0}% or better: {:.1} minutes ({}); without those passed on first sight and never failed on a later day: {:.1} minutes ({})",
-                    100.0 * cutoff,
-                    efficient.minutes_at_least(cutoff, true),
-                    cards_text(count(true)),
-                    efficient.minutes_at_least(cutoff, false),
-                    cards_text(count(false))
+                    "    internal error: the efficiency is estimated with no early work worked out"
+                );
+                return;
+            };
+            for band in [early.good, early.fair, early.low] {
+                out_line!(
+                    out,
+                    "    not due at {} or better: {} minutes ({}), the model's estimate",
+                    percent_text(band.cutoff),
+                    figure_beside(band.minutes, 1, &[settings.amount_min_minutes]),
+                    cards_text(band.cards)
                 );
             }
+            out_line!(
+                out,
+                "    left out, as they could be answered by guessing (passed on first sight, never failed on a later day): {} minutes ({}) at {} or better, the model's estimate",
+                figure_beside(early.guessable.minutes, 1, &[]),
+                cards_text(early.guessable.cards),
+                percent_text(early.guessable.cutoff)
+            );
             out_line!(
                 out,
                 "    cards passed on first sight and never failed on a later day, often guessed rather than known: {}",
@@ -1705,12 +1777,12 @@ fn indicator_text(out: &mut String, indicator: &Indicator, settings: &Settings) 
     match indicator.finishing {
         Some(finishing) => out_line!(
             out,
-            "indicator: finishing {} in learning, about {:.1} minutes (below a good time: {})",
+            "indicator: finishing {} (in their first day or returning after a lapse), about {:.1} minutes (below a good time: {})",
             cards_text(finishing.cards),
             finishing.minutes,
-            level_text(indicator.level)
+            level_numbered_text(indicator.level)
         ),
-        None => out_line!(out, "indicator: {}", level_text(indicator.level)),
+        None => out_line!(out, "indicator: {}", level_numbered_text(indicator.level)),
     }
     out_line!(
         out,
@@ -1790,7 +1862,11 @@ fn indicator_text(out: &mut String, indicator: &Indicator, settings: &Settings) 
     out_line!(
         out,
         "  on offer: {}",
-        indicator_offer_text(indicator.on_offer_cards, indicator.next_on_offer_ms)
+        indicator_offer_text(
+            indicator.on_offer_cards,
+            indicator.not_due_cards,
+            indicator.next_on_offer_ms
+        )
     );
     for deck in &indicator.decks {
         out_line!(
@@ -1824,7 +1900,7 @@ fn indicator_text(out: &mut String, indicator: &Indicator, settings: &Settings) 
             ),
         }
     );
-    efficiency_text(out, &indicator.efficiency, settings);
+    efficiency_text(out, indicator, settings);
     if indicator.caveat_long_range {
         out_line!(
             out,
@@ -1852,32 +1928,24 @@ fn counts_text<T>(items: &[T], key: impl Fn(&T) -> String) -> String {
 
 fn efficiency_build_run(data: &DataDir) -> Result<(), Failure> {
     let mut session = session_open(data, StoreOpenMode::ReadOnly)?;
-    let threads = std::thread::available_parallelism()
-        .map_err(|error| Failure::Bug(Error::Internal(format!("counting processors: {error}"))))?;
-    let started = std::time::Instant::now();
-    let efficiency = session.efficiency_build(threads)?;
-    eprintln!(
-        "efficiency table built in {:.2} s on {threads} threads",
-        started.elapsed().as_secs_f64()
-    );
-    let mut out = String::new();
-    efficiency_status_text(&mut out, &efficiency);
-    stdout_write(&out)
+    efficiency_build_report(&mut session)
 }
 
-fn next_run(data: &DataDir, ahead: bool) -> Result<(), Failure> {
+fn next_run(data: &DataDir) -> Result<(), Failure> {
     let mut session = session_open(data, StoreOpenMode::ReadOnly)?;
-    let ask = if ahead {
-        SchedulerAsk::Ahead
-    } else {
-        SchedulerAsk::Next
-    };
-    let outlook = session.peek(ask)?;
-    stdout_write(&next_text(&outlook, ahead))
+    let outlook = session.peek(SchedulerAsk::Next)?;
+    let indicator = outlook.indicator.clone().ok_or_else(|| {
+        Error::Internal("the scheduler's own choice has no indicator".to_string())
+    })?;
+    stdout_write(&next_text(
+        &outlook,
+        "the scheduler's own choice",
+        &indicator,
+    ))
 }
 
-/// What `next` prints for a decision.
-fn next_text(outlook: &SessionOutlook, ahead: bool) -> String {
+/// What `next` prints for a decision, with what was asked and the indicator at its moment.
+fn next_text(outlook: &SessionOutlook, asked: &str, indicator: &Indicator) -> String {
     let decision = &outlook.decision;
     let survey = &decision.survey;
     let mut out = String::new();
@@ -1885,15 +1953,7 @@ fn next_text(outlook: &SessionOutlook, ahead: bool) -> String {
     out_line!(out, "settings: {}", settings_text(&outlook.settings));
     out_line!(out, "model: event {}", outlook.model_fit_event_id);
     out_line!(out, "cards Ezber schedules: {}", outlook.eligible);
-    out_line!(
-        out,
-        "asked: {}",
-        if ahead {
-            "working ahead"
-        } else {
-            "the scheduler's own choice"
-        }
-    );
+    out_line!(out, "asked: {asked}");
     match &decision.choice {
         SchedulerChoice::Card(pick) => out_line!(
             out,
@@ -1912,9 +1972,7 @@ fn next_text(outlook: &SessionOutlook, ahead: bool) -> String {
             nothing.any_at_ms().map_or("never".to_string(), time_text)
         ),
     }
-    if let Some(indicator) = &outlook.indicator {
-        indicator_text(&mut out, indicator, &outlook.settings);
-    }
+    indicator_text(&mut out, indicator, &outlook.settings);
     out_line!(
         out,
         "lapse returns pending: {}",
@@ -2086,12 +2144,12 @@ fn review_once_grade(
     }
 }
 
-/// What `review-once` asks for; clap refuses `--new` with `--ahead`.
-fn review_once_ask(new: bool, ahead: bool) -> SchedulerAsk {
-    match (new, ahead) {
-        (true, _) => SchedulerAsk::New,
-        (false, true) => SchedulerAsk::Ahead,
-        (false, false) => SchedulerAsk::Next,
+/// What `review-once` asks for.
+fn review_once_ask(new: bool) -> SchedulerAsk {
+    if new {
+        SchedulerAsk::New
+    } else {
+        SchedulerAsk::Next
     }
 }
 
@@ -2113,8 +2171,7 @@ fn review_once_run(
     let before = session.store().events()?.len();
     let mut clock = ClockSystem;
     let next = match ask {
-        SchedulerAsk::Next => session.review_next(false)?,
-        SchedulerAsk::Ahead => session.review_ahead()?,
+        SchedulerAsk::Next => session.review_next()?,
         SchedulerAsk::New => session.review_new()?,
     };
     let card = match next {
@@ -2131,20 +2188,22 @@ fn review_once_run(
             ));
         }
         SessionNext::Presented(card) => card,
-        SessionNext::BelowGood(_) => {
-            return Err(Error::Internal(
-                "the review step stopped below a good time without being asked to".to_string(),
-            )
-            .into());
-        }
     };
+    let efficiency = card.scheduler.efficiency.as_ref();
     eprintln!(
-        "reviewing {} ({})",
+        "reviewing {} ({}{}) at {}",
         card.card_id,
         card.scheduler
             .pick_reason
             .as_ref()
-            .map_or("no reason", |reason| reason.as_str())
+            .map_or("no reason", |reason| reason.as_str()),
+        efficiency
+            .and_then(|efficiency| efficiency.card)
+            .map_or(String::new(), |card| format!(
+                ", efficiency {} (the model's estimate)",
+                percent_text(card)
+            )),
+        level_numbered_text(card.indicator.level),
     );
     session.review_shown(clock.now().time_ms)?;
     match grade {
@@ -2198,27 +2257,36 @@ fn run(command: &Command) -> Result<(), Failure> {
         Command::ExportEvents { data } => export_events_run(data),
         Command::Decks { data } => decks_run(data),
         Command::Handover { data, deck } => handover_run(data, *deck),
-        Command::Settings { data, change } => settings_run(data, &change.change()),
-        Command::ModelLoad { data, frozen } => model_load_run(data, frozen),
-        Command::Fit { data, seeds } => fit_run(data, *seeds),
-        Command::ModelDefault { data } => model_default_run(data),
+        Command::Settings { data, change } => {
+            let change = change.change();
+            settings_run(data, &change)?;
+            if change.is_empty() {
+                return Ok(());
+            }
+            efficiency_follow_run(data)
+        }
+        Command::ModelLoad { data, frozen } => {
+            model_load_run(data, frozen)?;
+            efficiency_follow_run(data)
+        }
+        Command::Fit { data, seeds } => {
+            fit_run(data, *seeds)?;
+            efficiency_follow_run(data)
+        }
+        Command::ModelDefault { data } => {
+            model_default_run(data)?;
+            efficiency_follow_run(data)
+        }
         Command::EfficiencyBuild { data } => efficiency_build_run(data),
-        Command::Next { data, ahead } => next_run(data, *ahead),
+        Command::Next { data } => next_run(data),
         Command::Predict { data, card } => predict_run(data, card),
         Command::ReviewOnce {
             data,
             reveal,
             grade,
             new,
-            ahead,
             guessed,
-        } => review_once_run(
-            data,
-            *reveal,
-            *grade,
-            review_once_ask(*new, *ahead),
-            *guessed,
-        ),
+        } => review_once_run(data, *reveal, *grade, review_once_ask(*new), *guessed),
         Command::Correct {
             data,
             review,
@@ -2321,16 +2389,19 @@ mod tests {
             &["settings", "--learning-confirm"],
             &["correct", "--review", "r", "--guessed", "maybe"],
             &["correct", "--review", "r", "--guessed"],
+            // Flags that ask to work ahead or set a floor are refused: every card that may be shown is on offer.
+            &["review-once", "--reveal", "show", "--grade", "3", "--ahead"],
             &[
                 "review-once",
                 "--reveal",
                 "show",
                 "--grade",
                 "3",
-                "--new",
-                "--ahead",
+                "--floor",
+                "2",
             ],
-            &["next", "--ahead", "yes"],
+            &["next", "--ahead"],
+            &["next", "--floor", "1"],
             &[
                 "review-once",
                 "--reveal",
@@ -2355,8 +2426,7 @@ mod tests {
             ],
             &["correct", "--review", "r", "--guessed", "false"],
             &["correct", "--review", "r", "--grade", "2"],
-            &["review-once", "--reveal", "show", "--grade", "3", "--ahead"],
-            &["next", "--ahead"],
+            &["next"],
             &[
                 "settings",
                 "--daily-target-minutes",
@@ -2372,24 +2442,14 @@ mod tests {
     }
 
     #[test]
-    fn review_once_and_next_ask_for_what_their_flags_say() {
+    fn review_once_asks_for_what_its_flags_say() {
         let ask = |args: &[&str]| match parse(args).unwrap().command {
-            Command::ReviewOnce { new, ahead, .. } => review_once_ask(new, ahead),
+            Command::ReviewOnce { new, .. } => review_once_ask(new),
             _ => panic!("not review-once"),
         };
         let base = ["review-once", "--reveal", "stuck"];
         assert_eq!(ask(&base), SchedulerAsk::Next);
         assert_eq!(ask(&[&base[..], &["--new"]].concat()), SchedulerAsk::New);
-        assert_eq!(
-            ask(&[&base[..], &["--ahead"]].concat()),
-            SchedulerAsk::Ahead
-        );
-        for (args, expected) in [(&["next"][..], false), (&["next", "--ahead"], true)] {
-            let Command::Next { ahead, .. } = parse(args).unwrap().command else {
-                panic!("not next")
-            };
-            assert_eq!(ahead, expected, "{args:?}");
-        }
     }
 
     #[test]
@@ -2544,9 +2604,7 @@ mod tests {
         model_load_run(&data, &frozen).unwrap_or_else(|_| panic!("model load"));
         let log = data.data_dir.join("ezber.db");
         let before = std::fs::read(&log).unwrap();
-        for ahead in [false, true] {
-            next_run(&data, ahead).unwrap_or_else(|_| panic!("next"));
-        }
+        next_run(&data).unwrap_or_else(|_| panic!("next"));
         assert_eq!(std::fs::read(&log).unwrap(), before);
     }
 
@@ -2587,7 +2645,7 @@ mod tests {
             .unwrap_or_else(|_| panic!("open"))
             .peek(SchedulerAsk::Next)
             .unwrap_or_else(|_| panic!("peek"));
-        let text = next_text(&outlook, false);
+        let text = next_text(&outlook, "", outlook.indicator.as_ref().unwrap());
         assert_eq!(outlook.decision.survey.learners().waiting, 1);
         for needle in ["learners:", "study:", "new cards that fit:"] {
             assert!(text.contains(needle), "{needle} in {text}");
@@ -2662,12 +2720,10 @@ mod tests {
             session_open(&data, StoreOpenMode::ReadOnly).unwrap_or_else(|_| panic!("open"));
         let mut status = String::new();
         status_indicator_text(&mut status, &mut session).unwrap_or_else(|_| panic!("status"));
-        let next = next_text(
-            &session
-                .peek(SchedulerAsk::Next)
-                .unwrap_or_else(|_| panic!("peek")),
-            false,
-        );
+        let outlook = session
+            .peek(SchedulerAsk::Next)
+            .unwrap_or_else(|_| panic!("peek"));
+        let next = next_text(&outlook, "", outlook.indicator.as_ref().unwrap());
         for text in [&status, &next] {
             for needle in [
                 "indicator: ",
@@ -2680,14 +2736,6 @@ mod tests {
                 assert!(text.contains(needle), "{needle} in {text}");
             }
         }
-        // Asked to work ahead, `next` has no indicator of its own to print.
-        let ahead = next_text(
-            &session
-                .peek(SchedulerAsk::Ahead)
-                .unwrap_or_else(|_| panic!("peek")),
-            true,
-        );
-        assert!(!ahead.contains("indicator: "), "{ahead}");
     }
 
     #[test]
@@ -2819,22 +2867,171 @@ mod tests {
     }
 
     #[test]
-    fn what_is_on_offer_reads_differently_for_cards_on_offer_a_next_time_and_neither() {
-        let texts = [
-            indicator_offer_text(41, Some(1_800_000_000_000)),
-            indicator_offer_text(41, None),
-            indicator_offer_text(0, Some(1_800_000_000_000)),
-            indicator_offer_text(0, None),
-        ];
-        for (index, text) in texts.iter().enumerate() {
+    fn what_is_on_offer_reads_differently_for_cards_due_cards_not_due_both_neither_and_a_next_time()
+    {
+        let mut texts = Vec::new();
+        for (on_offer, not_due) in [(41, 0), (0, 7), (41, 7), (0, 0)] {
+            for next_ms in [Some(1_800_000_000_000), None] {
+                texts.push((
+                    on_offer,
+                    not_due,
+                    indicator_offer_text(on_offer, not_due, next_ms),
+                ));
+            }
+        }
+        for (index, (_, _, text)) in texts.iter().enumerate() {
             assert!(!text.is_empty());
             assert!(
-                texts[index + 1..].iter().all(|other| other != text),
+                texts[index + 1..].iter().all(|(_, _, other)| other != text),
                 "{texts:?}"
             );
         }
-        // With cards on offer it says how many; the time it gives is never that of the next card.
-        assert!(texts[0].contains(&cards_text(41)) && texts[1].contains(&cards_text(41)));
-        assert!(!texts[2].contains(&cards_text(0)));
+        // Each count on offer is said; with cards not due on offer, it never reads as nothing on offer.
+        for (on_offer, not_due, text) in &texts {
+            for count in [on_offer, not_due] {
+                if *count > 0 {
+                    assert!(text.contains(&cards_text(*count)), "{text}");
+                }
+            }
+            if *not_due > 0 {
+                assert_ne!(
+                    text,
+                    &texts.last().unwrap().2,
+                    "cards not due on offer read differently from nothing"
+                );
+            }
+        }
+    }
+
+    fn recipe_small() -> ezber_core::efficiency::EfficiencyRecipe {
+        ezber_core::efficiency::EfficiencyRecipe {
+            deck_cards: 30,
+            deck_days: 20,
+            deck_new_per_day: 10,
+            deck_new_days: 3,
+            deck_seed: 777,
+            sample_days: vec![1, 7, 19],
+            cell_states_max: 2,
+            cell_draw_seed: 6,
+            cell_draw_share: 0.5,
+            replicates: 1,
+            replicate_seed: 11,
+            horizon_days: 30,
+        }
+    }
+
+    #[test]
+    fn a_change_of_model_or_settings_is_followed_by_the_table_built_for_them() {
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir {
+            data_dir: root.path().join("data"),
+        };
+        fixture_copy(&data.data_dir);
+        handover_run(&data, 1_700_000_000_001).unwrap_or_else(|_| panic!("handover"));
+        model_default_run(&data).unwrap_or_else(|_| panic!("model-default"));
+        let mut session =
+            session_open(&data, StoreOpenMode::Existing).unwrap_or_else(|_| panic!("open"));
+        session.efficiency_recipe_set(recipe_small());
+        let status = |session: &mut Session| {
+            session
+                .efficiency_status()
+                .unwrap_or_else(|_| panic!("status"))
+                .status
+        };
+        assert_eq!(
+            status(&mut session),
+            EfficiencyStatus::NotReady(EfficiencyNotReady::Absent)
+        );
+        efficiency_follow(&mut session).unwrap_or_else(|_| panic!("follow"));
+        assert!(matches!(
+            status(&mut session),
+            EfficiencyStatus::Ready { .. }
+        ));
+        // Ready: nothing to do.
+        efficiency_follow(&mut session).unwrap_or_else(|_| panic!("follow"));
+        let change = |session: &mut Session, change: SettingsChange| {
+            session
+                .settings_set(&change)
+                .unwrap_or_else(|_| panic!("settings"));
+        };
+        change(
+            &mut session,
+            SettingsChange {
+                reshow_gap_ms: Some(61_000),
+                ..Default::default()
+            },
+        );
+        assert!(matches!(
+            status(&mut session),
+            EfficiencyStatus::NotReady(EfficiencyNotReady::Stale { .. })
+        ));
+        efficiency_follow(&mut session).unwrap_or_else(|_| panic!("follow"));
+        assert!(matches!(
+            status(&mut session),
+            EfficiencyStatus::Ready { .. }
+        ));
+        // None can be built: said, and nothing built.
+        change(
+            &mut session,
+            SettingsChange {
+                recall_threshold: Some(0.99),
+                ..Default::default()
+            },
+        );
+        efficiency_follow(&mut session).unwrap_or_else(|_| panic!("follow"));
+        assert!(matches!(
+            status(&mut session),
+            EfficiencyStatus::NotReady(EfficiencyNotReady::Unsupported { .. })
+        ));
+    }
+
+    #[test]
+    fn review_once_reviews_below_a_good_time_too() {
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir {
+            data_dir: root.path().join("data"),
+        };
+        fixture_copy(&data.data_dir);
+        handover_run(&data, 1_700_000_000_001).unwrap_or_else(|_| panic!("handover"));
+        model_default_run(&data).unwrap_or_else(|_| panic!("model-default"));
+        let mut session =
+            session_open(&data, StoreOpenMode::ReadOnly).unwrap_or_else(|_| panic!("open"));
+        let indicator = session
+            .peek(SchedulerAsk::Next)
+            .unwrap_or_else(|_| panic!("peek"))
+            .indicator
+            .unwrap();
+        drop(session);
+        let count = || {
+            store_open(&data, StoreOpenMode::ReadOnly)
+                .unwrap_or_else(|_| panic!("open"))
+                .events()
+                .unwrap()
+                .len()
+        };
+        let before = count();
+        review_once_run(&data, RevealArg::Show, Some(3), SchedulerAsk::Next, false)
+            .unwrap_or_else(|_| panic!("review-once"));
+        assert!(!indicator.level.good_or_better(), "{:?}", indicator.level);
+        assert_eq!(count() - before, 1, "the review is written");
+    }
+
+    #[test]
+    fn every_level_reads_differently_with_its_number() {
+        let levels = [
+            IndicatorLevel::WorkNow,
+            IndicatorLevel::GoodTime,
+            IndicatorLevel::TakeItOrLeaveIt,
+            IndicatorLevel::TimeToBurn,
+            IndicatorLevel::Stop,
+            IndicatorLevel::BelowGood,
+        ];
+        let mut texts: Vec<String> = levels
+            .iter()
+            .map(|level| level_numbered_text(*level))
+            .collect();
+        texts.sort();
+        texts.dedup();
+        assert_eq!(texts.len(), levels.len());
     }
 }

@@ -40,6 +40,16 @@ export type CardProblem = { card_id: string, reason: string, };
 export type DeckHandoverRequest = { deck_id: number, };
 
 /**
+ * The app's building of the efficiency table for the model and settings in use, which it starts by itself whenever the table is missing, stale or unreadable (`efficiency_build`).
+ */
+export type EfficiencyBuild = { "kind": "idle" } | { "kind": "running" } | { "kind": "failed" };
+
+/**
+ * Why the efficiency table for the model and settings in use is not ready (`ezber_core::efficiency::EfficiencyNotReady`).
+ */
+export type EfficiencyNotReadyWhy = "absent" | "stale" | "unreadable" | "unsupported";
+
+/**
  * Whether an error is the user's to act on (`user`), a review step the session was not ready for (`transition`: the front end out of step with the core), or a bug (`internal`).
  */
 export type ErrorKind = "user" | "transition" | "internal";
@@ -97,9 +107,13 @@ finishing?: IndicatorFinishing,
  */
 returning_soon?: IndicatorReturning, 
 /**
- * Every card on offer for the scheduler's own choice: due, returning and new.
+ * The cards on offer for the scheduler's own choice that are due, returning or new.
  */
-on_offer_cards: number, memory_saving_minutes: number, memory_saving_cards: number, amount_min_minutes: number, amount_max_minutes: number, urgent_minutes: number, urgent_cards: number, 
+on_offer_cards: number, 
+/**
+ * The cards on offer for the scheduler's own choice that are not yet due, which it offers after all of those.
+ */
+not_due_cards: number, memory_saving_minutes: number, memory_saving_cards: number, amount_min_minutes: number, amount_max_minutes: number, urgent_minutes: number, urgent_cards: number, 
 /**
  * At least this much urgent work makes it time to work now.
  */
@@ -109,9 +123,9 @@ urgent_minutes_min: number, reference: IndicatorReference,
  */
 new_fit_cards: number, new_fit_minutes: number, 
 /**
- * Whether the efficiency of work not due is estimated: the efficiency table for the model and settings in use is built and gives a reference minute. The three lowest levels are not yet told apart either way.
+ * The model's estimate of the efficiency of work not due, which tells the three lowest levels apart; or why there is none.
  */
-efficiency_estimated: boolean, 
+efficiency: IndicatorEfficiency, 
 /**
  * Card-days lost by waiting one more day, and what is held in cards' worth (recall now summed over every card with a memory); the share is absent when nothing is held.
  */
@@ -121,7 +135,7 @@ cost_day_card_days: number, holdings_cards: number, cost_day_share?: number,
  */
 cost_half_cards: number, cost_half_card_ids: Array<string>, 
 /**
- * When the next reviewed card not on offer now comes on offer; absent if none waits for a time.
+ * When the next reviewed card not on offer now comes on offer, due or not; absent if none waits for a time.
  */
 next_on_offer_ms?: number, 
 /**
@@ -140,9 +154,19 @@ export type IndicatorAnswerSeconds = { recalled: number, not_recalled: number, s
 observations_min: number, };
 
 /**
+ * Cards not due of one kind at or above an efficiency cut-off, and their expected minutes (`ezber_core::indicator::IndicatorBand`).
+ */
+export type IndicatorBand = { cutoff: number, cards: number, minutes: number, };
+
+/**
  * A deck's cards not yet seen, and how long they last at the last `rate_days` days' intake (absent when none were introduced then).
  */
 export type IndicatorDeck = { deck_id: number, name: string, cards_left: number, introduced_recent: number, rate_days: number, days_left?: number, };
+
+/**
+ * The model's estimate of the efficiency of work not due (`ezber_core::indicator::IndicatorEfficiency`).
+ */
+export type IndicatorEfficiency = { "kind": "not-ready", why: EfficiencyNotReadyWhy, detail: string, } | { "kind": "unreferenced", grid_states: number, over: ReferenceOver, detail: string, } | { "kind": "ready", reference: number, reference_states: number, over: ReferenceOver, grid_states: number, good: IndicatorBand, fair: IndicatorBand, low: IndicatorBand, guessable: IndicatorBand, };
 
 /**
  * Cards in their first day being finished in a sitting, which the display shows in place of a level below a good time.
@@ -150,14 +174,14 @@ export type IndicatorDeck = { deck_id: number, name: string, cards_left: number,
 export type IndicatorFinishing = { cards: number, minutes: number, };
 
 /**
- * The usefulness indicator's level (`ezber_core::indicator::IndicatorLevel`): the owner's five, and `below-good` until the three lowest can be told apart. A closed set: the core computes it now.
+ * The usefulness indicator's level (`ezber_core::indicator::IndicatorLevel`): the owner's five, and `below-good` while the three lowest cannot be told apart (the efficiency of work not due is not estimated). A closed set: the core computes it now.
  */
 export type IndicatorLevel = "work-now" | "good-time" | "take-it-or-leave-it" | "time-to-burn" | "stop" | "below-good";
 
 /**
- * The reference rate the urgent cut-off is a multiple of: the median over `cards` cards, with the cut-off it gives (the rate at or above which a due card is urgent), or unknown with too few.
+ * The reference rate the urgent cut-off is a multiple of: the median over `cards` cards (or grid states, as `over` says), with the cut-off it gives (the rate at or above which a due card is urgent), or unknown and why.
  */
-export type IndicatorReference = { "kind": "known", u_ref: number, cards: number, urgent_cutoff: number, } | { "kind": "unknown", cards: number, cards_min: number, };
+export type IndicatorReference = { "kind": "known", u_ref: number, cards: number, urgent_cutoff: number, over: ReferenceOver, } | { "kind": "unknown", cards: number, cards_min: number, over: ReferenceOver, why: ReferenceUnknownWhy, };
 
 /**
  * Returning cards waiting (lapse returns, re-shows, confirmations), and when the first comes back.
@@ -207,6 +231,16 @@ export type OutlookIntake = { study_minutes: number, target_minutes: number, lea
 export type OutlookLearners = { on_offer: number, waiting: number, first_at_ms?: number, };
 
 /**
+ * What a reference (the reference rate of urgency, or the reference minute of efficiency) was taken over (`ezber_core::indicator::IndicatorReferenceKind`): the collection's cards, or the efficiency table's grid states, the model's own, when the collection had only `collection_cards` (fewer than `collection_min`).
+ */
+export type ReferenceOver = { "kind": "collection" } | { "kind": "model-grid", collection_cards: number, collection_min: number, };
+
+/**
+ * Why there is no reference rate (`ezber_core::indicator::IndicatorReferenceUnknown`).
+ */
+export type ReferenceUnknownWhy = { "kind": "too-few" } | { "kind": "not-positive", median: number, };
+
+/**
  * "Show answer" (an unaided attempt) or "I'm stuck".
  */
 export type RevealButton = "show" | "stuck";
@@ -241,11 +275,15 @@ question_document: string, question_sounds: Array<MediaSound>, pick: ReviewPick,
  */
 predicted_recall?: number, rank?: number, 
 /**
+ * Its efficiency, the model's estimate, for a card not yet due that has one: relative to a review at the recall threshold.
+ */
+efficiency?: number, 
+/**
  * Cards ready for review at the decision: lapse returns, learners and due cards on offer, as Home counts them.
  */
 ready: number, 
 /**
- * Whether the user's request chose the card: a new card asked for, or a card worked ahead.
+ * Whether the user's request chose the card: a new card asked for.
  */
 user_override: boolean, 
 /**
@@ -286,13 +324,7 @@ answered_ms: number,
  */
 guessed: boolean, focus_lapses: Array<FocusLapse>, };
 
-export type ReviewNext = { "kind": "presented", card: ReviewCard, } | { "kind": "nothing", next_at_ms?: number, new_available: number, lapse_returns_pending: number, lapse_return_first_at_ms?: number, learners: OutlookLearners, intake: OutlookIntake, indicator: Indicator, } | { "kind": "below-good", indicator: Indicator, };
-
-export type ReviewNextRequest = { 
-/**
- * Whether a moment below a good time, with no first day being finished, puts no card up and says so instead (`ReviewNext::BelowGood`).
- */
-stop_below_good: boolean, };
+export type ReviewNext = { "kind": "presented", card: ReviewCard, } | { "kind": "nothing", next_at_ms?: number, new_available: number, lapse_returns_pending: number, lapse_return_first_at_ms?: number, learners: OutlookLearners, intake: OutlookIntake, indicator: Indicator, };
 
 /**
  * Whether the scheduler picked a card to review or a new one.
@@ -328,7 +360,7 @@ guessed: boolean, };
 /**
  * Why the card was picked. A closed set: the scheduler computes it now, so no word from the log reaches it.
  */
-export type ReviewReason = "lapse-return" | "learning" | "learning-confirm" | "learning-followup" | "due" | "new" | "ahead";
+export type ReviewReason = "lapse-return" | "learning" | "learning-confirm" | "learning-followup" | "due" | "new" | "early" | "early-guessable" | "early-unestimated";
 
 export type ReviewRevealRequest = { button: RevealButton, 
 /**
@@ -378,7 +410,11 @@ unsupported: Array<StatusUnsupported>, conflicts_kept: number, conflicts_dropped
 /**
  * Cards scheduled but left out of the indicator's reference rate: their value when they next come due cannot be worked out.
  */
-cards_unreferenced: Array<CardProblem>, notices: Array<CardNotice>, events_unknown: number, events_unreadable: Array<EventUnreadable>, outlook: StatusOutlook, };
+cards_unreferenced: Array<CardProblem>, notices: Array<CardNotice>, events_unknown: number, events_unreadable: Array<EventUnreadable>, outlook: StatusOutlook, 
+/**
+ * Where the app's building of the efficiency table stands.
+ */
+efficiency_build: EfficiencyBuild, };
 
 export type StatusCardLeft = { card_id: string, deck_id: number, 
 /**
@@ -506,7 +542,7 @@ returning_next_at_ms?: number, anomalies: Array<SchedulerAnomaly>, cards_exclude
 
 export type StatusSettings = { recall_threshold: number, reshow_gap_ms: number, learning_confirm: LearningConfirm, 
 /**
- * The usefulness indicator's settings (see `ezber_core::settings::Settings`); the efficiency cut-offs do not yet set the level.
+ * The usefulness indicator's settings (see `ezber_core::settings::Settings`).
  */
 amount_min_minutes: number, amount_max_minutes: number, 
 /**
@@ -524,13 +560,12 @@ export type StatusUnsupported = { reason: string, cards: number, };
 export type Commands = {
   app_info: { request: null; response: AppInfo };
   status: { request: null; response: Status };
-  review_ahead: { request: null; response: ReviewNext };
+  review_next: { request: null; response: ReviewNext };
   review_new: { request: null; response: ReviewNext };
   review_previous: { request: null; response: ReviewPrevious };
   import_run: { request: ImportRunRequest; response: ImportRun };
   deck_handover: { request: DeckHandoverRequest; response: EventWritten };
   settings_set: { request: SettingsSetRequest; response: EventWritten };
-  review_next: { request: ReviewNextRequest; response: ReviewNext };
   review_shown: { request: ReviewShownRequest; response: null };
   review_reveal: { request: ReviewRevealRequest; response: ReviewAnswer };
   review_grade: { request: ReviewGradeRequest; response: EventWritten };
@@ -546,13 +581,12 @@ export type CommandName = keyof Commands;
 export const COMMAND_NAMES: readonly CommandName[] = [
   "app_info",
   "status",
-  "review_ahead",
+  "review_next",
   "review_new",
   "review_previous",
   "import_run",
   "deck_handover",
   "settings_set",
-  "review_next",
   "review_shown",
   "review_reveal",
   "review_grade",

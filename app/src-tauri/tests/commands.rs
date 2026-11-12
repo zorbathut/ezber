@@ -5,10 +5,10 @@ use ezber_app::commands;
 use ezber_app::dto::{
     DeckHandoverRequest, ErrorKind, ErrorReport, FocusLapse, ImportRunRequest, ImportSnapshot,
     ModelDue, ModelKind, RevealButton, ReviewAbandonRequest, ReviewAbandoned, ReviewCard,
-    ReviewContinueRequest, ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewNextRequest,
-    ReviewPick, ReviewPrevious, ReviewRevealRequest, ReviewShownRequest, SettingsSetRequest,
-    StatusOutlook,
+    ReviewContinueRequest, ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPick,
+    ReviewPrevious, ReviewRevealRequest, ReviewShownRequest, SettingsSetRequest, StatusOutlook,
 };
+use ezber_app::efficiency_build::{EfficiencyRunner, efficiency_runner_default};
 use ezber_app::media_scheme::{MEDIA_BASE_URL, media_respond};
 use ezber_core::event::{EventBody, EventReview};
 use ezber_core::store_event::EventRecord;
@@ -26,6 +26,7 @@ fn state_open(scene: &SessionScene, scripted: bool, backup_every_writes: u32) ->
         Box::new(RandomFake::new(11)),
         scripted,
         backup_every_writes,
+        None,
         None,
     )
     .expect("the app state opens")
@@ -77,9 +78,6 @@ fn review_of(event: &EventRecord) -> EventReview {
 
 fn card(next: ReviewNext) -> ReviewCard {
     match next {
-        ReviewNext::BelowGood { indicator } => {
-            panic!("not asked to stop below a good time, got {indicator:?}")
-        }
         ReviewNext::Presented { card } => card,
         ReviewNext::Nothing { .. } => panic!("expected a card"),
     }
@@ -305,7 +303,7 @@ fn status_carries_the_mark_of_a_frozen_file_added_after_analysis() {
 fn show_answer_then_grade_writes_one_review_with_the_front_end_times_and_the_app_as_client() {
     let scene = SessionScene::new();
     let state = state_ready(&scene);
-    let card = card(commands::review_next(&state, NEXT).unwrap());
+    let card = card(commands::review_next(&state).unwrap());
     assert_eq!(card.card_id, format!("anki:{REVIEW_CARD_LEARNED}"));
     assert_eq!(
         (
@@ -448,7 +446,7 @@ fn undo_shows_the_previous_card_and_corrects_its_grade() {
         commands::review_previous(&state).unwrap(),
         ReviewPrevious::Nothing
     );
-    card(commands::review_next(&state, NEXT).unwrap());
+    card(commands::review_next(&state).unwrap());
     commands::review_shown(&state, ReviewShownRequest { shown_ms: 1 }).unwrap();
     commands::review_reveal(
         &state,
@@ -510,7 +508,7 @@ fn abandoning_writes_what_the_core_writes_and_closing_abandons_a_card_left_up() 
         .unwrap(),
         ReviewAbandoned::Nothing
     );
-    card(commands::review_next(&state, NEXT).unwrap());
+    card(commands::review_next(&state).unwrap());
     commands::review_shown(&state, ReviewShownRequest { shown_ms: 100 }).unwrap();
     match commands::review_abandon(
         &state,
@@ -625,7 +623,7 @@ fn errors_cross_as_reports_with_their_kind_and_code() {
         (settings.kind, settings.code.as_str()),
         (ErrorKind::User, "settings-invalid")
     );
-    let model = error_of(commands::review_next(&state, NEXT));
+    let model = error_of(commands::review_next(&state));
     assert_eq!(
         (model.kind, model.code.as_str()),
         (ErrorKind::User, "model-none")
@@ -747,7 +745,7 @@ fn sounds_come_with_the_urls_the_media_scheme_serves() {
     note.fields[1] = "book[sound:book.ogg]".to_string();
     let scene = SessionScene::with_fixture(&fixture);
     let state = state_ready(&scene);
-    let card = card(commands::review_next(&state, NEXT).unwrap());
+    let card = card(commands::review_next(&state).unwrap());
     assert_eq!(card.question_sounds.len(), 1);
     assert_eq!(card.question_sounds[0].name, "ki tap.mp3");
     assert_eq!(
@@ -780,7 +778,7 @@ fn nothing_due_says_when_and_counts_new_cards() {
     let state = state_ready(&scene);
     // Review the learned card and both new cards; then nothing is due until a re-show gap or a crossing.
     for _ in 0..3 {
-        card(commands::review_next(&state, NEXT).unwrap());
+        card(commands::review_next(&state).unwrap());
         commands::review_shown(&state, ReviewShownRequest { shown_ms: 1 }).unwrap();
         commands::review_reveal(
             &state,
@@ -803,10 +801,7 @@ fn nothing_due_says_when_and_counts_new_cards() {
         )
         .unwrap();
     }
-    match commands::review_next(&state, NEXT).unwrap() {
-        ReviewNext::BelowGood { indicator } => {
-            panic!("not asked to stop below a good time, got {indicator:?}")
-        }
+    match commands::review_next(&state).unwrap() {
         ReviewNext::Nothing {
             next_at_ms,
             new_available,
@@ -824,7 +819,7 @@ fn nothing_due_says_when_and_counts_new_cards() {
 fn undo_says_what_the_previous_review_recorded_and_follows_its_corrections() {
     let scene = SessionScene::new();
     let state = state_ready(&scene);
-    card(commands::review_next(&state, NEXT).unwrap());
+    card(commands::review_next(&state).unwrap());
     commands::review_shown(&state, ReviewShownRequest { shown_ms: 1 }).unwrap();
     commands::review_reveal(
         &state,
@@ -873,7 +868,7 @@ fn undo_says_what_the_previous_review_recorded_and_follows_its_corrections() {
 fn closing_twice_does_the_work_once() {
     let scene = SessionScene::new();
     let state = state_ready(&scene);
-    card(commands::review_next(&state, NEXT).unwrap());
+    card(commands::review_next(&state).unwrap());
     commands::review_shown(&state, ReviewShownRequest { shown_ms: 1 }).unwrap();
     let first = commands::close(&state);
     assert_eq!(first.len(), 2, "abandon and backup: {first:?}");
@@ -888,7 +883,7 @@ fn a_panic_in_a_command_becomes_an_internal_error_and_a_poisoned_session_is_expl
     let state = state_ready(&scene);
     let panicked = commands::guarded(&state, |_| -> Result<(), ErrorReport> { panic!("a bug") });
     assert_eq!(panicked.unwrap_err().kind, ErrorKind::Internal);
-    card(commands::review_next(&state, NEXT).unwrap());
+    card(commands::review_next(&state).unwrap());
     commands::review_shown(&state, ReviewShownRequest { shown_ms: 1 }).unwrap();
     let poisoning = commands::guarded(&state, |state| -> Result<(), ErrorReport> {
         state.with_session(|_| panic!("a bug while holding the session"))
@@ -922,7 +917,7 @@ fn a_panic_in_a_command_becomes_an_internal_error_and_a_poisoned_session_is_expl
 fn two_review_steps_at_once_never_interleave() {
     let scene = SessionScene::new();
     let state = std::sync::Arc::new(state_ready(&scene));
-    card(commands::review_next(&state, NEXT).unwrap());
+    card(commands::review_next(&state).unwrap());
     commands::review_shown(&state, ReviewShownRequest { shown_ms: 1 }).unwrap();
     commands::review_reveal(
         &state,
@@ -973,7 +968,7 @@ fn two_review_steps_at_once_never_interleave() {
 fn a_grade_carries_its_guess_mark_and_undo_can_change_the_mark_alone() {
     let scene = SessionScene::new();
     let state = state_ready(&scene);
-    card(commands::review_next(&state, NEXT).unwrap());
+    card(commands::review_next(&state).unwrap());
     commands::review_shown(&state, ReviewShownRequest { shown_ms: 1 }).unwrap();
     commands::review_reveal(
         &state,
@@ -1036,7 +1031,7 @@ fn a_grade_carries_its_guess_mark_and_undo_can_change_the_mark_alone() {
 fn a_stuck_press_cannot_be_marked_a_guess_until_it_is_graded() {
     let scene = SessionScene::new();
     let state = state_ready(&scene);
-    card(commands::review_next(&state, NEXT).unwrap());
+    card(commands::review_next(&state).unwrap());
     commands::review_shown(&state, ReviewShownRequest { shown_ms: 1 }).unwrap();
     commands::review_reveal(
         &state,
@@ -1208,16 +1203,13 @@ fn a_lapse_return_crosses_with_its_reason_and_nothing_says_when_it_comes() {
     use ezber_app::dto::ReviewReason;
     let scene = scene_learned_only();
     let state = state_ready(&scene);
-    let due = card(commands::review_next(&state, NEXT).unwrap());
+    let due = card(commands::review_next(&state).unwrap());
     assert_eq!(
         (due.pick, due.reason, due.user_override),
         (ReviewPick::Review, ReviewReason::Due, false)
     );
     grade_up(&state, 1);
-    let first_at_ms = match commands::review_next(&state, NEXT).unwrap() {
-        ReviewNext::BelowGood { indicator } => {
-            panic!("not asked to stop below a good time, got {indicator:?}")
-        }
+    let first_at_ms = match commands::review_next(&state).unwrap() {
         ReviewNext::Nothing {
             next_at_ms,
             new_available,
@@ -1253,7 +1245,7 @@ fn a_lapse_return_crosses_with_its_reason_and_nothing_says_when_it_comes() {
         StatusOutlook::Ready { ready, .. } => ready,
         other => panic!("expected a card ready, got {other:?}"),
     };
-    let back = card(commands::review_next(&state, NEXT).unwrap());
+    let back = card(commands::review_next(&state).unwrap());
     assert_eq!(
         (back.pick, back.reason, back.user_override, back.rank),
         (ReviewPick::Review, ReviewReason::LapseReturn, false, None)
@@ -1262,41 +1254,6 @@ fn a_lapse_return_crosses_with_its_reason_and_nothing_says_when_it_comes() {
         (ready_home, back.ready),
         (1, 1),
         "a lapse return is a card ready, on Home and on the card alike"
-    );
-}
-
-#[test]
-fn working_ahead_is_its_own_command_and_says_so() {
-    use ezber_app::dto::ReviewReason;
-    let scene = scene_learned_only();
-    let state = state_ready(&scene);
-    card(commands::review_next(&state, NEXT).unwrap());
-    grade_up(&state, 3);
-    let ahead_at_ms = match commands::review_ahead(&state).unwrap() {
-        ReviewNext::BelowGood { indicator } => {
-            panic!("not asked to stop below a good time, got {indicator:?}")
-        }
-        ReviewNext::Nothing { next_at_ms, .. } => {
-            next_at_ms.expect("the card comes on offer ahead")
-        }
-        ReviewNext::Presented { card } => panic!("just reviewed, got {card:?}"),
-    };
-    scene.clock.set(ahead_at_ms);
-    assert!(matches!(
-        commands::review_next(&state, NEXT).unwrap(),
-        ReviewNext::Nothing { .. }
-    ));
-    let ahead = card(commands::review_ahead(&state).unwrap());
-    assert_eq!(
-        (ahead.pick, ahead.reason, ahead.user_override, ahead.rank),
-        (ReviewPick::Review, ReviewReason::Ahead, true, None)
-    );
-    assert!(ahead.predicted_recall.is_some());
-    grade_up(&state, 3);
-    let review = review_of(events(&state).last().unwrap());
-    assert_eq!(
-        review.scheduler.pick_reason,
-        Some(ezber_core::event::EventSchedulerReason::Ahead)
     );
 }
 
@@ -1311,13 +1268,10 @@ fn a_learner_crosses_with_its_reason_and_nothing_says_how_many_wait_and_when_the
         fixture
     });
     let state = state_ready(&scene);
-    let new = card(commands::review_next(&state, NEXT).unwrap());
+    let new = card(commands::review_next(&state).unwrap());
     assert_eq!(new.reason, ReviewReason::New);
     grade_up(&state, 1);
-    let first_at_ms = match commands::review_next(&state, NEXT).unwrap() {
-        ReviewNext::BelowGood { indicator } => {
-            panic!("not asked to stop below a good time, got {indicator:?}")
-        }
+    let first_at_ms = match commands::review_next(&state).unwrap() {
         ReviewNext::Nothing {
             next_at_ms,
             learners,
@@ -1346,7 +1300,7 @@ fn a_learner_crosses_with_its_reason_and_nothing_says_how_many_wait_and_when_the
         StatusOutlook::Ready { ready, .. } => ready,
         other => panic!("expected a card ready, got {other:?}"),
     };
-    let back = card(commands::review_next(&state, NEXT).unwrap());
+    let back = card(commands::review_next(&state).unwrap());
     assert_eq!(
         (back.pick, back.reason, back.user_override),
         (ReviewPick::Review, ReviewReason::Learning, false)
@@ -1358,17 +1312,14 @@ fn a_learner_crosses_with_its_reason_and_nothing_says_how_many_wait_and_when_the
     );
     // Passed: its confirmation, after its delay.
     grade_up(&state, 3);
-    let confirm_at_ms = match commands::review_next(&state, NEXT).unwrap() {
-        ReviewNext::BelowGood { indicator } => {
-            panic!("not asked to stop below a good time, got {indicator:?}")
-        }
+    let confirm_at_ms = match commands::review_next(&state).unwrap() {
         ReviewNext::Nothing { learners, .. } => {
             learners.first_at_ms.expect("the confirmation comes")
         }
         ReviewNext::Presented { card } => panic!("expected nothing yet, got {card:?}"),
     };
     scene.clock.set(confirm_at_ms);
-    let confirm = card(commands::review_next(&state, NEXT).unwrap());
+    let confirm = card(commands::review_next(&state).unwrap());
     assert_eq!(confirm.reason, ReviewReason::LearningConfirm);
 }
 
@@ -1385,12 +1336,9 @@ fn a_new_card_can_be_asked_for_while_the_day_s_target_holds_new_cards_back() {
     )
     .unwrap();
     // The learned card is due; then nothing, the new cards held back by the target, but on offer when asked for.
-    card(commands::review_next(&state, NEXT).unwrap());
+    card(commands::review_next(&state).unwrap());
     grade_up(&state, 3);
-    match commands::review_next(&state, NEXT).unwrap() {
-        ReviewNext::BelowGood { indicator } => {
-            panic!("not asked to stop below a good time, got {indicator:?}")
-        }
+    match commands::review_next(&state).unwrap() {
         ReviewNext::Nothing {
             new_available,
             intake,
@@ -1474,11 +1422,6 @@ fn the_target_is_zero_or_at_least_a_first_day() {
     }
 }
 
-/// The review step not asked to stop below a good time.
-const NEXT: ReviewNextRequest = ReviewNextRequest {
-    stop_below_good: false,
-};
-
 /// What Home reads of the indicator now.
 fn home_indicator(state: &AppState) -> ezber_app::dto::Indicator {
     match commands::status(state).unwrap().outlook {
@@ -1508,8 +1451,11 @@ fn the_indicator_crosses_with_the_status_and_each_card_and_agrees_with_the_recor
         IndicatorReference::Known { cards: 41, .. }
     ));
     assert!(home.urgent_minutes >= 1.0 && home.caveat_long_range);
-    assert!(!home.efficiency_estimated);
-    let up = card(commands::review_next(&state, NEXT).unwrap());
+    assert!(matches!(
+        home.efficiency,
+        ezber_app::dto::IndicatorEfficiency::NotReady { .. }
+    ));
+    let up = card(commands::review_next(&state).unwrap());
     assert_eq!(up.indicator, home);
     grade_up(&state, 3);
     let recorded = review_of(events(&state).last().unwrap())
@@ -1536,9 +1482,9 @@ fn nothing_due_carries_the_indicator_below_a_good_time_and_finishing_with_a_lear
     let scene = scene_learned_only();
     let state = state_ready(&scene);
     scene.clock.step_set(0);
-    card(commands::review_next(&state, NEXT).unwrap());
+    card(commands::review_next(&state).unwrap());
     grade_up(&state, 3);
-    let ReviewNext::Nothing { indicator, .. } = commands::review_next(&state, NEXT).unwrap() else {
+    let ReviewNext::Nothing { indicator, .. } = commands::review_next(&state).unwrap() else {
         panic!("nothing is due")
     };
     assert_eq!(
@@ -1565,7 +1511,7 @@ fn nothing_due_carries_the_indicator_below_a_good_time_and_finishing_with_a_lear
 }
 
 #[test]
-fn asked_to_stop_below_a_good_time_the_step_puts_no_card_up_and_says_what_is_on_offer() {
+fn below_a_good_time_the_scheduler_s_own_pick_puts_a_card_up_and_says_what_is_on_offer() {
     use ezber_app::dto::IndicatorLevel;
     // The plain review deck: below a good time, the learned card due and two new cards on offer.
     let scene = SessionScene::new();
@@ -1573,18 +1519,289 @@ fn asked_to_stop_below_a_good_time_the_step_puts_no_card_up_and_says_what_is_on_
     scene.clock.step_set(0);
     let home = home_indicator(&state);
     assert_eq!(home.level, IndicatorLevel::BelowGood);
-    let ReviewNext::BelowGood { indicator } = commands::review_next(
+    assert_eq!((home.on_offer_cards, home.not_due_cards), (3, 0));
+    let up = card(commands::review_next(&state).unwrap());
+    assert_eq!(up.indicator, home);
+}
+
+#[test]
+fn a_card_not_yet_due_is_offered_when_nothing_else_is_and_crosses_with_its_reason() {
+    use ezber_app::dto::ReviewReason;
+    let scene = scene_learned_only();
+    let state = state_ready(&scene);
+    card(commands::review_next(&state).unwrap());
+    grade_up(&state, 3);
+    // Just passed: nothing until it comes on offer again, not yet due.
+    let ReviewNext::Nothing { next_at_ms, .. } = commands::review_next(&state).unwrap() else {
+        panic!("just reviewed, nothing else in the deck")
+    };
+    let early_at_ms = next_at_ms.expect("the card comes on offer before it is due");
+    scene.clock.set(early_at_ms);
+    scene.clock.step_set(0);
+    let StatusOutlook::Ready {
+        ready, indicator, ..
+    } = commands::status(&state).unwrap().outlook
+    else {
+        panic!("the card not yet due is on offer")
+    };
+    assert_eq!(
+        (ready, indicator.on_offer_cards, indicator.not_due_cards),
+        (0, 0, 1)
+    );
+    let early = card(commands::review_next(&state).unwrap());
+    // No table is built here, so it has no estimate.
+    assert_eq!(
+        (
+            early.pick,
+            early.reason,
+            early.user_override,
+            early.rank,
+            early.efficiency
+        ),
+        (
+            ReviewPick::Review,
+            ReviewReason::EarlyUnestimated,
+            false,
+            None,
+            None
+        )
+    );
+    assert_eq!(early.indicator, indicator);
+    grade_up(&state, 3);
+    let review = review_of(events(&state).last().unwrap());
+    assert_eq!(
+        review.scheduler.pick_reason,
+        Some(ezber_core::event::EventSchedulerReason::EarlyUnestimated)
+    );
+}
+
+/// Where Home reads the efficiency estimate and the building of its table now.
+fn home_efficiency(
+    state: &AppState,
+) -> (
+    ezber_app::dto::IndicatorEfficiency,
+    ezber_app::dto::EfficiencyBuild,
+) {
+    let status = commands::status(state).unwrap();
+    let indicator = match status.outlook {
+        StatusOutlook::Ready { indicator, .. } | StatusOutlook::Nothing { indicator, .. } => {
+            indicator
+        }
+        other => panic!("{other:?}"),
+    };
+    (indicator.efficiency, status.efficiency_build)
+}
+
+/// A recipe for a table that takes moments to build.
+fn efficiency_recipe_small() -> ezber_core::efficiency::EfficiencyRecipe {
+    ezber_core::efficiency::EfficiencyRecipe {
+        deck_cards: 30,
+        deck_days: 20,
+        deck_new_per_day: 10,
+        deck_new_days: 3,
+        deck_seed: 777,
+        sample_days: vec![1, 7, 19],
+        cell_states_max: 2,
+        cell_draw_seed: 6,
+        cell_draw_share: 0.5,
+        replicates: 1,
+        replicate_seed: 11,
+        horizon_days: 30,
+    }
+}
+
+/// Ready to review the wide deck (enough cards for the estimate to take its reference over them), building the efficiency table of the small recipe with `runner`.
+fn state_building(scene: &SessionScene, runner: EfficiencyRunner) -> AppState {
+    let state = AppState::open(
+        &scene.scene.data,
+        Box::new(scene.clock.clone()),
+        Box::new(RandomFake::new(11)),
+        false,
+        BACKUP_EVERY_WRITES,
+        None,
+        Some(runner),
+    )
+    .unwrap();
+    import(&state, scene);
+    commands::deck_handover(
         &state,
-        ReviewNextRequest {
-            stop_below_good: true,
+        DeckHandoverRequest {
+            deck_id: FIXTURE_DECK_TURKISH,
         },
     )
-    .unwrap() else {
-        panic!("below a good time")
+    .unwrap();
+    state
+        .with_session(|session| session.model_load_frozen(&scene.frozen).map(|_| ()))
+        .unwrap()
+        .unwrap();
+    state
+        .efficiency_recipe_set(efficiency_recipe_small())
+        .unwrap();
+    state
+}
+
+fn reshow_gap_set(state: &AppState, reshow_gap_ms: i64) {
+    commands::settings_set(
+        state,
+        SettingsSetRequest {
+            reshow_gap_ms: Some(reshow_gap_ms),
+            ..SettingsSetRequest::default()
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn home_starts_building_the_table_by_itself_and_again_after_a_change_of_settings() {
+    use ezber_app::dto::{EfficiencyBuild, EfficiencyNotReadyWhy, IndicatorEfficiency};
+    let scene = SessionScene::with_fixture(&AnkiFixture::review_deck_wide(40));
+    let state = state_building(&scene, efficiency_runner_default());
+    // Reading the status starts the build; it lands, and the estimate is ready.
+    let (first, build) = home_efficiency(&state);
+    assert!(
+        matches!(first, IndicatorEfficiency::NotReady { .. }),
+        "{first:?}"
+    );
+    assert_eq!(build, EfficiencyBuild::Running);
+    state.efficiency_build_join();
+    let (built, build) = home_efficiency(&state);
+    assert_eq!(build, EfficiencyBuild::Idle);
+    let IndicatorEfficiency::Ready {
+        good, fair, low, ..
+    } = built
+    else {
+        panic!("{built:?}")
     };
-    assert_eq!(indicator, home);
-    assert_eq!(indicator.on_offer_cards, 3);
-    // Nothing is up: the step not asked to stop puts the card up.
-    let up = card(commands::review_next(&state, NEXT).unwrap());
-    assert_eq!(up.indicator, home);
+    assert!(good.cards <= fair.cards && fair.cards <= low.cards);
+    // A change of re-show gap makes it stale: the next read starts a build for the new settings.
+    reshow_gap_set(&state, 61_000);
+    assert_eq!(home_efficiency(&state).1, EfficiencyBuild::Running);
+    state.efficiency_build_join();
+    assert!(matches!(
+        home_efficiency(&state),
+        (IndicatorEfficiency::Ready { .. }, EfficiencyBuild::Idle)
+    ));
+    // At a threshold no table supports: nothing is built, and the reason is given.
+    commands::settings_set(
+        &state,
+        SettingsSetRequest {
+            recall_threshold: Some(0.99),
+            ..SettingsSetRequest::default()
+        },
+    )
+    .unwrap();
+    let (efficiency, build) = home_efficiency(&state);
+    assert_eq!(build, EfficiencyBuild::Idle);
+    assert!(
+        matches!(&efficiency, IndicatorEfficiency::NotReady { why: EfficiencyNotReadyWhy::Unsupported, detail } if !detail.is_empty()),
+        "{efficiency:?}"
+    );
+}
+
+/// What the scripted runner is told to do with the job it was given.
+enum Step {
+    Build,
+    Fail,
+    Panic,
+}
+
+/// How long a test waits for the worker thread to reach the runner before it takes the build to have started none: far longer than a build of the small recipe takes.
+const RUNNER_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// A runner the test drives: each job's key digest is sent to `jobs`, and the runner then does what the next step sent to `steps` says.
+struct RunnerScripted {
+    jobs: std::sync::mpsc::Receiver<String>,
+    steps: std::sync::mpsc::Sender<Step>,
+}
+
+impl RunnerScripted {
+    fn new() -> (RunnerScripted, EfficiencyRunner) {
+        let (jobs_send, jobs) = std::sync::mpsc::channel();
+        let (steps, steps_receive) = std::sync::mpsc::channel::<Step>();
+        let steps_receive = std::sync::Mutex::new(steps_receive);
+        let build = efficiency_runner_default();
+        let runner: EfficiencyRunner = std::sync::Arc::new(move |job| {
+            jobs_send.send(job.key.digest().unwrap()).unwrap();
+            let step = steps_receive.lock().unwrap().recv().unwrap();
+            match step {
+                Step::Build => build(job),
+                Step::Fail => Err(ErrorReport::internal("the test's runner fails")),
+                Step::Panic => panic!("the test's runner panics"),
+            }
+        });
+        (RunnerScripted { jobs, steps }, runner)
+    }
+
+    /// The key digest of the job the build has reached the runner with.
+    fn job(&self) -> String {
+        self.jobs
+            .recv_timeout(RUNNER_WAIT)
+            .expect("a build reaches the runner")
+    }
+
+    fn step(&self, step: Step) {
+        self.steps.send(step).unwrap();
+    }
+}
+
+#[test]
+fn a_table_out_of_date_is_built_again_and_a_failure_counts_against_the_settings_it_was_built_for() {
+    use ezber_app::dto::{EfficiencyBuild, IndicatorEfficiency};
+    let scene = SessionScene::with_fixture(&AnkiFixture::review_deck_wide(40));
+    let (script, runner) = RunnerScripted::new();
+    let state = state_building(&scene, runner);
+    assert_eq!(home_efficiency(&state).1, EfficiencyBuild::Running);
+    let first = script.job();
+    // The settings change while the first table is built: it comes back out of date, and the build starts again for the new settings, where it fails.
+    reshow_gap_set(&state, 61_000);
+    assert_eq!(
+        home_efficiency(&state).1,
+        EfficiencyBuild::Running,
+        "one build at a time"
+    );
+    script.step(Step::Build);
+    let second = script.job();
+    assert_ne!(second, first);
+    script.step(Step::Fail);
+    state.efficiency_build_join();
+    assert_eq!(
+        home_efficiency(&state).1,
+        EfficiencyBuild::Failed,
+        "failed for the settings in use"
+    );
+    assert!(
+        script.jobs.try_recv().is_err(),
+        "not tried again for the same settings"
+    );
+    // Back to the first settings, for which no build failed: a build starts, and lands.
+    reshow_gap_set(&state, 60_000);
+    assert_eq!(home_efficiency(&state).1, EfficiencyBuild::Running);
+    assert_eq!(script.job(), first);
+    script.step(Step::Build);
+    state.efficiency_build_join();
+    assert!(matches!(
+        home_efficiency(&state),
+        (IndicatorEfficiency::Ready { .. }, EfficiencyBuild::Idle)
+    ));
+}
+
+#[test]
+fn a_build_that_panics_ends_as_failed_and_leaves_the_session_working() {
+    use ezber_app::dto::EfficiencyBuild;
+    let scene = SessionScene::with_fixture(&AnkiFixture::review_deck_wide(40));
+    let (script, runner) = RunnerScripted::new();
+    let state = state_building(&scene, runner);
+    assert_eq!(home_efficiency(&state).1, EfficiencyBuild::Running);
+    script.job();
+    script.step(Step::Panic);
+    state.efficiency_build_join();
+    assert_eq!(home_efficiency(&state).1, EfficiencyBuild::Failed);
+    card(commands::review_next(&state).unwrap());
+    grade_up(&state, 3);
+    // Other settings get a build of their own.
+    reshow_gap_set(&state, 61_000);
+    assert_eq!(home_efficiency(&state).1, EfficiencyBuild::Running);
+    script.job();
+    script.step(Step::Fail);
+    state.efficiency_build_join();
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { COMMAND_NAMES, type CommandName, type ReviewCard, type Status } from "./generated/ipc";
 import { ErrorBoundary, ErrorCommand, type Invoke, ipcCreate } from "./ipc";
-import { indicatorFixture } from "./test-support/indicator";
+import { efficiencyReadyFixture, indicatorFixture } from "./test-support/indicator";
 
 function invokeReturning(value: unknown): Invoke {
   return async () => value;
@@ -28,6 +28,7 @@ const CARD: ReviewCard = {
 };
 
 const STATUS: Status = {
+  efficiency_build: { kind: "idle" },
   unsupported: [],
   conflicts_kept: 0,
   conflicts_dropped: 0,
@@ -70,7 +71,7 @@ describe("the IPC boundary", () => {
 
   it("passes a well-formed response through, typed", async () => {
     const run = ipcCreate(invokeReturning({ kind: "presented", card: CARD }));
-    await expect(run("review_next", { stop_below_good: true })).resolves.toEqual({ kind: "presented", card: CARD });
+    await expect(run("review_next", null)).resolves.toEqual({ kind: "presented", card: CARD });
     await expect(ipcCreate(invokeReturning(STATUS))("status", null)).resolves.toEqual(STATUS);
     await expect(ipcCreate(invokeReturning(null))("review_shown", { shown_ms: 1 })).resolves.toBeNull();
   });
@@ -96,19 +97,19 @@ describe("the IPC boundary", () => {
       },
     ];
     for (const value of accepted) {
-      await expect(ipcCreate(invokeReturning(value))("review_next", { stop_below_good: true })).resolves.toEqual(value);
+      await expect(ipcCreate(invokeReturning(value))("review_next", null)).resolves.toEqual(value);
     }
     for (const value of rejected) {
-      await expect(ipcCreate(invokeReturning(value))("review_next", { stop_below_good: true }), JSON.stringify(value)).rejects.toBeInstanceOf(ErrorBoundary);
+      await expect(ipcCreate(invokeReturning(value))("review_next", null), JSON.stringify(value)).rejects.toBeInstanceOf(ErrorBoundary);
     }
     await expect(ipcCreate(invokeReturning({ ...STATUS, outlook: { kind: "ready" } }))("status", null)).rejects.toBeInstanceOf(ErrorBoundary);
   });
 
   it("requires why a card was picked, from the closed set of reasons, and the lapse returns waiting when there is nothing", async () => {
     const { reason: _reason, ...withoutReason } = CARD;
-    for (const reason of ["lapse-return", "learning", "learning-confirm", "learning-followup", "due", "new", "ahead"]) {
+    for (const reason of ["lapse-return", "learning", "learning-confirm", "learning-followup", "due", "new", "early", "early-guessable", "early-unestimated"]) {
       const value = { kind: "presented", card: { ...CARD, reason } };
-      await expect(ipcCreate(invokeReturning(value))("review_ahead", null)).resolves.toEqual(value);
+      await expect(ipcCreate(invokeReturning(value))("review_next", null)).resolves.toEqual(value);
     }
     const nothing = {
       kind: "nothing",
@@ -120,13 +121,14 @@ describe("the IPC boundary", () => {
       intake: { study_minutes: 0, target_minutes: 20, learning_cards: 0, learning_minutes: 0, admitted: true, new_fit: 0 },
       indicator: indicatorFixture(),
     };
-    await expect(ipcCreate(invokeReturning(nothing))("review_next", { stop_below_good: true })).resolves.toEqual(nothing);
+    await expect(ipcCreate(invokeReturning(nothing))("review_next", null)).resolves.toEqual(nothing);
     const { lapse_returns_pending: _pending, ...withoutPending } = nothing;
     const { learners: _learners, ...withoutLearners } = nothing;
     const { intake: _intake, ...withoutIntake } = nothing;
     for (const value of [
       { kind: "presented", card: withoutReason },
       { kind: "presented", card: { ...CARD, reason: "relearning" } },
+      { kind: "presented", card: { ...CARD, reason: "ahead" } },
       withoutPending,
       withoutLearners,
       { ...nothing, lapse_return_first_at_ms: null },
@@ -134,7 +136,7 @@ describe("the IPC boundary", () => {
       withoutIntake,
       { ...nothing, intake: { ...nothing.intake, admitted: "no" } },
     ]) {
-      await expect(ipcCreate(invokeReturning(value))("review_ahead", null), JSON.stringify(value)).rejects.toBeInstanceOf(ErrorBoundary);
+      await expect(ipcCreate(invokeReturning(value))("review_next", null), JSON.stringify(value)).rejects.toBeInstanceOf(ErrorBoundary);
     }
   });
 
@@ -170,18 +172,39 @@ describe("the IPC boundary", () => {
 
   it("checks the indicator reading: its level, the reference's two shapes, and every number it states", async () => {
     const indicator = indicatorFixture();
-    // Carried by the review step's prompt below a good time, as by every outlook.
+    // Carried by the review step's answer when nothing can be shown, as by every outlook.
     const run = async (value: unknown) => {
-      const next = await ipcCreate(invokeReturning({ kind: "below-good", indicator: value }))("review_next", { stop_below_good: true });
-      if (next.kind !== "below-good") {
-        throw new Error(`expected the prompt, got ${next.kind}`);
+      const next = await ipcCreate(
+        invokeReturning({
+          kind: "nothing",
+          new_available: 0,
+          lapse_returns_pending: 0,
+          learners: { on_offer: 0, waiting: 0 },
+          intake: { study_minutes: 0, target_minutes: 20, learning_cards: 0, learning_minutes: 0, admitted: true, new_fit: 0 },
+          indicator: value,
+        }),
+      )("review_next", null);
+      if (next.kind !== "nothing") {
+        throw new Error(`expected nothing to show, got ${next.kind}`);
       }
       return next.indicator;
     };
     const accepted = [
       indicator,
       indicatorFixture({ level: "work-now", caveat_long_range: true }),
-      indicatorFixture({ reference: { kind: "unknown", cards: 3, cards_min: 30 } }),
+      indicatorFixture({ reference: { kind: "unknown", cards: 3, cards_min: 30, over: { kind: "collection" }, why: { kind: "too-few" } } }),
+      indicatorFixture({
+        reference: {
+          kind: "unknown",
+          cards: 40,
+          cards_min: 30,
+          over: { kind: "model-grid", collection_cards: 12, collection_min: 50 },
+          why: { kind: "not-positive", median: -0.2 },
+        },
+      }),
+      indicatorFixture({ level: "take-it-or-leave-it" }),
+      indicatorFixture({ level: "stop", efficiency: { kind: "not-ready", why: "stale", detail: "the table was built for another model" } }),
+      indicatorFixture({ level: "below-good", efficiency: { kind: "unreferenced", grid_states: 3, over: { kind: "collection" }, detail: "x" } }),
       indicatorFixture({ finishing: { cards: 2, minutes: 0.6 }, returning_soon: { cards: 2, first_at_ms: 5 } }),
       indicatorFixture({ cost_day_share: undefined, next_on_offer_ms: undefined }),
       indicatorFixture({ decks: [{ deck_id: 1, name: "D", cards_left: 3, introduced_recent: 0, rate_days: 7 }] }),
@@ -190,15 +213,34 @@ describe("the IPC boundary", () => {
       await expect(run(value), JSON.stringify(value)).resolves.toEqual(value);
     }
     const { cost_day_card_days: _cost, ...withoutCost } = indicator;
+    const { not_due_cards: _notDue, ...withoutNotDue } = indicator;
     const rejected = [
       { ...indicator, level: "level-6" },
       withoutCost,
+      withoutNotDue,
       { ...indicator, extra: 1 },
       { ...indicator, reference: { kind: "known", u_ref: 1, cards: 3 } },
       { ...indicator, reference: { kind: "unknown", cards: 3, cards_min: 30, u_ref: 1 } },
       { ...indicator, cost_day_share: null },
       { ...indicator, answer: { ...indicator.answer, source: "guessed" } },
       { ...indicator, finishing: { cards: 2 } },
+      { ...indicator, reference: { kind: "unknown", cards: 3, cards_min: 30, over: { kind: "collection" } } },
+      { ...indicator, reference: { kind: "unknown", cards: 3, cards_min: 30, over: { kind: "collection" }, why: { kind: "median-zero" } } },
+      { ...indicator, reference: { kind: "known", u_ref: 1, cards: 3, urgent_cutoff: 1.5, over: { kind: "grid" } } },
+      { ...indicator, efficiency: { kind: "not-ready", why: "building", detail: "x" } },
+      {
+        ...indicator,
+        efficiency: {
+          kind: "ready",
+          reference: 1,
+          reference_states: 3,
+          over: { kind: "collection" },
+          grid_states: 2,
+          good: { cutoff: 0.9, cards: 1, minutes: 0.1 },
+        },
+      },
+      { ...indicator, efficiency: { ...efficiencyReadyFixture(), guessable: { cutoff: 0.4, cards: 1 } } },
+      { ...indicator, efficiency_estimated: true },
     ];
     for (const value of rejected) {
       await expect(run(value), JSON.stringify(value)).rejects.toBeInstanceOf(ErrorBoundary);

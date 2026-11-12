@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type AppDeps, appModelCreate } from "./app-model.svelte";
-import type { CommandName, Commands, Status } from "./generated/ipc";
+import type { CommandName, Commands, ReviewNext, Status } from "./generated/ipc";
 import { indicatorFixture } from "./test-support/indicator";
 import { statusFixture } from "./test-support/status";
 
@@ -18,8 +18,8 @@ function scene(status: Status = statusFixture()) {
   const answers: Partial<Record<CommandName, () => unknown>> = {
     app_info: () => ({ version: "test", data_dir: "/data", debug: false, warnings: [] }),
     status: () => statusNow,
-    review_next: () => ({ kind: "below-good", indicator: indicatorFixture({ level: "below-good" }) }),
-    review_new: () => ({ kind: "below-good", indicator: indicatorFixture({ level: "below-good" }) }),
+    review_next: () => nothingNow(),
+    review_new: () => nothingNow(),
   };
   const deps: AppDeps = {
     run: async <K extends CommandName>(name: K, request: Commands[K]["request"]): Promise<Commands[K]["response"]> => {
@@ -73,8 +73,20 @@ function scene(status: Status = statusFixture()) {
   };
 }
 
-/** A status whose outlook's indicator is `indicator`, with a returning card due at `returningAtMs` if given. */
-function statusWith(level: "good-time" | "below-good", returningAtMs?: number): Status {
+/** The review step's answer when nothing can be shown. */
+function nothingNow(): ReviewNext {
+  return {
+    kind: "nothing",
+    new_available: 0,
+    lapse_returns_pending: 0,
+    learners: { on_offer: 0, waiting: 0 },
+    intake: { study_minutes: 0, target_minutes: 20, learning_cards: 0, learning_minutes: 0, admitted: true, new_fit: 0 },
+    indicator: indicatorFixture({ level: "below-good" }),
+  };
+}
+
+/** A status with cards ready, and a returning card due at `returningAtMs` if given. */
+function statusReady(returningAtMs?: number): Status {
   const base = statusFixture();
   if (base.outlook.kind !== "nothing") {
     throw new Error("the fixture's outlook is nothing due");
@@ -86,14 +98,13 @@ function statusWith(level: "good-time" | "below-good", returningAtMs?: number): 
       kind: "ready",
       ready: 3,
       returning_next_at_ms: returningAtMs,
-      indicator: indicatorFixture({ level }),
     },
   };
 }
 
 describe("Home's status", () => {
   it("is read again every two minutes while Home is showing", async () => {
-    const s = scene(statusWith("good-time"));
+    const s = scene(statusReady());
     await s.app.start();
     expect(s.statuses()).toBe(1);
     await s.advance(MINUTE_MS);
@@ -105,14 +116,14 @@ describe("Home's status", () => {
   });
 
   it("is read again when the next returning card comes, if that is sooner", async () => {
-    const s = scene(statusWith("good-time", START_MS + 20_000));
+    const s = scene(statusReady(START_MS + 20_000));
     await s.app.start();
     await s.advance(21_000);
     expect(s.statuses()).toBe(2);
   });
 
   it("is read again whenever the window comes back, whatever the timers say", async () => {
-    const s = scene(statusWith("good-time"));
+    const s = scene(statusReady());
     await s.app.start();
     s.app.focusChanged(true, s.nowMs());
     await s.settle();
@@ -123,7 +134,7 @@ describe("Home's status", () => {
   });
 
   it("is not read while the review screen is up", async () => {
-    const s = scene(statusWith("good-time"));
+    const s = scene(statusReady());
     await s.app.start();
     await s.app.reviewStart(false);
     expect(s.app.model.screen).toBe("review");
@@ -131,24 +142,5 @@ describe("Home's status", () => {
     s.app.focusChanged(false, s.nowMs());
     await s.settle();
     expect(s.statuses()).toBe(1);
-  });
-});
-
-describe("a sitting begun from Home", () => {
-  const stops = (s: ReturnType<typeof scene>) =>
-    s.calls.filter((call) => call.name === "review_next").map((call) => (call.request as { stop_below_good: boolean }).stop_below_good);
-
-  it("is asked to stop below a good time when Home was at a good time or better", async () => {
-    const s = scene(statusWith("good-time"));
-    await s.app.start();
-    await s.app.reviewStart(false);
-    expect(stops(s)).toEqual([true]);
-  });
-
-  it("keeps going from its first card when Home was below a good time", async () => {
-    const s = scene(statusWith("below-good"));
-    await s.app.start();
-    await s.app.reviewStart(false);
-    expect(stops(s)).toEqual([false]);
   });
 });

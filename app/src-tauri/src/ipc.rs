@@ -11,8 +11,8 @@ use crate::commands;
 use crate::dto::{
     AppInfo, DeckHandoverRequest, ErrorReport, EventWritten, ImportRun, ImportRunRequest,
     ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer, ReviewContinueRequest,
-    ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewNextRequest, ReviewPrevious,
-    ReviewRevealRequest, ReviewShownRequest, SelfdriveSnapshotRequest, SettingsSetRequest, Status,
+    ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPrevious, ReviewRevealRequest,
+    ReviewShownRequest, SelfdriveSnapshotRequest, SettingsSetRequest, Status,
 };
 use crate::generate::CommandSpec;
 
@@ -76,7 +76,7 @@ commands! {
     plain {
         app_info => AppInfo;
         status => Status;
-        review_ahead => ReviewNext;
+        review_next => ReviewNext;
         review_new => ReviewNext;
         review_previous => ReviewPrevious;
     }
@@ -84,7 +84,6 @@ commands! {
         import_run: ImportRunRequest => ImportRun;
         deck_handover: DeckHandoverRequest => EventWritten;
         settings_set: SettingsSetRequest => EventWritten;
-        review_next: ReviewNextRequest => ReviewNext;
         review_shown: ReviewShownRequest => ();
         review_reveal: ReviewRevealRequest => ReviewAnswer;
         review_grade: ReviewGradeRequest => EventWritten;

@@ -19,7 +19,6 @@ fn presented(next: SessionNext) -> SessionPresented {
     match next {
         SessionNext::Presented(presented) => *presented,
         SessionNext::Nothing(nothing) => panic!("expected a card, got {nothing:?}"),
-        SessionNext::BelowGood(below) => panic!("expected a card, got {below:?}"),
     }
 }
 
@@ -83,7 +82,7 @@ fn every_review_and_abandonment_records_what_the_indicator_said_for_the_schedule
     assert_eq!(indicator.due.len(), 41);
     assert_eq!(indicator.answer.source, AnswerSecondsSource::Default);
     // A due pick: the record keeps the presented reading and the card's own rate.
-    let card = presented(session.review_next(false).unwrap());
+    let card = presented(session.review_next().unwrap());
     assert_eq!(card.scheduler.pick_reason, Some(EventSchedulerReason::Due));
     assert_eq!(card.indicator, indicator);
     let SchedulerChoice::Card(pick) = session.peek(SchedulerAsk::Next).unwrap().decision.choice
@@ -97,14 +96,10 @@ fn every_review_and_abandonment_records_what_the_indicator_said_for_the_schedule
         Some(card.indicator.due_of(&card.card_id).unwrap().u)
     );
     answer(&mut session, Grade::Good);
-    // A new card asked for, and a card ahead of time: the reading for the scheduler's own choice at that moment.
+    // A new card asked for: the reading for the scheduler's own choice at that moment.
     let new = presented(session.review_new().unwrap());
     assert_eq!(new.indicator, indicator_now(&mut session));
     assert_eq!(new.scheduler.indicator.as_ref().unwrap().u, None);
-    session.review_abandon(None, Vec::new()).unwrap();
-    let ahead = session.review_ahead().unwrap();
-    let ahead = presented(ahead);
-    assert_eq!(ahead.indicator, indicator_now(&mut session));
     session.review_abandon(None, Vec::new()).unwrap();
     let events = session.store().events().unwrap();
     let mut records = 0;
@@ -120,7 +115,7 @@ fn every_review_and_abandonment_records_what_the_indicator_said_for_the_schedule
         assert!(indicator.level.is_some() && indicator.memory_saving_minutes.is_some());
         records += 1;
     }
-    assert_eq!(records, 3);
+    assert_eq!(records, 2);
 }
 
 #[test]
@@ -139,7 +134,7 @@ fn the_reference_rate_follows_the_model_the_threshold_the_gap_and_the_answer_tim
     // Peeking again changes nothing.
     assert_eq!(reference(&mut session), base);
     // One more pass moves the recalled median to 4 seconds: a lower rate.
-    let _ = presented(session.review_next(false).unwrap());
+    let _ = presented(session.review_next().unwrap());
     session.review_shown(1).unwrap();
     scene.clock.advance(30_000);
     session
@@ -205,7 +200,7 @@ fn a_first_day_in_a_sitting_reads_as_finishing_and_returning_cards_as_coming_bac
     assert_eq!(soon.cards, 1);
     assert!(soon.first_at_ms > finishing.now_ms);
     // The record says so on a pick made then.
-    let next = presented(session.review_next(false).unwrap());
+    let next = presented(session.review_next().unwrap());
     assert_eq!(
         next.scheduler.indicator.unwrap().level,
         Some(EventIndicatorLevel::Finishing)
@@ -239,40 +234,26 @@ fn a_first_day_in_a_sitting_reads_as_finishing_and_returning_cards_as_coming_bac
 }
 
 #[test]
-fn asked_to_stop_below_a_good_time_the_step_says_so_from_its_own_survey_and_puts_no_card_up() {
+fn below_a_good_time_the_step_still_puts_the_scheduler_s_pick_up_with_the_reading_of_its_own_survey()
+ {
     // The plain review deck: below a good time, with the learned card due and two new cards on offer.
     let scene = SessionScene::new();
     let mut session = scene.session();
     scene.clock.step_set(0);
     let before = indicator_now(&mut session);
     assert_eq!(
-        (before.level, before.finishing),
-        (IndicatorLevel::BelowGood, None)
+        (before.level, before.finishing, before.on_offer_cards),
+        (IndicatorLevel::BelowGood, None, 3)
     );
-    let SessionNext::BelowGood(below) = session.review_next(true).unwrap() else {
-        panic!("below a good time")
+    let ezber_core::scheduler::SchedulerChoice::Card(pick) =
+        session.peek(SchedulerAsk::Next).unwrap().decision.choice
+    else {
+        panic!("a card is on offer")
     };
-    assert_eq!(below.indicator, before);
-    assert_eq!(below.indicator.on_offer_cards, 3);
-    assert_eq!(session.phase(), SessionPhase::Idle);
-    // Not asked to stop, the same moment puts the scheduler's pick up, with the same reading.
-    let card = presented(session.review_next(false).unwrap());
-    assert_eq!(card.indicator, before);
-    session.review_abandon(None, Vec::new()).unwrap();
-    // Finishing a first day is never stopped.
-    let _ = presented(session.review_new().unwrap());
-    answer(&mut session, Grade::Again);
-    let finishing = presented(session.review_next(true).unwrap());
-    assert!(finishing.indicator.finishing.is_some());
-    session.review_abandon(None, Vec::new()).unwrap();
-    // At a good time or better the step puts a card up.
-    let wide = SessionScene::with_fixture(&AnkiFixture::review_deck_wide(40));
-    let mut session = wide.session();
-    wide.clock.step_set(0);
-    let level = indicator_now(&mut session).level;
-    assert!(
-        matches!(level, IndicatorLevel::WorkNow | IndicatorLevel::GoodTime),
-        "{level:?}"
+    let card = presented(session.review_next().unwrap());
+    assert_eq!(
+        (card.card_id.as_str(), &card.indicator),
+        (pick.card_id.as_str(), &before)
     );
-    let _ = presented(session.review_next(true).unwrap());
+    assert_eq!(session.phase(), SessionPhase::Presented);
 }

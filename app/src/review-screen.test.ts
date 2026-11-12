@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CommandName, Commands, MediaSound, ReviewCard, ReviewNext, ReviewPreviousCard } from "./generated/ipc";
-import { cardsText } from "./home-model";
+import { INDICATOR_ESTIMATE_MARK } from "./home-model";
 import { ErrorCommand } from "./ipc";
 import {
   type ReviewController,
@@ -9,8 +9,8 @@ import {
   reviewActionId,
   reviewActionLabel,
   reviewActions,
+  reviewCardEfficiencyText,
   reviewControllerCreate,
-  reviewKeepGoingText,
   reviewKeyEventAction,
   reviewPreviousText,
   reviewReasonText,
@@ -182,7 +182,7 @@ async function loaded(s: Scene, timeMs: number): Promise<void> {
 /** Starts and shows the first card at `shownMs`. */
 async function questionShown(s: Scene, shownMs: number, newOther = 0): Promise<void> {
   s.core.queue("review_next", presented(1, newOther));
-  await s.controller.start({ newCard: false, keepGoing: false });
+  await s.controller.start({ newCard: false });
   await loaded(s, shownMs);
 }
 
@@ -228,10 +228,6 @@ describe("review actions", () => {
         true,
       ).map(reviewActionId),
     ).toEqual(["undo", "back"]);
-    const below: ReviewState = { kind: "below-good", indicator: indicatorFixture({ level: "below-good" }) };
-    expect(allowed(below, false).map(reviewActionId)).toEqual(["keep-going", "done", "back"]);
-    expect(allowed(below, true).map(reviewActionId)).toEqual(["keep-going", "done", "undo", "back"]);
-    expect(reviewKeyEventAction(allowed(below, false), key("k", 0))).toEqual({ kind: "keep-going" });
   });
 
   it("ignore a held key's repeats and a key pressed with a modifier", () => {
@@ -348,7 +344,7 @@ describe("the review controller", () => {
   it("reports the question shown when its frame has loaded, then plays its sounds", async () => {
     const s = scene();
     s.core.queue("review_next", presented(1));
-    await s.controller.start({ newCard: false, keepGoing: false });
+    await s.controller.start({ newCard: false });
     expect(state(s.controller).kind).toBe("question");
     expect(s.controller.view().actions.map(reviewActionId)).toEqual(["back"]);
     await s.controller.frameLoaded(frameGeneration(s.controller) - 1, 999);
@@ -386,7 +382,7 @@ describe("the review controller", () => {
   it("a card that comes up while the window is away starts with a lapse at its shown time", async () => {
     const s = scene();
     s.core.queue("review_next", nothing(1_010_000));
-    await s.controller.start({ newCard: false, keepGoing: false });
+    await s.controller.start({ newCard: false });
     s.controller.focusChanged(true, 1_002_000);
     s.core.queue("review_next", presented(5));
     s.clockSet(1_011_000);
@@ -595,7 +591,7 @@ describe("the review controller", () => {
   it("when nothing is due, asks again once the time has come, checking the clock rather than trusting the timer", async () => {
     const s = scene();
     s.core.queue("review_next", nothing(1_010_000));
-    await s.controller.start({ newCard: false, keepGoing: false });
+    await s.controller.start({ newCard: false });
     expect(state(s.controller)).toEqual({
       kind: "nothing",
       nextAtMs: 1_010_000,
@@ -628,7 +624,7 @@ describe("the review controller", () => {
     expect(s.core.named("review_grade"), "a finished screen does nothing more").toEqual([]);
     const t = scene();
     t.core.queue("review_next", nothing(1_010_000));
-    await t.controller.start({ newCard: false, keepGoing: false });
+    await t.controller.start({ newCard: false });
     await t.controller.act({ kind: "back" }, 2_000);
     expect(t.live()).toHaveLength(0);
   });
@@ -790,6 +786,21 @@ describe("the review screen's words for why a card is up", () => {
     expect(reviewReasonText("new")).toBeUndefined();
   });
 
+  it("names the three kinds of card not yet due apart from each other and from the learners", () => {
+    const texts = (["learning", "learning-confirm", "learning-followup", "early", "early-guessable", "early-unestimated"] as const).map(reviewReasonText);
+    expect(texts.every((text) => text !== undefined && text.length > 0)).toBe(true);
+    expect(new Set(texts).size).toBe(texts.length);
+  });
+
+  it("shows a card's efficiency only when it has one, marked as the model's estimate", () => {
+    expect(reviewCardEfficiencyText(card(1))).toBeUndefined();
+    const high = reviewCardEfficiencyText({ ...card(1), reason: "early", efficiency: 1.3 });
+    const low = reviewCardEfficiencyText({ ...card(1), reason: "early", efficiency: 0.45 });
+    expect(high).toContain(INDICATOR_ESTIMATE_MARK);
+    expect(low).toContain(INDICATOR_ESTIMATE_MARK);
+    expect(high).not.toBe(low);
+  });
+
   it("says on the nothing-due screen how many learners wait and when the first comes, and wakes for it", async () => {
     const s = scene();
     s.core.queue("review_next", () => ({
@@ -801,7 +812,7 @@ describe("the review screen's words for why a card is up", () => {
       intake: { study_minutes: 0, target_minutes: 20, learning_cards: 0, learning_minutes: 0, admitted: true, new_fit: 0 },
       indicator: NOTHING_INDICATOR,
     }));
-    await s.controller.start({ newCard: false, keepGoing: false });
+    await s.controller.start({ newCard: false });
     expect(state(s.controller)).toEqual({
       kind: "nothing",
       nextAtMs: 1_060_000,
@@ -819,112 +830,55 @@ describe("the review screen's words for why a card is up", () => {
   });
 });
 
-describe("below a good time after a review", () => {
-  const below = () => indicatorFixture({ level: "below-good", memory_saving_minutes: 0.4, memory_saving_cards: 4, on_offer_cards: 4 });
-  const belowGood: Responder = (): ReviewNext => ({ kind: "below-good", indicator: below() });
+describe("after a review", () => {
   const presentedWith =
     (id: number, indicator: ReturnType<typeof indicatorFixture>): Responder =>
     (): ReviewNext => ({ kind: "presented", card: { ...card(id), indicator } });
-  const stops = (s: Scene) => s.core.named("review_next").map((request) => (request as { stop_below_good: boolean }).stop_below_good);
 
   /** Reviews the card up (shown at `at`) Good, with the core answering the next step by `next`. */
-  async function graded(s: Scene, at: number, command: "review_next" | "review_ahead", next: Responder): Promise<void> {
+  async function graded(s: Scene, at: number, next: Responder): Promise<void> {
     await loaded(s, at);
     s.core.queue("review_reveal", ANSWER);
     await s.controller.key(key(" ", at + 10));
     await loaded(s, at + 20);
-    s.core.queue(command, next);
+    s.core.queue("review_next", next);
     await s.controller.key(key("3", at + 30));
   }
 
-  /** A sitting begun at a good time: the first card, graded Good, and the core then below a good time. */
-  async function gradedBelow(s: Scene): Promise<void> {
+  it("asks for the scheduler's own pick and puts up whatever comes, at any level, the reading changing with it", async () => {
+    const s = scene();
     s.core.queue("review_next", presented(1));
-    await s.controller.start({ newCard: false, keepGoing: false });
-    await graded(s, 10, "review_next", belowGood);
-  }
-
-  it("asks the core to stop below a good time, shows what it said, and Keep going works ahead", async () => {
-    const s = scene();
-    await gradedBelow(s);
-    expect(state(s.controller)).toEqual({ kind: "below-good", indicator: below() });
-    expect(stops(s)).toEqual([true, true]);
-    expect(s.core.names()).not.toContain("review_ahead");
-    expect(s.controller.view().actions.map(reviewActionId)).toEqual(["keep-going", "done", "undo", "back"]);
-    s.core.queue("review_ahead", presented(2));
-    await s.controller.key(key("k", 50));
-    expect(s.core.names().slice(-1)).toEqual(["review_ahead"]);
+    await s.controller.start({ newCard: false });
+    const stop = indicatorFixture({ level: "stop", memory_saving_minutes: 0, memory_saving_cards: 0, on_offer_cards: 0 });
+    await graded(s, 10, presentedWith(2, stop));
     expect(state(s.controller).kind).toBe("question");
+    expect(reviewStateIndicator(state(s.controller))).toEqual(stop);
+    const untold = indicatorFixture({ level: "below-good", memory_saving_minutes: 0.4, memory_saving_cards: 4, on_offer_cards: 4 });
+    await graded(s, 100, presentedWith(3, untold));
+    expect(reviewStateIndicator(state(s.controller))).toEqual(untold);
+    expect(s.core.named("review_next")).toEqual([null, null, null]);
+    expect(s.controller.view().actions.map(reviewActionId)).toEqual(["back"]);
   });
 
-  it("once kept going, works ahead after each review without asking, until a good time again", async () => {
+  it("goes to the failed state when the next step fails, from which the user can retry", async () => {
     const s = scene();
-    await gradedBelow(s);
-    s.core.queue("review_ahead", presentedWith(2, below()));
-    await s.controller.act({ kind: "keep-going" }, 50);
-    // Still below: straight on, ahead.
-    await graded(s, 60, "review_ahead", presentedWith(3, indicatorFixture({ level: "work-now" })));
-    expect(state(s.controller).kind).toBe("question");
-    expect(s.core.named("review_ahead")).toHaveLength(2);
-    // A good time again: the scheduler's own pick, asked to stop, and below a good time it asks again.
-    await graded(s, 100, "review_next", belowGood);
-    expect(stops(s)).toEqual([true, true, true]);
-    expect(state(s.controller).kind).toBe("below-good");
-  });
-
-  it("sat down below a good time, keeps going from the first card, and asks only once a good time has come and gone", async () => {
-    const s = scene();
-    s.core.queue("review_next", presentedWith(1, below()));
-    await s.controller.start({ newCard: false, keepGoing: true });
-    expect(stops(s)).toEqual([false]);
-    await graded(s, 10, "review_ahead", presentedWith(2, indicatorFixture({ level: "good-time" })));
-    expect(state(s.controller).kind).toBe("question");
-    await graded(s, 50, "review_next", belowGood);
-    expect(stops(s)).toEqual([false, true]);
-    expect(state(s.controller).kind).toBe("below-good");
-  });
-
-  it("Done goes back to Home with nothing up to take down", async () => {
-    const s = scene();
-    await gradedBelow(s);
-    await s.controller.act({ kind: "done" }, 50);
-    expect(s.left()).toBe(true);
-    expect(s.core.named("review_abandon")).toHaveLength(0);
-  });
-
-  it("undo from the prompt comes back to it, and a failed step is a failure the user can retry", async () => {
-    const s = scene();
-    await gradedBelow(s);
-    s.core.queue("review_previous", PREVIOUS_ANSWER);
-    await s.controller.key(key("u", 50));
-    expect(state(s.controller).kind).toBe("undo");
-    await s.controller.act({ kind: "undo-leave" }, 60);
-    expect(state(s.controller).kind).toBe("below-good");
-    const failing = scene();
-    failing.core.queue("review_next", presented(1));
-    await failing.controller.start({ newCard: false, keepGoing: false });
-    await graded(failing, 10, "review_next", () => {
+    s.core.queue("review_next", presented(1));
+    await s.controller.start({ newCard: false });
+    await graded(s, 10, () => {
       throw new Error("the core is gone");
     });
-    expect(state(failing.controller).kind).toBe("failed");
-    expect(failing.errors).toHaveLength(1);
+    expect(state(s.controller).kind).toBe("failed");
+    expect(s.errors).toHaveLength(1);
+    expect(s.controller.view().actions.map(reviewActionId)).toContain("retry");
   });
 
   it("carries the indicator of what is on screen, for the compact line", async () => {
     const s = scene();
-    await gradedBelow(s);
-    expect(reviewStateIndicator(state(s.controller))?.memory_saving_minutes).toBe(0.4);
-    s.core.queue("review_ahead", nothing(5_000_000));
-    await s.controller.key(key("k", 50));
-    expect(reviewStateIndicator(state(s.controller))?.level).toBe("below-good");
+    s.core.queue("review_next", presented(1));
+    await s.controller.start({ newCard: false });
+    expect(reviewStateIndicator(state(s.controller))).toEqual(card(1).indicator);
+    await graded(s, 10, nothing(5_000_000));
+    expect(reviewStateIndicator(state(s.controller))).toEqual(NOTHING_INDICATOR);
     expect(reviewStateIndicator({ kind: "loading" })).toBeUndefined();
-  });
-
-  it("says what Keep going will show: the cards still on offer first, then cards ahead of time", () => {
-    const some = reviewKeepGoingText(indicatorFixture({ level: "below-good", on_offer_cards: 4 }));
-    const none = reviewKeepGoingText(indicatorFixture({ level: "below-good", on_offer_cards: 0 }));
-    expect(some).not.toBe(none);
-    expect(some).toContain(cardsText(4));
-    expect(none.length).toBeGreaterThan(0);
   });
 });

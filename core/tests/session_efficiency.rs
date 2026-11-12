@@ -71,7 +71,7 @@ fn reference_kind(indicator: &Indicator) -> IndicatorReferenceKind {
 
 /// Puts up the scheduler's pick and answers it with `grade`; returns its card id.
 fn review(session: &mut Session, grade: Grade) -> String {
-    let SessionNext::Presented(card) = session.review_next(false).unwrap() else {
+    let SessionNext::Presented(card) = session.review_next().unwrap() else {
         panic!("a card is on offer")
     };
     session.review_shown(1).unwrap();

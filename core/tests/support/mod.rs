@@ -1004,6 +1004,7 @@ pub struct SessionScene {
 }
 
 pub const SESSION_START_MS: i64 = 1_800_000_000_000;
+
 pub const SESSION_MEDIA_BASE: &str = "ezbermedia://localhost/";
 
 impl SessionScene {
@@ -1098,4 +1099,271 @@ pub fn store_copy_before(data: &std::path::Path, seq: i64, to: &std::path::Path)
         .execute("DELETE FROM event WHERE seq >= ?1", [seq])
         .unwrap();
     connection.execute_batch(&trigger).unwrap();
+}
+
+/// Efficiency tables `records_rebuilt_check` built, by their key's digest: a table is a pure function of its key, so one built for an earlier record serves every later one of the same key.
+pub type RecordTables = BTreeMap<String, ezber_core::efficiency::EfficiencyTable>;
+
+/// What `records_rebuilt_check` checked of one review's record.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecordRebuilt {
+    pub reason: ezber_core::event::EventSchedulerReason,
+    pub user_override: bool,
+    pub efficiency: ezber_core::session::SessionRecordEfficiency,
+}
+
+/// Works every review's decision in `events` (the log of the store at `data`) out again from the log before it, and checks that the record says what that gives: the pick, its place and recall, the counts, the first cards of each reason with their efficiencies, the confirmation delay and assignment, the indicator, and the efficiency estimate. The table, which lives in the index, is built again (with `recipe`, the one the session looked for) when the record names one, or taken from `tables` when one of its key was built before (and kept there when built here); a record that names none is worked out with no table. A record naming a table of another key than the one built here cannot have its efficiencies checked, and the check fails, since here the same code wrote it.
+///
+/// The log before a review is everything before it less what was appended while its card was up (`session` allows imports, handovers, settings and models then, and corrections), which the decision did not see. The log does not say when a card was put up, so each cut through the run of such events just before the review is tried, the latest first; the record must be worked out exactly at one of them.
+pub fn records_rebuilt_check(
+    data: &Path,
+    events: &[ezber_core::store_event::EventRecord],
+    recipe: Option<ezber_core::efficiency::EfficiencyRecipe>,
+    tables: &mut RecordTables,
+) -> Vec<RecordRebuilt> {
+    use ezber_core::event::{
+        EventBody, EventDeckHandover, EventImport, EventModelFit, EventModelFitKept, EventPayload,
+        EventReviewCorrection, EventSettings,
+    };
+    let while_up = [
+        EventImport::KIND,
+        EventDeckHandover::KIND,
+        EventSettings::KIND,
+        EventModelFit::KIND,
+        EventModelFitKept::KIND,
+        EventReviewCorrection::KIND,
+    ];
+    let mut checked = Vec::new();
+    for (index, event) in events.iter().enumerate() {
+        let Ok(EventBody::Review(review)) = event.body() else {
+            continue;
+        };
+        let mut cuts = vec![event.seq];
+        cuts.extend(
+            events[..index]
+                .iter()
+                .rev()
+                .take_while(|before| while_up.contains(&before.kind.as_str()))
+                .map(|before| before.seq),
+        );
+        let mut failures = Vec::new();
+        let found = cuts.iter().find_map(|&cut| {
+            match record_rebuilt(data, cut, event.seq, &review, recipe.as_ref(), tables) {
+                Ok(rebuilt) => Some(rebuilt),
+                Err(failure) => {
+                    failures.push(format!("cut before seq {cut}: {failure}"));
+                    None
+                }
+            }
+        });
+        checked.push(found.unwrap_or_else(|| panic!("{}", failures.join("\n"))));
+    }
+    checked
+}
+
+/// `records_rebuilt_check` for one review (at `seq`) worked out from the log before `cut`.
+fn record_rebuilt(
+    data: &Path,
+    cut: i64,
+    seq: i64,
+    review: &ezber_core::event::EventReview,
+    recipe: Option<&ezber_core::efficiency::EfficiencyRecipe>,
+    tables: &mut RecordTables,
+) -> Result<RecordRebuilt, String> {
+    use ezber_core::efficiency::EfficiencyStatus;
+    use ezber_core::event::{EVENT_PACED_REASONS, EventSchedulerReason};
+    use ezber_core::scheduler::{SchedulerAsk, SchedulerChoice};
+    use ezber_core::session::{Session, SessionRecordEfficiency, session_record_efficiency};
+    macro_rules! same {
+        ($left:expr, $right:expr, $what:expr) => {{
+            let (left, right) = (&$left, &$right);
+            if left != right {
+                return Err(format!(
+                    "seq {seq}: {}: recorded {left:?}, worked out {right:?}",
+                    $what
+                ));
+            }
+        }};
+    }
+    let record = &review.scheduler;
+    let reason = record.pick_reason.clone().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let again_data = root.path().join("data");
+    store_copy_before(data, cut, &again_data);
+    if record.efficiency.is_none() {
+        // No table at the decision: none here either. The index is rebuilt on opening, without one. (A fixture's store keeps no index.)
+        let index = again_data.join("index.db");
+        if index.exists() {
+            std::fs::remove_file(index).unwrap();
+        }
+    }
+    let clock = ClockManual::new(record.decided_ms, 1_000);
+    let mut again = Session::new(
+        store_open_clock(&again_data, &clock, 9),
+        ezber_core::template::MediaBase::new(SESSION_MEDIA_BASE).unwrap(),
+    );
+    if let Some(recipe) = recipe {
+        again.efficiency_recipe_set(recipe.clone());
+    }
+    let status = again.efficiency_status().unwrap();
+    let check = session_record_efficiency(record, &status).unwrap();
+    match &check {
+        SessionRecordEfficiency::NotEstimated => {
+            if matches!(status.status, EfficiencyStatus::Ready { .. }) {
+                return Err(format!("seq {seq}: no table at the decision, one here"));
+            }
+        }
+        SessionRecordEfficiency::Same => {
+            if !matches!(status.status, EfficiencyStatus::Ready { .. }) {
+                let digest = status.key.digest().unwrap();
+                let table = match tables.get(&digest) {
+                    Some(table) => table.clone(),
+                    None => {
+                        let table = again
+                            .efficiency_job()
+                            .unwrap()
+                            .run(std::num::NonZeroUsize::new(2).unwrap())
+                            .unwrap();
+                        tables.insert(digest, table.clone());
+                        table
+                    }
+                };
+                assert_eq!(
+                    again.efficiency_store(&table).unwrap(),
+                    ezber_core::session::SessionEfficiencyStored::Kept,
+                    "seq {seq}"
+                );
+            }
+        }
+        SessionRecordEfficiency::Other { recorded, here } => {
+            return Err(format!(
+                "seq {seq}: the record's table {recorded} is not the one in use here, {here}: its efficiencies cannot be checked"
+            ));
+        }
+    }
+    let counts = record.offered_counts.as_ref().unwrap();
+    clock.set(record.decided_ms);
+    let ask = match (&reason, record.user_override) {
+        (EventSchedulerReason::New, true) => SchedulerAsk::New,
+        _ => SchedulerAsk::Next,
+    };
+    let outlook = again.peek(ask).unwrap();
+    let decision = outlook.decision;
+    let survey = &decision.survey;
+    same!(record.decided_ms, survey.now_ms, "the moment");
+    // The record's confirmation delay and assignment are the picked card's, as the rebuilt store works them out.
+    let (arm, draw) = {
+        let device_id = again.store().device_id().to_string();
+        let draw = ezber_core::scheduler::scheduler_confirm_draw(&device_id, &review.card_id);
+        (
+            ezber_core::scheduler::SchedulerConfirmArm::of_draw(draw),
+            draw,
+        )
+    };
+    if let Some(confirm_ms) = record.learning_confirm_ms {
+        same!(confirm_ms, arm.delay_ms(), "the confirmation delay");
+    }
+    if let Some(assignment) = &record.assignment {
+        same!(assignment.draw, Some(draw), "the assignment's draw");
+    }
+    let SchedulerChoice::Card(pick) = &decision.choice else {
+        return Err(format!("seq {seq}: no pick is made again"));
+    };
+    same!(
+        (
+            review.card_id.as_str(),
+            record.place.unwrap(),
+            record.predicted_recall,
+            record
+                .efficiency
+                .as_ref()
+                .and_then(|efficiency| efficiency.card),
+        ),
+        (
+            pick.card_id.as_str(),
+            pick.place as u64,
+            pick.offer.predicted_recall(),
+            pick.offer.efficiency(),
+        ),
+        "the pick"
+    );
+    // What the indicator said, for the scheduler's own choice at that moment whatever was asked.
+    clock.set(record.decided_ms);
+    let indicator = again.peek(SchedulerAsk::Next).unwrap().indicator.unwrap();
+    same!(
+        record.indicator,
+        Some(ezber_core::session::indicator_record(&indicator, pick).unwrap()),
+        "the indicator"
+    );
+    match record
+        .efficiency
+        .as_ref()
+        .filter(|efficiency| efficiency.estimated())
+    {
+        Some(efficiency) => {
+            let Some(efficient) = indicator.efficient() else {
+                return Err(format!("seq {seq}: estimated there, not here"));
+            };
+            same!(
+                (efficiency.reference, efficiency.reference_states),
+                (
+                    Some(efficient.reference.card_days_per_minute),
+                    Some(efficient.reference.states as u64),
+                ),
+                "the reference minute"
+            );
+        }
+        None => {
+            if indicator.efficient().is_some() {
+                return Err(format!("seq {seq}: estimated here, not there"));
+            }
+        }
+    }
+    for reason in &EVENT_PACED_REASONS {
+        let offered: Vec<(&str, Option<f32>, Option<f64>)> = survey
+            .offered
+            .iter()
+            .filter(|offered| EventSchedulerReason::from(offered.offer.reason()) == *reason)
+            .map(|offered| {
+                (
+                    offered.card_id.as_str(),
+                    offered.offer.predicted_recall(),
+                    offered.offer.efficiency(),
+                )
+            })
+            .collect();
+        same!(
+            counts.count(reason).unwrap(),
+            offered.len() as u64,
+            format!("the count for {:?}", reason.as_str())
+        );
+        let listed: Vec<(&str, Option<f32>, Option<f64>)> = record
+            .candidates
+            .iter()
+            .filter(|candidate| candidate.reason.as_ref() == Some(reason))
+            .map(|candidate| {
+                (
+                    candidate.card_id.as_str(),
+                    candidate.predicted_recall,
+                    candidate.efficiency,
+                )
+            })
+            .collect();
+        // Listed in offer order: the first of each tier, and the pick appended should it lie beyond them.
+        let mut on_offer = offered.iter();
+        if !listed
+            .iter()
+            .all(|listed| on_offer.any(|offered| offered == listed))
+        {
+            return Err(format!(
+                "seq {seq}: the record lists {listed:?} for {:?}, not in the order of {offered:?}",
+                reason.as_str()
+            ));
+        }
+    }
+    Ok(RecordRebuilt {
+        reason,
+        user_override: record.user_override,
+        efficiency: check,
+    })
 }

@@ -7,7 +7,7 @@
 // - On a new card's first showing (the scheduler picked a new card) the stuck button reads "New to me": the same stuck press, worded for a card never seen.
 // - A step the core refuses because it is in another state (a `transition` error: the front end out of step) goes to the failed state, whose Retry and Back take down whatever is up first; any other refusal leaves the screen as it was, so the same press can be tried again.
 // - Every time sent is the moment of the DOM event (a key or click's `timeStamp`; the frame's load, one animation frame later), not when the handler ran.
-// - The scheduler's own pick is asked for with `stop_below_good`: below a good time, and not finishing cards in their first day, the core puts no card up and says so, from the survey it would have picked from, and the screen offers "Keep going" (`review_ahead`: the cards still on offer, then cards ahead of time) or "Done". Once the user keeps going it does not ask again in this sitting until a card comes with the level a good time or better, and meanwhile takes the next card by working ahead. A sitting begun from Home below a good time is kept going from its first card: the owner chose to sit down then.
+// - After each review the scheduler's own pick is asked for, and whatever the core puts up comes up, due or not yet due, whatever the level: the screen never stops to ask. The level shows compactly in the header and changes there quietly as the reading does. A card not yet due shows its efficiency in the header when the model has estimated one, marked as the estimate.
 
 import { focusLapsesCreate } from "./focus-lapses";
 import type {
@@ -22,7 +22,7 @@ import type {
   ReviewPreviousCard,
   ReviewReason,
 } from "./generated/ipc";
-import { cardsText, indicatorBelowGood } from "./home-model";
+import { INDICATOR_ESTIMATE_MARK } from "./home-model";
 import { type CommandRun, ErrorCommand } from "./ipc";
 import type { SoundPlayer } from "./sound-player";
 
@@ -56,15 +56,11 @@ export type ReviewStateNothing = {
   readonly indicator: Indicator;
 };
 
-/** After a review, below a good time and not finishing a first day: the screen says so and offers to keep going or stop. */
-export type ReviewStateBelowGood = { readonly kind: "below-good"; readonly indicator: Indicator };
-
 export type ReviewState =
   | { readonly kind: "loading" }
   /** The front end and the core disagree about what is up; retry or go back, both of which first take down whatever is. */
   | { readonly kind: "failed" }
   | ReviewStateNothing
-  | ReviewStateBelowGood
   | ReviewStateQuestion
   | ReviewStateAnswer
   | {
@@ -74,8 +70,8 @@ export type ReviewState =
       readonly loaded: boolean;
       /** The guess mark as the view now has it: the recorded one until toggled. */
       readonly guessed: boolean;
-      /** Where the screen returns to: the card up (still up in the core), the nothing-due screen or the below-good prompt. */
-      readonly resume: ReviewStateQuestion | ReviewStateAnswer | ReviewStateNothing | ReviewStateBelowGood;
+      /** Where the screen returns to: the card up (still up in the core) or the nothing-due screen. */
+      readonly resume: ReviewStateQuestion | ReviewStateAnswer | ReviewStateNothing;
     };
 
 export type ReviewAction =
@@ -92,10 +88,6 @@ export type ReviewAction =
   | { readonly kind: "undo-leave" }
   | { readonly kind: "replay" }
   | { readonly kind: "retry" }
-  /** Below a good time: go on, working ahead. */
-  | { readonly kind: "keep-going" }
-  /** Below a good time: stop, back to Home. */
-  | { readonly kind: "done" }
   | { readonly kind: "back" };
 
 export type ReviewView = {
@@ -133,7 +125,6 @@ export function reviewSounds(state: ReviewState): readonly MediaSound[] {
     case "loading":
     case "failed":
     case "nothing":
-    case "below-good":
       return [];
     default:
       return unreachable(state);
@@ -147,7 +138,6 @@ export function reviewStateIndicator(state: ReviewState): Indicator | undefined 
     case "answer":
       return state.card.indicator;
     case "nothing":
-    case "below-good":
       return state.indicator;
     case "undo":
       return reviewStateIndicator(state.resume);
@@ -171,8 +161,6 @@ export function reviewActions(state: ReviewState, undoAvailable: boolean): reado
       return [{ kind: "retry" }, back];
     case "nothing":
       return [...(state.newAvailable > 0 ? [{ kind: "new" } as const] : []), ...undo, back];
-    case "below-good":
-      return [{ kind: "keep-going" }, { kind: "done" }, ...undo, back];
     case "question":
       if (!state.shown) {
         return [back];
@@ -237,11 +225,8 @@ export function reviewActionKeys(action: ReviewAction): readonly string[] {
       return ["u"];
     case "replay":
       return ["r"];
-    case "keep-going":
-      return ["k"];
     case "undo-leave":
     case "retry":
-    case "done":
     case "back":
       return [];
     default:
@@ -273,8 +258,6 @@ export function reviewActionId(action: ReviewAction): string {
     case "undo-leave":
     case "replay":
     case "retry":
-    case "keep-going":
-    case "done":
     case "back":
       return action.kind;
     default:
@@ -316,10 +299,6 @@ export function reviewActionLabel(action: ReviewAction, state: ReviewState): str
       return "Replay sound";
     case "retry":
       return "Try again";
-    case "keep-going":
-      return "Keep going";
-    case "done":
-      return "Done";
     case "back":
       return "Back";
     default:
@@ -327,7 +306,7 @@ export function reviewActionLabel(action: ReviewAction, state: ReviewState): str
   }
 }
 
-/** Why the card is up, in words for the header, for a card in its first day; nothing for the other reasons, whose header says enough. */
+/** Why the card is up, in words for the header, for a card in its first day or not yet due; nothing for the other reasons, whose header says enough. */
 export function reviewReasonText(reason: ReviewReason): string | undefined {
   switch (reason) {
     case "learning":
@@ -336,8 +315,13 @@ export function reviewReasonText(reason: ReviewReason): string | undefined {
       return "confirming";
     case "learning-followup":
       return "follow-up";
+    case "early":
+      return "not yet due";
+    case "early-guessable":
+      return "not yet due, easy to guess";
+    case "early-unestimated":
+      return "not yet due, not estimated";
     case "lapse-return":
-    case "ahead":
     case "due":
     case "new":
       return undefined;
@@ -346,6 +330,11 @@ export function reviewReasonText(reason: ReviewReason): string | undefined {
       throw new Error(`unknown reason ${unknown}`);
     }
   }
+}
+
+/** A card's efficiency for the header, marked as the model's estimate; nothing for a card without one. */
+export function reviewCardEfficiencyText(card: ReviewCard): string | undefined {
+  return card.efficiency === undefined ? undefined : `efficiency ${(100 * card.efficiency).toFixed(0)}%, ${INDICATOR_ESTIMATE_MARK}`;
 }
 
 /** What the undo view says was recorded for the previous review. */
@@ -407,16 +396,8 @@ export type ReviewDeps = TimerClock & {
   onLeave(): void;
 };
 
-/** How a sitting begins: on the scheduler's pick or, with `newCard`, a new card; with `keepGoing` (Home was below a good time), kept going from the start. */
-export type ReviewOpening = { readonly newCard: boolean; readonly keepGoing: boolean };
-
-/** The below-good prompt's offer, saying what "Keep going" will show: the cards still on offer, then cards ahead of time. */
-export function reviewKeepGoingText(indicator: Indicator): string {
-  const cards = indicator.on_offer_cards;
-  return cards === 0
-    ? "Nothing is left on offer. Stop here, or keep going with cards ahead of time."
-    : `Stop here, or keep going: ${cardsText(cards)} ${cards === 1 ? "is" : "are"} still on offer, and after ${cards === 1 ? "it" : "them"}, cards ahead of time.`;
-}
+/** How a sitting begins: on the scheduler's pick or, with `newCard`, a new card. */
+export type ReviewOpening = { readonly newCard: boolean };
 
 export type ReviewController = {
   view(): ReviewView;
@@ -448,8 +429,6 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
   let timerCancel: (() => void) | undefined;
   let finished = false;
   let closing: Promise<void> | undefined;
-  /** The user chose to keep going below a good time, or sat down below one; cleared when a step comes with the level a good time or better. */
-  let keepGoing = false;
   const lapses = focusLapsesCreate(deps.away());
 
   function view(): ReviewView {
@@ -513,13 +492,6 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
   function present(next: ReviewNext): void {
     deps.sounds.stop();
     lapses.stop();
-    if (next.kind === "below-good") {
-      stateSet({ kind: "below-good", indicator: next.indicator });
-      return;
-    }
-    if (!indicatorBelowGood(next.kind === "nothing" ? next.indicator.level : next.card.indicator.level)) {
-      keepGoing = false;
-    }
     if (next.kind === "nothing") {
       stateSet({
         kind: "nothing",
@@ -534,17 +506,15 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
     stateSet({ kind: "question", card: next.card, frame: frame(next.card.question_document), shown: false });
   }
 
-  type Ask = "next" | "new" | "ahead";
+  type Ask = "next" | "new";
 
-  /** The step for `ask`; the scheduler's own pick asked to stop below a good time unless the user keeps going. */
+  /** The step for `ask`: the scheduler's own pick, or a new card. */
   function askRun(ask: Ask): Promise<ReviewNext> {
     switch (ask) {
       case "next":
-        return deps.run("review_next", { stop_below_good: !keepGoing });
+        return deps.run("review_next", null);
       case "new":
         return deps.run("review_new", null);
-      case "ahead":
-        return deps.run("review_ahead", null);
       default:
         throw new Error(`unhandled ask ${JSON.stringify(ask satisfies never)}`);
     }
@@ -558,11 +528,6 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
       deps.onError(error);
       stateSet({ kind: "failed" });
     }
-  }
-
-  /** After a review: working ahead while the user keeps going, otherwise the scheduler's own pick, which the core answers with the prompt below a good time. */
-  async function afterReview(): Promise<void> {
-    await next_(keepGoing ? "ahead" : "next");
   }
 
   /** Takes down the card up, sending the lapses since the last step; throws if the core refused. */
@@ -613,7 +578,7 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
   /** Back from the undo view to what it covered, at `timeMs`, re-rendering the card's frame. */
   function undoReturn(at: Extract<ReviewState, { kind: "undo" }>, timeMs: number): void {
     const resume = at.resume;
-    if (resume.kind === "nothing" || resume.kind === "below-good") {
+    if (resume.kind === "nothing") {
       stateSet(resume);
       return;
     }
@@ -669,7 +634,7 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
           warningsReport(written);
         });
         if (done) {
-          await afterReview();
+          await next_("next");
         }
         return;
       }
@@ -685,19 +650,8 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
         await next_("new");
         return;
       }
-      case "keep-going":
-        if (at.kind === "below-good") {
-          keepGoing = true;
-          await next_("ahead");
-        }
-        return;
-      case "done":
-        if (at.kind === "below-good") {
-          leave();
-        }
-        return;
       case "undo": {
-        if (at.kind !== "question" && at.kind !== "answer" && at.kind !== "nothing" && at.kind !== "below-good") {
+        if (at.kind !== "question" && at.kind !== "answer" && at.kind !== "nothing") {
           return;
         }
         let previous: ReviewPreviousCard;
@@ -851,10 +805,7 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
 
   return {
     view,
-    start: (opening) => {
-      keepGoing = opening.keepGoing;
-      return stepRun(() => next_(opening.newCard ? "new" : "next"));
-    },
+    start: (opening) => stepRun(() => next_(opening.newCard ? "new" : "next")),
     key(event) {
       const action = reviewKeyEventAction(reviewActions(state, undoAvailable), event);
       return action === undefined ? Promise.resolve() : act(action, deps.eventTime(event.timeStamp));

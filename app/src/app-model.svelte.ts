@@ -1,7 +1,7 @@
 // The app's state for the views: which screen is up, the home screen's data, the review screen's controller, and the notices shown to the user. Glue between the commands and the views; the logic worth testing lives in `review-screen.ts`, `home-model.ts` and `ipc.ts`.
 
 import type { AppInfo, DeckHandoverRequest, ImportRun, SettingsSetRequest, Status } from "./generated/ipc";
-import { homeWakeAtMs, indicatorBelowGood, latestOnly } from "./home-model";
+import { homeBuildWakeAtMs, homeWakeAtMs, latestOnly } from "./home-model";
 import { type CommandRun, ErrorCommand, errorText } from "./ipc";
 import { type ReviewController, type ReviewView, reviewControllerCreate, timerDue } from "./review-screen";
 import type { SoundPlayer } from "./sound-player";
@@ -101,7 +101,11 @@ export function appModelCreate(deps: AppDeps) {
       }
       model.status = status;
       const outlook = status.outlook;
-      const wakeAtMs = Math.min(homeWakeAtMs(outlook) ?? Number.POSITIVE_INFINITY, deps.now() + HOME_REFRESH_MS);
+      const wakeAtMs = Math.min(
+        homeWakeAtMs(outlook) ?? Number.POSITIVE_INFINITY,
+        homeBuildWakeAtMs(status, deps.now()) ?? Number.POSITIVE_INFINITY,
+        deps.now() + HOME_REFRESH_MS,
+      );
       if (model.screen === "home") {
         outlookTimerCancel = timerDue(deps, wakeAtMs, () => {
           outlookTimerCancel = undefined;
@@ -185,12 +189,10 @@ export function appModelCreate(deps: AppDeps) {
       return homeRun(() => writeThenRefresh(async () => (await deps.run("settings_set", request)).warnings));
     },
 
-    /** Opens the review screen; with `newCard`, on a new card rather than the scheduler's pick. Begun while Home is below a good time, the sitting keeps going from its first card: the owner chose to sit down. */
+    /** Opens the review screen; with `newCard`, on a new card rather than the scheduler's pick. */
     reviewStart(newCard: boolean): Promise<void> {
       return homeRun(async () => {
         outlookTimerClear();
-        const outlook = model.status?.outlook;
-        const keepGoing = outlook !== undefined && outlook.kind !== "unavailable" && indicatorBelowGood(outlook.indicator.level);
         const created = reviewControllerCreate({
           run: deps.run,
           sounds,
@@ -212,7 +214,7 @@ export function appModelCreate(deps: AppDeps) {
         });
         controller = created;
         model.screen = "review";
-        await created.start({ newCard, keepGoing });
+        await created.start({ newCard });
       });
     },
 

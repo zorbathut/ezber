@@ -2,7 +2,9 @@
 //!
 //! **One answer.** `SchedulerPaced::decide` first works out where every eligible card stands now (`SchedulerSurvey`): on offer, with why and what it is ranked by, or not on offer, with why not and when it will be, if that is known. The pick, the candidate list the log records, the "nothing now, next at" answer and every count shown beside them are read off that one answer, so they agree by construction.
 //!
-//! **Priority.** Returning cards whose time has come (lapse returns, learners back after their re-show gap, and confirmations), then due cards, then new cards, then, only when the user asks to work ahead, cards not yet due. Within each: returning cards by the moment their time came, oldest first (a lapse return its failure plus `SCHEDULER_LAPSE_RETURN_MS`, a learner the end of its re-show gap, a confirmation its recall plus its delay), due cards lowest predicted recall first, new cards in their order, cards ahead soonest to come due first; ties by card id. A card is never on offer inside the re-show gap of its last showing.
+//! **Priority.** Returning cards whose time has come (lapse returns, learners back after their re-show gap, and confirmations), then due cards, then new cards, then the cards not yet due: first those whose efficiency is estimated and that are not of the guessable kind (`SchedulerOffer::Early`), then those of the guessable kind (`SchedulerOffer::EarlyGuessable`), then those with no estimate (`SchedulerOffer::EarlyUnestimated`). Within each: returning cards by the moment their time came, oldest first (a lapse return its failure plus `SCHEDULER_LAPSE_RETURN_MS`, a learner the end of its re-show gap, a confirmation its recall plus its delay), due cards lowest predicted recall first, new cards in their order, early cards highest efficiency first, the guessable and those with no estimate soonest to come due first (those that never come due within the horizon last); ties by card id. A card is never on offer inside the re-show gap of its last showing. A decision offers every card it may: nothing is held back for being of little use, and how much use the work on offer is, is the indicator's to say.
+//!
+//! **Cards not yet due.** A card under the threshold rule, not due, out of its re-show gap and with predicted recall below `SCHEDULER_AHEAD_RECALL_MAX` is on offer, after everything due and new. When an efficiency estimate is given (`SchedulerEfficiency`: the model's estimate of what a minute reviewing it now buys, relative to a review at the threshold), a card of the guessable kind (a card passed at its first showing that never failed on a later day, `efficiency::efficiency_guessable`, which looks efficient because it is guessed) is offered after every card with an estimate, and a card whose estimate cannot be taken after those; without one (no table for the model and settings in use) every such card is offered as one with no estimate.
 //!
 //! **Lapse returns.** A card that lapsed in Ezber, and has not been recalled since, waits for its return whatever the model predicts, and is on offer again `SCHEDULER_LAPSE_RETURN_MS` after its latest failure or once `SCHEDULER_LAPSE_RETURN_SHOWINGS` other cards have been shown since it, whichever comes first (and its re-show gap has passed). A failed return is a failure since the lapse, so it waits again, timed from that failure; the first successful recall ends it, and the threshold rule takes over. The time runs from the failure as the history times it (the running maximum of the core clock over the card's reviews), so if the clock steps back after the failure the return by time is delayed by the step, unless the showings come first: a step back never holds it forever, nor brings it at once.
 //!
@@ -12,7 +14,7 @@
 //!
 //! Stated plainly, as the design does: with the ten-minute confirmation this is Anki's learning steps with the gap enforced. Under Anki the owner's face cards got 6 to 8 showings on their first day and were passed 26% of the time the next day. The model's own preference, about four passes a minute apart, is not supported by his history either. Which confirmation delay is better is therefore tested rather than asserted: each card is assigned one of two delays, a minute or ten (`SchedulerConfirmArm`), by a draw from its id and the device's (`scheduler_confirm_draw`; the session takes a card's first recorded assignment instead when the log has one), recorded with every learning pick, unless a setting fixes one. The setting in force at each decision governs: a change between a card's recall and its confirmation changes that card's delay. Its records stay truthful (each states the delay that applied), but an analysis of the experiment must leave such cards out.
 //!
-//! **Intake.** For the scheduler's own choice (and working ahead), new cards are on offer, after everything else but cards ahead of time, only while the study of the last rolling 24 hours (`study`) and what the cards in their first day still cost (`scheduler_first_day_rest_minutes`) leave room in the day's target for a new card's first day (`scheduler_intake_fit`); otherwise they wait, until the window frees enough if it ever can. A new card asked for is on offer regardless.
+//! **Intake.** For the scheduler's own choice, new cards are on offer, after everything due and before the cards not yet due, only while the study of the last rolling 24 hours (`study`) and what the cards in their first day still cost (`scheduler_first_day_rest_minutes`) leave room in the day's target for a new card's first day (`scheduler_intake_fit`); otherwise they wait, until the window frees enough if it ever can. A new card asked for is on offer regardless.
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -34,7 +36,7 @@ pub const SCHEDULER_LAPSE_RETURN_MS: i64 = 10 * 60_000;
 /// **[guess]** ...or after this many showings of other cards since the lapse, whichever comes first, so that a quick sitting does not end before the card returns. Same evidence as `SCHEDULER_LAPSE_RETURN_MS`.
 pub const SCHEDULER_LAPSE_RETURN_SHOWINGS: u64 = 30;
 
-/// **[guess]** No card whose predicted recall is above this is offered ahead of time: a review then teaches almost nothing.
+/// **[guess]** No card whose predicted recall is at or above this is offered before it is due: a review then teaches almost nothing.
 pub const SCHEDULER_AHEAD_RECALL_MAX: f32 = 0.97;
 
 /// **[guess]** How long a card is held after its confirmation is passed, whatever the model predicts: "then leave it until tomorrow" (design section 15, "Scheduling changes the measurements point to").
@@ -84,6 +86,14 @@ impl SchedulerRecall for Model {
     fn crossing(&self, state: &ModelState, threshold: f32) -> ModelCrossing {
         self.crossing_time(state, threshold)
     }
+}
+
+/// The model's estimate of a card's efficiency, a review now relative to one at the recall threshold (`efficiency::efficiency_of` in the program, a fake in tests).
+pub trait SchedulerEfficiency {
+    type State;
+
+    /// The efficiency of a review now of a card in `state` whose predicted recall now is `predicted_recall`; None when it cannot be taken.
+    fn efficiency(&self, state: &Self::State, predicted_recall: f32) -> Option<f64>;
 }
 
 /// An arm of the confirmation-delay experiment: how long after a new card's first successful recall its one confirmation comes.
@@ -151,6 +161,8 @@ pub struct SchedulerMemory<S> {
     pub state: S,
     pub last_review_ms: i64,
     pub phase: SchedulerPhase,
+    /// Its open run is of the guessable kind (`efficiency::efficiency_guessable`): offered, when not due, after the cards whose efficiency is estimated.
+    pub guessable: bool,
 }
 
 /// A card the scheduler may choose. The caller passes only eligible cards (handed over, renderable, not suspended).
@@ -170,8 +182,6 @@ pub struct SchedulerCard<S> {
 pub enum SchedulerAsk {
     /// The scheduler's own choice.
     Next,
-    /// The user asked to work ahead: cards not yet due are on offer too, after everything else.
-    Ahead,
     /// The user asked for a new card, whatever else is on offer.
     New,
 }
@@ -185,7 +195,9 @@ pub enum SchedulerReason {
     LearningFollowup,
     Due,
     New,
-    Ahead,
+    Early,
+    EarlyGuessable,
+    EarlyUnestimated,
 }
 
 /// The tiers cards on offer are offered in, in order.
@@ -195,19 +207,23 @@ pub enum SchedulerTier {
     Returning,
     Due,
     New,
-    Ahead,
+    Early,
+    EarlyGuessable,
+    EarlyUnestimated,
 }
 
 impl SchedulerReason {
     /// Every reason, in priority order.
-    pub const ALL: [SchedulerReason; 7] = [
+    pub const ALL: [SchedulerReason; 9] = [
         SchedulerReason::LapseReturn,
         SchedulerReason::Learning,
         SchedulerReason::LearningConfirm,
         SchedulerReason::LearningFollowup,
         SchedulerReason::Due,
         SchedulerReason::New,
-        SchedulerReason::Ahead,
+        SchedulerReason::Early,
+        SchedulerReason::EarlyGuessable,
+        SchedulerReason::EarlyUnestimated,
     ];
 
     pub fn tier(self) -> SchedulerTier {
@@ -218,11 +234,21 @@ impl SchedulerReason {
             | SchedulerReason::LearningFollowup => SchedulerTier::Returning,
             SchedulerReason::Due => SchedulerTier::Due,
             SchedulerReason::New => SchedulerTier::New,
-            SchedulerReason::Ahead => SchedulerTier::Ahead,
+            SchedulerReason::Early => SchedulerTier::Early,
+            SchedulerReason::EarlyGuessable => SchedulerTier::EarlyGuessable,
+            SchedulerReason::EarlyUnestimated => SchedulerTier::EarlyUnestimated,
         }
     }
 
-    /// Whether a card on offer for this reason counts as ready for review (as Home counts them): every reason but a new card and one ahead of time.
+    /// Whether a card on offer for this reason is not yet due (`SchedulerOffer::Early` and the two after it).
+    pub fn not_due(self) -> bool {
+        matches!(
+            self.tier(),
+            SchedulerTier::Early | SchedulerTier::EarlyGuessable | SchedulerTier::EarlyUnestimated
+        )
+    }
+
+    /// Whether a card on offer for this reason counts as ready for review (as Home counts them): every reason but a new card and one not yet due.
     pub fn ready(self) -> bool {
         matches!(self.tier(), SchedulerTier::Returning | SchedulerTier::Due)
     }
@@ -246,8 +272,19 @@ pub enum SchedulerOffer {
     Due { predicted_recall: f32 },
     /// No model history. Ranked by its order key.
     New { order: i64 },
-    /// Not yet due, on the user's request; `due_at_ms` is when it falls below the threshold, None if not within the horizon. Ranked soonest due first.
-    Ahead {
+    /// Not yet due, its efficiency estimated and not of the guessable kind. Ranked highest efficiency first.
+    Early {
+        predicted_recall: f32,
+        efficiency: f64,
+    },
+    /// Not yet due, of the guessable kind, with an efficiency estimate given (`efficiency` its own, None when it cannot be taken); `due_at_ms` is when it falls below the threshold, None if not within the horizon. Ranked soonest due first.
+    EarlyGuessable {
+        predicted_recall: f32,
+        due_at_ms: Option<i64>,
+        efficiency: Option<f64>,
+    },
+    /// Not yet due, with no efficiency: none was given, or, not of the guessable kind, its own cannot be taken. Ranked soonest due first, as `EarlyGuessable`.
+    EarlyUnestimated {
         predicted_recall: f32,
         due_at_ms: Option<i64>,
     },
@@ -262,7 +299,24 @@ impl SchedulerOffer {
             SchedulerOffer::LearningFollowup { .. } => SchedulerReason::LearningFollowup,
             SchedulerOffer::Due { .. } => SchedulerReason::Due,
             SchedulerOffer::New { .. } => SchedulerReason::New,
-            SchedulerOffer::Ahead { .. } => SchedulerReason::Ahead,
+            SchedulerOffer::Early { .. } => SchedulerReason::Early,
+            SchedulerOffer::EarlyGuessable { .. } => SchedulerReason::EarlyGuessable,
+            SchedulerOffer::EarlyUnestimated { .. } => SchedulerReason::EarlyUnestimated,
+        }
+    }
+
+    /// Its efficiency, for a card not yet due whose efficiency was taken.
+    pub fn efficiency(&self) -> Option<f64> {
+        match *self {
+            SchedulerOffer::Early { efficiency, .. } => Some(efficiency),
+            SchedulerOffer::EarlyGuessable { efficiency, .. } => efficiency,
+            SchedulerOffer::LapseReturn { .. }
+            | SchedulerOffer::Learning { .. }
+            | SchedulerOffer::LearningConfirm { .. }
+            | SchedulerOffer::LearningFollowup { .. }
+            | SchedulerOffer::Due { .. }
+            | SchedulerOffer::New { .. }
+            | SchedulerOffer::EarlyUnestimated { .. } => None,
         }
     }
 
@@ -282,7 +336,13 @@ impl SchedulerOffer {
                 predicted_recall, ..
             }
             | SchedulerOffer::Due { predicted_recall }
-            | SchedulerOffer::Ahead {
+            | SchedulerOffer::Early {
+                predicted_recall, ..
+            }
+            | SchedulerOffer::EarlyGuessable {
+                predicted_recall, ..
+            }
+            | SchedulerOffer::EarlyUnestimated {
                 predicted_recall, ..
             } => Some(predicted_recall),
             SchedulerOffer::New { .. } => None,
@@ -300,7 +360,9 @@ impl SchedulerOffer {
             | SchedulerOffer::LearningFollowup { due_ms, .. } => Some(due_ms),
             SchedulerOffer::Due { .. }
             | SchedulerOffer::New { .. }
-            | SchedulerOffer::Ahead { .. } => None,
+            | SchedulerOffer::Early { .. }
+            | SchedulerOffer::EarlyGuessable { .. }
+            | SchedulerOffer::EarlyUnestimated { .. } => None,
         }
     }
 }
@@ -326,10 +388,8 @@ pub enum SchedulerWait {
     Intake,
     /// Inside the re-show gap of its last showing.
     ReshowGap,
-    /// Its predicted recall is at or above the threshold.
-    NotDue,
-    /// Asked to work ahead: not due, and its predicted recall has not yet fallen below `SCHEDULER_AHEAD_RECALL_MAX`.
-    AheadRecallHigh,
+    /// Not due, and its predicted recall has not yet fallen below `SCHEDULER_AHEAD_RECALL_MAX`.
+    RecallHigh,
 }
 
 impl SchedulerWait {
@@ -356,7 +416,7 @@ pub enum SchedulerKind {
 pub struct SchedulerWaiting {
     pub card_id: String,
     pub wait: SchedulerWait,
-    /// The earliest moment it is on offer for the same ask if nothing else changes (no more study, in particular), always after now; None if never (it never falls below the threshold within the horizon, or the day's target leaves no room for a new card even with no study in the last 24 hours). A lapse return that more showings would bring sooner says only its time here.
+    /// The earliest moment it is on offer for the same ask if nothing else changes (no more study, in particular), always after now; None if never (it never falls below `SCHEDULER_AHEAD_RECALL_MAX` within the horizon, or the day's target leaves no room for a new card even with no study in the last 24 hours). A lapse return that more showings would bring sooner says only its time here.
     pub until_ms: Option<i64>,
     pub kind: SchedulerKind,
 }
@@ -374,7 +434,7 @@ pub struct SchedulerSurvey {
     pub intake: SchedulerIntakeState,
 }
 
-/// What decides whether new cards are on offer for the scheduler's own choice (and working ahead): the day's target and the study that counts against it.
+/// What decides whether new cards are on offer for the scheduler's own choice: the day's target and the study that counts against it.
 #[derive(Debug, Clone, Copy)]
 pub struct SchedulerIntake<'a> {
     /// The target daily work, in study minutes per rolling 24 hours.
@@ -439,7 +499,7 @@ impl SchedulerSurvey {
             .count()
     }
 
-    /// The cards ready for review: every card on offer but new ones and those ahead of time (`SchedulerReason::ready`).
+    /// The cards ready for review: every card on offer but new ones and those not yet due (`SchedulerReason::ready`).
     pub fn ready_count(&self) -> usize {
         self.offered
             .iter()
@@ -528,7 +588,7 @@ pub struct SchedulerPick {
     pub offer: SchedulerOffer,
     /// Its 0-based place among the cards on offer.
     pub place: usize,
-    /// Whether the user's request, not the scheduler, chose it: every pick asked for as a new card, and a card ahead of time.
+    /// Whether the user's request, not the scheduler, chose it: every pick asked for as a new card.
     pub user_override: bool,
 }
 
@@ -622,7 +682,7 @@ impl SchedulerPaced {
         self.reshow_gap_ms
     }
 
-    /// Where every card stands now for `ask`, and the card chosen from that, or when there will be one.
+    /// Where every card stands now for `ask`, and the card chosen from that, or when there will be one. With `efficiency`, the cards not due have their efficiency estimated, which orders them (see the module documentation).
     pub fn decide<S>(
         &self,
         recall: &dyn SchedulerRecall<State = S>,
@@ -630,10 +690,11 @@ impl SchedulerPaced {
         cards: &[SchedulerCard<S>],
         ask: SchedulerAsk,
         intake: SchedulerIntake,
+        efficiency: Option<&dyn SchedulerEfficiency<State = S>>,
     ) -> Result<SchedulerDecision, SchedulerError> {
-        let survey = self.survey(recall, now_ms, cards, ask, intake)?;
+        let survey = self.survey(recall, now_ms, cards, ask, intake, efficiency)?;
         let place = match ask {
-            SchedulerAsk::Next | SchedulerAsk::Ahead => (!survey.offered.is_empty()).then_some(0),
+            SchedulerAsk::Next => (!survey.offered.is_empty()).then_some(0),
             SchedulerAsk::New => survey
                 .offered
                 .iter()
@@ -643,8 +704,7 @@ impl SchedulerPaced {
             Some(place) => {
                 let SchedulerOffered { card_id, offer } = survey.offered[place].clone();
                 SchedulerChoice::Card(SchedulerPick {
-                    user_override: ask == SchedulerAsk::New
-                        || offer.reason() == SchedulerReason::Ahead,
+                    user_override: ask == SchedulerAsk::New,
                     card_id,
                     offer,
                     place,
@@ -652,7 +712,7 @@ impl SchedulerPaced {
             }
             None => SchedulerChoice::Nothing(SchedulerNothing {
                 next_at_ms: match ask {
-                    SchedulerAsk::Next | SchedulerAsk::Ahead => survey.next_at_ms(|_| true),
+                    SchedulerAsk::Next => survey.next_at_ms(|_| true),
                     SchedulerAsk::New => {
                         survey.next_at_ms(|waiting| waiting.kind == SchedulerKind::New)
                     }
@@ -665,7 +725,7 @@ impl SchedulerPaced {
         Ok(SchedulerDecision { survey, choice })
     }
 
-    /// Where every card stands at `now_ms` for `ask`: asked to work ahead, cards not yet due are on offer too. What is on offer for a new card asked for differs from the scheduler's own choice only in the new cards: they are on offer whatever the intake says.
+    /// Where every card stands at `now_ms` for `ask`. What is on offer for a new card asked for differs from the scheduler's own choice only in the new cards: they are on offer whatever the intake says.
     fn survey<S>(
         &self,
         recall: &dyn SchedulerRecall<State = S>,
@@ -673,8 +733,8 @@ impl SchedulerPaced {
         cards: &[SchedulerCard<S>],
         ask: SchedulerAsk,
         intake: SchedulerIntake,
+        efficiency: Option<&dyn SchedulerEfficiency<State = S>>,
     ) -> Result<SchedulerSurvey, SchedulerError> {
-        let ahead = ask == SchedulerAsk::Ahead;
         let study_minutes = intake.study.minutes(now_ms);
         let learning_rest: Vec<f64> = cards
             .iter()
@@ -735,7 +795,8 @@ impl SchedulerPaced {
             if card.memory.is_none() && self.reshow_at(card).is_none_or(|at_ms| at_ms <= now_ms) {
                 new_free += 1;
             }
-            let standing = self.standing(recall, now_ms, card, ahead, new_admitted, admits_at_ms);
+            let standing =
+                self.standing(recall, now_ms, card, efficiency, new_admitted, admits_at_ms);
             if let Some(memory) = &card.memory
                 && let Some(minutes) = scheduler_first_day_rest_minutes(memory.phase)
                 && !matches!(
@@ -790,7 +851,7 @@ impl SchedulerPaced {
         recall: &dyn SchedulerRecall<State = S>,
         now_ms: i64,
         card: &SchedulerCard<S>,
-        ahead: bool,
+        efficiency: Option<&dyn SchedulerEfficiency<State = S>>,
         new_admitted: bool,
         admits_at_ms: Option<i64>,
     ) -> Result<SchedulerOffer, SchedulerWaiting> {
@@ -916,21 +977,21 @@ impl SchedulerPaced {
                     now_ms,
                     memory,
                     predicted_recall,
-                    ahead,
+                    efficiency,
                     reshow_at_ms,
                 )
                 .map_err(|(wait, until_ms)| waiting(wait, until_ms, reviewed)),
         }
     }
 
-    /// A reviewed card's standing by the threshold rule (and the ahead limit, `ahead`): on offer, or why not and until when.
+    /// A reviewed card's standing by the threshold rule and the limit on cards not due (`SCHEDULER_AHEAD_RECALL_MAX`), its efficiency estimated with `efficiency` when it is not due: on offer, or why not and until when.
     fn review_standing<S>(
         &self,
         recall: &dyn SchedulerRecall<State = S>,
         now_ms: i64,
         memory: &SchedulerMemory<S>,
         predicted_recall: f32,
-        ahead: bool,
+        efficiency: Option<&dyn SchedulerEfficiency<State = S>>,
         reshow_at_ms: Option<i64>,
     ) -> Result<SchedulerOffer, (SchedulerWait, Option<i64>)> {
         let reshow_free = reshow_at_ms.is_none_or(|reshow_ms| reshow_ms <= now_ms);
@@ -940,33 +1001,44 @@ impl SchedulerPaced {
                 .moment_ms(memory.last_review_ms)
         };
         let due = predicted_recall < self.recall_threshold;
-        if due && reshow_free {
+        let recall_low = predicted_recall < SCHEDULER_AHEAD_RECALL_MAX;
+        if reshow_free && due {
             return Ok(SchedulerOffer::Due { predicted_recall });
         }
-        let due_at_ms = || crossing_at(self.recall_threshold);
-        if ahead && reshow_free && predicted_recall < SCHEDULER_AHEAD_RECALL_MAX {
-            return Ok(SchedulerOffer::Ahead {
-                predicted_recall,
-                due_at_ms: due_at_ms(),
+        if reshow_free && recall_low {
+            let due_at_ms = crossing_at(self.recall_threshold);
+            return Ok(match efficiency {
+                Some(efficiency) if memory.guessable => SchedulerOffer::EarlyGuessable {
+                    predicted_recall,
+                    due_at_ms,
+                    efficiency: efficiency.efficiency(&memory.state, predicted_recall),
+                },
+                Some(efficiency) => match efficiency.efficiency(&memory.state, predicted_recall) {
+                    Some(efficiency) => SchedulerOffer::Early {
+                        predicted_recall,
+                        efficiency,
+                    },
+                    None => SchedulerOffer::EarlyUnestimated {
+                        predicted_recall,
+                        due_at_ms,
+                    },
+                },
+                None => SchedulerOffer::EarlyUnestimated {
+                    predicted_recall,
+                    due_at_ms,
+                },
             });
         }
-        // When it comes on offer: when it comes due, or, asked to work ahead, when it falls below the ahead limit if that is sooner.
-        let on_offer_ms = if due {
+        // On offer once out of its gap and, if not due by then, with its recall below the limit; under a threshold above the limit it comes due first.
+        let on_offer_ms = if due || recall_low {
             Some(now_ms)
-        } else if ahead {
-            [due_at_ms(), crossing_at(SCHEDULER_AHEAD_RECALL_MAX)]
-                .into_iter()
-                .flatten()
-                .min()
         } else {
-            due_at_ms()
+            crossing_at(self.recall_threshold.max(SCHEDULER_AHEAD_RECALL_MAX))
         };
-        let wait = if !reshow_free {
-            SchedulerWait::ReshowGap
-        } else if ahead {
-            SchedulerWait::AheadRecallHigh
+        let wait = if reshow_free {
+            SchedulerWait::RecallHigh
         } else {
-            SchedulerWait::NotDue
+            SchedulerWait::ReshowGap
         };
         let until_ms =
             on_offer_ms.map(|at_ms| reshow_at_ms.map_or(at_ms, |gap_ms| at_ms.max(gap_ms)));
@@ -996,10 +1068,18 @@ fn offer_order(a: &SchedulerOffered, b: &SchedulerOffered) -> Ordering {
             | SchedulerOffer::LearningConfirm { .. }
             | SchedulerOffer::LearningFollowup { .. },
         ) => a.offer.returning_ms().cmp(&b.offer.returning_ms()),
-        // A card that never comes due within the horizon comes last.
         (
-            SchedulerOffer::Ahead { due_at_ms: x, .. },
-            SchedulerOffer::Ahead { due_at_ms: y, .. },
+            SchedulerOffer::Early { efficiency: x, .. },
+            SchedulerOffer::Early { efficiency: y, .. },
+        ) => y.total_cmp(x),
+        // Soonest due first; a card that never comes due within the horizon comes last.
+        (
+            SchedulerOffer::EarlyGuessable { due_at_ms: x, .. },
+            SchedulerOffer::EarlyGuessable { due_at_ms: y, .. },
+        )
+        | (
+            SchedulerOffer::EarlyUnestimated { due_at_ms: x, .. },
+            SchedulerOffer::EarlyUnestimated { due_at_ms: y, .. },
         ) => x.is_none().cmp(&y.is_none()).then_with(|| x.cmp(y)),
         // Two tiers: ordered by tier above. Listing the variants makes a new reason fail to compile until it has a ranking.
         (
@@ -1009,7 +1089,9 @@ fn offer_order(a: &SchedulerOffered, b: &SchedulerOffered) -> Ordering {
             | SchedulerOffer::LearningFollowup { .. }
             | SchedulerOffer::Due { .. }
             | SchedulerOffer::New { .. }
-            | SchedulerOffer::Ahead { .. },
+            | SchedulerOffer::Early { .. }
+            | SchedulerOffer::EarlyGuessable { .. }
+            | SchedulerOffer::EarlyUnestimated { .. },
             _,
         ) => Ordering::Equal,
     };

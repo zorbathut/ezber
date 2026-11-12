@@ -1,14 +1,14 @@
 <script lang="ts">
 import type { AppModel } from "./app-model.svelte";
 import CardFrame from "./card-frame.svelte";
-import { cardsText, indicatorCompactText, indicatorHeadline, indicatorLines, intakeText, learnersText, timeLocalText } from "./home-model";
+import { cardsText, indicatorCompactText, intakeText, learnersText, timeLocalText } from "./home-model";
 import {
   type ReviewAction,
   type ReviewView,
   reviewActionId,
   reviewActionKeys,
   reviewActionLabel,
-  reviewKeepGoingText,
+  reviewCardEfficiencyText,
   reviewKeyEventAction,
   reviewPreviousText,
   reviewReasonText,
@@ -58,7 +58,8 @@ function frameLoaded(generation: number, timeMs: number): void {
     <span class="muted">
       {#if state.kind === "question" || state.kind === "answer"}
         {@const reason = reviewReasonText(state.card.reason)}
-        {state.card.card_id}{reason === undefined ? "" : ` · ${reason}`} · {state.card.pick === "new" ? "new card" : `predicted recall ${state.card.predicted_recall?.toFixed(3) ?? "?"}, ${cardsText(state.card.ready)} ready`}{state.card.user_override ? " · asked for" : ""}
+        {@const efficiency = reviewCardEfficiencyText(state.card)}
+        {state.card.card_id}{reason === undefined ? "" : ` · ${reason}`} · {state.card.pick === "new" ? "new card" : `predicted recall ${state.card.predicted_recall?.toFixed(3) ?? "?"}, ${cardsText(state.card.ready)} ready`}{#if efficiency !== undefined}{" · "}<span data-card-efficiency>{efficiency}</span>{/if}{state.card.user_override ? " · asked for" : ""}
       {:else if state.kind === "undo"}
         <span data-undo-recorded>Undo for {state.previous.card_id}: {reviewPreviousText(state.previous)} Choose the grade it should have, or leave it as it is.</span>
       {/if}
@@ -73,25 +74,15 @@ function frameLoaded(generation: number, timeMs: number): void {
   {:else if state.kind === "nothing"}
     <div class="message" data-nothing>
       <p>
-        <strong>Nothing due</strong>
+        <strong>Nothing to review now</strong>
         {#if state.nextAtMs !== undefined}
           — next card at {timeLocalText(state.nextAtMs, app.model.nowMs)}. This screen will show it then.
         {:else}
-          — no card is scheduled to come due.
+          — no card is waiting for a time to come up.
         {/if}
       </p>
       {#if learnersText(state.learners, app.model.nowMs) !== undefined}<p data-learners-waiting>{learnersText(state.learners, app.model.nowMs)}</p>{/if}
       {#if intakeText(state.intake, state.newAvailable, app.model.nowMs) !== undefined}<p data-intake>{intakeText(state.intake, state.newAvailable, app.model.nowMs)}</p>{/if}
-    </div>
-  {:else if state.kind === "below-good"}
-    <div class="message" data-below-good>
-      <p><strong>{indicatorHeadline(state.indicator)}</strong></p>
-      <p>{reviewKeepGoingText(state.indicator)}</p>
-      <ul>
-        {#each indicatorLines(state.indicator, app.model.nowMs) as line, index (index)}
-          <li>{line}</li>
-        {/each}
-      </ul>
     </div>
   {:else if state.kind === "failed"}
     <div class="message"><p>That did not work; the message above says why. Try again, or go back.</p></div>
@@ -103,7 +94,7 @@ function frameLoaded(generation: number, timeMs: number): void {
     {#each actions as action (reviewActionId(action))}
       <button
         type="button"
-        class:primary={(action.kind === "reveal" && action.button === "show") || action.kind === "done"}
+        class:primary={action.kind === "reveal" && action.button === "show"}
         class:pressed={action.kind === "guess" && "guessed" in state && state.guessed}
         aria-pressed={action.kind === "guess" ? "guessed" in state && state.guessed : undefined}
         data-action={reviewActionId(action)}

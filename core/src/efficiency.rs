@@ -470,6 +470,13 @@ impl EfficiencyKey {
         })
     }
 
+    /// The SHA-256, in lower-case hex, of the key as JSON text (`EfficiencyKey::stored`): what a review record names the table by (`event::EventSchedulerEfficiency`).
+    pub fn digest(&self) -> Result<String, EfficiencyError> {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(self.stored()?.as_bytes());
+        Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+    }
+
     /// The parts in which the key a table was stored with (`stored_key`, as `EfficiencyKey::stored` wrote it) differs from this one, by field name; a field is compared as the text each key holds for it, and one only one of them has differs. Empty when the stored table is this key's.
     pub fn changes_from(
         &self,

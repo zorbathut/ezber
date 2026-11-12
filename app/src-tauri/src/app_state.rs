@@ -2,7 +2,8 @@
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::thread::JoinHandle;
 
 use ezber_core::env::{Clock, Random};
 use ezber_core::event::EventClient;
@@ -11,7 +12,11 @@ use ezber_core::session::Session;
 use ezber_core::store::{Store, StoreBackup, StoreOpenMode, StorePaths};
 use ezber_core::template::MediaBase;
 
-use crate::dto::{AppInfo, ErrorKind, ErrorReport};
+use crate::dto::{AppInfo, EfficiencyBuild, ErrorKind, ErrorReport};
+use crate::efficiency_build::{
+    EfficiencyBuildState, EfficiencyKick, EfficiencyRunner, efficiency_build_dto,
+    efficiency_build_run, efficiency_job_or_none, efficiency_kick_plan,
+};
 use crate::media_scheme::MEDIA_BASE_URL;
 
 /// How many events the app appends between backups of the log, beside the backups at start and at close. **[guess]**: about one study session's worth.
@@ -51,7 +56,13 @@ impl AppSession {
 }
 
 pub struct AppState {
-    session: Mutex<AppSession>,
+    /// Shared with the thread that builds the efficiency table.
+    session: Arc<Mutex<AppSession>>,
+    efficiency: Arc<Mutex<EfficiencyBuildState>>,
+    /// What builds the efficiency table when the app builds it by itself (`AppState::efficiency_kick`); None for no builds, as in tests of other things and in the self-drive scripts that do not look at the estimate, so that no build lands while they run.
+    efficiency_runner: Option<EfficiencyRunner>,
+    /// The thread of the build started last, for `efficiency_build_join`.
+    efficiency_worker: Mutex<Option<JoinHandle<()>>>,
     media: RwLock<MediaResolver>,
     media_base: MediaBase,
     paths: StorePaths,
@@ -69,7 +80,7 @@ fn poisoned() -> ErrorReport {
 }
 
 impl AppState {
-    /// Opens (creating it if the directory is missing or empty) the store in `data_dir` and a session over it. `scripted` marks every review the session writes as driven by a script; `collection_path_default` is what the import field suggests before anything has been imported.
+    /// Opens (creating it if the directory is missing or empty) the store in `data_dir` and a session over it. `scripted` marks every review the session writes as driven by a script; `collection_path_default` is what the import field suggests before anything has been imported; `efficiency_runner` builds the efficiency table, None for no builds.
     pub fn open(
         data_dir: &Path,
         clock: Box<dyn Clock>,
@@ -77,6 +88,7 @@ impl AppState {
         scripted: bool,
         backup_every_writes: u32,
         collection_path_default: Option<String>,
+        efficiency_runner: Option<EfficiencyRunner>,
     ) -> Result<AppState, ErrorReport> {
         let store = Store::open(
             data_dir,
@@ -104,11 +116,14 @@ impl AppState {
             warnings,
         };
         Ok(AppState {
-            session: Mutex::new(AppSession {
+            efficiency: Arc::new(Mutex::new(EfficiencyBuildState::Idle)),
+            efficiency_runner,
+            efficiency_worker: Mutex::new(None),
+            session: Arc::new(Mutex::new(AppSession {
                 session,
                 writes_since_backup: 0,
                 backup_every_writes,
-            }),
+            })),
             media: RwLock::new(media),
             media_base,
             paths,
@@ -147,6 +162,85 @@ impl AppState {
     /// Runs `f` on the session under its lock.
     pub fn with_session<T>(&self, f: impl FnOnce(&mut Session) -> T) -> Result<T, ErrorReport> {
         Ok(f(&mut self.lock()?.session))
+    }
+
+    /// Starts building the efficiency table on a worker thread when the table for the model and settings in use is missing, stale or unreadable and no build is running (`efficiency_build`); returns where the building stands, for Home. After a panic the session cannot be trusted, so nothing is started (Home says to restart).
+    pub fn efficiency_kick(&self) -> EfficiencyBuild {
+        let Some(runner) = &self.efficiency_runner else {
+            return EfficiencyBuild::Idle;
+        };
+        // Held from reading where the table stands until the build has started: a build that lands in between cannot leave a reading taken before it to start another.
+        let mut build = self
+            .efficiency
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let read = match self.session.lock() {
+            Ok(mut locked) => locked.session.efficiency_status(),
+            Err(_) => return EfficiencyBuild::Idle,
+        };
+        let key_digest = match efficiency_kick_plan(read, &build) {
+            EfficiencyKick::Start { key_digest } => key_digest,
+            EfficiencyKick::Report(report) => return report,
+        };
+        *build = EfficiencyBuildState::Running {
+            key_digest: key_digest.clone(),
+        };
+        let session = Arc::clone(&self.session);
+        let state = Arc::clone(&self.efficiency);
+        let runner = Arc::clone(runner);
+        let thread_key_digest = key_digest.clone();
+        let spawned = std::thread::Builder::new()
+            .name("efficiency-build".to_string())
+            .spawn(move || {
+                let lock = || session.lock().map_err(|_| poisoned());
+                let ended = efficiency_build_run(
+                    thread_key_digest,
+                    || efficiency_job_or_none(lock()?.session.efficiency_job()),
+                    &runner,
+                    |table| Ok(lock()?.session.efficiency_store(table)?),
+                );
+                *state.lock().unwrap_or_else(PoisonError::into_inner) = ended;
+            });
+        match spawned {
+            Ok(worker) => {
+                *self
+                    .efficiency_worker
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(worker);
+            }
+            Err(error) => {
+                eprintln!("ezber: the efficiency build could not be started: {error}");
+                *build = EfficiencyBuildState::Failed {
+                    key_digest: key_digest.clone(),
+                };
+            }
+        }
+        efficiency_build_dto(&build, &key_digest)
+    }
+
+    /// Waits for the build started last, if any, to end: a test seam, so that a test sees a build end without polling.
+    #[doc(hidden)]
+    pub fn efficiency_build_join(&self) {
+        let worker = self
+            .efficiency_worker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(worker) = worker {
+            worker
+                .join()
+                .expect("a build's thread catches every panic of the build");
+        }
+    }
+
+    /// Makes the session look for and build tables of `recipe`, as a test seam (`ezber_core::session::Session::efficiency_recipe_set`).
+    #[doc(hidden)]
+    pub fn efficiency_recipe_set(
+        &self,
+        recipe: ezber_core::efficiency::EfficiencyRecipe,
+    ) -> Result<(), ErrorReport> {
+        self.lock()?.session.efficiency_recipe_set(recipe);
+        Ok(())
     }
 
     /// The media of the latest import; never waits for the session.

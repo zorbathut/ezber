@@ -1,4 +1,4 @@
-//! The session's live state is a cache of what the log says: after any sequence of steps (grades marked as guesses or not, stuck presses, abandonments at every phase, corrections of the grade, the mark or both, lapses and their returns, first days with their re-shows, confirmations and holds, the confirmation delay randomised or fixed, study time against a target that holds new cards back, scripted reviews, working ahead, clock jumps forward and back by days or minutes, imports, settings and handover refreshes), it equals the state a fresh session builds from the log (and the index's efficiency table), and a fresh session can always schedule.
+//! The session's live state is a cache of what the log says: after any sequence of steps (grades marked as guesses or not, stuck presses, abandonments at every phase, corrections of the grade, the mark or both, lapses and their returns, first days with their re-shows, confirmations and holds, the confirmation delay randomised or fixed, study time against a target that holds new cards back, scripted reviews, cards not yet due in each of their tiers, clock jumps forward and back by days or minutes, imports, settings and handover refreshes, and the efficiency table built, made stale by settings and built again), it equals the state a fresh session builds from the log (and the index's efficiency table), and a fresh session can always schedule.
 
 mod support;
 
@@ -61,9 +61,9 @@ fn acceptable<T>(result: Result<T, Error>, step: &str) {
 struct Reached {
     /// Reviews the log ended with marked as guesses.
     reviews_guessed: u64,
-    /// Reviews of cards picked as lapse returns, and ahead of time.
+    /// Reviews of cards picked as lapse returns, and as cards not yet due with no estimate.
     lapse_returns: u64,
-    ahead: u64,
+    unestimated: u64,
     /// Corrections that started or ended a pending lapse return.
     corrections_lapse: u64,
     /// Reviews of learners and of confirmations; decisions that found a card held after its confirmation, or new cards held back by the intake; reviews written with an assignment.
@@ -79,9 +79,13 @@ struct Reached {
     /// Decisions with the indicator's reference rate known, and steps that changed it.
     reference_known: u64,
     reference_changed: u64,
-    /// Decisions with efficiency estimated, and the cards estimated in them.
+    /// Decisions with efficiency estimated, and the cards estimated in them; reviews of early and guessable cards; decisions with the table stale; tables built again.
     efficiency_ready: u64,
     efficiency_cards: u64,
+    early: u64,
+    guessable: u64,
+    efficiency_stale: u64,
+    rebuilt: u64,
 }
 
 fn lapse_returns_pending(session: &mut Session) -> usize {
@@ -94,20 +98,76 @@ fn lapse_returns_pending(session: &mut Session) -> usize {
         .pending
 }
 
-/// `steps` random steps from `seed` on a scene of `fixture`; with `efficiency`, the session looks for tables of that recipe, and one is built before the first step.
+/// Builds the efficiency table for the model and settings in use, or takes it from `tables` when one of its key was built before; refused at a threshold the table does not support.
+fn table_build(session: &mut Session, tables: &mut support::RecordTables, label: &str) -> bool {
+    let job = match session.efficiency_job() {
+        Ok(job) => job,
+        Err(Error::User(ErrorUser::EfficiencyUnsupported { .. })) => return false,
+        Err(other) => panic!("{label}: {other:?}"),
+    };
+    let digest = session.efficiency_status().unwrap().key.digest().unwrap();
+    let table = tables
+        .entry(digest)
+        .or_insert_with(|| job.run(NonZeroUsize::new(2).unwrap()).unwrap())
+        .clone();
+    assert_eq!(
+        session.efficiency_store(&table).unwrap(),
+        ezber_core::session::SessionEfficiencyStored::Kept,
+        "{label}"
+    );
+    true
+}
+
+/// `steps` random steps from `seed` on a scene of `fixture`; with `efficiency`, the session looks for tables of that recipe, one is built before the first step, and one stale at the start of a step is mostly built again (taken from `tables` when built before). With `rebuilt_check`, every record is worked out again from the log at the end.
 fn run(
     seed: u64,
     steps: usize,
     mut fixture: AnkiFixture,
     efficiency: Option<EfficiencyRecipe>,
+    tables: &mut support::RecordTables,
+    rebuilt_check: bool,
 ) -> Reached {
     let scene = SessionScene::with_fixture(&fixture);
     let mut session = scene.session();
+    let recipe = efficiency.clone();
+    let tabled = efficiency.is_some();
     if let Some(recipe) = efficiency {
         session.efficiency_recipe_set(recipe);
-        session
-            .efficiency_build(NonZeroUsize::new(2).unwrap())
-            .unwrap();
+        table_build(&mut session, tables, "the start");
+        // Every card failed, its return passed a little later, and a day on: cards not due of the kind not guessable, which the steps' reviews meet.
+        let review = |session: &mut Session, grade: Grade| {
+            session.review_shown(1).unwrap();
+            session
+                .review_reveal(EventRevealButton::Show, 2, Vec::new())
+                .unwrap();
+            session
+                .review_grade(grade, false, 3, 4, Vec::new())
+                .unwrap();
+        };
+        while let SessionNext::Presented(card) = session.review_next().unwrap() {
+            if card.scheduler.pick_reason == Some(EventSchedulerReason::LapseReturn) {
+                review(&mut session, Grade::Good);
+                break;
+            }
+            review(&mut session, Grade::Again);
+        }
+        // Then everything on offer for memory's sake, and new cards, passed, until the next card would be one not due.
+        let clear = |session: &mut Session| loop {
+            let outlook = session.peek(SchedulerAsk::Next).unwrap();
+            let ezber_core::scheduler::SchedulerChoice::Card(pick) = &outlook.decision.choice
+            else {
+                return;
+            };
+            if pick.offer.reason().not_due() {
+                return;
+            }
+            session.review_next().unwrap();
+            review(session, Grade::Good);
+        };
+        scene.clock.advance(11 * 60_000);
+        clear(&mut session);
+        scene.clock.advance(86_400_000);
+        clear(&mut session);
     }
     let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let mut reached = Reached::default();
@@ -115,8 +175,22 @@ fn run(
     for step in 0..steps {
         let action = rng.below(24);
         let label = format!("seed {seed} step {step} action {action}");
+        // A stale table is built again at the start of most steps, as the app does, so that most decisions read a table; now and then it is left stale for a while.
+        if tabled
+            && rng.below(5) != 0
+            && matches!(
+                session.efficiency_status().unwrap().status,
+                ezber_core::efficiency::EfficiencyStatus::NotReady(
+                    ezber_core::efficiency::EfficiencyNotReady::Stale { .. }
+                        | ezber_core::efficiency::EfficiencyNotReady::Absent
+                )
+            )
+            && table_build(&mut session, tables, &label)
+        {
+            reached.rebuilt += 1;
+        }
         match action {
-            0 | 1 => acceptable(session.review_next(false), &label),
+            0 | 1 | 16 => acceptable(session.review_next(), &label),
             2 => acceptable(session.review_new(), &label),
             3 => acceptable(session.review_shown(rng.below(1_000) as i64), &label),
             4 => acceptable(
@@ -172,9 +246,10 @@ fn run(
                 .clock
                 .advance(1_000 * (1 + rng.below(10 * 86_400) as i64)),
             10 => scene.clock.advance(1_000 * (1 + rng.below(90) as i64)),
-            11 => scene
-                .clock
-                .advance(-1_000 * (1 + rng.below(2 * 86_400) as i64)),
+            // Back by up to two days; with a table, two hours, as a card last reviewed after now waits out its gap from then, and a long step back would leave nothing on offer for most of the run.
+            11 => scene.clock.advance(
+                -1_000 * (1 + rng.below(if tabled { 2 * 3_600 } else { 2 * 86_400 }) as i64),
+            ),
             12 => scene.clock.step_set(rng.below(3) as i64 * 500),
             13 => {
                 // Anki suspends or unsuspends a card, or logs a review, and the collection is imported again.
@@ -212,10 +287,15 @@ fn run(
                 ][rng.below(3) as usize]
                     .clone();
                 let target = [0.0, 2.0, 20.0, 60.0][rng.below(4) as usize];
+                // The owner's cut-offs, or ones low enough that the cards of a small table reach the levels they read.
+                let [good, fair, low] = [[0.9, 0.7, 0.4], [0.2, 0.1, 0.05]][rng.below(2) as usize];
                 session
                     .settings_set(&SettingsChange {
                         learning_confirm: Some(confirm),
                         daily_target_minutes: Some(target),
+                        efficiency_good: Some(good),
+                        efficiency_fair: Some(fair),
+                        efficiency_low: Some(low),
                         ..support::settings_scheduler(Some(threshold), Some(gap))
                     })
                     .unwrap();
@@ -223,16 +303,26 @@ fn run(
             15 => {
                 session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
             }
-            16 => acceptable(session.review_ahead(), &label),
+            // The table built again for the model and settings in use, when it is stale.
+            18 if tabled
+                && !matches!(
+                    session.efficiency_status().unwrap().status,
+                    ezber_core::efficiency::EfficiencyStatus::Ready { .. }
+                ) =>
+            {
+                reached.rebuilt += u64::from(table_build(&mut session, tables, &label));
+            }
             // Minutes, around a lapse's return or a confirmation; hours, around a hold.
             17 | 21 => scene.clock.advance(60_000 * (1 + rng.below(15) as i64)),
             19 => scene.clock.advance(3_600_000 * (6 + rng.below(8) as i64)),
             20 => session.scripted_set(rng.below(4) == 0),
-            // A whole review, from whichever ask, so that cards get learned, lapse and return.
+            // A whole review, from whichever ask, so that cards get learned, lapse and return; with a table, any card left up abandoned first, so that whole reviews are common enough to meet the cards not due.
             _ => {
+                if tabled {
+                    acceptable(session.review_abandon(None, Vec::new()), &label);
+                }
                 let next = match rng.below(3) {
-                    0 => session.review_next(false),
-                    1 => session.review_ahead(),
+                    0 | 1 => session.review_next(),
                     _ => session.review_new(),
                 };
                 if let Ok(SessionNext::Presented(_)) = next {
@@ -257,11 +347,15 @@ fn run(
         );
         if let Ok(outlook) = session.peek(SchedulerAsk::Next) {
             let indicator = outlook.indicator.as_ref().unwrap();
-            if let ezber_core::indicator::IndicatorEfficiency::Ready(efficient) =
-                &indicator.efficiency
-            {
-                reached.efficiency_ready += 1;
-                reached.efficiency_cards += efficient.cards.len() as u64;
+            match &indicator.efficiency {
+                ezber_core::indicator::IndicatorEfficiency::Ready(efficient) => {
+                    reached.efficiency_ready += 1;
+                    reached.efficiency_cards += efficient.cards.len() as u64;
+                }
+                ezber_core::indicator::IndicatorEfficiency::NotReady(
+                    ezber_core::efficiency::EfficiencyNotReady::Stale { .. },
+                ) => reached.efficiency_stale += 1,
+                _ => {}
             }
             let reference = indicator.reference;
             reached.reference_known += u64::from(reference.u_ref().is_some());
@@ -284,9 +378,29 @@ fn run(
     }
     // Then, past any hold, a few of the scheduler's own picks, so that cards held after their confirmation come back for their follow-ups.
     acceptable(session.review_abandon(None, Vec::new()), "the end");
-    scene.clock.advance(13 * 3_600_000);
+    // To the end of the last hold, however far the clock stepped back since it began.
+    let hold_end_ms = session.peek(SchedulerAsk::Next).ok().and_then(|outlook| {
+        outlook
+            .decision
+            .survey
+            .waiting
+            .iter()
+            .filter(|waiting| matches!(waiting.wait, SchedulerWait::LearningHold { .. }))
+            .filter_map(|waiting| waiting.until_ms)
+            .max()
+    });
+    match hold_end_ms {
+        Some(at_ms) => scene.clock.set(at_ms),
+        None => scene.clock.advance(13 * 3_600_000),
+    }
+    reached.followup_offered += session.peek(SchedulerAsk::Next).map_or(0, |outlook| {
+        outlook
+            .decision
+            .survey
+            .offered_count(ezber_core::scheduler::SchedulerReason::LearningFollowup)
+    }) as u64;
     for step in 0..4 {
-        if let Ok(SessionNext::Presented(_)) = session.review_next(false) {
+        if let Ok(SessionNext::Presented(_)) = session.review_next() {
             session.review_shown(1).unwrap();
             session
                 .review_reveal(EventRevealButton::Show, 2, Vec::new())
@@ -307,7 +421,9 @@ fn run(
         if let Ok(EventBody::Review(review)) = event.body() {
             match review.scheduler.pick_reason {
                 Some(EventSchedulerReason::LapseReturn) => reached.lapse_returns += 1,
-                Some(EventSchedulerReason::Ahead) => reached.ahead += 1,
+                Some(EventSchedulerReason::EarlyUnestimated) => reached.unestimated += 1,
+                Some(EventSchedulerReason::Early) => reached.early += 1,
+                Some(EventSchedulerReason::EarlyGuessable) => reached.guessable += 1,
                 Some(EventSchedulerReason::Learning) => reached.learning += 1,
                 Some(EventSchedulerReason::LearningConfirm) => reached.learning_confirm += 1,
                 Some(EventSchedulerReason::LearningFollowup) => reached.learning_followup += 1,
@@ -316,15 +432,21 @@ fn run(
             reached.assigned += u64::from(review.scheduler.assignment.is_some());
         }
     }
+    let events = session.store().events().unwrap();
     let mut fresh = Session::new(
         session.into_store(),
         ezber_core::template::MediaBase::new(SESSION_MEDIA_BASE).unwrap(),
     );
-    match fresh.review_next(false) {
-        Ok(SessionNext::Presented(_) | SessionNext::Nothing(_) | SessionNext::BelowGood(_)) => {}
+    match fresh.review_next() {
+        Ok(SessionNext::Presented(_) | SessionNext::Nothing(_)) => {}
         Err(error) => {
             panic!("seed {seed} (ended {phase:?}): a fresh session cannot schedule: {error:?}")
         }
+    }
+    if rebuilt_check {
+        acceptable(fresh.review_abandon(None, Vec::new()), "the check");
+        drop(fresh);
+        support::records_rebuilt_check(&scene.scene.data, &events, recipe, tables);
     }
     reached
 }
@@ -333,10 +455,17 @@ fn run(
 fn live_state_always_equals_a_fresh_build_from_the_log() {
     let mut total = Reached::default();
     for seed in 1..=40 {
-        let reached = run(seed, 120, AnkiFixture::review_deck(), None);
+        let reached = run(
+            seed,
+            120,
+            AnkiFixture::review_deck(),
+            None,
+            &mut Default::default(),
+            false,
+        );
         total.reviews_guessed += reached.reviews_guessed;
         total.lapse_returns += reached.lapse_returns;
-        total.ahead += reached.ahead;
+        total.unestimated += reached.unestimated;
         total.corrections_lapse += reached.corrections_lapse;
         total.learning += reached.learning;
         total.learning_confirm += reached.learning_confirm;
@@ -348,10 +477,10 @@ fn live_state_always_equals_a_fresh_build_from_the_log() {
         total.studied += reached.studied;
     }
     eprintln!(
-        "reached: {} guessed, {} lapse returns, {} ahead, {} corrections starting or ending a return, {} learning, {} confirmations, {} follow-ups ({} decisions with one on offer), {} decisions with a card held, {} with the intake closed, {} with study counted, {} reviews with an assignment",
+        "reached: {} guessed, {} lapse returns, {} cards not due with no estimate, {} corrections starting or ending a return, {} learning, {} confirmations, {} follow-ups ({} decisions with one on offer), {} decisions with a card held, {} with the intake closed, {} with study counted, {} reviews with an assignment",
         total.reviews_guessed,
         total.lapse_returns,
-        total.ahead,
+        total.unestimated,
         total.corrections_lapse,
         total.learning,
         total.learning_confirm,
@@ -367,7 +496,10 @@ fn live_state_always_equals_a_fresh_build_from_the_log() {
         "the steps ended with reviews marked as guesses"
     );
     assert!(total.lapse_returns > 0, "the steps reviewed lapse returns");
-    assert!(total.ahead > 0, "the steps worked ahead");
+    assert!(
+        total.unestimated > 0,
+        "the steps reviewed cards not due with no estimate"
+    );
     assert!(
         total.corrections_lapse > 0,
         "the steps corrected lapses into being and out"
@@ -396,7 +528,14 @@ fn live_state_always_equals_a_fresh_build_from_the_log() {
 fn live_state_with_a_reference_rate_always_equals_a_fresh_build_from_the_log() {
     let (mut known, mut changed) = (0, 0);
     for seed in 1..=8 {
-        let reached = run(seed, 120, AnkiFixture::review_deck_wide(40), None);
+        let reached = run(
+            seed,
+            120,
+            AnkiFixture::review_deck_wide(40),
+            None,
+            &mut Default::default(),
+            false,
+        );
         known += reached.reference_known;
         changed += reached.reference_changed;
     }
@@ -406,6 +545,9 @@ fn live_state_with_a_reference_rate_always_equals_a_fresh_build_from_the_log() {
     assert!(known > 0, "the reference rate was known");
     assert!(changed > 0, "the steps changed the reference rate");
 }
+
+const SEEDS_TABLED: u64 = 3;
+const STEPS_TABLED: usize = 400;
 
 /// The same with the efficiency table built at the start, which the live state reads from the index, and whose reference minute every review and correction changes.
 #[test]
@@ -424,20 +566,47 @@ fn live_state_with_the_efficiency_table_built_always_equals_a_fresh_build_from_t
         replicate_seed: 11,
         horizon_days: 30,
     };
-    let (mut ready, mut cards) = (0, 0);
-    for seed in 1..=8 {
+    let mut total = Reached::default();
+    let mut decisions = 0;
+    // Tables built once per key across the seeds; the first two seeds' records are worked out again at the end.
+    let mut tables = support::RecordTables::new();
+    for seed in 1..=SEEDS_TABLED {
         let reached = run(
             seed,
-            120,
+            STEPS_TABLED,
             AnkiFixture::review_deck_wide(40),
             Some(recipe.clone()),
+            &mut tables,
+            seed <= 2,
         );
-        ready += reached.efficiency_ready;
-        cards += reached.efficiency_cards;
+        total.efficiency_ready += reached.efficiency_ready;
+        total.efficiency_cards += reached.efficiency_cards;
+        total.early += reached.early;
+        total.guessable += reached.guessable;
+        total.efficiency_stale += reached.efficiency_stale;
+        total.rebuilt += reached.rebuilt;
+        decisions += STEPS_TABLED as u64;
     }
     eprintln!(
-        "reached: {ready} decisions with efficiency estimated, {cards} cards estimated in them"
+        "reached: {} decisions with efficiency estimated of {decisions}, {} cards estimated in them, {} early reviews, {} guessable, {} decisions with the table stale, {} tables built again, {} kept",
+        total.efficiency_ready,
+        total.efficiency_cards,
+        total.early,
+        total.guessable,
+        total.efficiency_stale,
+        total.rebuilt,
+        tables.len()
     );
-    assert!(ready > 0, "efficiency was estimated");
-    assert!(cards > 0, "cards were estimated");
+    assert!(
+        total.efficiency_ready * 2 > decisions,
+        "efficiency was estimated at most decisions"
+    );
+    assert!(total.efficiency_cards > 0, "cards were estimated");
+    assert!(
+        total.early >= 20,
+        "early cards were reviewed: {}",
+        total.early
+    );
+    assert!(total.efficiency_stale > 0, "the table went stale");
+    assert!(total.rebuilt > 0, "stale tables were built again");
 }

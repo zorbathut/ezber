@@ -1,6 +1,9 @@
 import type {
   AppInfo,
+  EfficiencyBuild,
   Indicator,
+  IndicatorBand,
+  IndicatorEfficiency,
   IndicatorLevel,
   LearningConfirm,
   MediaSkipKind,
@@ -9,6 +12,7 @@ import type {
   ModelSource,
   OutlookIntake,
   OutlookLearners,
+  ReferenceOver,
   SchedulerAnomalyKind,
   SettingsSetRequest,
   Status,
@@ -208,9 +212,10 @@ export function indicatorLevelText(level: IndicatorLevel): string {
   }
 }
 
-/** Whether a level is below a good time: the point to stop at. */
-export function indicatorBelowGood(level: IndicatorLevel): boolean {
-  return level !== "work-now" && level !== "good-time";
+/** Whether Home offers "New card" beside Start: whenever a new card can be asked for, unless Start would put one up itself, as it does when nothing is ready and new cards are on offer. */
+export function homeNewCardOffered(outlook: Exclude<StatusOutlook, { kind: "unavailable" }>): boolean {
+  const startPutsUpNew = outlook.kind === "ready" && outlook.ready === 0 && outlook.indicator.on_offer_cards > 0;
+  return outlook.new_available > 0 && !startPutsUpNew;
 }
 
 /** At most this many decimals more than asked are added to keep a figure on its side of a limit (`figureBeside`). */
@@ -242,16 +247,23 @@ function minutesText(minutes: number, limits: readonly number[] = []): string {
   return `${shown} ${Number(shown) === 1 ? "minute" : "minutes"}`;
 }
 
-/** What is on offer now and when the next card not yet on offer comes: the one wording of it, so that the time is never read as that of the cards already on offer. */
+/** What is on offer now, the cards due, returning or new apart from those not yet due (which come after them), and when the next card not yet on offer comes: the one wording of it, so that the time is never read as that of the cards already on offer. */
 export function indicatorOfferText(indicator: Indicator, nowMs: number): string {
   const cards = indicator.on_offer_cards;
+  const notDue = indicator.not_due_cards;
   const at = indicator.next_on_offer_ms;
-  if (cards === 0) {
+  if (cards === 0 && notDue === 0) {
     return at === undefined
       ? "Nothing is on offer, and no reviewed card is waiting for a time to come on offer."
       : `Nothing is on offer; the next card comes on offer at ${timeLocalText(at, nowMs)}.`;
   }
-  const now = `${cardsText(cards)} ${cards === 1 ? "is" : "are"} on offer`;
+  const isAre = (count: number) => (count === 1 ? "is" : "are");
+  const now =
+    notDue === 0
+      ? `${cardsText(cards)} due, returning or new ${isAre(cards)} on offer`
+      : cards === 0
+        ? `No card due, returning or new is on offer, but ${cardsText(notDue)} not yet due ${isAre(notDue)}`
+        : `${cardsText(cards)} due, returning or new ${isAre(cards)} on offer, and after them ${cardsText(notDue)} not yet due`;
   return at === undefined ? `${now}.` : `${now}; the next card not yet on offer comes at ${timeLocalText(at, nowMs)}.`;
 }
 
@@ -290,8 +302,17 @@ export function indicatorLines(indicator: Indicator, nowMs: number): string[] {
     lines.push(
       `${minutesText(indicator.urgent_minutes, [indicator.urgent_minutes_min])} of it urgent: ${cardsText(indicator.urgent_cards)} saving at least ${reference.urgent_cutoff.toFixed(2)} card-days a minute, where a typical card saves ${reference.u_ref.toFixed(2)} when it comes due.`,
     );
-  } else {
+  } else if (reference.why.kind === "too-few") {
     lines.push(`Urgency is not judged yet: it needs ${reference.cards_min} cards past their first day that come due, and there are ${reference.cards}.`);
+  } else {
+    lines.push(
+      `Urgency is not judged: at this recall threshold a typical card loses memory by a review when it comes due (${reference.why.median.toFixed(2)} card-days a minute), so there is no cut-off to judge it by.`,
+    );
+  }
+  if (reference.over.kind === "model-grid") {
+    lines.push(
+      `The typical card is the model's own, as your collection has only ${reference.over.collection_cards} cards to take it over (fewer than ${reference.over.collection_min}).`,
+    );
   }
   const returning = indicatorReturningText(indicator, nowMs);
   if (returning !== undefined) {
@@ -324,9 +345,71 @@ export function indicatorLines(indicator: Indicator, nowMs: number): string[] {
   return lines;
 }
 
-/** What Home says about the parts of the indicator not built yet. */
+/** How every efficiency figure is marked as the estimate it is. */
+export const INDICATOR_ESTIMATE_MARK = "the model's estimate";
+
+/** One band of work not yet due, marked as the estimate it is. */
+function bandText(band: IndicatorBand, minimum: number): string {
+  return `${minutesText(band.minutes, [minimum])} of work not yet due at ${(100 * band.cutoff).toFixed(0)}% efficiency or better (${cardsText(band.cards)}), ${INDICATOR_ESTIMATE_MARK}.`;
+}
+
+function referenceOverText(over: ReferenceOver): string {
+  return over.kind === "collection"
+    ? "your collection's cards"
+    : `the model's own grid of cards, as your collection has only ${over.collection_cards} (fewer than ${over.collection_min})`;
+}
+
+/** What Home says of the efficiency of work not yet due, and of the building of its estimate: the minutes at each cut-off and the cards left out, or why there is no estimate. */
+export function indicatorEfficiencyLines(efficiency: IndicatorEfficiency, build: EfficiencyBuild, minimum: number): string[] {
+  const untold = "so the three levels below a good time are not told apart.";
+  if (build.kind === "failed") {
+    return [
+      `Estimating the efficiency of work not yet due failed; the app's log says why. Restarting the app, or changing the model or settings, tries again; meanwhile the three levels below a good time are not told apart.`,
+    ];
+  }
+  switch (efficiency.kind) {
+    case "ready":
+      return [
+        bandText(efficiency.good, minimum),
+        bandText(efficiency.fair, minimum),
+        bandText(efficiency.low, minimum),
+        `Left out of the level: ${cardsText(efficiency.guessable.cards)} (${minutesText(efficiency.guessable.minutes)}) not yet due at ${(100 * efficiency.guessable.cutoff).toFixed(0)}% efficiency or better that could be answered by guessing, ${INDICATOR_ESTIMATE_MARK}; they are offered after the rest.`,
+        `Efficiency is a minute's worth against a review at the recall threshold, taken over ${referenceOverText(efficiency.over)}.`,
+      ];
+    case "not-ready":
+      if (build.kind === "running") {
+        return [`Estimating the efficiency of work not yet due…`];
+      }
+      return efficiency.why === "unsupported"
+        ? [`No estimate of the efficiency of work not yet due: ${efficiency.detail}; ${untold}`]
+        : [`Estimating the efficiency of work not yet due (${efficiency.detail}); ${untold}`];
+    case "unreferenced":
+      return [`No estimate of the efficiency of work not yet due: over ${referenceOverText(efficiency.over)}, ${efficiency.detail}; ${untold}`];
+    default:
+      return unreachable(efficiency);
+  }
+}
+
+/** Whether Home shows the estimating state: a build under way, or one to start. */
+export function indicatorEstimating(efficiency: IndicatorEfficiency, build: EfficiencyBuild): boolean {
+  return build.kind === "running" || (build.kind === "idle" && efficiency.kind === "not-ready" && efficiency.why !== "unsupported");
+}
+
+/** The known weaknesses of the efficiency estimate, stated on Home. */
 export const INDICATOR_NOTE =
-  "The three levels below a good time, and the efficiency of reviewing cards before they are due, arrive with the model's estimate of efficiency; until then the efficiency cut-offs are not used.";
+  "The efficiency figures are the model's estimate, and a rough one. They depend on which of two kinds of fit the model landed on, which your history cannot tell apart, and the two disagree about them. Cards that can be answered by guessing look efficient when they are not, which is why those passed on first sight and never failed later are left out.";
+
+/** While Home's estimate is being built, how soon it reads the status again to see it land. */
+export const HOME_BUILD_POLL_MS = 2_000;
+
+/** When Home reads the status again for the building of the estimate: soon while a build runs or is about to start. */
+export function homeBuildWakeAtMs(status: Status, nowMs: number): number | undefined {
+  const outlook = status.outlook;
+  if (outlook.kind === "unavailable") {
+    return undefined;
+  }
+  return indicatorEstimating(outlook.indicator.efficiency, status.efficiency_build) ? nowMs + HOME_BUILD_POLL_MS : undefined;
+}
 
 /** The review screen's compact line: the level, the memory-saving work left and the cards coming back. */
 export function indicatorCompactText(indicator: Indicator, nowMs: number): string {

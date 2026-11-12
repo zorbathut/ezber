@@ -4,26 +4,27 @@ mod support;
 
 use ezber_core::answer_time::{AnswerSeconds, AnswerSecondsSource};
 use ezber_core::efficiency::{
-    EfficiencyEntry, EfficiencyKey, EfficiencyKeyPart, EfficiencyNotReady, EfficiencyReference,
-    EfficiencyReferenceNone, EfficiencyTable, EfficiencyUnsupported, efficiency_recipe,
+    EfficiencyKeyPart, EfficiencyNotReady, EfficiencyReference, EfficiencyReferenceNone,
+    EfficiencyUnsupported,
 };
 use ezber_core::event::EventRevealButton;
 use ezber_core::history::{Grade, HistoryInstance, HistoryReview};
 use ezber_core::indicator::{
     INDICATOR_HALF_LISTED_MAX, INDICATOR_KAPPA_EXPONENT, INDICATOR_LONG_RANGE_DUE_DAYS,
     INDICATOR_PANEL_FIRST_DAYS, INDICATOR_REFERENCE_CARDS_MIN, INDICATOR_URGENT_MINUTES_MIN,
-    Indicator, IndicatorAmounts, IndicatorCrossing, IndicatorDay, IndicatorDeck,
-    IndicatorDeckIntake, IndicatorEfficiency, IndicatorEfficiencyInput, IndicatorFinishing,
-    IndicatorInput, IndicatorLevel, IndicatorMemory, IndicatorNotDueMemory, IndicatorReference,
+    Indicator, IndicatorAmounts, IndicatorBand, IndicatorCrossing, IndicatorDay, IndicatorDeck,
+    IndicatorDeckIntake, IndicatorEarly, IndicatorEfficiency, IndicatorEfficiencyInput,
+    IndicatorFinishing, IndicatorInput, IndicatorLevel, IndicatorMemory, IndicatorReference,
     IndicatorReferenceKind, IndicatorReferenceUnknown, IndicatorReturning, IndicatorSettings,
     indicator_cost_day, indicator_crossing, indicator_day, indicator_due, indicator_integrate,
     indicator_kappa, indicator_level, indicator_read, indicator_reference,
 };
 use ezber_core::model::{MODEL_DAY_MS, MODEL_DEFAULT_PARAMETERS, Model, ModelCrossing, ModelState};
 use ezber_core::scheduler::{
-    SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES, SchedulerAsk, SchedulerCard, SchedulerIntake,
-    SchedulerIntakeState, SchedulerKind, SchedulerMemory, SchedulerOffer, SchedulerOffered,
-    SchedulerPaced, SchedulerPhase, SchedulerSurvey, SchedulerWait, SchedulerWaiting,
+    SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES, SchedulerAsk, SchedulerCard, SchedulerChoice,
+    SchedulerIntake, SchedulerIntakeState, SchedulerKind, SchedulerMemory, SchedulerOffer,
+    SchedulerOffered, SchedulerPaced, SchedulerPhase, SchedulerSurvey, SchedulerWait,
+    SchedulerWaiting,
 };
 use ezber_core::session::{Session, SessionNext};
 use ezber_core::study::StudyLog;
@@ -78,6 +79,9 @@ fn settings() -> IndicatorSettings {
         amount_max_minutes: 30.0,
         urgent_reference_multiple: 1.5,
         reshow_gap_ms: GAP_MS,
+        efficiency_good: 0.9,
+        efficiency_fair: 0.7,
+        efficiency_low: 0.4,
     }
 }
 
@@ -438,6 +442,7 @@ fn each_level_boundary_falls_where_the_rule_says() {
                 memory_saving_minutes,
                 urgent_minutes,
                 new_fit_minutes,
+                early: None,
             },
             &settings(),
         )
@@ -592,9 +597,9 @@ fn held_waiting_and_new_cards_count_for_nothing_but_are_held_in_memory() {
         ),
         wait(
             "anki:2",
-            SchedulerWait::NotDue,
+            SchedulerWait::RecallHigh,
             Some(NOW_MS + DAY_MS),
-            Some(0.9),
+            Some(0.98),
         ),
         wait(
             "anki:3",
@@ -617,7 +622,8 @@ fn held_waiting_and_new_cards_count_for_nothing_but_are_held_in_memory() {
         IndicatorAmounts {
             memory_saving_minutes: 0.0,
             urgent_minutes: 0.0,
-            new_fit_minutes: 0.0
+            new_fit_minutes: 0.0,
+            early: None,
         }
     );
     assert_eq!(indicator.memory_saving_cards, 0);
@@ -625,7 +631,7 @@ fn held_waiting_and_new_cards_count_for_nothing_but_are_held_in_memory() {
     assert_eq!(indicator.finishing, None);
     // The held card is no returning card soon; the cards waiting are held in memory.
     assert_eq!(indicator.returning_soon, None);
-    assert!((indicator.holdings_cards - (0.95 + 0.9 + 0.3)).abs() < 1e-6);
+    assert!((indicator.holdings_cards - (0.95 + 0.98 + 0.3)).abs() < 1e-6);
     assert_eq!(indicator.next_on_offer_ms, Some(NOW_MS + 30_000));
     assert_eq!(
         indicator.efficiency,
@@ -636,7 +642,7 @@ fn held_waiting_and_new_cards_count_for_nothing_but_are_held_in_memory() {
 }
 
 #[test]
-fn the_cards_on_offer_are_every_card_the_scheduler_s_own_choice_offers() {
+fn the_cards_on_offer_are_the_due_returning_and_new_ones_and_those_not_due_are_counted_apart() {
     let model = model();
     let card = due_card(&model, "anki:1", &[(0, Grade::Good)], 6 * DAY_MS);
     let offered = vec![
@@ -649,12 +655,34 @@ fn the_cards_on_offer_are_every_card_the_scheduler_s_own_choice_offers() {
             },
         ),
         offer("anki:3", SchedulerOffer::New { order: 1 }),
+        offer(
+            "anki:5",
+            SchedulerOffer::Early {
+                predicted_recall: 0.9,
+                efficiency: 1.1,
+            },
+        ),
+        offer(
+            "anki:6",
+            SchedulerOffer::EarlyGuessable {
+                predicted_recall: 0.93,
+                due_at_ms: Some(NOW_MS + DAY_MS),
+                efficiency: None,
+            },
+        ),
+        offer(
+            "anki:7",
+            SchedulerOffer::EarlyUnestimated {
+                predicted_recall: 0.95,
+                due_at_ms: None,
+            },
+        ),
     ];
     let waiting = vec![wait(
         "anki:4",
-        SchedulerWait::NotDue,
+        SchedulerWait::RecallHigh,
         Some(NOW_MS + DAY_MS),
-        Some(0.95),
+        Some(0.98),
     )];
     let indicator = read(
         &model,
@@ -664,13 +692,20 @@ fn the_cards_on_offer_are_every_card_the_scheduler_s_own_choice_offers() {
         known(1.0),
     );
     assert_eq!(
-        (indicator.on_offer_cards, indicator.memory_saving_cards),
-        (3, 2)
+        (
+            indicator.on_offer_cards,
+            indicator.not_due_cards,
+            indicator.memory_saving_cards
+        ),
+        (3, 3, 2)
     );
-    assert_eq!(
-        read(&model, &survey_empty(), &[], minute_each(), known(1.0)).on_offer_cards,
-        0
-    );
+    // The cards not due on offer are held in memory, and save none.
+    let recalls = [card.recall, 0.5, 0.9, 0.93, 0.95, 0.98];
+    let held: f64 = recalls.iter().map(|&recall| f64::from(recall)).sum();
+    assert!((indicator.holdings_cards - held).abs() < 1e-6);
+    assert_eq!(indicator.amounts.memory_saving_minutes, 2.0);
+    let empty = read(&model, &survey_empty(), &[], minute_each(), known(1.0));
+    assert_eq!((empty.on_offer_cards, empty.not_due_cards), (0, 0));
 }
 
 #[test]
@@ -812,7 +847,7 @@ fn cards_in_their_first_day_on_offer_or_back_within_the_gap_make_it_finishing_be
         )],
     );
     assert_eq!(confirming.finishing, finishing);
-    // A lapse return is no card in its first day; a held card neither.
+    // A lapse return waiting is no card being finished; a held card neither.
     let lapse = with(
         vec![],
         vec![wait(
@@ -861,6 +896,63 @@ fn cards_in_their_first_day_on_offer_or_back_within_the_gap_make_it_finishing_be
 }
 
 #[test]
+fn a_lapse_return_on_offer_below_a_good_time_makes_it_finishing_with_its_card_and_minutes_added() {
+    let model = model();
+    let lapse = |card_id: &str, predicted_recall: f32| {
+        offer(
+            card_id,
+            SchedulerOffer::LapseReturn {
+                predicted_recall,
+                failed_ms: NOW_MS - 11 * MINUTE_MS,
+            },
+        )
+    };
+    let slow = answer(6.0, 18.0);
+    let reading = |offered: Vec<SchedulerOffered>, intake: SchedulerIntakeState| {
+        let mut survey = survey(offered, vec![]);
+        survey.intake = intake;
+        read(&model, &survey, &[], slow, known(1.0))
+    };
+    // Alone: the return is the finishing, its card and its expected minutes.
+    let alone = reading(vec![lapse("anki:1", 0.3)], intake());
+    assert_eq!(alone.level, IndicatorLevel::BelowGood);
+    assert_eq!(
+        alone.finishing,
+        Some(IndicatorFinishing {
+            cards: 1,
+            minutes: slow.expected_minutes(f64::from(0.3_f32)),
+        })
+    );
+    // With cards in their first day: added to theirs.
+    let learning = SchedulerIntakeState {
+        learning_cards: 3,
+        learning_minutes: 1.1,
+        learning_active_cards: 2,
+        learning_active_minutes: 1.0,
+        ..intake()
+    };
+    let both = reading(vec![lapse("anki:1", 0.3), lapse("anki:2", 0.6)], learning);
+    assert_eq!(both.level, IndicatorLevel::BelowGood);
+    let finishing = both.finishing.unwrap();
+    assert_eq!(finishing.cards, 4);
+    let returns =
+        slow.expected_minutes(f64::from(0.3_f32)) + slow.expected_minutes(f64::from(0.6_f32));
+    assert!((finishing.minutes - (1.0 + returns)).abs() < 1e-12);
+    // At a good time the level stands.
+    let good = reading(
+        vec![lapse("anki:1", 0.3)],
+        SchedulerIntakeState {
+            new_fit: 10,
+            ..intake()
+        },
+    );
+    assert_eq!(
+        (good.level, good.finishing),
+        (IndicatorLevel::GoodTime, None)
+    );
+}
+
+#[test]
 fn returning_cards_waiting_are_counted_with_the_first_one_s_time() {
     let model = model();
     let waiting = vec![
@@ -897,9 +989,9 @@ fn returning_cards_waiting_are_counted_with_the_first_one_s_time() {
         ),
         wait(
             "anki:5",
-            SchedulerWait::NotDue,
+            SchedulerWait::RecallHigh,
             Some(NOW_MS + 20_000),
-            Some(0.9),
+            Some(0.98),
         ),
     ];
     let indicator = read(
@@ -916,6 +1008,7 @@ fn returning_cards_waiting_are_counted_with_the_first_one_s_time() {
             first_at_ms: NOW_MS + 40_000
         })
     );
+    // The card not due comes on offer first, at its own time: when its recall falls below the limit on cards not due.
     assert_eq!(indicator.next_on_offer_ms, Some(NOW_MS + 20_000));
     let none = read(
         &model,
@@ -1114,6 +1207,7 @@ fn the_reading_does_not_depend_on_the_order_of_the_cards_or_the_memories() {
         cards.push(SchedulerCard {
             card_id: card.card_id.clone(),
             memory: Some(SchedulerMemory {
+                guessable: false,
                 state: card.memory.state,
                 last_review_ms: card.memory.last_review_ms,
                 phase: SchedulerPhase::Review,
@@ -1135,6 +1229,7 @@ fn the_reading_does_not_depend_on_the_order_of_the_cards_or_the_memories() {
                     target_minutes: 20.0,
                     study: &study,
                 },
+                None,
             )
             .unwrap();
         read(
@@ -1153,7 +1248,6 @@ fn the_reading_does_not_depend_on_the_order_of_the_cards_or_the_memories() {
     assert_eq!(first, second);
 }
 
-/// Stage 0's three walk-throughs (frozen parameters), every reading's memory-saving, urgent and new-card minutes with the level the simulation showed, and the level this stage gives: the simulation also had the efficiency estimate (its level 4 from 90%-efficient work, and its levels 3 to 1), which this stage has not, so where it showed 4 for that reason or 3 to 1 this stage is below good; its urgent minutes came from a synthetic reference, which the amounts here carry as given.
 /// A deterministic draw in [0, 1) for the `n`th answer (splitmix64).
 fn draw(n: u64) -> f64 {
     let mut z = n.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -1162,25 +1256,47 @@ fn draw(n: u64) -> f64 {
     ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
 }
 
-/// One sitting by the owner's rule: the scheduler's picks, asked to stop below a good time, until it stops or nothing is on offer for a while; each answer drawn against the card's predicted recall. Returns the level of each pick and the reading it stopped at.
-fn sitting(
-    session: &mut Session,
-    clock: &ClockManual,
-    answers: &mut u64,
-) -> (Vec<IndicatorLevel>, Indicator) {
+/// How a sitting ended.
+struct SittingEnd {
+    /// The level each pick was made at.
+    levels: Vec<IndicatorLevel>,
+    /// The reading it ended at.
+    indicator: Indicator,
+    /// Whether a card was still on offer then: the session would have put one up.
+    on_offer: bool,
+}
+
+/// One sitting by the owner's rule: the scheduler's picks until the reading before one is below a good time with nothing being finished, or nothing is on offer for a while; each answer drawn against the card's predicted recall. The session puts up a card whatever the reading, so the rule is the sitter's, read from `peek` before each pick.
+fn sitting(session: &mut Session, clock: &ClockManual, answers: &mut u64) -> SittingEnd {
     let mut levels = Vec::new();
     loop {
-        let card = match session.review_next(true).unwrap() {
+        let outlook = session.peek(SchedulerAsk::Next).unwrap();
+        let indicator = outlook.indicator.unwrap();
+        let on_offer = matches!(outlook.decision.choice, SchedulerChoice::Card(_));
+        if on_offer && !indicator.level.good_or_better() && indicator.finishing.is_none() {
+            return SittingEnd {
+                levels,
+                indicator,
+                on_offer,
+            };
+        }
+        let card = match session.review_next().unwrap() {
             SessionNext::Presented(card) => card,
-            SessionNext::BelowGood(below) => return (levels, below.indicator),
             SessionNext::Nothing(nothing) => match nothing.nothing.any_at_ms() {
                 Some(at_ms) if at_ms - clock.peek() < 15 * MINUTE_MS => {
                     clock.set(at_ms);
                     continue;
                 }
-                _ => return (levels, nothing.indicator),
+                _ => {
+                    return SittingEnd {
+                        levels,
+                        indicator: nothing.indicator,
+                        on_offer: false,
+                    };
+                }
             },
         };
+        assert_eq!(card.indicator, indicator);
         levels.push(card.indicator.level);
         *answers += 1;
         let recall = f64::from(card.scheduler.predicted_recall.unwrap());
@@ -1219,8 +1335,12 @@ fn a_week_away_from_a_deck_kept_up_daily_reads_work_now_then_a_good_time_then_be
     let mut answers = 0;
     for day in 0..20 {
         scene.clock.set(first_due_ms + day * DAY_MS);
-        let (_, stopped) = sitting(&mut session, &scene.clock, &mut answers);
-        assert!(stopped.stop_offered(), "day {day}: {:?}", stopped.level);
+        let end = sitting(&mut session, &scene.clock, &mut answers);
+        assert!(
+            !end.indicator.level.good_or_better(),
+            "day {day}: {:?}",
+            end.indicator.level
+        );
     }
     // A week after the last sitting: time to work now.
     let back_ms = first_due_ms + 26 * DAY_MS;
@@ -1228,49 +1348,29 @@ fn a_week_away_from_a_deck_kept_up_daily_reads_work_now_then_a_good_time_then_be
     let back = session.peek(SchedulerAsk::Next).unwrap().indicator.unwrap();
     assert_eq!(back.level, IndicatorLevel::WorkNow);
     assert!(back.amounts.urgent_minutes >= 1.0);
-    // The sitting works the urgent cards first, is a good time once they are done, and stops below it.
-    let (levels, stopped) = sitting(&mut session, &scene.clock, &mut answers);
-    assert_eq!(levels.first(), Some(&IndicatorLevel::WorkNow));
-    let good_from = levels
+    // The sitting works the urgent cards first, is a good time once they are done, and falls below it with cards still on offer.
+    let end = sitting(&mut session, &scene.clock, &mut answers);
+    assert_eq!(end.levels.first(), Some(&IndicatorLevel::WorkNow));
+    let good_from = end
+        .levels
         .iter()
         .position(|level| *level == IndicatorLevel::GoodTime)
         .unwrap();
     assert!(
-        levels[good_from..]
+        end.levels[good_from..]
             .iter()
             .all(|level| *level == IndicatorLevel::GoodTime),
-        "{levels:?}"
+        "{:?}",
+        end.levels
     );
     assert_eq!(
-        (stopped.level, stopped.finishing),
-        (IndicatorLevel::BelowGood, None)
+        (end.indicator.level, end.indicator.finishing, end.on_offer),
+        (IndicatorLevel::BelowGood, None, true)
     );
     // A day later: a good time again.
     scene.clock.set(back_ms + DAY_MS);
     let later = session.peek(SchedulerAsk::Next).unwrap().indicator.unwrap();
     assert_eq!(later.level, IndicatorLevel::GoodTime);
-}
-
-/// A table of two states, at a stability of a day (slope 1 card-day a minute) and of a thousand days (slope 20), each the same along the recall grid.
-fn table_two() -> EfficiencyTable {
-    let at = |stability: f32, slope: f64| EfficiencyEntry {
-        state: ModelState::new(stability, 5.0, stability),
-        knowledge: std::array::from_fn(|i| slope * i as f64),
-        minutes: std::array::from_fn(|i| i as f64),
-    };
-    EfficiencyTable::new(
-        EfficiencyKey::new("test-model-fit", 0.85, GAP_MS, efficiency_recipe()),
-        vec![at(1.0, 1.0), at(1000.0, 20.0)],
-    )
-    .unwrap()
-}
-
-fn not_due(card_id: &str, stability: f32, guessable: bool) -> IndicatorNotDueMemory {
-    IndicatorNotDueMemory {
-        card_id: card_id.to_string(),
-        state: ModelState::new(stability, 5.0, stability),
-        guessable,
-    }
 }
 
 fn read_efficiency(
@@ -1290,42 +1390,76 @@ fn read_efficiency(
     })
 }
 
+/// A card not due on offer at `recall`, its efficiency estimated, not of the guessable kind.
+fn early(card_id: &str, recall: f32, efficiency: f64) -> SchedulerOffered {
+    offer(
+        card_id,
+        SchedulerOffer::Early {
+            predicted_recall: recall,
+            efficiency,
+        },
+    )
+}
+
+/// A card not due on offer at `recall`, of the guessable kind, with `efficiency` its own.
+fn guessable(card_id: &str, recall: f32, efficiency: Option<f64>) -> SchedulerOffered {
+    offer(
+        card_id,
+        SchedulerOffer::EarlyGuessable {
+            predicted_recall: recall,
+            due_at_ms: Some(NOW_MS + DAY_MS),
+            efficiency,
+        },
+    )
+}
+
+/// A card not due on offer at `recall`, with no efficiency.
+fn unestimated(card_id: &str, recall: f32) -> SchedulerOffered {
+    offer(
+        card_id,
+        SchedulerOffer::EarlyUnestimated {
+            predicted_recall: recall,
+            due_at_ms: Some(NOW_MS + DAY_MS),
+        },
+    )
+}
+
+fn ready() -> IndicatorEfficiencyInput<'static> {
+    IndicatorEfficiencyInput::Ready {
+        grid_states: 2,
+        reference: EfficiencyReference {
+            card_days_per_minute: 10.0,
+            states: 3,
+        },
+        reference_kind: IndicatorReferenceKind::ModelGrid {
+            collection_cards: 2,
+        },
+    }
+}
+
 #[test]
-fn efficiency_is_estimated_for_the_cards_not_due_out_of_their_gap_and_below_the_ahead_limit() {
+fn the_efficiency_cards_are_exactly_the_early_and_guessable_offers() {
     let survey = survey(
-        Vec::new(),
         vec![
-            wait(
-                "anki:1",
-                SchedulerWait::NotDue,
-                Some(NOW_MS + DAY_MS),
-                Some(0.9),
-            ),
-            // At the ahead limit and above it: near-certain, no estimate.
+            early("anki:10", 0.8, 1.2),
+            early("anki:1", 0.9, 0.95),
+            guessable("anki:3", 0.9699, Some(0.95)),
+            guessable("anki:12", 0.9, None),
+            unestimated("anki:11", 0.88),
+        ],
+        vec![
+            // Not on offer: at the limit on cards not due, just reviewed, held, returning, learning, new. None counts, whatever its recall.
             wait(
                 "anki:2",
-                SchedulerWait::NotDue,
+                SchedulerWait::RecallHigh,
                 Some(NOW_MS + DAY_MS),
                 Some(0.97),
             ),
             wait(
-                "anki:3",
-                SchedulerWait::NotDue,
-                Some(NOW_MS + DAY_MS),
-                Some(0.9699),
-            ),
-            wait(
-                "anki:9",
-                SchedulerWait::NotDue,
-                Some(NOW_MS + DAY_MS),
-                Some(0.99),
-            ),
-            // Just reviewed, held, returning, learning, new: none.
-            wait(
                 "anki:4",
                 SchedulerWait::ReshowGap,
                 Some(NOW_MS + 30_000),
-                Some(0.95),
+                Some(0.85),
             ),
             wait(
                 "anki:5",
@@ -1353,118 +1487,227 @@ fn efficiency_is_estimated_for_the_cards_not_due_out_of_their_gap_and_below_the_
             ),
         ],
     );
-    let table = table_two();
-    let reference = EfficiencyReference {
-        card_days_per_minute: 10.0,
-        states: 3,
-    };
-    let reference_kind = IndicatorReferenceKind::ModelGrid {
-        collection_cards: 2,
-    };
-    let memories = [
-        not_due("anki:1", 1.0, false),
-        not_due("anki:3", 1000.0, true),
-        not_due("anki:4", 1.0, false),
-    ];
-    let indicator = read_efficiency(
-        &survey,
-        IndicatorEfficiencyInput::Ready {
-            table: &table,
-            reference,
-            reference_kind,
-            memories: &memories,
-        },
-    )
-    .unwrap();
-    let IndicatorEfficiency::Ready(efficient) = &indicator.efficiency else {
-        panic!("{:?}", indicator.efficiency)
-    };
-    assert_eq!(
-        (
-            efficient.reference,
-            efficient.reference_kind,
-            efficient.grid_states
-        ),
-        (reference, reference_kind, 2)
-    );
-    let ids: Vec<&str> = efficient
+    let indicator = read_efficiency(&survey, ready()).unwrap();
+    let efficient = indicator.efficient().unwrap();
+    assert_eq!(efficient.grid_states, 2);
+    let cards: Vec<(&str, f32, Option<f64>, bool)> = efficient
         .cards
         .iter()
-        .map(|card| card.card_id.as_str())
+        .map(|card| {
+            (
+                card.card_id.as_str(),
+                card.predicted_recall,
+                card.efficiency,
+                card.guessable,
+            )
+        })
         .collect();
-    assert_eq!(ids, ["anki:1", "anki:3"]);
-    let [short, long] = [&efficient.cards[0], &efficient.cards[1]];
-    // Each its slope over the reference minute, and its expected minutes at its recall.
-    for (card, memory, recall) in [(short, &memories[0], 0.9f32), (long, &memories[1], 0.9699)] {
-        let slope = table.slope_parts(&memory.state, recall).slope().unwrap();
-        assert_eq!(card.efficiency, Some(slope / 10.0));
+    assert_eq!(
+        cards,
+        [
+            ("anki:1", 0.9, Some(0.95), false),
+            ("anki:10", 0.8, Some(1.2), false),
+            ("anki:12", 0.9, None, true),
+            ("anki:3", 0.9699, Some(0.95), true),
+        ]
+    );
+    for card in &efficient.cards {
         assert_eq!(
             card.minutes,
-            answer(3.0, 6.0).expected_minutes(f64::from(recall))
+            answer(3.0, 6.0).expected_minutes(f64::from(card.predicted_recall))
         );
-        assert_eq!(card.predicted_recall, recall);
-        assert_eq!(card.guessable, memory.guessable);
     }
-    let (short_e, long_e) = (short.efficiency.unwrap(), long.efficiency.unwrap());
-    assert!(short_e < 0.2 && long_e > 1.9, "{short_e} {long_e}");
-    // Minutes at a cut-off count the cards at or above it; the guessable kind only when asked.
-    assert_eq!(efficient.minutes_at_least(long_e, true), long.minutes);
-    assert_eq!(efficient.minutes_at_least(long_e, false), 0.0);
-    assert_eq!(efficient.minutes_at_least(long_e + 1e-9, true), 0.0);
+    let minutes = |card_id: &str| efficient.card(card_id).unwrap().minutes;
+    let early = indicator.amounts.early.unwrap();
+    // The good band is the cards not of the guessable kind at 0.9 or more; the guessable kind is counted apart, at the low cut-off.
     assert_eq!(
-        efficient.minutes_at_least(short_e, true),
-        short.minutes + long.minutes
+        (early.good.cutoff, early.good.cards, early.good.minutes),
+        (0.9, 2, minutes("anki:1") + minutes("anki:10"))
     );
-    assert_eq!(efficient.minutes_at_least(short_e, false), short.minutes);
-    // The level is not read from it yet.
+    assert_eq!((early.fair.cards, early.low.cards), (2, 2));
+    assert_eq!(
+        (
+            early.guessable.cutoff,
+            early.guessable.cards,
+            early.guessable.minutes
+        ),
+        (0.4, 1, minutes("anki:3"))
+    );
+    // Cards not due on offer save no memory and are counted apart from the cards on offer.
+    assert_eq!((indicator.on_offer_cards, indicator.not_due_cards), (0, 5));
+    assert_eq!(indicator.amounts.memory_saving_minutes, 0.0);
+    // Under a minute of early work at the good cut-off and nothing else: stop, as the fair and low bands hold the same cards.
+    assert!(early.low.minutes < 2.0);
+    assert_eq!(indicator.level, IndicatorLevel::Stop);
+    // Not estimated: the same survey reads below good, with no early work.
     let estimating = read_efficiency(
         &survey,
         IndicatorEfficiencyInput::NotReady(&EfficiencyNotReady::Absent),
     )
     .unwrap();
-    assert_eq!(indicator.level, estimating.level);
-    assert_eq!(indicator.amounts, estimating.amounts);
+    assert_eq!(estimating.level, IndicatorLevel::BelowGood);
+    assert_eq!(estimating.amounts.early, None);
+    assert_eq!(estimating.efficient(), None);
+}
+
+fn band(cutoff: f64, minutes: f64) -> IndicatorBand {
+    IndicatorBand {
+        cutoff,
+        cards: 1,
+        minutes,
+    }
+}
+
+/// The level for memory-saving minutes and early minutes at the good, fair and low cut-offs (each band holding the ones above it), and guessable minutes.
+fn level_early(
+    memory_saving: f64,
+    good: f64,
+    fair: f64,
+    low: f64,
+    guessable: f64,
+) -> IndicatorLevel {
+    indicator_level(
+        &IndicatorAmounts {
+            memory_saving_minutes: memory_saving,
+            urgent_minutes: 0.0,
+            new_fit_minutes: 0.0,
+            early: Some(IndicatorEarly {
+                good: band(0.9, good),
+                fair: band(0.7, fair),
+                low: band(0.4, low),
+                guessable: band(0.4, guessable),
+            }),
+        },
+        &settings(),
+    )
 }
 
 #[test]
-fn a_card_not_due_without_its_memory_is_an_internal_error_once_efficiency_is_estimated() {
-    let survey = survey(
-        Vec::new(),
-        vec![wait(
-            "anki:1",
-            SchedulerWait::NotDue,
-            Some(NOW_MS + DAY_MS),
-            Some(0.9),
-        )],
+fn each_lower_level_boundary_falls_where_the_rule_says() {
+    use IndicatorLevel::{GoodTime, Stop, TakeItOrLeaveIt, TimeToBurn};
+    let below = |minutes: f64| minutes.next_down();
+    // Early work at the good cut-off alone: exactly the minimum is a good time.
+    assert_eq!(level_early(0.0, 2.0, 2.0, 2.0, 0.0), GoodTime);
+    assert_eq!(
+        level_early(0.0, below(2.0), below(2.0), below(2.0), 0.0),
+        Stop
     );
-    let table = table_two();
-    let error = read_efficiency(
-        &survey,
-        IndicatorEfficiencyInput::Ready {
-            table: &table,
-            reference: EfficiencyReference {
-                card_days_per_minute: 10.0,
-                states: 1,
-            },
-            reference_kind: IndicatorReferenceKind::Collection,
-            memories: &[],
-        },
-    )
-    .unwrap_err();
-    assert!(error.to_string().contains("anki:1"), "{error}");
+    // Memory-saving work and early work at the good cut-off together: exactly the minimum is a good time, just under it take it or leave it.
+    assert_eq!(level_early(1.5, 1.0, 1.0, 1.0, 0.0), GoodTime);
+    assert_eq!(level_early(1.0, 1.0, 1.0, 1.0, 0.0), GoodTime);
+    assert_eq!(level_early(1.0, 1.0 - 1e-9, 1.0, 1.0, 0.0), TakeItOrLeaveIt);
+    assert_eq!(level_early(1.0 - 1e-9, 1.0, 1.0, 1.0, 0.0), Stop);
+    // At the fair cut-off with memory-saving work: exactly the minimum.
+    assert_eq!(level_early(1.0, 0.0, 1.0, 1.0, 0.0), TakeItOrLeaveIt);
+    assert_eq!(level_early(0.0, 0.0, 2.0, 2.0, 0.0), TakeItOrLeaveIt);
+    assert_eq!(level_early(1.0, 0.0, 1.0 - 1e-9, 1.0 - 1e-9, 0.0), Stop);
+    // At the low cut-off with memory-saving work: exactly the minimum.
+    assert_eq!(level_early(1.0, 0.0, 0.5, 1.0, 0.0), TimeToBurn);
+    assert_eq!(level_early(0.0, 0.0, 0.0, 2.0, 0.0), TimeToBurn);
+    assert_eq!(level_early(1.0, 0.0, 0.5, 1.0 - 1e-9, 0.0), Stop);
+    // Memory-saving work alone under the minimum, with no early work: stop, once efficiency is estimated.
+    assert_eq!(level_early(below(2.0), 0.0, 0.0, 0.0, 0.0), Stop);
+    // The guessable kind never counts.
+    assert_eq!(level_early(1.0, 0.0, 0.0, 0.0, 100.0), Stop);
+    // Memory-saving work alone: the minimum is a good time, more than the maximum work now.
+    assert_eq!(level_early(2.0, 0.0, 0.0, 0.0, 0.0), GoodTime);
+    assert_eq!(
+        level_early(30.0_f64.next_up(), 0.0, 0.0, 0.0, 0.0),
+        IndicatorLevel::WorkNow
+    );
+}
+
+#[test]
+fn the_guessable_kind_and_cards_with_no_efficiency_never_count_towards_a_level_read_from_a_survey()
+{
+    let reading = |offer: fn(&str) -> SchedulerOffered| {
+        let offered = (0..60).map(|n| offer(&format!("anki:{n}"))).collect();
+        read_efficiency(&survey(offered, Vec::new()), ready()).unwrap()
+    };
+    let known = reading(|card_id| early(card_id, 0.8, 2.0));
+    assert_eq!(known.level, IndicatorLevel::GoodTime);
+    let guessed = reading(|card_id| guessable(card_id, 0.8, Some(2.0)));
+    assert_eq!(guessed.level, IndicatorLevel::Stop);
+    let early_guessed = guessed.amounts.early.unwrap();
+    assert_eq!(
+        (early_guessed.good.cards, early_guessed.guessable.cards),
+        (0, 60)
+    );
+    assert_eq!(
+        early_guessed.guessable.minutes,
+        known.amounts.early.unwrap().good.minutes
+    );
+    // Cards with no efficiency count nowhere, not even apart.
+    let unestimated = reading(|card_id| unestimated(card_id, 0.8));
+    assert_eq!(unestimated.level, IndicatorLevel::Stop);
+    assert_eq!(unestimated.efficient().unwrap().cards, []);
+    let nothing = IndicatorBand {
+        cutoff: 0.4,
+        cards: 0,
+        minutes: 0.0,
+    };
+    assert_eq!(unestimated.amounts.early.unwrap().guessable, nothing);
+    assert_eq!(unestimated.not_due_cards, 60);
+}
+
+#[test]
+fn memory_saving_work_and_early_work_at_the_good_cut_off_make_a_good_time_together() {
+    let model = model();
+    let card = due_card(&model, "anki:1", &[(0, Grade::Good)], 6 * DAY_MS);
+    let reading = |efficiency: f64| {
+        let survey = survey(
+            vec![due_offer(&card), early("anki:2", 0.9, efficiency)],
+            Vec::new(),
+        );
+        indicator_read(&IndicatorInput {
+            survey: &survey,
+            model: &model,
+            memories: std::slice::from_ref(&card.memory),
+            settings: settings(),
+            answer: minute_each(),
+            reference: known(1.0),
+            decks: &[],
+            efficiency: ready(),
+        })
+        .unwrap()
+    };
+    // A minute due and a minute early at the good cut-off reach the minimum of two.
+    let good = reading(0.95);
+    assert_eq!(
+        (
+            good.amounts.memory_saving_minutes,
+            good.amounts.urgent_minutes,
+            good.amounts.early.unwrap().good.minutes
+        ),
+        (1.0, 0.0, 1.0)
+    );
+    assert_eq!(good.level, IndicatorLevel::GoodTime);
+    // The early minute only at the fair cut-off: take it or leave it.
+    let fair = reading(0.85);
+    assert_eq!(fair.amounts.early.unwrap().good.cards, 0);
+    assert_eq!(fair.level, IndicatorLevel::TakeItOrLeaveIt);
+}
+
+#[test]
+fn the_owner_s_numbers_run_from_5_to_1_and_a_good_time_or_better_is_4_or_5() {
+    use IndicatorLevel::{BelowGood, GoodTime, Stop, TakeItOrLeaveIt, TimeToBurn, WorkNow};
+    let levels = [
+        WorkNow,
+        GoodTime,
+        TakeItOrLeaveIt,
+        TimeToBurn,
+        Stop,
+        BelowGood,
+    ];
+    let numbers: Vec<Option<u8>> = levels.iter().map(|level| level.number()).collect();
+    assert_eq!(numbers, [Some(5), Some(4), Some(3), Some(2), Some(1), None]);
+    let good: Vec<bool> = levels.iter().map(|level| level.good_or_better()).collect();
+    assert_eq!(good, [true, true, false, false, false, false]);
 }
 
 #[test]
 fn while_the_table_is_not_ready_or_has_no_reference_efficiency_is_unknown_and_needs_no_memories() {
-    let survey = survey(
-        Vec::new(),
-        vec![wait(
-            "anki:1",
-            SchedulerWait::NotDue,
-            Some(NOW_MS + DAY_MS),
-            Some(0.9),
-        )],
-    );
+    let survey = survey(vec![early("anki:1", 0.9, 1.1)], Vec::new());
     for not_ready in [
         EfficiencyNotReady::Absent,
         EfficiencyNotReady::Stale {

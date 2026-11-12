@@ -334,637 +334,6 @@
       ],
       "title": "ReviewAbandoned"
     },
-    "review_ahead": {
-      "$defs": {
-        "AnswerSecondsSource": {
-          "description": "Where the expected answer seconds come from: the owner's medians, or a default with too few answers.",
-          "enum": [
-            "measured",
-            "default"
-          ],
-          "type": "string"
-        },
-        "Indicator": {
-          "additionalProperties": false,
-          "description": "What the usefulness indicator says for the scheduler's own choice now (`ezber_core::indicator::Indicator`), with the numbers behind it. Minutes are of work at the expected minutes per card; rates are card-days per minute.",
-          "properties": {
-            "amount_max_minutes": {
-              "format": "double",
-              "type": "number"
-            },
-            "amount_min_minutes": {
-              "format": "double",
-              "type": "number"
-            },
-            "answer": {
-              "$ref": "#/$defs/IndicatorAnswerSeconds"
-            },
-            "caveat_long_range": {
-              "description": "A due card on offer has been due for more than a week: the cost of the backlog rests on long-range predictions the history cannot confirm.",
-              "type": "boolean"
-            },
-            "cost_day_card_days": {
-              "description": "Card-days lost by waiting one more day, and what is held in cards' worth (recall now summed over every card with a memory); the share is absent when nothing is held.",
-              "format": "double",
-              "type": "number"
-            },
-            "cost_day_share": {
-              "format": "double",
-              "type": "number"
-            },
-            "cost_half_card_ids": {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "cost_half_cards": {
-              "description": "The fewest cards carrying half of that cost, and the first of them.",
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "decks": {
-              "description": "Handed-over decks with cards not yet seen, by deck id.",
-              "items": {
-                "$ref": "#/$defs/IndicatorDeck"
-              },
-              "type": "array"
-            },
-            "efficiency_estimated": {
-              "description": "Whether the efficiency of work not due is estimated: the efficiency table for the model and settings in use is built and gives a reference minute. The three lowest levels are not yet told apart either way.",
-              "type": "boolean"
-            },
-            "finishing": {
-              "$ref": "#/$defs/IndicatorFinishing",
-              "description": "When present, shown in place of the level."
-            },
-            "holdings_cards": {
-              "format": "double",
-              "type": "number"
-            },
-            "level": {
-              "$ref": "#/$defs/IndicatorLevel"
-            },
-            "memory_saving_cards": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "memory_saving_minutes": {
-              "format": "double",
-              "type": "number"
-            },
-            "new_fit_cards": {
-              "description": "New cards the day's target admits now, at a new card's first-day minutes each.",
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "new_fit_minutes": {
-              "format": "double",
-              "type": "number"
-            },
-            "next_on_offer_ms": {
-              "description": "When the next reviewed card not on offer now comes on offer; absent if none waits for a time.",
-              "format": "int64",
-              "type": "integer"
-            },
-            "now_ms": {
-              "format": "int64",
-              "type": "integer"
-            },
-            "on_offer_cards": {
-              "description": "Every card on offer for the scheduler's own choice: due, returning and new.",
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "reference": {
-              "$ref": "#/$defs/IndicatorReference"
-            },
-            "returning_soon": {
-              "$ref": "#/$defs/IndicatorReturning",
-              "description": "Shown beside whatever level applies."
-            },
-            "urgent_cards": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "urgent_minutes": {
-              "format": "double",
-              "type": "number"
-            },
-            "urgent_minutes_min": {
-              "description": "At least this much urgent work makes it time to work now.",
-              "format": "double",
-              "type": "number"
-            }
-          },
-          "required": [
-            "now_ms",
-            "level",
-            "on_offer_cards",
-            "memory_saving_minutes",
-            "memory_saving_cards",
-            "amount_min_minutes",
-            "amount_max_minutes",
-            "urgent_minutes",
-            "urgent_cards",
-            "urgent_minutes_min",
-            "reference",
-            "new_fit_cards",
-            "new_fit_minutes",
-            "efficiency_estimated",
-            "cost_day_card_days",
-            "holdings_cards",
-            "cost_half_cards",
-            "cost_half_card_ids",
-            "decks",
-            "answer",
-            "caveat_long_range"
-          ],
-          "type": "object"
-        },
-        "IndicatorAnswerSeconds": {
-          "additionalProperties": false,
-          "properties": {
-            "not_recalled": {
-              "format": "double",
-              "type": "number"
-            },
-            "observations_min": {
-              "description": "Fewer observations than this, and the default is used.",
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "observations_not_recalled": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "observations_recalled": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "recalled": {
-              "format": "double",
-              "type": "number"
-            },
-            "source": {
-              "$ref": "#/$defs/AnswerSecondsSource"
-            }
-          },
-          "required": [
-            "recalled",
-            "not_recalled",
-            "source",
-            "observations_recalled",
-            "observations_not_recalled",
-            "observations_min"
-          ],
-          "type": "object"
-        },
-        "IndicatorDeck": {
-          "additionalProperties": false,
-          "description": "A deck's cards not yet seen, and how long they last at the last `rate_days` days' intake (absent when none were introduced then).",
-          "properties": {
-            "cards_left": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "days_left": {
-              "format": "double",
-              "type": "number"
-            },
-            "deck_id": {
-              "format": "int64",
-              "type": "integer"
-            },
-            "introduced_recent": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "name": {
-              "type": "string"
-            },
-            "rate_days": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            }
-          },
-          "required": [
-            "deck_id",
-            "name",
-            "cards_left",
-            "introduced_recent",
-            "rate_days"
-          ],
-          "type": "object"
-        },
-        "IndicatorFinishing": {
-          "additionalProperties": false,
-          "description": "Cards in their first day being finished in a sitting, which the display shows in place of a level below a good time.",
-          "properties": {
-            "cards": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "minutes": {
-              "format": "double",
-              "type": "number"
-            }
-          },
-          "required": [
-            "cards",
-            "minutes"
-          ],
-          "type": "object"
-        },
-        "IndicatorLevel": {
-          "description": "The usefulness indicator's level (`ezber_core::indicator::IndicatorLevel`): the owner's five, and `below-good` until the three lowest can be told apart. A closed set: the core computes it now.",
-          "enum": [
-            "work-now",
-            "good-time",
-            "take-it-or-leave-it",
-            "time-to-burn",
-            "stop",
-            "below-good"
-          ],
-          "type": "string"
-        },
-        "IndicatorReference": {
-          "description": "The reference rate the urgent cut-off is a multiple of: the median over `cards` cards, with the cut-off it gives (the rate at or above which a due card is urgent), or unknown with too few.",
-          "oneOf": [
-            {
-              "additionalProperties": false,
-              "properties": {
-                "cards": {
-                  "format": "uint64",
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "kind": {
-                  "const": "known",
-                  "type": "string"
-                },
-                "u_ref": {
-                  "format": "double",
-                  "type": "number"
-                },
-                "urgent_cutoff": {
-                  "format": "double",
-                  "type": "number"
-                }
-              },
-              "required": [
-                "kind",
-                "u_ref",
-                "cards",
-                "urgent_cutoff"
-              ],
-              "type": "object"
-            },
-            {
-              "additionalProperties": false,
-              "description": "No reference rate, so nothing is judged urgent: fewer than `cards_min` cards to take it over, or, with at least that many, a median that is not positive.",
-              "properties": {
-                "cards": {
-                  "format": "uint64",
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "cards_min": {
-                  "format": "uint64",
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "kind": {
-                  "const": "unknown",
-                  "type": "string"
-                }
-              },
-              "required": [
-                "kind",
-                "cards",
-                "cards_min"
-              ],
-              "type": "object"
-            }
-          ]
-        },
-        "IndicatorReturning": {
-          "additionalProperties": false,
-          "description": "Returning cards waiting (lapse returns, re-shows, confirmations), and when the first comes back.",
-          "properties": {
-            "cards": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "first_at_ms": {
-              "format": "int64",
-              "type": "integer"
-            }
-          },
-          "required": [
-            "cards",
-            "first_at_ms"
-          ],
-          "type": "object"
-        },
-        "MediaSound": {
-          "additionalProperties": false,
-          "description": "A media file to play, by name, with the URL the media scheme serves it at.",
-          "properties": {
-            "name": {
-              "type": "string"
-            },
-            "url": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "name",
-            "url"
-          ],
-          "type": "object"
-        },
-        "OutlookIntake": {
-          "additionalProperties": false,
-          "description": "The day's target and what holds new cards back (`ezber_core::scheduler::SchedulerIntakeState`): study minutes in the last 24 hours, the minutes the cards in their first day still cost, whether new cards come by themselves, how many fit, and when they come again if not now.",
-          "properties": {
-            "admits_at_ms": {
-              "format": "int64",
-              "type": "integer"
-            },
-            "admitted": {
-              "type": "boolean"
-            },
-            "learning_cards": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "learning_minutes": {
-              "format": "double",
-              "type": "number"
-            },
-            "new_fit": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "study_minutes": {
-              "format": "double",
-              "type": "number"
-            },
-            "target_minutes": {
-              "format": "double",
-              "type": "number"
-            }
-          },
-          "required": [
-            "study_minutes",
-            "target_minutes",
-            "learning_cards",
-            "learning_minutes",
-            "admitted",
-            "new_fit"
-          ],
-          "type": "object"
-        },
-        "OutlookLearners": {
-          "additionalProperties": false,
-          "description": "Learners not yet reviewed (`ezber_core::scheduler::SchedulerLearners`): re-shows, confirmations and follow-ups on offer, re-shows and confirmations waiting, and the earliest moment one is on offer.",
-          "properties": {
-            "first_at_ms": {
-              "format": "int64",
-              "type": "integer"
-            },
-            "on_offer": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "waiting": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            }
-          },
-          "required": [
-            "on_offer",
-            "waiting"
-          ],
-          "type": "object"
-        },
-        "ReviewCard": {
-          "additionalProperties": false,
-          "description": "A card put up: its question side, and what the decision was.",
-          "properties": {
-            "card_id": {
-              "type": "string"
-            },
-            "indicator": {
-              "$ref": "#/$defs/Indicator",
-              "description": "What the usefulness indicator said for the scheduler's own choice at the decision."
-            },
-            "new_available_other": {
-              "description": "New cards other than this one that could be shown now.",
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "pick": {
-              "$ref": "#/$defs/ReviewPick"
-            },
-            "predicted_recall": {
-              "description": "Absent for a new card; `rank` is absent too for every card not picked as due.",
-              "format": "float",
-              "type": "number"
-            },
-            "question_document": {
-              "description": "A complete document for the sandboxed card frame's `srcdoc`.",
-              "type": "string"
-            },
-            "question_sounds": {
-              "items": {
-                "$ref": "#/$defs/MediaSound"
-              },
-              "type": "array"
-            },
-            "rank": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "ready": {
-              "description": "Cards ready for review at the decision: lapse returns, learners and due cards on offer, as Home counts them.",
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "reason": {
-              "$ref": "#/$defs/ReviewReason"
-            },
-            "user_override": {
-              "description": "Whether the user's request chose the card: a new card asked for, or a card worked ahead.",
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "card_id",
-            "question_document",
-            "question_sounds",
-            "pick",
-            "reason",
-            "ready",
-            "user_override",
-            "new_available_other",
-            "indicator"
-          ],
-          "type": "object"
-        },
-        "ReviewPick": {
-          "description": "Whether the scheduler picked a card to review or a new one.",
-          "enum": [
-            "review",
-            "new"
-          ],
-          "type": "string"
-        },
-        "ReviewReason": {
-          "description": "Why the card was picked. A closed set: the scheduler computes it now, so no word from the log reaches it.",
-          "oneOf": [
-            {
-              "enum": [
-                "due",
-                "new"
-              ],
-              "type": "string"
-            },
-            {
-              "const": "lapse-return",
-              "description": "A card lapsed in Ezber, back after its spacing.",
-              "type": "string"
-            },
-            {
-              "const": "learning",
-              "description": "A card in its first day, back after its re-show gap until its first successful recall.",
-              "type": "string"
-            },
-            {
-              "const": "learning-confirm",
-              "description": "A card in its first day: its one confirmation, after its delay.",
-              "type": "string"
-            },
-            {
-              "const": "learning-followup",
-              "description": "A card in its first day: its follow-up, when the hold after its confirmation ends.",
-              "type": "string"
-            },
-            {
-              "const": "ahead",
-              "description": "Not yet due, on the user's request to work ahead.",
-              "type": "string"
-            }
-          ]
-        }
-      },
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "card": {
-              "$ref": "#/$defs/ReviewCard"
-            },
-            "kind": {
-              "const": "presented",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "card"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "Nothing to show now: as `StatusOutlook::Nothing` says.",
-          "properties": {
-            "indicator": {
-              "$ref": "#/$defs/Indicator"
-            },
-            "intake": {
-              "$ref": "#/$defs/OutlookIntake"
-            },
-            "kind": {
-              "const": "nothing",
-              "type": "string"
-            },
-            "lapse_return_first_at_ms": {
-              "format": "int64",
-              "type": "integer"
-            },
-            "lapse_returns_pending": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "learners": {
-              "$ref": "#/$defs/OutlookLearners"
-            },
-            "new_available": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "next_at_ms": {
-              "format": "int64",
-              "type": "integer"
-            }
-          },
-          "required": [
-            "kind",
-            "new_available",
-            "lapse_returns_pending",
-            "learners",
-            "intake",
-            "indicator"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "Asked to stop below a good time, and it is, with no first day being finished: no card was put up. What \"Keep going\" would show is in the indicator (`on_offer_cards`, then cards ahead of time).",
-          "properties": {
-            "indicator": {
-              "$ref": "#/$defs/Indicator"
-            },
-            "kind": {
-              "const": "below-good",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "indicator"
-          ],
-          "type": "object"
-        }
-      ],
-      "title": "ReviewNext"
-    },
     "review_continue": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1068,6 +437,31 @@
           ],
           "type": "string"
         },
+        "EfficiencyNotReadyWhy": {
+          "description": "Why the efficiency table for the model and settings in use is not ready (`ezber_core::efficiency::EfficiencyNotReady`).",
+          "oneOf": [
+            {
+              "const": "absent",
+              "description": "None has been built.",
+              "type": "string"
+            },
+            {
+              "const": "stale",
+              "description": "The one there was built for another model or settings.",
+              "type": "string"
+            },
+            {
+              "const": "unreadable",
+              "description": "The one there cannot be read.",
+              "type": "string"
+            },
+            {
+              "const": "unsupported",
+              "description": "None can be built for these settings.",
+              "type": "string"
+            }
+          ]
+        },
         "Indicator": {
           "additionalProperties": false,
           "description": "What the usefulness indicator says for the scheduler's own choice now (`ezber_core::indicator::Indicator`), with the numbers behind it. Minutes are of work at the expected minutes per card; rates are card-days per minute.",
@@ -1115,9 +509,9 @@
               },
               "type": "array"
             },
-            "efficiency_estimated": {
-              "description": "Whether the efficiency of work not due is estimated: the efficiency table for the model and settings in use is built and gives a reference minute. The three lowest levels are not yet told apart either way.",
-              "type": "boolean"
+            "efficiency": {
+              "$ref": "#/$defs/IndicatorEfficiency",
+              "description": "The model's estimate of the efficiency of work not due, which tells the three lowest levels apart; or why there is none."
             },
             "finishing": {
               "$ref": "#/$defs/IndicatorFinishing",
@@ -1150,8 +544,14 @@
               "type": "number"
             },
             "next_on_offer_ms": {
-              "description": "When the next reviewed card not on offer now comes on offer; absent if none waits for a time.",
+              "description": "When the next reviewed card not on offer now comes on offer, due or not; absent if none waits for a time.",
               "format": "int64",
+              "type": "integer"
+            },
+            "not_due_cards": {
+              "description": "The cards on offer for the scheduler's own choice that are not yet due, which it offers after all of those.",
+              "format": "uint64",
+              "minimum": 0,
               "type": "integer"
             },
             "now_ms": {
@@ -1159,7 +559,7 @@
               "type": "integer"
             },
             "on_offer_cards": {
-              "description": "Every card on offer for the scheduler's own choice: due, returning and new.",
+              "description": "The cards on offer for the scheduler's own choice that are due, returning or new.",
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
@@ -1190,6 +590,7 @@
             "now_ms",
             "level",
             "on_offer_cards",
+            "not_due_cards",
             "memory_saving_minutes",
             "memory_saving_cards",
             "amount_min_minutes",
@@ -1200,7 +601,7 @@
             "reference",
             "new_fit_cards",
             "new_fit_minutes",
-            "efficiency_estimated",
+            "efficiency",
             "cost_day_card_days",
             "holdings_cards",
             "cost_half_cards",
@@ -1252,6 +653,31 @@
           ],
           "type": "object"
         },
+        "IndicatorBand": {
+          "additionalProperties": false,
+          "description": "Cards not due of one kind at or above an efficiency cut-off, and their expected minutes (`ezber_core::indicator::IndicatorBand`).",
+          "properties": {
+            "cards": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cutoff": {
+              "format": "double",
+              "type": "number"
+            },
+            "minutes": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "cutoff",
+            "cards",
+            "minutes"
+          ],
+          "type": "object"
+        },
         "IndicatorDeck": {
           "additionalProperties": false,
           "description": "A deck's cards not yet seen, and how long they last at the last `rate_days` days' intake (absent when none were introduced then).",
@@ -1292,6 +718,112 @@
           ],
           "type": "object"
         },
+        "IndicatorEfficiency": {
+          "description": "The model's estimate of the efficiency of work not due (`ezber_core::indicator::IndicatorEfficiency`).",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "Not estimated: the table is not ready; `detail` says why in words.",
+              "properties": {
+                "detail": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "not-ready",
+                  "type": "string"
+                },
+                "why": {
+                  "$ref": "#/$defs/EfficiencyNotReadyWhy"
+                }
+              },
+              "required": [
+                "kind",
+                "why",
+                "detail"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "The table is ready, but what `over` says gives no reference minute; `detail` says why.",
+              "properties": {
+                "detail": {
+                  "type": "string"
+                },
+                "grid_states": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "unreferenced",
+                  "type": "string"
+                },
+                "over": {
+                  "$ref": "#/$defs/ReferenceOver"
+                }
+              },
+              "required": [
+                "kind",
+                "grid_states",
+                "over",
+                "detail"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Estimated, relative to the reference minute (card-days a minute of a review at the threshold, pooled over `reference_states` states as `over` says): the cards not of the guessable kind at the good, fair and low cut-offs (each band holds the ones above it), and those of the guessable kind at the low one, left out as they could be answered by guessing.",
+              "properties": {
+                "fair": {
+                  "$ref": "#/$defs/IndicatorBand"
+                },
+                "good": {
+                  "$ref": "#/$defs/IndicatorBand"
+                },
+                "grid_states": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "guessable": {
+                  "$ref": "#/$defs/IndicatorBand"
+                },
+                "kind": {
+                  "const": "ready",
+                  "type": "string"
+                },
+                "low": {
+                  "$ref": "#/$defs/IndicatorBand"
+                },
+                "over": {
+                  "$ref": "#/$defs/ReferenceOver"
+                },
+                "reference": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "reference_states": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "kind",
+                "reference",
+                "reference_states",
+                "over",
+                "grid_states",
+                "good",
+                "fair",
+                "low",
+                "guessable"
+              ],
+              "type": "object"
+            }
+          ]
+        },
         "IndicatorFinishing": {
           "additionalProperties": false,
           "description": "Cards in their first day being finished in a sitting, which the display shows in place of a level below a good time.",
@@ -1313,7 +845,7 @@
           "type": "object"
         },
         "IndicatorLevel": {
-          "description": "The usefulness indicator's level (`ezber_core::indicator::IndicatorLevel`): the owner's five, and `below-good` until the three lowest can be told apart. A closed set: the core computes it now.",
+          "description": "The usefulness indicator's level (`ezber_core::indicator::IndicatorLevel`): the owner's five, and `below-good` while the three lowest cannot be told apart (the efficiency of work not due is not estimated). A closed set: the core computes it now.",
           "enum": [
             "work-now",
             "good-time",
@@ -1325,7 +857,7 @@
           "type": "string"
         },
         "IndicatorReference": {
-          "description": "The reference rate the urgent cut-off is a multiple of: the median over `cards` cards, with the cut-off it gives (the rate at or above which a due card is urgent), or unknown with too few.",
+          "description": "The reference rate the urgent cut-off is a multiple of: the median over `cards` cards (or grid states, as `over` says), with the cut-off it gives (the rate at or above which a due card is urgent), or unknown and why.",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -1338,6 +870,9 @@
                 "kind": {
                   "const": "known",
                   "type": "string"
+                },
+                "over": {
+                  "$ref": "#/$defs/ReferenceOver"
                 },
                 "u_ref": {
                   "format": "double",
@@ -1352,13 +887,14 @@
                 "kind",
                 "u_ref",
                 "cards",
-                "urgent_cutoff"
+                "urgent_cutoff",
+                "over"
               ],
               "type": "object"
             },
             {
               "additionalProperties": false,
-              "description": "No reference rate, so nothing is judged urgent: fewer than `cards_min` cards to take it over, or, with at least that many, a median that is not positive.",
+              "description": "No reference rate, so nothing is judged urgent.",
               "properties": {
                 "cards": {
                   "format": "uint64",
@@ -1373,12 +909,20 @@
                 "kind": {
                   "const": "unknown",
                   "type": "string"
+                },
+                "over": {
+                  "$ref": "#/$defs/ReferenceOver"
+                },
+                "why": {
+                  "$ref": "#/$defs/ReferenceUnknownWhy"
                 }
               },
               "required": [
                 "kind",
                 "cards",
-                "cards_min"
+                "cards_min",
+                "over",
+                "why"
               ],
               "type": "object"
             }
@@ -1490,12 +1034,98 @@
           ],
           "type": "object"
         },
+        "ReferenceOver": {
+          "description": "What a reference (the reference rate of urgency, or the reference minute of efficiency) was taken over (`ezber_core::indicator::IndicatorReferenceKind`): the collection's cards, or the efficiency table's grid states, the model's own, when the collection had only `collection_cards` (fewer than `collection_min`).",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "collection",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "collection_cards": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "collection_min": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "model-grid",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "collection_cards",
+                "collection_min"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "ReferenceUnknownWhy": {
+          "description": "Why there is no reference rate (`ezber_core::indicator::IndicatorReferenceUnknown`).",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "Fewer than the `cards_min` it needs.",
+              "properties": {
+                "kind": {
+                  "const": "too-few",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "The median is not positive, as at a threshold so high that a review when due mostly loses memory: a cut-off from it would make every due card urgent.",
+              "properties": {
+                "kind": {
+                  "const": "not-positive",
+                  "type": "string"
+                },
+                "median": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "median"
+              ],
+              "type": "object"
+            }
+          ]
+        },
         "ReviewCard": {
           "additionalProperties": false,
           "description": "A card put up: its question side, and what the decision was.",
           "properties": {
             "card_id": {
               "type": "string"
+            },
+            "efficiency": {
+              "description": "Its efficiency, the model's estimate, for a card not yet due that has one: relative to a review at the recall threshold.",
+              "format": "double",
+              "type": "number"
             },
             "indicator": {
               "$ref": "#/$defs/Indicator",
@@ -1540,7 +1170,7 @@
               "$ref": "#/$defs/ReviewReason"
             },
             "user_override": {
-              "description": "Whether the user's request chose the card: a new card asked for, or a card worked ahead.",
+              "description": "Whether the user's request chose the card: a new card asked for.",
               "type": "boolean"
             }
           },
@@ -1596,8 +1226,18 @@
               "type": "string"
             },
             {
-              "const": "ahead",
-              "description": "Not yet due, on the user's request to work ahead.",
+              "const": "early",
+              "description": "Not yet due, its efficiency estimated (the model's estimate), and not of the guessable kind.",
+              "type": "string"
+            },
+            {
+              "const": "early-guessable",
+              "description": "Not yet due, of the guessable kind (passed at its first showing and never failed on a later day), offered after every early card.",
+              "type": "string"
+            },
+            {
+              "const": "early-unestimated",
+              "description": "Not yet due, with no efficiency estimate, offered after the guessable ones.",
               "type": "string"
             }
           ]
@@ -1624,7 +1264,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Nothing to show now: as `StatusOutlook::Nothing` says.",
+          "description": "Nothing at all to show now, due or not: as `StatusOutlook::Nothing` says.",
           "properties": {
             "indicator": {
               "$ref": "#/$defs/Indicator"
@@ -1664,24 +1304,6 @@
             "lapse_returns_pending",
             "learners",
             "intake",
-            "indicator"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "Asked to stop below a good time, and it is, with no first day being finished: no card was put up. What \"Keep going\" would show is in the indicator (`on_offer_cards`, then cards ahead of time).",
-          "properties": {
-            "indicator": {
-              "$ref": "#/$defs/Indicator"
-            },
-            "kind": {
-              "const": "below-good",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
             "indicator"
           ],
           "type": "object"
@@ -1699,6 +1321,31 @@
           ],
           "type": "string"
         },
+        "EfficiencyNotReadyWhy": {
+          "description": "Why the efficiency table for the model and settings in use is not ready (`ezber_core::efficiency::EfficiencyNotReady`).",
+          "oneOf": [
+            {
+              "const": "absent",
+              "description": "None has been built.",
+              "type": "string"
+            },
+            {
+              "const": "stale",
+              "description": "The one there was built for another model or settings.",
+              "type": "string"
+            },
+            {
+              "const": "unreadable",
+              "description": "The one there cannot be read.",
+              "type": "string"
+            },
+            {
+              "const": "unsupported",
+              "description": "None can be built for these settings.",
+              "type": "string"
+            }
+          ]
+        },
         "Indicator": {
           "additionalProperties": false,
           "description": "What the usefulness indicator says for the scheduler's own choice now (`ezber_core::indicator::Indicator`), with the numbers behind it. Minutes are of work at the expected minutes per card; rates are card-days per minute.",
@@ -1746,9 +1393,9 @@
               },
               "type": "array"
             },
-            "efficiency_estimated": {
-              "description": "Whether the efficiency of work not due is estimated: the efficiency table for the model and settings in use is built and gives a reference minute. The three lowest levels are not yet told apart either way.",
-              "type": "boolean"
+            "efficiency": {
+              "$ref": "#/$defs/IndicatorEfficiency",
+              "description": "The model's estimate of the efficiency of work not due, which tells the three lowest levels apart; or why there is none."
             },
             "finishing": {
               "$ref": "#/$defs/IndicatorFinishing",
@@ -1781,8 +1428,14 @@
               "type": "number"
             },
             "next_on_offer_ms": {
-              "description": "When the next reviewed card not on offer now comes on offer; absent if none waits for a time.",
+              "description": "When the next reviewed card not on offer now comes on offer, due or not; absent if none waits for a time.",
               "format": "int64",
+              "type": "integer"
+            },
+            "not_due_cards": {
+              "description": "The cards on offer for the scheduler's own choice that are not yet due, which it offers after all of those.",
+              "format": "uint64",
+              "minimum": 0,
               "type": "integer"
             },
             "now_ms": {
@@ -1790,7 +1443,7 @@
               "type": "integer"
             },
             "on_offer_cards": {
-              "description": "Every card on offer for the scheduler's own choice: due, returning and new.",
+              "description": "The cards on offer for the scheduler's own choice that are due, returning or new.",
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
@@ -1821,6 +1474,7 @@
             "now_ms",
             "level",
             "on_offer_cards",
+            "not_due_cards",
             "memory_saving_minutes",
             "memory_saving_cards",
             "amount_min_minutes",
@@ -1831,7 +1485,7 @@
             "reference",
             "new_fit_cards",
             "new_fit_minutes",
-            "efficiency_estimated",
+            "efficiency",
             "cost_day_card_days",
             "holdings_cards",
             "cost_half_cards",
@@ -1883,6 +1537,31 @@
           ],
           "type": "object"
         },
+        "IndicatorBand": {
+          "additionalProperties": false,
+          "description": "Cards not due of one kind at or above an efficiency cut-off, and their expected minutes (`ezber_core::indicator::IndicatorBand`).",
+          "properties": {
+            "cards": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cutoff": {
+              "format": "double",
+              "type": "number"
+            },
+            "minutes": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "cutoff",
+            "cards",
+            "minutes"
+          ],
+          "type": "object"
+        },
         "IndicatorDeck": {
           "additionalProperties": false,
           "description": "A deck's cards not yet seen, and how long they last at the last `rate_days` days' intake (absent when none were introduced then).",
@@ -1923,6 +1602,112 @@
           ],
           "type": "object"
         },
+        "IndicatorEfficiency": {
+          "description": "The model's estimate of the efficiency of work not due (`ezber_core::indicator::IndicatorEfficiency`).",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "Not estimated: the table is not ready; `detail` says why in words.",
+              "properties": {
+                "detail": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "not-ready",
+                  "type": "string"
+                },
+                "why": {
+                  "$ref": "#/$defs/EfficiencyNotReadyWhy"
+                }
+              },
+              "required": [
+                "kind",
+                "why",
+                "detail"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "The table is ready, but what `over` says gives no reference minute; `detail` says why.",
+              "properties": {
+                "detail": {
+                  "type": "string"
+                },
+                "grid_states": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "unreferenced",
+                  "type": "string"
+                },
+                "over": {
+                  "$ref": "#/$defs/ReferenceOver"
+                }
+              },
+              "required": [
+                "kind",
+                "grid_states",
+                "over",
+                "detail"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Estimated, relative to the reference minute (card-days a minute of a review at the threshold, pooled over `reference_states` states as `over` says): the cards not of the guessable kind at the good, fair and low cut-offs (each band holds the ones above it), and those of the guessable kind at the low one, left out as they could be answered by guessing.",
+              "properties": {
+                "fair": {
+                  "$ref": "#/$defs/IndicatorBand"
+                },
+                "good": {
+                  "$ref": "#/$defs/IndicatorBand"
+                },
+                "grid_states": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "guessable": {
+                  "$ref": "#/$defs/IndicatorBand"
+                },
+                "kind": {
+                  "const": "ready",
+                  "type": "string"
+                },
+                "low": {
+                  "$ref": "#/$defs/IndicatorBand"
+                },
+                "over": {
+                  "$ref": "#/$defs/ReferenceOver"
+                },
+                "reference": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "reference_states": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "kind",
+                "reference",
+                "reference_states",
+                "over",
+                "grid_states",
+                "good",
+                "fair",
+                "low",
+                "guessable"
+              ],
+              "type": "object"
+            }
+          ]
+        },
         "IndicatorFinishing": {
           "additionalProperties": false,
           "description": "Cards in their first day being finished in a sitting, which the display shows in place of a level below a good time.",
@@ -1944,7 +1729,7 @@
           "type": "object"
         },
         "IndicatorLevel": {
-          "description": "The usefulness indicator's level (`ezber_core::indicator::IndicatorLevel`): the owner's five, and `below-good` until the three lowest can be told apart. A closed set: the core computes it now.",
+          "description": "The usefulness indicator's level (`ezber_core::indicator::IndicatorLevel`): the owner's five, and `below-good` while the three lowest cannot be told apart (the efficiency of work not due is not estimated). A closed set: the core computes it now.",
           "enum": [
             "work-now",
             "good-time",
@@ -1956,7 +1741,7 @@
           "type": "string"
         },
         "IndicatorReference": {
-          "description": "The reference rate the urgent cut-off is a multiple of: the median over `cards` cards, with the cut-off it gives (the rate at or above which a due card is urgent), or unknown with too few.",
+          "description": "The reference rate the urgent cut-off is a multiple of: the median over `cards` cards (or grid states, as `over` says), with the cut-off it gives (the rate at or above which a due card is urgent), or unknown and why.",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -1969,6 +1754,9 @@
                 "kind": {
                   "const": "known",
                   "type": "string"
+                },
+                "over": {
+                  "$ref": "#/$defs/ReferenceOver"
                 },
                 "u_ref": {
                   "format": "double",
@@ -1983,13 +1771,14 @@
                 "kind",
                 "u_ref",
                 "cards",
-                "urgent_cutoff"
+                "urgent_cutoff",
+                "over"
               ],
               "type": "object"
             },
             {
               "additionalProperties": false,
-              "description": "No reference rate, so nothing is judged urgent: fewer than `cards_min` cards to take it over, or, with at least that many, a median that is not positive.",
+              "description": "No reference rate, so nothing is judged urgent.",
               "properties": {
                 "cards": {
                   "format": "uint64",
@@ -2004,12 +1793,20 @@
                 "kind": {
                   "const": "unknown",
                   "type": "string"
+                },
+                "over": {
+                  "$ref": "#/$defs/ReferenceOver"
+                },
+                "why": {
+                  "$ref": "#/$defs/ReferenceUnknownWhy"
                 }
               },
               "required": [
                 "kind",
                 "cards",
-                "cards_min"
+                "cards_min",
+                "over",
+                "why"
               ],
               "type": "object"
             }
@@ -2121,12 +1918,98 @@
           ],
           "type": "object"
         },
+        "ReferenceOver": {
+          "description": "What a reference (the reference rate of urgency, or the reference minute of efficiency) was taken over (`ezber_core::indicator::IndicatorReferenceKind`): the collection's cards, or the efficiency table's grid states, the model's own, when the collection had only `collection_cards` (fewer than `collection_min`).",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "collection",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "collection_cards": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "collection_min": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "model-grid",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "collection_cards",
+                "collection_min"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "ReferenceUnknownWhy": {
+          "description": "Why there is no reference rate (`ezber_core::indicator::IndicatorReferenceUnknown`).",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "Fewer than the `cards_min` it needs.",
+              "properties": {
+                "kind": {
+                  "const": "too-few",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "The median is not positive, as at a threshold so high that a review when due mostly loses memory: a cut-off from it would make every due card urgent.",
+              "properties": {
+                "kind": {
+                  "const": "not-positive",
+                  "type": "string"
+                },
+                "median": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "median"
+              ],
+              "type": "object"
+            }
+          ]
+        },
         "ReviewCard": {
           "additionalProperties": false,
           "description": "A card put up: its question side, and what the decision was.",
           "properties": {
             "card_id": {
               "type": "string"
+            },
+            "efficiency": {
+              "description": "Its efficiency, the model's estimate, for a card not yet due that has one: relative to a review at the recall threshold.",
+              "format": "double",
+              "type": "number"
             },
             "indicator": {
               "$ref": "#/$defs/Indicator",
@@ -2171,7 +2054,7 @@
               "$ref": "#/$defs/ReviewReason"
             },
             "user_override": {
-              "description": "Whether the user's request chose the card: a new card asked for, or a card worked ahead.",
+              "description": "Whether the user's request chose the card: a new card asked for.",
               "type": "boolean"
             }
           },
@@ -2227,8 +2110,18 @@
               "type": "string"
             },
             {
-              "const": "ahead",
-              "description": "Not yet due, on the user's request to work ahead.",
+              "const": "early",
+              "description": "Not yet due, its efficiency estimated (the model's estimate), and not of the guessable kind.",
+              "type": "string"
+            },
+            {
+              "const": "early-guessable",
+              "description": "Not yet due, of the guessable kind (passed at its first showing and never failed on a later day), offered after every early card.",
+              "type": "string"
+            },
+            {
+              "const": "early-unestimated",
+              "description": "Not yet due, with no efficiency estimate, offered after the guessable ones.",
               "type": "string"
             }
           ]
@@ -2255,7 +2148,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Nothing to show now: as `StatusOutlook::Nothing` says.",
+          "description": "Nothing at all to show now, due or not: as `StatusOutlook::Nothing` says.",
           "properties": {
             "indicator": {
               "$ref": "#/$defs/Indicator"
@@ -2295,24 +2188,6 @@
             "lapse_returns_pending",
             "learners",
             "intake",
-            "indicator"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "Asked to stop below a good time, and it is, with no first day being finished: no card was put up. What \"Keep going\" would show is in the indicator (`on_offer_cards`, then cards ahead of time).",
-          "properties": {
-            "indicator": {
-              "$ref": "#/$defs/Indicator"
-            },
-            "kind": {
-              "const": "below-good",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
             "indicator"
           ],
           "type": "object"
@@ -2574,6 +2449,77 @@
           ],
           "type": "object"
         },
+        "EfficiencyBuild": {
+          "description": "The app's building of the efficiency table for the model and settings in use, which it starts by itself whenever the table is missing, stale or unreadable (`efficiency_build`).",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "idle",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "A build is under way on a worker thread.",
+              "properties": {
+                "kind": {
+                  "const": "running",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "The last build for these model and settings failed, or reading where their table stands did; the app's log says why. A build is tried again when they change or the app restarts.",
+              "properties": {
+                "kind": {
+                  "const": "failed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "EfficiencyNotReadyWhy": {
+          "description": "Why the efficiency table for the model and settings in use is not ready (`ezber_core::efficiency::EfficiencyNotReady`).",
+          "oneOf": [
+            {
+              "const": "absent",
+              "description": "None has been built.",
+              "type": "string"
+            },
+            {
+              "const": "stale",
+              "description": "The one there was built for another model or settings.",
+              "type": "string"
+            },
+            {
+              "const": "unreadable",
+              "description": "The one there cannot be read.",
+              "type": "string"
+            },
+            {
+              "const": "unsupported",
+              "description": "None can be built for these settings.",
+              "type": "string"
+            }
+          ]
+        },
         "ErrorKind": {
           "description": "Whether an error is the user's to act on (`user`), a review step the session was not ready for (`transition`: the front end out of step with the core), or a bug (`internal`).",
           "enum": [
@@ -2817,9 +2763,9 @@
               },
               "type": "array"
             },
-            "efficiency_estimated": {
-              "description": "Whether the efficiency of work not due is estimated: the efficiency table for the model and settings in use is built and gives a reference minute. The three lowest levels are not yet told apart either way.",
-              "type": "boolean"
+            "efficiency": {
+              "$ref": "#/$defs/IndicatorEfficiency",
+              "description": "The model's estimate of the efficiency of work not due, which tells the three lowest levels apart; or why there is none."
             },
             "finishing": {
               "$ref": "#/$defs/IndicatorFinishing",
@@ -2852,8 +2798,14 @@
               "type": "number"
             },
             "next_on_offer_ms": {
-              "description": "When the next reviewed card not on offer now comes on offer; absent if none waits for a time.",
+              "description": "When the next reviewed card not on offer now comes on offer, due or not; absent if none waits for a time.",
               "format": "int64",
+              "type": "integer"
+            },
+            "not_due_cards": {
+              "description": "The cards on offer for the scheduler's own choice that are not yet due, which it offers after all of those.",
+              "format": "uint64",
+              "minimum": 0,
               "type": "integer"
             },
             "now_ms": {
@@ -2861,7 +2813,7 @@
               "type": "integer"
             },
             "on_offer_cards": {
-              "description": "Every card on offer for the scheduler's own choice: due, returning and new.",
+              "description": "The cards on offer for the scheduler's own choice that are due, returning or new.",
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
@@ -2892,6 +2844,7 @@
             "now_ms",
             "level",
             "on_offer_cards",
+            "not_due_cards",
             "memory_saving_minutes",
             "memory_saving_cards",
             "amount_min_minutes",
@@ -2902,7 +2855,7 @@
             "reference",
             "new_fit_cards",
             "new_fit_minutes",
-            "efficiency_estimated",
+            "efficiency",
             "cost_day_card_days",
             "holdings_cards",
             "cost_half_cards",
@@ -2954,6 +2907,31 @@
           ],
           "type": "object"
         },
+        "IndicatorBand": {
+          "additionalProperties": false,
+          "description": "Cards not due of one kind at or above an efficiency cut-off, and their expected minutes (`ezber_core::indicator::IndicatorBand`).",
+          "properties": {
+            "cards": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cutoff": {
+              "format": "double",
+              "type": "number"
+            },
+            "minutes": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "cutoff",
+            "cards",
+            "minutes"
+          ],
+          "type": "object"
+        },
         "IndicatorDeck": {
           "additionalProperties": false,
           "description": "A deck's cards not yet seen, and how long they last at the last `rate_days` days' intake (absent when none were introduced then).",
@@ -2994,6 +2972,112 @@
           ],
           "type": "object"
         },
+        "IndicatorEfficiency": {
+          "description": "The model's estimate of the efficiency of work not due (`ezber_core::indicator::IndicatorEfficiency`).",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "Not estimated: the table is not ready; `detail` says why in words.",
+              "properties": {
+                "detail": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "not-ready",
+                  "type": "string"
+                },
+                "why": {
+                  "$ref": "#/$defs/EfficiencyNotReadyWhy"
+                }
+              },
+              "required": [
+                "kind",
+                "why",
+                "detail"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "The table is ready, but what `over` says gives no reference minute; `detail` says why.",
+              "properties": {
+                "detail": {
+                  "type": "string"
+                },
+                "grid_states": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "unreferenced",
+                  "type": "string"
+                },
+                "over": {
+                  "$ref": "#/$defs/ReferenceOver"
+                }
+              },
+              "required": [
+                "kind",
+                "grid_states",
+                "over",
+                "detail"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Estimated, relative to the reference minute (card-days a minute of a review at the threshold, pooled over `reference_states` states as `over` says): the cards not of the guessable kind at the good, fair and low cut-offs (each band holds the ones above it), and those of the guessable kind at the low one, left out as they could be answered by guessing.",
+              "properties": {
+                "fair": {
+                  "$ref": "#/$defs/IndicatorBand"
+                },
+                "good": {
+                  "$ref": "#/$defs/IndicatorBand"
+                },
+                "grid_states": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "guessable": {
+                  "$ref": "#/$defs/IndicatorBand"
+                },
+                "kind": {
+                  "const": "ready",
+                  "type": "string"
+                },
+                "low": {
+                  "$ref": "#/$defs/IndicatorBand"
+                },
+                "over": {
+                  "$ref": "#/$defs/ReferenceOver"
+                },
+                "reference": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "reference_states": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "kind",
+                "reference",
+                "reference_states",
+                "over",
+                "grid_states",
+                "good",
+                "fair",
+                "low",
+                "guessable"
+              ],
+              "type": "object"
+            }
+          ]
+        },
         "IndicatorFinishing": {
           "additionalProperties": false,
           "description": "Cards in their first day being finished in a sitting, which the display shows in place of a level below a good time.",
@@ -3015,7 +3099,7 @@
           "type": "object"
         },
         "IndicatorLevel": {
-          "description": "The usefulness indicator's level (`ezber_core::indicator::IndicatorLevel`): the owner's five, and `below-good` until the three lowest can be told apart. A closed set: the core computes it now.",
+          "description": "The usefulness indicator's level (`ezber_core::indicator::IndicatorLevel`): the owner's five, and `below-good` while the three lowest cannot be told apart (the efficiency of work not due is not estimated). A closed set: the core computes it now.",
           "enum": [
             "work-now",
             "good-time",
@@ -3027,7 +3111,7 @@
           "type": "string"
         },
         "IndicatorReference": {
-          "description": "The reference rate the urgent cut-off is a multiple of: the median over `cards` cards, with the cut-off it gives (the rate at or above which a due card is urgent), or unknown with too few.",
+          "description": "The reference rate the urgent cut-off is a multiple of: the median over `cards` cards (or grid states, as `over` says), with the cut-off it gives (the rate at or above which a due card is urgent), or unknown and why.",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -3040,6 +3124,9 @@
                 "kind": {
                   "const": "known",
                   "type": "string"
+                },
+                "over": {
+                  "$ref": "#/$defs/ReferenceOver"
                 },
                 "u_ref": {
                   "format": "double",
@@ -3054,13 +3141,14 @@
                 "kind",
                 "u_ref",
                 "cards",
-                "urgent_cutoff"
+                "urgent_cutoff",
+                "over"
               ],
               "type": "object"
             },
             {
               "additionalProperties": false,
-              "description": "No reference rate, so nothing is judged urgent: fewer than `cards_min` cards to take it over, or, with at least that many, a median that is not positive.",
+              "description": "No reference rate, so nothing is judged urgent.",
               "properties": {
                 "cards": {
                   "format": "uint64",
@@ -3075,12 +3163,20 @@
                 "kind": {
                   "const": "unknown",
                   "type": "string"
+                },
+                "over": {
+                  "$ref": "#/$defs/ReferenceOver"
+                },
+                "why": {
+                  "$ref": "#/$defs/ReferenceUnknownWhy"
                 }
               },
               "required": [
                 "kind",
                 "cards",
-                "cards_min"
+                "cards_min",
+                "over",
+                "why"
               ],
               "type": "object"
             }
@@ -3336,6 +3432,87 @@
             "waiting"
           ],
           "type": "object"
+        },
+        "ReferenceOver": {
+          "description": "What a reference (the reference rate of urgency, or the reference minute of efficiency) was taken over (`ezber_core::indicator::IndicatorReferenceKind`): the collection's cards, or the efficiency table's grid states, the model's own, when the collection had only `collection_cards` (fewer than `collection_min`).",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "collection",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "collection_cards": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "collection_min": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "model-grid",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "collection_cards",
+                "collection_min"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "ReferenceUnknownWhy": {
+          "description": "Why there is no reference rate (`ezber_core::indicator::IndicatorReferenceUnknown`).",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "Fewer than the `cards_min` it needs.",
+              "properties": {
+                "kind": {
+                  "const": "too-few",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "The median is not positive, as at a threshold so high that a review when due mostly loses memory: a cut-off from it would make every due card urgent.",
+              "properties": {
+                "kind": {
+                  "const": "not-positive",
+                  "type": "string"
+                },
+                "median": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "median"
+              ],
+              "type": "object"
+            }
+          ]
         },
         "SchedulerAnomaly": {
           "additionalProperties": false,
@@ -3805,7 +3982,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "A card would be put up now: `ready` cards are ready for review (lapse returns, learners and due cards on offer), or, with none, a new card.",
+              "description": "A card would be put up now: `ready` cards are ready for review (lapse returns, learners and due cards on offer), or, with none, a new card or a card not yet due.",
               "properties": {
                 "anomalies": {
                   "items": {
@@ -3872,7 +4049,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Nothing to show now; `next_at_ms` is when there will be, a lapse return and a learner included, absent if never. `lapse_returns_pending` lapsed cards wait to come back, the first at `lapse_return_first_at_ms`; `learners` says how many cards in their first day wait and when the first comes; `intake` whether the day's target holds new cards back. `new_available` new cards can be asked for, whatever the target says.",
+              "description": "Nothing at all to show now, due or not; `next_at_ms` is when there will be, a lapse return and a learner included, absent if never. `lapse_returns_pending` lapsed cards wait to come back, the first at `lapse_return_first_at_ms`; `learners` says how many cards in their first day wait and when the first comes; `intake` whether the day's target holds new cards back. `new_available` new cards can be asked for, whatever the target says.",
               "properties": {
                 "anomalies": {
                   "items": {
@@ -3950,7 +4127,7 @@
               "type": "number"
             },
             "amount_min_minutes": {
-              "description": "The usefulness indicator's settings (see `ezber_core::settings::Settings`); the efficiency cut-offs do not yet set the level.",
+              "description": "The usefulness indicator's settings (see `ezber_core::settings::Settings`).",
               "format": "double",
               "type": "number"
             },
@@ -4073,6 +4250,10 @@
           },
           "type": "array"
         },
+        "efficiency_build": {
+          "$ref": "#/$defs/EfficiencyBuild",
+          "description": "Where the app's building of the efficiency table stands."
+        },
         "events_unknown": {
           "format": "uint64",
           "minimum": 0,
@@ -4152,7 +4333,8 @@
         "notices",
         "events_unknown",
         "events_unreadable",
-        "outlook"
+        "outlook",
+        "efficiency_build"
       ],
       "title": "Status",
       "type": "object"

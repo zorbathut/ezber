@@ -38,6 +38,7 @@ export function statusFixture(overrides: Partial<Status> = {}): Status {
     notices: [],
     events_unknown: 0,
     events_unreadable: [],
+    efficiency_build: { kind: "idle" },
     outlook: {
       kind: "nothing",
       now_ms: 0,

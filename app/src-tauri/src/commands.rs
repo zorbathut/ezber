@@ -10,6 +10,10 @@ use ezber_core::answer_time::{
     ANSWER_TIME_OBSERVATIONS_MIN, AnswerSecondsSource as CoreAnswerSource,
 };
 use ezber_core::deck_handover::{CardLeftTo, ConflictKind};
+use ezber_core::efficiency::{
+    EFFICIENCY_RECALL_THRESHOLD_RANGE, EfficiencyKeyPart, EfficiencyNotReady,
+    EfficiencyReferenceNone, EfficiencyUnsupported,
+};
 use ezber_core::event::{
     EventFocusLapse, EventImport, EventLearningConfirm, EventModelKind, EventModelSource,
     EventRevealButton, EventSchedulerReason, card_id_anki,
@@ -17,9 +21,11 @@ use ezber_core::event::{
 use ezber_core::event_ledger::LedgerEntry;
 use ezber_core::history::Grade;
 use ezber_core::indicator::{
-    INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_CARDS_MIN, INDICATOR_URGENT_MINUTES_MIN,
-    Indicator as CoreIndicator, IndicatorEfficiency, IndicatorLevel as CoreLevel,
-    IndicatorReference as CoreReference, indicator_urgent_cutoff,
+    INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_CARDS_MIN, INDICATOR_REFERENCE_COLLECTION_MIN,
+    INDICATOR_URGENT_MINUTES_MIN, Indicator as CoreIndicator, IndicatorBand as CoreBand,
+    IndicatorEfficiency, IndicatorLevel as CoreLevel, IndicatorReference as CoreReference,
+    IndicatorReferenceKind, IndicatorReferenceUnknown as CoreReferenceUnknown,
+    indicator_urgent_cutoff,
 };
 use ezber_core::media::MediaSkipKind as CoreSkipKind;
 use ezber_core::model::ModelCrossing;
@@ -41,14 +47,15 @@ use ezber_core::template::MediaBase;
 
 use crate::app_state::{AppSession, AppState};
 use crate::dto::{
-    AnswerSecondsSource, AppInfo, CardNotice, CardProblem, DeckHandoverRequest, ErrorReport,
-    EventSkipped, EventUnreadable, EventWritten, FocusLapse, ImportRun, ImportRunRequest,
-    ImportSnapshot, ImportSummary, Indicator, IndicatorAnswerSeconds, IndicatorDeck,
-    IndicatorFinishing, IndicatorLevel, IndicatorReference, IndicatorReturning, LearningConfirm,
-    MediaSkipKind, MediaSkipped, MediaSound, ModelDue, ModelKind, ModelSource, OutlookIntake,
-    OutlookLearners, RevealButton, ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer, ReviewCard,
-    ReviewContinueRequest, ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewNextRequest,
-    ReviewPick, ReviewPrevious, ReviewPreviousCard, ReviewReason, ReviewRevealRequest,
+    AnswerSecondsSource, AppInfo, CardNotice, CardProblem, DeckHandoverRequest, EfficiencyBuild,
+    EfficiencyNotReadyWhy, ErrorReport, EventSkipped, EventUnreadable, EventWritten, FocusLapse,
+    ImportRun, ImportRunRequest, ImportSnapshot, ImportSummary, Indicator, IndicatorAnswerSeconds,
+    IndicatorBand, IndicatorDeck, IndicatorEfficiency as DtoEfficiency, IndicatorFinishing,
+    IndicatorLevel, IndicatorReference, IndicatorReturning, LearningConfirm, MediaSkipKind,
+    MediaSkipped, MediaSound, ModelDue, ModelKind, ModelSource, OutlookIntake, OutlookLearners,
+    ReferenceOver, ReferenceUnknownWhy, RevealButton, ReviewAbandonRequest, ReviewAbandoned,
+    ReviewAnswer, ReviewCard, ReviewContinueRequest, ReviewCorrectRequest, ReviewGradeRequest,
+    ReviewNext, ReviewPick, ReviewPrevious, ReviewPreviousCard, ReviewReason, ReviewRevealRequest,
     ReviewShownRequest, SchedulerAnomaly, SchedulerAnomalyKind as AnomalyKind, SettingsSetRequest,
     Status, StatusCardLeft, StatusDeck, StatusMedia, StatusModel, StatusModelComparison,
     StatusModelFingerprint, StatusModelKept, StatusModelReplaced, StatusOutlook, StatusSettings,
@@ -192,9 +199,9 @@ fn outlook_intake(intake: SchedulerIntakeState) -> OutlookIntake {
     }
 }
 
-fn indicator_dto(indicator: &CoreIndicator) -> Indicator {
+fn indicator_dto(indicator: &CoreIndicator) -> Result<Indicator, Error> {
     let amounts = &indicator.amounts;
-    Indicator {
+    Ok(Indicator {
         now_ms: indicator.now_ms,
         level: match indicator.level {
             CoreLevel::WorkNow => IndicatorLevel::WorkNow,
@@ -215,6 +222,7 @@ fn indicator_dto(indicator: &CoreIndicator) -> Indicator {
                 first_at_ms: returning.first_at_ms,
             }),
         on_offer_cards: indicator.on_offer_cards as u64,
+        not_due_cards: indicator.not_due_cards as u64,
         memory_saving_minutes: amounts.memory_saving_minutes,
         memory_saving_cards: indicator.memory_saving_cards as u64,
         amount_min_minutes: indicator.amount_min_minutes,
@@ -223,19 +231,27 @@ fn indicator_dto(indicator: &CoreIndicator) -> Indicator {
         urgent_cards: indicator.urgent_cards as u64,
         urgent_minutes_min: INDICATOR_URGENT_MINUTES_MIN,
         reference: match indicator.reference {
-            CoreReference::Known { u_ref, cards, .. } => IndicatorReference::Known {
+            CoreReference::Known { u_ref, cards, kind } => IndicatorReference::Known {
                 u_ref,
                 cards: cards as u64,
                 urgent_cutoff: indicator_urgent_cutoff(u_ref, indicator.urgent_reference_multiple),
+                over: reference_over(kind),
             },
-            CoreReference::Unknown { cards, .. } => IndicatorReference::Unknown {
+            CoreReference::Unknown { cards, kind, why } => IndicatorReference::Unknown {
                 cards: cards as u64,
                 cards_min: INDICATOR_REFERENCE_CARDS_MIN as u64,
+                over: reference_over(kind),
+                why: match why {
+                    CoreReferenceUnknown::TooFew => ReferenceUnknownWhy::TooFew,
+                    CoreReferenceUnknown::NotPositive { median } => {
+                        ReferenceUnknownWhy::NotPositive { median }
+                    }
+                },
             },
         },
         new_fit_cards: indicator.new_fit_cards as u64,
         new_fit_minutes: amounts.new_fit_minutes,
-        efficiency_estimated: matches!(indicator.efficiency, IndicatorEfficiency::Ready(_)),
+        efficiency: indicator_efficiency(indicator)?,
         cost_day_card_days: indicator.cost_day_card_days,
         holdings_cards: indicator.holdings_cards,
         cost_day_share: indicator.cost_day_share(),
@@ -266,7 +282,116 @@ fn indicator_dto(indicator: &CoreIndicator) -> Indicator {
             observations_min: ANSWER_TIME_OBSERVATIONS_MIN as u64,
         },
         caveat_long_range: indicator.caveat_long_range,
+    })
+}
+
+fn reference_over(kind: IndicatorReferenceKind) -> ReferenceOver {
+    match kind {
+        IndicatorReferenceKind::Collection => ReferenceOver::Collection,
+        IndicatorReferenceKind::ModelGrid { collection_cards } => ReferenceOver::ModelGrid {
+            collection_cards: collection_cards as u64,
+            collection_min: INDICATOR_REFERENCE_COLLECTION_MIN as u64,
+        },
     }
+}
+
+fn band(band: CoreBand) -> IndicatorBand {
+    IndicatorBand {
+        cutoff: band.cutoff,
+        cards: band.cards as u64,
+        minutes: band.minutes,
+    }
+}
+
+/// What changed since the table there was built, in words for Home: the parts of its key that differ, each named once, the parts that only a new version of the app changes named as that.
+fn efficiency_stale_text(changes: &[EfficiencyKeyPart]) -> String {
+    let mut named: Vec<&str> = Vec::new();
+    for change in changes {
+        let name = match change {
+            EfficiencyKeyPart::ModelFit => "the model",
+            EfficiencyKeyPart::RecallThreshold => "the recall threshold",
+            EfficiencyKeyPart::ReshowGap => "the re-show gap",
+            EfficiencyKeyPart::FsrsRevision
+            | EfficiencyKeyPart::Seconds
+            | EfficiencyKeyPart::Version
+            | EfficiencyKeyPart::Recipe
+            | EfficiencyKeyPart::Unknown(_) => "the app's version",
+        };
+        if !named.contains(&name) {
+            named.push(name);
+        }
+    }
+    format!("{} changed since the last estimate", named.join(" and "))
+}
+
+/// The model's estimate of the efficiency of work not due, or why there is none, in words where the front end shows a reason; the core's own words for it go to the log when a build starts (`efficiency_build::efficiency_kick_plan`).
+fn indicator_efficiency(indicator: &CoreIndicator) -> Result<DtoEfficiency, Error> {
+    Ok(match (&indicator.efficiency, indicator.amounts.early) {
+        (IndicatorEfficiency::NotReady(not_ready), _) => {
+            let (why, detail) = match not_ready {
+                EfficiencyNotReady::Absent => (
+                    EfficiencyNotReadyWhy::Absent,
+                    "none has been made for the model in use".to_string(),
+                ),
+                EfficiencyNotReady::Stale { changes } => {
+                    (EfficiencyNotReadyWhy::Stale, efficiency_stale_text(changes))
+                }
+                EfficiencyNotReady::Unreadable { .. } => (
+                    EfficiencyNotReadyWhy::Unreadable,
+                    "the saved estimate cannot be read".to_string(),
+                ),
+                EfficiencyNotReady::Unsupported {
+                    reason: EfficiencyUnsupported::RecallThreshold { threshold },
+                } => (
+                    EfficiencyNotReadyWhy::Unsupported,
+                    format!(
+                        "it can be made only at a recall threshold from {:.2} to {:.2}, and yours is {threshold}",
+                        EFFICIENCY_RECALL_THRESHOLD_RANGE[0], EFFICIENCY_RECALL_THRESHOLD_RANGE[1]
+                    ),
+                ),
+            };
+            DtoEfficiency::NotReady { why, detail }
+        }
+        (
+            IndicatorEfficiency::Unreferenced {
+                grid_states,
+                kind,
+                reason,
+            },
+            _,
+        ) => DtoEfficiency::Unreferenced {
+            grid_states: *grid_states as u64,
+            over: reference_over(*kind),
+            detail: match reason {
+                EfficiencyReferenceNone::Empty => {
+                    "there are no cards to measure a review at the recall threshold by"
+                }
+                EfficiencyReferenceNone::MinutesTooFew { .. } => {
+                    "a review at the recall threshold changes the time spent too little to measure by"
+                }
+                EfficiencyReferenceNone::NotPositive { .. } => {
+                    "a review at the recall threshold gains no memory, so there is nothing to measure by"
+                }
+            }
+            .to_string(),
+        },
+        (IndicatorEfficiency::Ready(efficient), Some(early)) => DtoEfficiency::Ready {
+            reference: efficient.reference.card_days_per_minute,
+            reference_states: efficient.reference.states as u64,
+            over: reference_over(efficient.reference_kind),
+            grid_states: efficient.grid_states as u64,
+            good: band(early.good),
+            fair: band(early.fair),
+            low: band(early.low),
+            guessable: band(early.guessable),
+        },
+        // The indicator works out the early work exactly when it estimates efficiency.
+        (IndicatorEfficiency::Ready(_), None) => {
+            return Err(Error::Internal(
+                "the indicator estimated efficiency but worked out no early work".to_string(),
+            ));
+        }
+    })
 }
 
 /// The indicator of a decision for the scheduler's own choice, which always has one.
@@ -277,7 +402,7 @@ fn outlook_indicator(outlook: &SessionOutlook) -> Result<Indicator, Error> {
         .map(indicator_dto)
         .ok_or_else(|| {
             Error::Internal("the scheduler's own choice came with no indicator".to_string())
-        })
+        })?
 }
 
 fn outlook(outlook: Result<(SessionOutlook, u64), Error>) -> StatusOutlook {
@@ -441,6 +566,7 @@ fn status_model(model: SessionModelStatus) -> StatusModel {
 fn status_of(
     status: SessionStatus,
     outlook_now: Result<(SessionOutlook, u64), Error>,
+    efficiency_build: EfficiencyBuild,
 ) -> Result<Status, ErrorReport> {
     let mut unsupported: BTreeMap<String, u64> = BTreeMap::new();
     for (_, reason) in &status.unsupported {
@@ -575,7 +701,17 @@ fn status_of(
             })
             .collect(),
         outlook: outlook(outlook_now),
+        efficiency_build,
     })
+}
+
+/// What a caught panic said.
+pub fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|text| text.to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "no message".to_string())
 }
 
 /// Runs a command's body, turning a panic (a bug) into an internal error the front end shows, so one bug does not take the window's commands down with it.
@@ -584,26 +720,23 @@ pub fn guarded<T>(
     work: impl FnOnce(&AppState) -> Result<T, ErrorReport>,
 ) -> Result<T, ErrorReport> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(state))).unwrap_or_else(|panic| {
-        let what = panic
-            .downcast_ref::<&str>()
-            .map(|text| text.to_string())
-            .or_else(|| panic.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "no message".to_string());
         Err(ErrorReport::internal(format!(
-            "a bug stopped the command: {what}"
+            "a bug stopped the command: {}",
+            panic_text(&*panic)
         )))
     })
 }
 
 /// Reads the status even after a panic poisoned the session's lock: reading changes nothing, and the home screen is where the user learns to restart.
 pub fn status(state: &AppState) -> Result<Status, ErrorReport> {
+    let efficiency_build = state.efficiency_kick();
     let mut locked = state.lock_recovered();
     let status = locked.session.status()?;
     let outlook = locked
         .session
         .peek(SchedulerAsk::Next)
         .and_then(|outlook| Ok((outlook, new_available(&mut locked.session)?)));
-    status_of(status, outlook)
+    status_of(status, outlook, efficiency_build)
 }
 
 /// Imports the collection at the path given: the slow preparation without the session lock (so reviewing can go on meanwhile), then a short commit under it, then a fresh media snapshot for the scheme. One import at a time.
@@ -684,17 +817,12 @@ fn learning_confirm_core(setting: LearningConfirm) -> EventLearningConfirm {
     }
 }
 
-/// Puts up the card the scheduler picks for `ask`, with how many other new cards can be asked for, so the front end offers "New card" only when one exists; for the scheduler's own choice, unless `stop_below_good` and it is below a good time (`Session::review_next`).
-fn review_present(
-    state: &AppState,
-    ask: SchedulerAsk,
-    stop_below_good: bool,
-) -> Result<ReviewNext, ErrorReport> {
+/// Puts up the card the scheduler picks for `ask`, with how many other new cards can be asked for, so the front end offers "New card" only when one exists.
+fn review_present(state: &AppState, ask: SchedulerAsk) -> Result<ReviewNext, ErrorReport> {
     let mut locked = state.lock()?;
     let new_available = new_available(&mut locked.session)?;
     let next = match ask {
-        SchedulerAsk::Next => locked.session.review_next(stop_below_good)?,
-        SchedulerAsk::Ahead => locked.session.review_ahead()?,
+        SchedulerAsk::Next => locked.session.review_next()?,
         SchedulerAsk::New => locked.session.review_new()?,
     };
     Ok(match next {
@@ -705,10 +833,7 @@ fn review_present(
             lapse_return_first_at_ms: nothing.nothing.lapse_returns.first_at_ms,
             learners: outlook_learners(nothing.nothing.learners),
             intake: outlook_intake(nothing.nothing.intake),
-            indicator: indicator_dto(&nothing.indicator),
-        },
-        SessionNext::BelowGood(below) => ReviewNext::BelowGood {
-            indicator: indicator_dto(&below.indicator),
+            indicator: indicator_dto(&nothing.indicator)?,
         },
         SessionNext::Presented(presented) => {
             let scheduler = &presented.scheduler;
@@ -738,7 +863,9 @@ fn review_present(
                 Some(EventSchedulerReason::LearningFollowup) => ReviewReason::LearningFollowup,
                 Some(EventSchedulerReason::Due) => ReviewReason::Due,
                 Some(EventSchedulerReason::New) => ReviewReason::New,
-                Some(EventSchedulerReason::Ahead) => ReviewReason::Ahead,
+                Some(EventSchedulerReason::Early) => ReviewReason::Early,
+                Some(EventSchedulerReason::EarlyGuessable) => ReviewReason::EarlyGuessable,
+                Some(EventSchedulerReason::EarlyUnestimated) => ReviewReason::EarlyUnestimated,
                 other => {
                     return Err(ErrorReport::internal(format!(
                         "the core picked a card for the reason {other:?}"
@@ -754,6 +881,10 @@ fn review_present(
                     reason,
                     predicted_recall: scheduler.predicted_recall,
                     rank: scheduler.rank,
+                    efficiency: scheduler
+                        .efficiency
+                        .as_ref()
+                        .and_then(|efficiency| efficiency.card),
                     ready,
                     user_override: scheduler.user_override,
                     // The new card put up was among those counted.
@@ -762,28 +893,21 @@ fn review_present(
                     } else {
                         new_available
                     },
-                    indicator: indicator_dto(&presented.indicator),
+                    indicator: indicator_dto(&presented.indicator)?,
                 },
             }
         }
     })
 }
 
-pub fn review_next(
-    state: &AppState,
-    request: ReviewNextRequest,
-) -> Result<ReviewNext, ErrorReport> {
-    review_present(state, SchedulerAsk::Next, request.stop_below_good)
-}
-
-/// The next card on the user's request to work ahead: a card not yet due when nothing else is on offer.
-pub fn review_ahead(state: &AppState) -> Result<ReviewNext, ErrorReport> {
-    review_present(state, SchedulerAsk::Ahead, false)
+/// The scheduler's own pick: every card that may be shown is on offer, those not yet due after the rest, whatever the indicator reads.
+pub fn review_next(state: &AppState) -> Result<ReviewNext, ErrorReport> {
+    review_present(state, SchedulerAsk::Next)
 }
 
 /// A new card on the user's request, whatever is due.
 pub fn review_new(state: &AppState) -> Result<ReviewNext, ErrorReport> {
-    review_present(state, SchedulerAsk::New, false)
+    review_present(state, SchedulerAsk::New)
 }
 
 pub fn review_shown(state: &AppState, request: ReviewShownRequest) -> Result<(), ErrorReport> {

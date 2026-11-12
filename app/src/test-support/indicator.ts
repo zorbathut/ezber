@@ -1,13 +1,29 @@
 // Test data: an indicator reading as the core sends it, with the fields a test cares about overridden.
 
-import type { Indicator } from "../generated/ipc";
+import type { Indicator, IndicatorEfficiency } from "../generated/ipc";
 
-/** A good time to work: 3 minutes of memory-saving work, none of it urgent, the reference known, the owner's own answer seconds. */
+/** The efficiency estimated, the reference minute over the collection: 3.6 minutes of 60 cards at 90% or better, 5 at 70%, 13.8 at 40%, and 3.8 minutes of 67 guessable cards left out. */
+export function efficiencyReadyFixture(): Extract<IndicatorEfficiency, { kind: "ready" }> {
+  return {
+    kind: "ready",
+    reference: 17.6,
+    reference_states: 775,
+    over: { kind: "collection" },
+    grid_states: 134,
+    good: { cutoff: 0.9, cards: 60, minutes: 3.6 },
+    fair: { cutoff: 0.7, cards: 84, minutes: 5 },
+    low: { cutoff: 0.4, cards: 235, minutes: 13.8 },
+    guessable: { cutoff: 0.4, cards: 67, minutes: 3.8 },
+  };
+}
+
+/** A good time to work: 3 minutes of memory-saving work, none of it urgent, the reference known, the cards not yet due on offer after it (those the estimate counts and some more), the owner's own answer seconds. */
 export function indicatorFixture(overrides: Partial<Indicator> = {}): Indicator {
   return {
     now_ms: 1_800_000_000_000,
     level: "good-time",
     on_offer_cards: 30,
+    not_due_cards: 320,
     memory_saving_minutes: 3,
     memory_saving_cards: 30,
     amount_min_minutes: 2,
@@ -15,10 +31,10 @@ export function indicatorFixture(overrides: Partial<Indicator> = {}): Indicator 
     urgent_minutes: 0,
     urgent_cards: 0,
     urgent_minutes_min: 1,
-    reference: { kind: "known", u_ref: 1.07, cards: 775, urgent_cutoff: 1.6 },
+    reference: { kind: "known", u_ref: 1.07, cards: 775, urgent_cutoff: 1.6, over: { kind: "collection" } },
     new_fit_cards: 0,
     new_fit_minutes: 0,
-    efficiency_estimated: false,
+    efficiency: efficiencyReadyFixture(),
     cost_day_card_days: 4.2,
     holdings_cards: 700,
     cost_day_share: 0.006,
