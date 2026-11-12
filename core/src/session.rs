@@ -55,14 +55,25 @@ use crate::store_event::EventRecord;
 use crate::template::{CardSide, MediaBase};
 use crate::{Error, ErrorUser};
 
-/// A card's memory with its threshold crossing for the live threshold worked out once.
+/// A card's memory with its threshold crossing for one threshold (the live one) worked out once.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MemoryCached {
     pub state: ModelState,
+    pub threshold: f32,
     pub crossing: ModelCrossing,
 }
 
-/// The model as the scheduler reads it, answering crossings from the cache. Sound because the live state schedules only with the threshold its crossings were worked out for: both come from `Live::settings`, and a settings change rebuilds the live state.
+impl MemoryCached {
+    fn new(model: &Model, state: ModelState, threshold: f32) -> MemoryCached {
+        MemoryCached {
+            state,
+            threshold,
+            crossing: model.crossing_time(&state, threshold),
+        }
+    }
+}
+
+/// The model as the scheduler reads it, answering a crossing from the cache when it is for the threshold the cache holds, and working it out for any other threshold.
 struct RecallCached<'a> {
     model: &'a Model,
 }
@@ -74,8 +85,12 @@ impl SchedulerRecall for RecallCached<'_> {
         self.model.recall(&state.state, elapsed_ms)
     }
 
-    fn crossing(&self, state: &MemoryCached, _threshold: f32) -> ModelCrossing {
-        state.crossing
+    fn crossing(&self, state: &MemoryCached, threshold: f32) -> ModelCrossing {
+        if threshold == state.threshold {
+            state.crossing
+        } else {
+            self.model.crossing_time(&state.state, threshold)
+        }
     }
 }
 
@@ -136,10 +151,7 @@ fn memory_of(
         .state(instance.run())
         .map_err(|error| error.to_string())?;
     Ok(Some(SchedulerMemory {
-        state: MemoryCached {
-            state,
-            crossing: model.crossing_time(&state, threshold),
-        },
+        state: MemoryCached::new(model, state, threshold),
         last_review_ms: instance.last_review_ms(),
     }))
 }
@@ -1446,4 +1458,34 @@ struct ReviewAnswered {
     guessed: bool,
     answered_ms: i64,
     received_ms: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::history::HistoryReview;
+    use crate::model::MODEL_DEFAULT_PARAMETERS;
+
+    #[test]
+    fn recall_cached_answers_each_threshold_with_its_own_crossing() {
+        let model = Model::new(&MODEL_DEFAULT_PARAMETERS).unwrap();
+        let first = HistoryReview {
+            time_ms: 0,
+            grade: Grade::Good,
+        };
+        let state = model.state(HistoryInstance::new(first).run()).unwrap();
+        let cached = MemoryCached::new(&model, state, 0.85);
+        let recall = RecallCached { model: &model };
+        for threshold in [0.85, 0.97] {
+            assert_eq!(
+                recall.crossing(&cached, threshold),
+                model.crossing_time(&state, threshold),
+                "{threshold}"
+            );
+        }
+        assert_ne!(
+            recall.crossing(&cached, 0.85),
+            recall.crossing(&cached, 0.97)
+        );
+    }
 }
