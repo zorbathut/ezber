@@ -457,7 +457,7 @@ impl EfficiencyTable {
 }
 
 impl EfficiencyKey {
-    /// The key as JSON text, as a stored table records it. Serialising is exact and deterministic, so two keys match exactly when their texts do; serde_json's default reading of decimals is not exact, so a stored key is compared as text, never read back to compare (`EfficiencyKey::changes_from`).
+    /// The key as JSON text, as a stored table records it. Serialising is exact and deterministic, so two keys match exactly when their texts do. A stored key is compared as text, never read back to compare (`EfficiencyKey::changes_from`): the text is what was stored, and it stays what decides even should a field's reading change.
     pub fn stored(&self) -> Result<String, EfficiencyError> {
         serde_json::to_string(self).map_err(|error| EfficiencyError::StoredUnreadable {
             detail: error.to_string(),

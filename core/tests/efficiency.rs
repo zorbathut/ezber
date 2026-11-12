@@ -492,7 +492,7 @@ fn every_field_of_the_key_is_a_part_it_names_and_one_it_does_not_have_is_unknown
     use serde_json::value::RawValue;
     type Fields = std::collections::BTreeMap<String, Box<RawValue>>;
     let key = key_small();
-    // Each field's text as the key wrote it: read back through a JSON value, its decimals would not be exact.
+    // Each field's text as the key wrote it, kept as text: the key is compared as text.
     let fields: Fields = serde_json::from_str(&key.stored().unwrap()).unwrap();
     let text = |fields: &Fields| serde_json::to_string(fields).unwrap();
     assert_eq!(key.changes_from(&text(&fields)), Ok(Vec::new()));

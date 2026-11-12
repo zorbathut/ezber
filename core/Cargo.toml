@@ -20,7 +20,7 @@ percent-encoding = "2.3.2"
 prost = "0.14.5"
 rusqlite = { version = "0.41.1", features = ["bundled", "backup", "collation"] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.154", features = ["raw_value"] }
+serde_json = { version = "1.0.154", features = ["float_roundtrip", "raw_value"] }
 sha2 = "0.11.1"
 tempfile = "3.27.0"
 thiserror = "2.0.21"

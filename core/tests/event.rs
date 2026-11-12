@@ -1886,3 +1886,37 @@ fn the_writer_states_every_amount_finite_and_the_minutes_not_negative_and_the_ca
     confirm_u["scheduler"]["indicator"]["u"] = json!(1.0);
     writer_refuses(EventReview::KIND, confirm_u);
 }
+
+#[test]
+fn a_record_s_decimals_read_back_exactly() {
+    // A record is checked again by comparing its numbers exactly with numbers worked out again, so every one must read back as the bits it was written from, not merely as a near decimal.
+    let mut bits: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut values = vec![
+        0.1 + 0.2,
+        1.0 / 3.0,
+        f64::MIN_POSITIVE,
+        2.225_073_858_507_201e-308,
+        1e300,
+        5e-324,
+    ];
+    for _ in 0..2_000 {
+        bits ^= bits << 13;
+        bits ^= bits >> 7;
+        bits ^= bits << 17;
+        let value = f64::from_bits(bits);
+        if value.is_finite() {
+            values.push(value);
+        }
+    }
+    for value in values {
+        let text = format!("{{\"u_ref\":{}}}", serde_json::to_string(&value).unwrap());
+        let read: ezber_core::event::EventSchedulerIndicator =
+            ezber_core::event::event_payload_parse(&text).unwrap();
+        assert_eq!(
+            read.u_ref.map(f64::to_bits),
+            Some(value.to_bits()),
+            "{text}"
+        );
+        assert_eq!(ezber_core::event::event_payload_write(&read).unwrap(), text);
+    }
+}
