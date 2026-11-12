@@ -153,6 +153,46 @@ fn a_state_after_a_hypothetical_next_review() {
 }
 
 #[test]
+fn one_more_review_from_a_state_is_the_run_extended_bit_for_bit() {
+    let models = [default_model(), Model::new(&frozen_c4()).unwrap()];
+    let runs: [&[(i64, Grade)]; 4] = [
+        &[(0, Grade::Good)],
+        &[
+            (0, Grade::Again),
+            (MINUTE_MS, Grade::Again),
+            (2 * MINUTE_MS, Grade::Good),
+        ],
+        &[
+            (0, Grade::Good),
+            (3 * DAY_MS, Grade::Hard),
+            (20 * DAY_MS, Grade::Easy),
+        ],
+        &[(0, Grade::Easy), (40 * DAY_MS + 17, Grade::Again)],
+    ];
+    for model in &models {
+        for run in runs {
+            let before = instance(run);
+            let state = model.state(before.run()).unwrap();
+            for elapsed_ms in [0, 1, 45 * SECOND_MS, 7 * HOUR_MS, 400 * DAY_MS + 3] {
+                for grade in [Grade::Again, Grade::Hard, Grade::Good, Grade::Easy] {
+                    let extended = before
+                        .extended(HistoryReview {
+                            time_ms: before.last_review_ms() + elapsed_ms,
+                            grade,
+                        })
+                        .unwrap();
+                    assert_eq!(
+                        model.state_after(&state, elapsed_ms as u64, grade).unwrap(),
+                        model.state(extended.run()).unwrap(),
+                        "{run:?} then {grade:?} after {elapsed_ms} ms"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn only_fsrs7_parameters_are_accepted() {
     assert!(Model::new(&MODEL_DEFAULT_PARAMETERS).is_ok());
     assert_eq!(

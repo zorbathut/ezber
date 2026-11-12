@@ -10,7 +10,7 @@ use fsrs::{
     FSRSItem, FSRSReview, MemoryState, TrainingConfig, compute_parameters_from_card_prefixes,
 };
 
-use crate::history::{HistoryInstance, HistoryRun};
+use crate::history::{Grade, HistoryInstance, HistoryRun};
 use crate::model_fingerprint::{ModelFitKind, model_fit_kind};
 
 pub const MODEL_DAY_MS: i64 = 86_400_000;
@@ -20,6 +20,9 @@ pub const MODEL_FSRS_REVISION: &str = "47b8a16fd7c670ba25c5a06dfd46609d8d212046"
 
 /// How far ahead `ModelCrossing::find` looks for a crossing: 100 years.
 pub const MODEL_CROSSING_HORIZON_MS: u64 = 100 * 365 * MODEL_DAY_MS as u64;
+
+/// The retention `Model::state_after` passes the library, which uses it only for the intervals it returns beside the states, never read here; any valid value gives the same states.
+const MODEL_STEP_RETENTION: f32 = 0.9;
 
 /// The library's default FSRS-7 parameters, for a collection that has no fit yet.
 pub const MODEL_DEFAULT_PARAMETERS: [f32; 34] = fsrs::DEFAULT_PARAMETERS;
@@ -497,6 +500,32 @@ impl Model {
                 detail: format!("{error:?}"),
             })?;
         Ok(ModelState { inner })
+    }
+
+    /// The memory state after one more review graded `grade`, `elapsed_ms` after the review that left `state`: the state of the run extended by that review, bit for bit (the library's one step, which its walk over a run takes for every review after the first), without walking the run again.
+    pub fn state_after(
+        &self,
+        state: &ModelState,
+        elapsed_ms: u64,
+        grade: Grade,
+    ) -> Result<ModelState, ModelError> {
+        let next = self
+            .fsrs
+            .next_states_with_elapsed_days(
+                Some(state.inner),
+                MODEL_STEP_RETENTION,
+                model_days(elapsed_ms),
+            )
+            .map_err(|error| ModelError::StateInvalid {
+                detail: format!("{error:?}"),
+            })?;
+        let item = match grade {
+            Grade::Again => next.again,
+            Grade::Hard => next.hard,
+            Grade::Good => next.good,
+            Grade::Easy => next.easy,
+        };
+        Ok(ModelState { inner: item.memory })
     }
 
     /// Predicted probability of recall `elapsed_ms` after the last review.
