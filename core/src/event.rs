@@ -15,7 +15,9 @@ use serde::de::{DeserializeOwned, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 
-use crate::scheduler::SCHEDULER_PACED_NAME;
+use crate::scheduler::{
+    SCHEDULER_CONFIRM_ARM_PROBABILITY, SCHEDULER_PACED_NAME, SchedulerConfirmArm,
+};
 use crate::settings::Settings;
 
 /// Fields an object carries that this version does not know: each name with its value's JSON text exactly as stored, in stored order.
@@ -135,6 +137,9 @@ macro_rules! event_vocabulary {
         }
 
         impl $name {
+            /// Every word this version knows, in declaration order.
+            pub const WORDS: &'static [&'static str] = &[$($text,)*];
+
             pub fn as_str(&self) -> &str {
                 match self {
                     $($name::$variant => $text,)*
@@ -142,7 +147,7 @@ macro_rules! event_vocabulary {
                 }
             }
 
-            fn known(&self) -> Result<(), String> {
+            pub(crate) fn known(&self) -> Result<(), String> {
                 match self {
                     $name::Other(text) => Err(format!("{} {text:?} is not one this version writes", stringify!($name))),
                     _ => Ok(()),
@@ -342,12 +347,33 @@ pub struct EventHandoverCard {
     pub extra: EventExtra,
 }
 
+event_vocabulary!(
+    /// How a new card's confirmation delay is chosen (`scheduler::SchedulerConfirmArm`).
+    EventLearningConfirm {
+        /// Each card's own draw assigns it a minute or ten, half each, recorded with every learning pick of it.
+        Randomised = "randomised",
+        /// Every card a minute.
+        Fixed1m = "1m",
+        /// Every card ten minutes.
+        Fixed10m = "10m",
+    }
+);
+
+impl fmt::Display for EventLearningConfirm {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
 /// The settings from now on, stated in full. The fields after `reshow_gap_ms` were added later: absent from events written before them, where absence means this version's default (`settings`); this version's writer states every one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EventSettings {
     pub recall_threshold: f32,
     /// A duration in milliseconds.
     pub reshow_gap_ms: i64,
+    /// How a new card's confirmation delay is chosen; one of the scheduler's values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub learning_confirm: Option<EventLearningConfirm>,
     /// The least amount of work, in minutes, worth sitting down for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amount_min_minutes: Option<f64>,
@@ -753,6 +779,8 @@ event_vocabulary!(
         Learning = "learning",
         /// A learning card's one confirmation after a delay.
         LearningConfirm = "learning-confirm",
+        /// A new card's follow-up when the hold after its confirmation ends.
+        LearningFollowup = "learning-followup",
         /// A card with no model history.
         New = "new",
         /// A card not yet due, reviewed ahead of time.
@@ -861,7 +889,7 @@ pub const EVENT_CANDIDATES_DUE_MAX: usize = 100;
 /// At most this many cards ahead of time are listed among the candidates, the first in offer order.
 pub const EVENT_CANDIDATES_AHEAD_MAX: usize = 10;
 
-/// How many cards were on offer at a decision, by why. Each field is optional only so that a record missing one still loads; this version's writer states all four.
+/// How many cards were on offer at a decision, by why. Each field is optional only so that a record missing one still loads; this version's writer states every one. Records written before learners were counted have no `learning`, `learning-confirm` or `learning-followup`: none were on offer then, so their absence reads as 0 (`count`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EventSchedulerOfferedCounts {
     #[serde(
@@ -870,6 +898,20 @@ pub struct EventSchedulerOfferedCounts {
         skip_serializing_if = "Option::is_none"
     )]
     pub lapse_return: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub learning: Option<u64>,
+    #[serde(
+        rename = "learning-confirm",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub learning_confirm: Option<u64>,
+    #[serde(
+        rename = "learning-followup",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub learning_followup: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -882,7 +924,7 @@ pub struct EventSchedulerOfferedCounts {
 
 /// What the scheduler did to put a card in front of the user.
 ///
-/// **What a paced record holds, and why that is enough.** How many cards were on offer for each reason (`offered_counts`), and of each reason the first in offer order: every lapse return, then at most `EVENT_CANDIDATES_DUE_MAX` due cards, `EVENT_NEW_NEXT_MAX` new cards and `EVENT_CANDIDATES_AHEAD_MAX` cards ahead of time (`event_candidates_max`); the pick is among them, listed after the first ones of its reason should it lie beyond them, and `place` says where it stood among every card on offer. The rest is not lost: the scheduler is a pure function of the log as it stood at the decision (every event before this one in the log, less any appended while the card was up: corrections, imports, handovers, settings or a model, which the session allows then and the decision did not see), of `decided_ms`, and of the model and settings in use, which the record names; so the whole decision can be worked out again (`session` tests do so).
+/// **What a paced record holds, and why that is enough.** How many cards were on offer for each reason (`offered_counts`), and the first in offer order: every returning card (lapse returns, learners, confirmations and follow-ups, which share one tier, `event_paced_tier`, and are listed together in offer order), then at most `EVENT_CANDIDATES_DUE_MAX` due cards, `EVENT_NEW_NEXT_MAX` new cards and `EVENT_CANDIDATES_AHEAD_MAX` cards ahead of time (`event_candidates_max`); the pick is among them, listed after the first ones of its reason should it lie beyond them, and `place` says where it stood among every card on offer. The rest is not lost: the scheduler is a pure function of the log as it stood at the decision (every event before this one in the log, less any appended while the card was up: corrections, imports, handovers, settings or a model, which the session allows then and the decision did not see), of `decided_ms`, and of the model and settings in use, which the record names; so the whole decision can be worked out again (`session` tests do so).
 ///
 /// **Records of the `threshold` scheduler**, written before this one: `due_order` is absent and means highest recall first; the candidates are the due cards in that order and, from the version that recorded reasons, for a new-card pick the new cards on offer after them; `offered_counts` and `place` are absent.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -924,7 +966,7 @@ pub struct EventSchedulerRecord {
     /// The probability with which the randomised pick chose this card; absent when the pick was not randomised.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub randomisation_probability: Option<f64>,
-    /// The card's assignment to an arm of an experiment, written when the card is assigned and repeated on each later pick of it; absent for a card in no experiment.
+    /// The card's assignment to an arm of an experiment, written when the card is assigned and repeated on each later pick of it; absent for a card in no experiment. The one experiment so far is the confirmation delay: recorded on every new-card, learning, confirmation and follow-up pick of a card while the delay is randomised (the follow-up is the experiment's outcome), the arm agreeing with `learning_confirm_ms`.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -933,7 +975,7 @@ pub struct EventSchedulerRecord {
     pub assignment: Option<EventSchedulerAssignment>,
     /// Whether the card came from the user's request (for a new card, or to work ahead) rather than the scheduler's own choice.
     pub user_override: bool,
-    /// The paced scheduler's constants, each absent from a record whose scheduler had no such rule. Durations in milliseconds: how long after a lapse in Ezber (or a failure since, before it is recalled again) a review card returns, or after how many showings of other cards, whichever comes first; how long a learning card waits before it is shown again, before its confirmation, and how long it is held after a passed confirmation.
+    /// The paced scheduler's constants, each absent from a record whose scheduler had no such rule. Durations in milliseconds: how long after a lapse in Ezber (or a failure since, before it is recalled again) a review card returns, or after how many showings of other cards, whichever comes first; how long a learning card waits before it is shown again (the re-show gap), the picked card's own delay before its confirmation (stated only on a pick of a card in or entering its first day, and then the delay that applies to it), and how long a card is held after a passed confirmation before its follow-up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lapse_return_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1017,18 +1059,41 @@ fn scheduler_ranked_check(record: &EventSchedulerRecord, card_id: &str) -> Resul
     Ok(())
 }
 
-/// The reasons a paced record counts, in the order cards are offered.
-pub const EVENT_PACED_REASONS: [EventSchedulerReason; 4] = [
+/// The reasons a paced record counts, in the order cards are offered: by tier (`event_paced_tier`), the returning reasons sharing the first.
+pub const EVENT_PACED_REASONS: [EventSchedulerReason; 7] = [
     EventSchedulerReason::LapseReturn,
+    EventSchedulerReason::Learning,
+    EventSchedulerReason::LearningConfirm,
+    EventSchedulerReason::LearningFollowup,
     EventSchedulerReason::Due,
     EventSchedulerReason::New,
     EventSchedulerReason::Ahead,
 ];
 
-/// How many cards on offer for `reason` a paced record lists at most, the first in offer order; None for every one. An error for a reason the paced scheduler does not count.
+/// The tier a reason's cards are offered in, 0 first: returning cards (lapse returns, learners and confirmations, ranked together by the moment their time came), then due cards, new cards and cards ahead of time. An error for a reason the paced scheduler does not count.
+pub fn event_paced_tier(reason: &EventSchedulerReason) -> Result<usize, String> {
+    match reason {
+        EventSchedulerReason::LapseReturn
+        | EventSchedulerReason::Learning
+        | EventSchedulerReason::LearningConfirm
+        | EventSchedulerReason::LearningFollowup => Ok(0),
+        EventSchedulerReason::Due => Ok(1),
+        EventSchedulerReason::New => Ok(2),
+        EventSchedulerReason::Ahead => Ok(3),
+        other => Err(format!(
+            "the paced scheduler counts no cards on offer for {:?}",
+            other.as_str()
+        )),
+    }
+}
+
+/// How many cards on offer for `reason` a paced record lists at most, the first in offer order; None for every one, as for every returning card, whose tier mixes reasons. An error for a reason the paced scheduler does not count.
 pub fn event_candidates_max(reason: &EventSchedulerReason) -> Result<Option<usize>, String> {
     match reason {
-        EventSchedulerReason::LapseReturn => Ok(None),
+        EventSchedulerReason::LapseReturn
+        | EventSchedulerReason::Learning
+        | EventSchedulerReason::LearningConfirm
+        | EventSchedulerReason::LearningFollowup => Ok(None),
         EventSchedulerReason::Due => Ok(Some(EVENT_CANDIDATES_DUE_MAX)),
         EventSchedulerReason::New => Ok(Some(EVENT_NEW_NEXT_MAX)),
         EventSchedulerReason::Ahead => Ok(Some(EVENT_CANDIDATES_AHEAD_MAX)),
@@ -1040,10 +1105,14 @@ pub fn event_candidates_max(reason: &EventSchedulerReason) -> Result<Option<usiz
 }
 
 impl EventSchedulerOfferedCounts {
-    /// The count for one of `EVENT_PACED_REASONS`.
+    /// The count for one of `EVENT_PACED_REASONS`; a learner count a record leaves out is 0.
     pub fn count(&self, reason: &EventSchedulerReason) -> Result<u64, String> {
         let count = match reason {
             EventSchedulerReason::LapseReturn => self.lapse_return,
+            // Absent from records written before learners were counted, when none were on offer.
+            EventSchedulerReason::Learning => Some(self.learning.unwrap_or(0)),
+            EventSchedulerReason::LearningConfirm => Some(self.learning_confirm.unwrap_or(0)),
+            EventSchedulerReason::LearningFollowup => Some(self.learning_followup.unwrap_or(0)),
             EventSchedulerReason::Due => self.due,
             EventSchedulerReason::New => self.new,
             EventSchedulerReason::Ahead => self.ahead,
@@ -1063,24 +1132,34 @@ impl EventSchedulerOfferedCounts {
     }
 }
 
-/// Of a paced record's candidates for `reason`: how many it lists at most without an appended pick (the count on offer, or the cap if that is smaller), and where its place among every card on offer starts.
-fn paced_reason_span(
+/// Of a paced record's candidates for `reason`: how many it lists at most without an appended pick (the count on offer, or the cap if that is smaller).
+fn paced_reason_listed(
     counts: &EventSchedulerOfferedCounts,
     reason: &EventSchedulerReason,
-) -> Result<(u64, u64), String> {
-    let mut offset = 0;
-    for earlier in EVENT_PACED_REASONS
-        .iter()
-        .take_while(|earlier| *earlier != reason)
-    {
-        offset += counts.count(earlier)?;
-    }
+) -> Result<u64, String> {
     let count = counts.count(reason)?;
-    let listed = event_candidates_max(reason)?.map_or(count, |max| count.min(max as u64));
-    Ok((listed, offset))
+    Ok(event_candidates_max(reason)?.map_or(count, |max| count.min(max as u64)))
 }
 
-/// A paced record states its constants, the cards on offer by reason, and the pick's place; it lists, in offer order, every lapse return and the first cards of each other reason up to its cap (the pick appended after them if it lies beyond), and a pick of the scheduler's own is the first card on offer.
+/// Of a paced record's candidates in `tier`: how many cards were on offer in it, how many it lists at most without an appended pick, and where its place among every card on offer starts.
+fn paced_tier_span(
+    counts: &EventSchedulerOfferedCounts,
+    tier: usize,
+) -> Result<(u64, u64, u64), String> {
+    let (mut count, mut listed, mut offset) = (0, 0, 0);
+    for reason in &EVENT_PACED_REASONS {
+        let reason_tier = event_paced_tier(reason)?;
+        if reason_tier < tier {
+            offset += counts.count(reason)?;
+        } else if reason_tier == tier {
+            count += counts.count(reason)?;
+            listed += paced_reason_listed(counts, reason)?;
+        }
+    }
+    Ok((count, listed, offset))
+}
+
+/// A paced record states its constants, the cards on offer by reason, and the pick's place; it lists, in offer order, every returning card and the first cards of each other reason up to its cap (the pick appended after them if it lies beyond), and a pick of the scheduler's own is the first card on offer. Its confirmation delay is one of the arms', and an assignment, which only a new-card, learning or confirmation pick carries, agrees with it.
 fn scheduler_paced_check(record: &EventSchedulerRecord) -> Result<(), String> {
     if record.due_order != Some(EventSchedulerDueOrder::LowestFirst) {
         return Err("a paced record offers due cards lowest recall first, and says so".to_string());
@@ -1088,39 +1167,40 @@ fn scheduler_paced_check(record: &EventSchedulerRecord) -> Result<(), String> {
     if record.lapse_return_ms.is_none()
         || record.lapse_return_showings.is_none()
         || record.ahead_recall_max.is_none()
+        || record.learning_reshow_ms.is_none()
+        || record.learning_hold_ms.is_none()
     {
-        return Err("a paced record states its lapse-return spacing and showings and its ahead-of-time limit".to_string());
+        return Err("a paced record states its lapse-return spacing and showings, its ahead-of-time limit and its learning re-show and hold".to_string());
     }
+    scheduler_confirm_check(record)?;
     let counts = record
         .offered_counts
         .as_ref()
         .ok_or("a paced record counts the cards on offer")?;
+    if counts.learning.is_none()
+        || counts.learning_confirm.is_none()
+        || counts.learning_followup.is_none()
+    {
+        return Err("a paced record counts every reason, learners included".to_string());
+    }
     let place = record
         .place
         .ok_or("a paced record states the pick's place")?;
     if !record.user_override && place != 0 {
         return Err("a pick of the scheduler's own is the first card on offer".to_string());
     }
-    let mut priority_last = 0;
+    let mut tier_last = 0;
     let mut due_recall_last = f32::NEG_INFINITY;
     for candidate in &record.candidates {
         let reason = candidate
             .reason
             .as_ref()
             .ok_or("every candidate states its reason")?;
-        let priority = EVENT_PACED_REASONS
-            .iter()
-            .position(|known| known == reason)
-            .ok_or_else(|| {
-                format!(
-                    "the paced scheduler counts no cards on offer for {:?}",
-                    reason.as_str()
-                )
-            })?;
-        if priority < priority_last {
-            return Err("the candidates are listed by reason in offer order".to_string());
+        let tier = event_paced_tier(reason)?;
+        if tier < tier_last {
+            return Err("the candidates are listed by tier in offer order".to_string());
         }
-        priority_last = priority;
+        tier_last = tier;
         if *reason == EventSchedulerReason::Due {
             let recall = candidate
                 .predicted_recall
@@ -1136,7 +1216,7 @@ fn scheduler_paced_check(record: &EventSchedulerRecord) -> Result<(), String> {
         .as_ref()
         .ok_or("the pick states its reason")?;
     for reason in &EVENT_PACED_REASONS {
-        let (listed_max, _) = paced_reason_span(counts, reason)?;
+        let listed_max = paced_reason_listed(counts, reason)?;
         let listed = record
             .candidates
             .iter()
@@ -1180,18 +1260,24 @@ fn scheduler_paced_pick_check(record: &EventSchedulerRecord, card_id: &str) -> R
             "the card put up, {card_id}, is listed with the reason and recall its pick records"
         ));
     }
+    let tier = event_paced_tier(reason)?;
+    let in_tier = |candidate: &EventSchedulerCandidate| {
+        candidate
+            .reason
+            .as_ref()
+            .is_some_and(|other| event_paced_tier(other) == Ok(tier))
+    };
     let within = record.candidates[..index]
         .iter()
-        .filter(|candidate| candidate.reason.as_ref() == Some(reason))
+        .filter(|candidate| in_tier(candidate))
         .count() as u64;
-    let (listed_max, offset) = paced_reason_span(counts, reason)?;
-    let count = counts.count(reason)?;
-    let listed_for_reason = record
+    let (count, listed_max, offset) = paced_tier_span(counts, tier)?;
+    let listed_in_tier = record
         .candidates
         .iter()
-        .filter(|candidate| candidate.reason.as_ref() == Some(reason))
+        .filter(|candidate| in_tier(candidate))
         .count() as u64;
-    if listed_for_reason > listed_max && within != listed_max {
+    if listed_in_tier > listed_max && within != listed_max {
         return Err(
             "only the pick is listed beyond its reason's first cards, after them".to_string(),
         );
@@ -1208,6 +1294,72 @@ fn scheduler_paced_pick_check(record: &EventSchedulerRecord, card_id: &str) -> R
         ));
     }
     Ok(())
+}
+
+/// A paced record's confirmation delay and assignment: the delay, one of the experiment's arms, is stated exactly on a pick of a card in or entering its first day (a new card, a learner, a confirmation, a follow-up), as it is the card's own and not the scheduler's; an assignment only on such a pick, to the confirmation-delay experiment's arm of that delay, drawn as `scheduler::SchedulerConfirmArm::of_draw` draws, with its probability.
+fn scheduler_confirm_check(record: &EventSchedulerRecord) -> Result<(), String> {
+    let first_day = matches!(
+        record.pick_reason,
+        Some(
+            EventSchedulerReason::New
+                | EventSchedulerReason::Learning
+                | EventSchedulerReason::LearningConfirm
+                | EventSchedulerReason::LearningFollowup
+        )
+    );
+    let Some(confirm_ms) = record.learning_confirm_ms else {
+        return if first_day {
+            Err(
+                "a pick of a card in its first day states the card's confirmation delay"
+                    .to_string(),
+            )
+        } else if record.assignment.is_some() {
+            Err("only a pick of a card in its first day records an assignment".to_string())
+        } else {
+            Ok(())
+        };
+    };
+    if !first_day {
+        return Err(
+            "only a pick of a card in its first day states a confirmation delay".to_string(),
+        );
+    }
+    let arm = SchedulerConfirmArm::ALL
+        .into_iter()
+        .find(|arm| arm.delay_ms() == confirm_ms)
+        .ok_or_else(|| {
+            format!("a confirmation delay of {confirm_ms} ms is not one of the experiment's arms")
+        })?;
+    let Some(assignment) = &record.assignment else {
+        return Ok(());
+    };
+    if assignment.experiment != Some(EventAssignmentExperiment::LearningConfirmDelay) {
+        return Err(
+            "a paced record's assignment is to the confirmation-delay experiment".to_string(),
+        );
+    }
+    if assignment.arm != Some(arm.into()) {
+        return Err("the assignment's arm is the record's confirmation delay".to_string());
+    }
+    if assignment.probability != Some(SCHEDULER_CONFIRM_ARM_PROBABILITY) {
+        return Err(format!(
+            "each arm of the confirmation-delay experiment has probability {SCHEDULER_CONFIRM_ARM_PROBABILITY}"
+        ));
+    }
+    if assignment.draw.map(SchedulerConfirmArm::of_draw) != Some(arm) {
+        return Err("the assignment's draw puts the card in its arm".to_string());
+    }
+    Ok(())
+}
+
+/// An arm as the log names it.
+impl From<SchedulerConfirmArm> for EventAssignmentArm {
+    fn from(arm: SchedulerConfirmArm) -> EventAssignmentArm {
+        match arm {
+            SchedulerConfirmArm::Minute1 => EventAssignmentArm::Confirm1m,
+            SchedulerConfirmArm::Minutes10 => EventAssignmentArm::Confirm10m,
+        }
+    }
 }
 
 /// The paced scheduler's constants, where given, are in range.

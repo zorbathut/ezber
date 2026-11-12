@@ -1129,6 +1129,7 @@ fn every_setting_goes_from_the_request_to_the_status() {
     let samples = [
         ("recall_threshold", serde_json::json!(0.8)),
         ("reshow_gap_ms", serde_json::json!(30_000)),
+        ("learning_confirm", serde_json::json!("10m")),
         ("amount_min_minutes", serde_json::json!(3.5)),
         ("amount_max_minutes", serde_json::json!(45.0)),
         ("urgent_reference_multiple", serde_json::json!(2.5)),
@@ -1148,12 +1149,15 @@ fn every_setting_goes_from_the_request_to_the_status() {
             .unwrap_or_else(|error| panic!("{name}: {error}"));
         commands::settings_set(&state, request).unwrap_or_else(|error| panic!("{name}: {error:?}"));
         let shown = serde_json::to_value(commands::status(&state).unwrap().settings).unwrap();
-        // Compared as `f32`, the narrowest type a setting has: `to_value` widens it.
-        assert_eq!(
-            shown[name].as_f64().map(|shown| shown as f32),
-            value.as_f64().map(|value| value as f32),
-            "{name}"
-        );
+        // A number compared as `f32`, the narrowest type a setting has: `to_value` widens it.
+        match value.as_f64() {
+            Some(value) => assert_eq!(
+                shown[name].as_f64().map(|shown| shown as f32),
+                Some(value as f32),
+                "{name}"
+            ),
+            None => assert_eq!(shown[name], value, "{name}"),
+        }
     }
 }
 
@@ -1209,6 +1213,7 @@ fn a_lapse_return_crosses_with_its_reason_and_nothing_says_when_it_comes() {
             new_available,
             lapse_returns_pending,
             lapse_return_first_at_ms,
+            ..
         } => {
             assert_eq!((new_available, lapse_returns_pending), (0, 1));
             let first_at_ms = lapse_return_first_at_ms.expect("when the lapse returns");
@@ -1280,4 +1285,169 @@ fn working_ahead_is_its_own_command_and_says_so() {
         review.scheduler.pick_reason,
         Some(ezber_core::event::EventSchedulerReason::Ahead)
     );
+}
+
+#[test]
+fn a_learner_crosses_with_its_reason_and_nothing_says_how_many_wait_and_when_the_first_comes() {
+    use ezber_app::dto::ReviewReason;
+    let scene = SessionScene::with_fixture(&{
+        let mut fixture = AnkiFixture::review_deck();
+        fixture
+            .cards
+            .retain(|card| card.id == REVIEW_CARD_NEW_EARLY || card.did != FIXTURE_DECK_TURKISH);
+        fixture
+    });
+    let state = state_ready(&scene);
+    let new = card(commands::review_next(&state).unwrap());
+    assert_eq!(new.reason, ReviewReason::New);
+    grade_up(&state, 1);
+    let first_at_ms = match commands::review_next(&state).unwrap() {
+        ReviewNext::Nothing {
+            next_at_ms,
+            learners,
+            ..
+        } => {
+            assert_eq!(learners.waiting, 1);
+            let first_at_ms = learners.first_at_ms.expect("when the learner comes back");
+            assert_eq!(
+                next_at_ms,
+                Some(first_at_ms),
+                "the screen wakes for the learner"
+            );
+            first_at_ms
+        }
+        ReviewNext::Presented { card } => panic!("expected nothing yet, got {card:?}"),
+    };
+    match commands::status(&state).unwrap().outlook {
+        StatusOutlook::Nothing { learners, .. } => assert_eq!(
+            (learners.waiting, learners.first_at_ms),
+            (1, Some(first_at_ms))
+        ),
+        other => panic!("expected nothing yet, got {other:?}"),
+    }
+    scene.clock.set(first_at_ms);
+    let ready_home = match commands::status(&state).unwrap().outlook {
+        StatusOutlook::Ready { ready, .. } => ready,
+        other => panic!("expected a card ready, got {other:?}"),
+    };
+    let back = card(commands::review_next(&state).unwrap());
+    assert_eq!(
+        (back.pick, back.reason, back.user_override),
+        (ReviewPick::Review, ReviewReason::Learning, false)
+    );
+    assert_eq!(
+        (ready_home, back.ready),
+        (1, 1),
+        "a learner on offer is a card ready"
+    );
+    // Passed: its confirmation, after its delay.
+    grade_up(&state, 3);
+    let confirm_at_ms = match commands::review_next(&state).unwrap() {
+        ReviewNext::Nothing { learners, .. } => {
+            learners.first_at_ms.expect("the confirmation comes")
+        }
+        ReviewNext::Presented { card } => panic!("expected nothing yet, got {card:?}"),
+    };
+    scene.clock.set(confirm_at_ms);
+    let confirm = card(commands::review_next(&state).unwrap());
+    assert_eq!(confirm.reason, ReviewReason::LearningConfirm);
+}
+
+#[test]
+fn a_new_card_can_be_asked_for_while_the_day_s_target_holds_new_cards_back() {
+    let scene = SessionScene::new();
+    let state = state_ready(&scene);
+    commands::settings_set(
+        &state,
+        SettingsSetRequest {
+            daily_target_minutes: Some(0.65),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    // The learned card is due; then nothing, the new cards held back by the target, but on offer when asked for.
+    card(commands::review_next(&state).unwrap());
+    grade_up(&state, 3);
+    match commands::review_next(&state).unwrap() {
+        ReviewNext::Nothing {
+            new_available,
+            intake,
+            ..
+        } => {
+            assert_eq!(new_available, 2);
+            // The target is used: new cards come again when the study leaves the window.
+            assert!(!intake.admitted);
+            assert_eq!(intake.new_fit, 0);
+            assert!(intake.admits_at_ms.is_some());
+        }
+        ReviewNext::Presented { card } => panic!("expected nothing, got {card:?}"),
+    }
+    match commands::status(&state).unwrap().outlook {
+        StatusOutlook::Nothing {
+            new_available,
+            intake,
+            ..
+        } => assert_eq!((new_available, intake.admitted), (2, false)),
+        other => panic!("expected nothing, got {other:?}"),
+    }
+    let asked = card(commands::review_new(&state).unwrap());
+    assert_eq!(
+        (asked.pick, asked.user_override, asked.new_available_other),
+        (ReviewPick::New, true, 1)
+    );
+}
+
+/// The confirmation setting's words cross the boundary as the core spells them, each one.
+#[test]
+fn the_confirmation_setting_crosses_in_the_core_s_words() {
+    let scene = SessionScene::new();
+    let state = state_ready(&scene);
+    assert_eq!(
+        serde_json::to_value(commands::status(&state).unwrap().settings).unwrap()["learning_confirm"],
+        "randomised",
+        "the default"
+    );
+    for word in ezber_core::event::EventLearningConfirm::WORDS.iter().rev() {
+        let request: SettingsSetRequest =
+            serde_json::from_value(serde_json::json!({ "learning_confirm": word })).unwrap();
+        commands::settings_set(&state, request).unwrap_or_else(|error| panic!("{word}: {error:?}"));
+        let shown = serde_json::to_value(commands::status(&state).unwrap().settings).unwrap();
+        assert_eq!(shown["learning_confirm"], *word);
+    }
+}
+
+/// A target of 0 is allowed and means no new cards by themselves; one between 0 and a first day's minutes is refused.
+#[test]
+fn the_target_is_zero_or_at_least_a_first_day() {
+    let scene = SessionScene::new();
+    let state = state_ready(&scene);
+    let refused = error_of(commands::settings_set(
+        &state,
+        SettingsSetRequest {
+            daily_target_minutes: Some(0.3),
+            ..Default::default()
+        },
+    ));
+    assert_eq!(
+        (refused.kind, refused.code.as_str()),
+        (ErrorKind::User, "settings-invalid")
+    );
+    assert!(refused.message.contains("0.65"), "{}", refused.message);
+    commands::settings_set(
+        &state,
+        SettingsSetRequest {
+            daily_target_minutes: Some(0.0),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    match commands::status(&state).unwrap().outlook {
+        StatusOutlook::Ready { intake, .. } | StatusOutlook::Nothing { intake, .. } => {
+            assert_eq!(
+                (intake.target_minutes, intake.admitted, intake.admits_at_ms),
+                (0.0, false, None)
+            )
+        }
+        other => panic!("{other:?}"),
+    }
 }

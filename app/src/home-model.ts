@@ -1,34 +1,58 @@
 import type {
   AppInfo,
+  LearningConfirm,
   MediaSkipKind,
   ModelDue,
   ModelKind,
   ModelSource,
+  OutlookIntake,
+  OutlookLearners,
   SchedulerAnomalyKind,
   SettingsSetRequest,
   Status,
   StatusModel,
   StatusModelComparison,
   StatusModelFingerprint,
+  StatusOutlook,
   StatusSettings,
 } from "./generated/ipc";
 
 export type SettingsParsed = { readonly ok: true; readonly request: SettingsSetRequest } | { readonly ok: false; readonly message: string };
 
-/** A setting the form edits: every number in `StatusSettings`. */
+/** A setting the form edits: every value in `StatusSettings`. */
 export type SettingsKey = Exclude<keyof StatusSettings, "scheduler_event_id" | "indicator_event_id">;
+
+/** The settings that are a choice among words; the rest are numbers. */
+type SettingsKeyChoice = "learning_confirm";
+type SettingsKeyNumber = Exclude<SettingsKey, SettingsKeyChoice>;
 
 /** Where Home shows a setting: with the scheduler's, with the usefulness indicator's (which nothing uses yet), or with the efficiency cut-offs, which are the model's estimate. */
 export type SettingsGroup = "scheduler" | "indicator" | "efficiency";
 
-export type SettingsField = {
-  readonly key: SettingsKey;
-  readonly group: SettingsGroup;
-  readonly label: string;
-  /** The form shows the stored value divided by this: seconds for a gap the core keeps in milliseconds. */
-  readonly formDivisor: number;
-  /** Why a value (already a non-negative number) is not one of this field's, if it is not; the core checks the rules across fields. */
-  readonly refuse: (value: number) => string | undefined;
+export type SettingsField =
+  | {
+      readonly kind: "number";
+      readonly key: SettingsKeyNumber;
+      readonly group: SettingsGroup;
+      readonly label: string;
+      /** The form shows the stored value divided by this: seconds for a gap the core keeps in milliseconds. */
+      readonly formDivisor: number;
+      /** Why a value (already a non-negative number) is not one of this field's, if it is not; the core checks the rules across fields. */
+      readonly refuse: (value: number) => string | undefined;
+    }
+  | {
+      readonly kind: "choice";
+      readonly key: SettingsKeyChoice;
+      readonly group: SettingsGroup;
+      readonly label: string;
+      readonly choices: readonly { readonly value: LearningConfirm; readonly label: string }[];
+    };
+
+/** Every confirmation delay the core offers, with its label: a record, so the compiler requires every word of the generated type. */
+const LEARNING_CONFIRM_LABELS: Readonly<Record<LearningConfirm, string>> = {
+  randomised: "Randomised: a minute or ten, each card its own",
+  "1m": "One minute",
+  "10m": "Ten minutes",
 };
 
 function positive(what: string): (value: number) => string | undefined {
@@ -38,14 +62,23 @@ function positive(what: string): (value: number) => string | undefined {
 /** Every setting, in the order Home shows them. */
 export const SETTINGS_FIELDS: readonly SettingsField[] = [
   {
+    kind: "number",
     key: "recall_threshold",
     group: "scheduler",
     label: "Recall threshold",
     formDivisor: 1,
     refuse: (value) => (value > 0 && value < 1 ? undefined : "The recall threshold must be between 0 and 1, both left out."),
   },
-  { key: "reshow_gap_ms", group: "scheduler", label: "Re-show gap (seconds)", formDivisor: 1000, refuse: () => undefined },
+  { kind: "number", key: "reshow_gap_ms", group: "scheduler", label: "Re-show gap (seconds)", formDivisor: 1000, refuse: () => undefined },
   {
+    kind: "choice",
+    key: "learning_confirm",
+    group: "scheduler",
+    label: "A new card's confirmation after",
+    choices: Object.entries(LEARNING_CONFIRM_LABELS).map(([value, label]) => ({ value: value as LearningConfirm, label })),
+  },
+  {
+    kind: "number",
     key: "amount_min_minutes",
     group: "indicator",
     label: "Minimum amount worth sitting down for (minutes)",
@@ -53,6 +86,7 @@ export const SETTINGS_FIELDS: readonly SettingsField[] = [
     refuse: positive("The minimum amount"),
   },
   {
+    kind: "number",
     key: "amount_max_minutes",
     group: "indicator",
     label: "More than this waiting means work now (minutes)",
@@ -60,16 +94,25 @@ export const SETTINGS_FIELDS: readonly SettingsField[] = [
     refuse: positive("The amount that means work now"),
   },
   {
+    kind: "number",
     key: "urgent_reference_multiple",
     group: "indicator",
     label: "Urgent cut-off (times the reference rate)",
     formDivisor: 1,
     refuse: positive("The urgent cut-off"),
   },
-  { key: "daily_target_minutes", group: "indicator", label: "Target daily work (minutes)", formDivisor: 1, refuse: positive("The target daily work") },
-  { key: "efficiency_good", group: "efficiency", label: "Good: at or above", formDivisor: 1, refuse: positive("The good cut-off") },
-  { key: "efficiency_fair", group: "efficiency", label: "Fair: at or above", formDivisor: 1, refuse: positive("The fair cut-off") },
-  { key: "efficiency_low", group: "efficiency", label: "Low: at or above", formDivisor: 1, refuse: positive("The low cut-off") },
+  {
+    kind: "number",
+    key: "daily_target_minutes",
+    group: "indicator",
+    label: "Target daily work (minutes; 0 for no new cards by themselves)",
+    formDivisor: 1,
+    // 0 is allowed; the core refuses a target too small for a new card's first day, and says so.
+    refuse: () => undefined,
+  },
+  { kind: "number", key: "efficiency_good", group: "efficiency", label: "Good: at or above", formDivisor: 1, refuse: positive("The good cut-off") },
+  { kind: "number", key: "efficiency_fair", group: "efficiency", label: "Fair: at or above", formDivisor: 1, refuse: positive("The fair cut-off") },
+  { kind: "number", key: "efficiency_low", group: "efficiency", label: "Low: at or above", formDivisor: 1, refuse: positive("The low cut-off") },
 ];
 
 export type SettingsTexts = Readonly<Record<SettingsKey, string>>;
@@ -80,7 +123,7 @@ const NUMBER = /^\s*\d+(\.\d+)?\s*$|^\s*\.\d+\s*$/;
 export function settingsTexts(current: StatusSettings): SettingsTexts {
   const texts: Partial<Record<SettingsKey, string>> = {};
   for (const field of SETTINGS_FIELDS) {
-    texts[field.key] = String(current[field.key] / field.formDivisor);
+    texts[field.key] = field.kind === "number" ? String(current[field.key] / field.formDivisor) : current[field.key];
   }
   // Every key was set above: SETTINGS_FIELDS has a field for each (pinned by a test).
   return texts as SettingsTexts;
@@ -88,9 +131,19 @@ export function settingsTexts(current: StatusSettings): SettingsTexts {
 
 /** The settings form's text as a request carrying only what changed. The form checks each value's shape; the core checks the ranges and the rules across settings (and its refusal is shown). */
 export function settingsParse(texts: SettingsTexts, current: StatusSettings): SettingsParsed {
-  const request: { -readonly [K in SettingsKey]?: number } = {};
+  const request: { -readonly [K in SettingsKeyNumber]?: number } & { learning_confirm?: LearningConfirm } = {};
   for (const field of SETTINGS_FIELDS) {
     const text = texts[field.key];
+    if (field.kind === "choice") {
+      const choice = field.choices.find((candidate) => candidate.value === text);
+      if (choice === undefined) {
+        return { ok: false, message: `${field.label}: choose one of the choices offered.` };
+      }
+      if (choice.value !== current[field.key]) {
+        request[field.key] = choice.value;
+      }
+      continue;
+    }
     if (!NUMBER.test(text)) {
       return { ok: false, message: `${field.label}: give a number, such as ${current[field.key] / field.formDivisor}.` };
     }
@@ -109,6 +162,44 @@ export function settingsParse(texts: SettingsTexts, current: StatusSettings): Se
     return { ok: false, message: "Nothing changed." };
   }
   return { ok: true, request };
+}
+
+/** How many cards in their first day wait and when the first comes back; nothing when none waits. */
+export function learnersText(learners: OutlookLearners, nowMs: number): string | undefined {
+  if (learners.waiting === 0 || learners.first_at_ms === undefined) {
+    return undefined;
+  }
+  return `${learners.waiting} ${learners.waiting === 1 ? "card" : "cards"} in learning waiting; the first comes back at ${timeLocalText(learners.first_at_ms, nowMs)}.`;
+}
+
+/** Why new cards do not come by themselves, when they do not and some are left: no target, the target used for now, or a target too small for a new card's first day. */
+export function intakeText(intake: OutlookIntake, newAvailable: number, nowMs: number): string | undefined {
+  if (intake.admitted || newAvailable === 0) {
+    return undefined;
+  }
+  if (intake.target_minutes === 0) {
+    return "No new cards come by themselves: the target daily work is 0. Ask for one with New card.";
+  }
+  if (intake.admits_at_ms !== undefined) {
+    return `Today's target is used; new cards again at ${timeLocalText(intake.admits_at_ms, nowMs)}.`;
+  }
+  return "The target daily work is too small for a new card's first day; ask for one with New card.";
+}
+
+/** When Home reads the status again by itself: when the next card comes, if nothing is ready, or when the next returning card (a learner, a confirmation, a follow-up, a lapse return) comes, if something is. */
+export function homeWakeAtMs(outlook: StatusOutlook): number | undefined {
+  switch (outlook.kind) {
+    case "nothing":
+      return outlook.next_at_ms;
+    case "ready":
+      return outlook.returning_next_at_ms;
+    case "unavailable":
+      return undefined;
+    default: {
+      const unknown: never = outlook;
+      throw new Error(`unknown outlook ${JSON.stringify(unknown)}`);
+    }
+  }
 }
 
 /** What the import field starts with: the collection imported last, or the default install's. */

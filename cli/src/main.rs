@@ -12,8 +12,8 @@ use ezber_core::anki_snapshot::SnapshotStored;
 use ezber_core::deck_handover::{CardLeftTo, ConflictKind};
 use ezber_core::env::{Clock, Moment, Random};
 use ezber_core::event::{
-    EventBody, EventClient, EventImport, EventModelSource, EventRevealButton, EventSchedulerReason,
-    card_id_anki, card_id_anki_parse,
+    EventBody, EventClient, EventImport, EventLearningConfirm, EventModelSource, EventRevealButton,
+    EventSchedulerReason, card_id_anki, card_id_anki_parse,
 };
 use ezber_core::history::{Grade, HISTORY_LAPSE_GAP_MIN_MS};
 use ezber_core::model::{
@@ -27,11 +27,13 @@ use ezber_core::model_fingerprint::{
 };
 use ezber_core::model_source::{MODEL_FIT_MARGIN_OTHER_KIND, MODEL_FIT_MARGIN_SAME_KIND};
 use ezber_core::scheduler::{
-    SCHEDULER_AHEAD_RECALL_MAX, SCHEDULER_LAPSE_RETURN_SHOWINGS, SchedulerAsk, SchedulerChoice,
-    SchedulerLapseReturns, SchedulerOffer, SchedulerWait,
+    SCHEDULER_AHEAD_RECALL_MAX, SCHEDULER_LAPSE_RETURN_SHOWINGS, SCHEDULER_LEARNING_HOLD_MS,
+    SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES, SchedulerAsk, SchedulerChoice, SchedulerIntakeState,
+    SchedulerLapseReturns, SchedulerLearners, SchedulerOffer, SchedulerWait,
 };
 use ezber_core::session::{
-    Session, SessionFitted, SessionModelStatus, SessionNext, SessionStatus, SessionWritten,
+    Session, SessionFitted, SessionModelStatus, SessionNext, SessionOutlook, SessionStatus,
+    SessionWritten,
 };
 use ezber_core::settings::{Settings, SettingsChange};
 use ezber_core::store::{Store, StoreBackup, StoreOpenMode};
@@ -44,8 +46,8 @@ const CLI_MEDIA_BASE: &str = "ezbermedia://localhost/";
 /// How many cards on offer `next` lists.
 const NEXT_CANDIDATES_SHOWN: usize = 10;
 
-/// How many waiting lapse returns `next` lists.
-const NEXT_LAPSE_RETURNS_SHOWN: usize = 10;
+/// How many waiting lapse returns and learners `next` lists.
+const NEXT_RETURNING_SHOWN: usize = 10;
 
 #[derive(Parser)]
 #[command(name = "ezber-cli", about = "Ezber command-line tools")]
@@ -181,9 +183,12 @@ struct SettingsArgs {
     /// Recall below which a card is due, strictly between 0 and 1.
     #[arg(long)]
     recall_threshold: Option<f32>,
-    /// The least time before a card is shown again, in milliseconds.
+    /// The least time before a card is shown again, in milliseconds; a card in its first day comes back after it until its first successful recall.
     #[arg(long)]
     reshow_gap_ms: Option<i64>,
+    /// How a new card's confirmation delay is chosen: randomised (each card a minute or ten by its own draw, half each) or fixed at 1m or 10m.
+    #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(EventLearningConfirm::WORDS))]
+    learning_confirm: Option<String>,
     /// The least amount of work worth sitting down for, in minutes.
     #[arg(long)]
     amount_min_minutes: Option<f64>,
@@ -210,6 +215,11 @@ impl SettingsArgs {
         SettingsChange {
             recall_threshold: self.recall_threshold,
             reshow_gap_ms: self.reshow_gap_ms,
+            // One of the vocabulary's words: clap refuses any other.
+            learning_confirm: self
+                .learning_confirm
+                .clone()
+                .map(EventLearningConfirm::from),
             amount_min_minutes: self.amount_min_minutes,
             amount_max_minutes: self.amount_max_minutes,
             urgent_reference_multiple: self.urgent_reference_multiple,
@@ -480,7 +490,7 @@ fn settings_text(settings: &Settings) -> String {
         .map(|(name, value)| format!("{name} {value}"))
         .collect();
     format!(
-        "{} (the scheduler's from {}, the indicator's from {}; the indicator's are not used yet, and the efficiency cut-offs are for the model's estimate)",
+        "{} (the scheduler's from {}, the indicator's from {}; of the indicator's only the target daily work is used yet, to bound new cards, and the efficiency cut-offs are for the model's estimate)",
         values.join(", "),
         source(&settings.scheduler_event_id),
         source(&settings.indicator_event_id)
@@ -1308,6 +1318,21 @@ fn offer_text(offer: &SchedulerOffer) -> String {
             "{reason}, predicted recall {predicted_recall:.4}, failed {}",
             time_text(failed_ms)
         ),
+        SchedulerOffer::Learning {
+            predicted_recall,
+            due_ms,
+        }
+        | SchedulerOffer::LearningConfirm {
+            predicted_recall,
+            due_ms,
+        }
+        | SchedulerOffer::LearningFollowup {
+            predicted_recall,
+            due_ms,
+        } => format!(
+            "{reason}, predicted recall {predicted_recall:.4}, its time came {}",
+            time_text(due_ms)
+        ),
         SchedulerOffer::Due { predicted_recall } => {
             format!("{reason}, predicted recall {predicted_recall:.4}")
         }
@@ -1327,6 +1352,19 @@ fn wait_text(wait: SchedulerWait) -> String {
         SchedulerWait::LapseReturn { showings_since, .. } => format!(
             "lapse return ({showings_since} of {SCHEDULER_LAPSE_RETURN_SHOWINGS} other showings since)"
         ),
+        SchedulerWait::Learning => "learning, inside its re-show gap".to_string(),
+        SchedulerWait::LearningConfirm { recalled_ms } => {
+            format!(
+                "learning, its confirmation to come (recalled {})",
+                time_text(recalled_ms)
+            )
+        }
+        SchedulerWait::LearningHold { confirmed_ms } => format!(
+            "held for {} after its confirmation at {}, then its follow-up",
+            duration_text(SCHEDULER_LEARNING_HOLD_MS.unsigned_abs()),
+            time_text(confirmed_ms)
+        ),
+        SchedulerWait::Intake => "new, no room left in the day's target".to_string(),
         SchedulerWait::ReshowGap => "re-show gap".to_string(),
         SchedulerWait::NotDue => "not due".to_string(),
         SchedulerWait::AheadRecallHigh => {
@@ -1344,6 +1382,38 @@ fn lapse_returns_text(returns: &SchedulerLapseReturns) -> String {
             time_text(first_at_ms)
         ),
     }
+}
+
+fn learners_text(learners: &SchedulerLearners) -> String {
+    match learners.first_at_ms {
+        None => "none".to_string(),
+        Some(first_at_ms) => format!(
+            "{} on offer, {} waiting, the first on offer {}",
+            learners.on_offer,
+            learners.waiting,
+            time_text(first_at_ms)
+        ),
+    }
+}
+
+fn intake_text(intake: &SchedulerIntakeState) -> String {
+    format!(
+        "{:.2} of {} minutes in the last 24 hours (scripted reviews not counted), and {:.2} still to come for {} cards in their first day; new cards {}",
+        intake.study_minutes,
+        intake.target_minutes,
+        intake.learning_minutes,
+        intake.learning_cards,
+        if intake.admitted {
+            "admitted".to_string()
+        } else {
+            format!(
+                "held back until {}",
+                intake
+                    .admits_at_ms
+                    .map_or("never, with this target".to_string(), time_text)
+            )
+        }
+    )
 }
 
 /// Counts of `items` by the text `key` gives, in order of first appearance.
@@ -1371,6 +1441,11 @@ fn next_run(data: &DataDir, ahead: bool) -> Result<(), Failure> {
         SchedulerAsk::Next
     };
     let outlook = session.peek(ask)?;
+    stdout_write(&next_text(&outlook, ahead))
+}
+
+/// What `next` prints for a decision.
+fn next_text(outlook: &SessionOutlook, ahead: bool) -> String {
     let decision = &outlook.decision;
     let survey = &decision.survey;
     let mut out = String::new();
@@ -1410,6 +1485,13 @@ fn next_run(data: &DataDir, ahead: bool) -> Result<(), Failure> {
         "lapse returns pending: {}",
         lapse_returns_text(&survey.lapse_returns())
     );
+    out_line!(out, "learners: {}", learners_text(&survey.learners()));
+    out_line!(out, "study: {}", intake_text(&survey.intake));
+    out_line!(
+        out,
+        "new cards that fit: {} (a new card's first day is reckoned at {SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES} minutes)",
+        survey.intake.new_fit
+    );
     out_line!(
         out,
         "on offer: {} ({})",
@@ -1435,14 +1517,18 @@ fn next_run(data: &DataDir, ahead: bool) -> Result<(), Failure> {
         survey.waiting.len(),
         counts_text(&survey.waiting, |waiting| match waiting.wait {
             SchedulerWait::LapseReturn { .. } => "lapse return".to_string(),
+            SchedulerWait::LearningConfirm { .. } => "learning, confirmation to come".to_string(),
+            SchedulerWait::LearningHold { .. } => "held after its confirmation".to_string(),
             wait => wait_text(wait),
         })
     );
     for waiting in survey
         .waiting
         .iter()
-        .filter(|waiting| matches!(waiting.wait, SchedulerWait::LapseReturn { .. }))
-        .take(NEXT_LAPSE_RETURNS_SHOWN)
+        .filter(|waiting| {
+            matches!(waiting.wait, SchedulerWait::LapseReturn { .. }) || waiting.wait.learner()
+        })
+        .take(NEXT_RETURNING_SHOWN)
     {
         out_line!(
             out,
@@ -1463,7 +1549,7 @@ fn next_run(data: &DataDir, ahead: bool) -> Result<(), Failure> {
             time_text(anomaly.now_ms)
         );
     }
-    stdout_write(&out)
+    out
 }
 
 /// A card argument: `anki:<id>` or the bare Anki id.
@@ -1488,7 +1574,7 @@ fn predict_run(data: &DataDir, card: &str) -> Result<(), Failure> {
     out_line!(out, "learning runs: {}", prediction.instances);
     out_line!(
         out,
-        "lapses: {} (as Anki counts them for its rows; for Ezber's, an answer not recalled at least {} after the run's previous review, once the run has been recalled); first exposures: {}",
+        "lapses: {} (as Anki counts them for its rows; for Ezber's, an answer not recalled at least {} after the run's previous review, once the run is past its first day's confirmation); first exposures: {}",
         prediction.lapses,
         duration_text(HISTORY_LAPSE_GAP_MIN_MS.unsigned_abs()),
         prediction.first_exposures
@@ -1599,12 +1685,14 @@ fn review_once_run(
     let card = match next {
         SessionNext::Nothing(nothing) => {
             return stdout_write(&format!(
-                "nothing to review now; next at {}; lapse returns pending: {}\n",
+                "nothing to review now; next at {}; lapse returns pending: {}; learners: {}; study: {}\n",
                 nothing
                     .nothing
                     .any_at_ms()
                     .map_or("never".to_string(), time_text),
-                lapse_returns_text(&nothing.nothing.lapse_returns)
+                lapse_returns_text(&nothing.nothing.lapse_returns),
+                learners_text(&nothing.nothing.learners),
+                intake_text(&nothing.nothing.intake)
             ));
         }
         SessionNext::Presented(card) => card,
@@ -1787,6 +1875,8 @@ mod tests {
             &["fit", "--seed", "1"],
             &["settings", "--recall-threshold", "high"],
             &["settings", "--efficiency-good", "most"],
+            &["settings", "--learning-confirm", "5m"],
+            &["settings", "--learning-confirm"],
             &["correct", "--review", "r", "--guessed", "maybe"],
             &["correct", "--review", "r", "--guessed"],
             &[
@@ -1832,6 +1922,8 @@ mod tests {
                 "--amount-min-minutes",
                 "2.5",
             ],
+            &["settings", "--learning-confirm", "randomised"],
+            &["settings", "--learning-confirm", "1m"],
         ] {
             assert!(parse(args).is_ok(), "{args:?}");
         }
@@ -1958,6 +2050,7 @@ mod tests {
         let samples = [
             ("recall_threshold", "0.8"),
             ("reshow_gap_ms", "30000"),
+            ("learning_confirm", "10m"),
             ("amount_min_minutes", "3.5"),
             ("amount_max_minutes", "45"),
             ("urgent_reference_multiple", "2.5"),
@@ -2013,6 +2106,59 @@ mod tests {
             next_run(&data, ahead).unwrap_or_else(|_| panic!("next"));
         }
         assert_eq!(std::fs::read(&log).unwrap(), before);
+    }
+
+    /// Every word of the confirmation setting is a value of its flag, and nothing else is: the flag's values are the core's words.
+    #[test]
+    fn the_confirmation_flag_takes_the_core_s_words() {
+        use ezber_core::event::EventLearningConfirm;
+        for word in EventLearningConfirm::WORDS {
+            let Command::Settings { change, .. } = parse(&["settings", "--learning-confirm", word])
+                .unwrap()
+                .command
+            else {
+                panic!("not settings")
+            };
+            assert_eq!(
+                change
+                    .change()
+                    .learning_confirm
+                    .map(|value| value.to_string()),
+                Some(word.to_string())
+            );
+        }
+    }
+
+    #[test]
+    fn next_and_review_once_go_through_a_first_day() {
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir {
+            data_dir: root.path().join("data"),
+        };
+        fixture_copy(&data.data_dir);
+        handover_run(&data, 1_700_000_000_001).unwrap_or_else(|_| panic!("handover"));
+        model_default_run(&data).unwrap_or_else(|_| panic!("model-default"));
+        // A new card failed: a learner, waiting for its re-show; `next` says so.
+        review_once_run(&data, RevealArg::Show, Some(1), SchedulerAsk::New, false)
+            .unwrap_or_else(|_| panic!("review-once"));
+        let outlook = session_open(&data, StoreOpenMode::ReadOnly)
+            .unwrap_or_else(|_| panic!("open"))
+            .peek(SchedulerAsk::Next)
+            .unwrap_or_else(|_| panic!("peek"));
+        let text = next_text(&outlook, false);
+        assert_eq!(outlook.decision.survey.learners().waiting, 1);
+        for needle in ["learners:", "study:", "new cards that fit:"] {
+            assert!(text.contains(needle), "{needle} in {text}");
+        }
+        let store = store_open(&data, StoreOpenMode::ReadOnly).unwrap_or_else(|_| panic!("open"));
+        let events = store.events().unwrap();
+        let last: serde_json::Value =
+            serde_json::from_str(&events.last().unwrap().payload).unwrap();
+        assert_eq!(last["scheduler"]["pick_reason"], "new");
+        assert_eq!(
+            last["scheduler"]["assignment"]["experiment"],
+            "learning-confirm-delay"
+        );
     }
 
     #[test]

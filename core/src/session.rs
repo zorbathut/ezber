@@ -1,6 +1,6 @@
 //! The review session: an in-memory state machine over a `Store` that picks cards with the scheduler, takes the front end's steps through a review, and appends the review events.
 //!
-//! **Live state.** Built on first use from the log and the index: the model in use, the settings, for every eligible card (see `deck_handover`) its history inputs, its memory state with the threshold crossing for the current threshold (cached, so a decision only evaluates each card's recall now), the failure whose lapse return is pending if it has one, when it was last shown and its new-card order, and the log's showings (`card_history::CardShowing`) since the earliest pending failure, from which each pending return's count of other showings is worked out at each decision (none are kept while no return is pending; a correction that makes an earlier failure pending reads them from the log again). A card whose history cannot be used is left out of decisions and reported (in each decision's `cards_excluded` and in `status`); it never stops the others. A review, correction or abandonment this session appends updates just that card and, for a showing, the list of showings; anything else this session appends (an import, a handover, settings, a model) drops the live state, which is rebuilt from the log on next use. The live state is only ever a cache of the log: `live_verify` compares it with a fresh build.
+//! **Live state.** Built on first use from the log and the index: the model in use, the settings, the store's device id (which a card's confirmation-delay draw is made from), for every eligible card (see `deck_handover`) its history inputs, its memory state with the threshold crossing for the current threshold (cached, so a decision only evaluates each card's recall now), the failure whose lapse return is pending if it has one, where it stands in its first day, when it was last shown and its new-card order, the study that can still count against the day's target (`study::StudyLog`), and the log's showings (`card_history::CardShowing`) since the earliest pending failure, from which each pending return's count of other showings is worked out at each decision (none are kept while no return is pending; a correction that makes an earlier failure pending reads them from the log again). A card whose history cannot be used is left out of decisions and reported (in each decision's `cards_excluded` and in `status`); it never stops the others. A review, correction or abandonment this session appends updates just that card and, for a showing, the list of showings; anything else this session appends (an import, a handover, settings, a model) drops the live state, which is rebuilt from the log on next use. The live state is only ever a cache of the log: `live_verify` compares it with a fresh build.
 //!
 //! **Steps.** `review_next`, `review_ahead` or `review_new` puts a card up (its question); then `review_shown` (the question frame has loaded), `review_reveal` (which gives the answer) and either `review_grade`, or, after a stuck press, `review_continue`. `review_abandon` takes a card down. A step out of order is `Error::SessionTransition`, and nothing is written for it. Each step that can carry focus lapses carries those since the previous step; nothing a step is given is dropped (a step that would have to drop something is refused).
 //!
@@ -30,16 +30,17 @@ use crate::deck_handover::{
     deck_handover_event, decks_missing_find, decks_summary,
 };
 use crate::event::{
-    EVENT_NEW_NEXT_MAX, EVENT_PACED_REASONS, EventCardContent, EventFocusLapse, EventImport,
-    EventModelFit, EventModelFitKept, EventPayload, EventResponseMode, EventRevealButton,
-    EventReview, EventReviewAbandoned, EventReviewCorrection, EventSchedulerAnomaly,
-    EventSchedulerAnomalyKind, EventSchedulerCandidate, EventSchedulerDueOrder,
+    EVENT_NEW_NEXT_MAX, EventAssignmentArm, EventAssignmentExperiment, EventCardContent,
+    EventFocusLapse, EventImport, EventLearningConfirm, EventModelFit, EventModelFitKept,
+    EventPayload, EventResponseMode, EventRevealButton, EventReview, EventReviewAbandoned,
+    EventReviewCorrection, EventSchedulerAnomaly, EventSchedulerAnomalyKind,
+    EventSchedulerAssignment, EventSchedulerCandidate, EventSchedulerDueOrder,
     EventSchedulerExcluded, EventSchedulerNewCard, EventSchedulerOfferedCounts, EventSchedulerPick,
     EventSchedulerReason, EventSchedulerRecord, card_id_anki, card_id_anki_parse,
     event_candidates_max,
 };
-use crate::event_ledger::{LedgerEntry, LedgerUnreadable};
-use crate::history::{Grade, HistoryInForce, HistoryInstance};
+use crate::event_ledger::{EventLedger, LedgerEntry, LedgerUnreadable};
+use crate::history::{Grade, HistoryInForce, HistoryInstance, HistoryLearning};
 use crate::media::MediaResolver;
 use crate::model::{Model, ModelCrossing, ModelFitBest, ModelState, model_fit};
 use crate::model_fingerprint::{ModelChange, ModelFingerprint, model_change, model_fingerprint};
@@ -48,15 +49,17 @@ use crate::model_source::{
     model_fit_incumbent, model_fit_items, model_frozen_event, reviews_after,
 };
 use crate::scheduler::{
-    SCHEDULER_AHEAD_RECALL_MAX, SCHEDULER_LAPSE_RETURN_MS, SCHEDULER_LAPSE_RETURN_SHOWINGS,
-    SCHEDULER_PACED_NAME, SchedulerAnomaly, SchedulerAnomalyKind, SchedulerAsk, SchedulerCard,
-    SchedulerChoice, SchedulerDecision, SchedulerMemory, SchedulerNothing, SchedulerOffer,
-    SchedulerOffered, SchedulerPaced, SchedulerPhase, SchedulerPick, SchedulerReason,
-    SchedulerRecall, SchedulerSurvey,
+    SCHEDULER_AHEAD_RECALL_MAX, SCHEDULER_CONFIRM_ARM_PROBABILITY, SCHEDULER_LAPSE_RETURN_MS,
+    SCHEDULER_LAPSE_RETURN_SHOWINGS, SCHEDULER_LEARNING_HOLD_MS, SCHEDULER_PACED_NAME,
+    SchedulerAnomaly, SchedulerAnomalyKind, SchedulerAsk, SchedulerCard, SchedulerChoice,
+    SchedulerConfirmArm, SchedulerDecision, SchedulerIntake, SchedulerMemory, SchedulerNothing,
+    SchedulerOffer, SchedulerPaced, SchedulerPhase, SchedulerPick, SchedulerReason,
+    SchedulerRecall, SchedulerSurvey, scheduler_confirm_draw,
 };
 use crate::settings::{EventUnusable, Settings, SettingsChange};
 use crate::store::{AnkiImportPrepared, AnkiImported, Store};
 use crate::store_event::EventRecord;
+use crate::study::{StudyLog, StudyShowing};
 use crate::template::{CardSide, MediaBase};
 use crate::{Error, ErrorUser};
 
@@ -106,6 +109,8 @@ struct LiveMemory {
     last_review_ms: i64,
     /// The place in the log of the card's last review, when that is a failure since a lapse whose return is pending (`history::HistoryCard::failure_since_lapse`).
     failure_seq: Option<i64>,
+    /// Where the card stands in its first day, if it is in one.
+    learning: Option<HistoryLearning>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -120,12 +125,60 @@ struct Live {
     model: ModelInUse,
     settings: Settings,
     scheduler: SchedulerPaced,
+    device_id: String,
     /// Eligible cards by Anki id.
     cards: BTreeMap<i64, LiveCard>,
     /// The card of every review event of an Anki card in the log, by review event id.
     review_cards: HashMap<String, i64>,
     /// The showings in the log after the earliest pending return's failure (`Live::showings_after`), in log order; none while no return is pending. Only these can count towards a return.
     showings: Vec<CardShowing>,
+    /// The study that counts against the day's target.
+    study: StudyLog,
+    /// Each card's first assignment to the confirmation-delay experiment in the log, its arm and draw (`card_assignments`).
+    assignments: BTreeMap<i64, (SchedulerConfirmArm, f64)>,
+}
+
+/// The confirmation-delay arm of a record's assignment: its arm and draw, when it is to that experiment, names an arm this version knows and states a draw that puts the card in it (as our writer requires); None otherwise, so an assignment some other writer made inconsistently is passed over.
+fn assignment_arm(record: &EventSchedulerRecord) -> Option<(SchedulerConfirmArm, f64)> {
+    let assignment = record.assignment.as_ref()?;
+    if assignment.experiment != Some(EventAssignmentExperiment::LearningConfirmDelay) {
+        return None;
+    }
+    let draw = assignment.draw?;
+    let arm = SchedulerConfirmArm::ALL
+        .into_iter()
+        .find(|arm| assignment.arm == Some(EventAssignmentArm::from(*arm)))?;
+    (SchedulerConfirmArm::of_draw(draw) == arm).then_some((arm, draw))
+}
+
+/// Every card's first assignment to the confirmation-delay experiment, by place in the log, from reviews and abandonments alike.
+fn card_assignments(ledger: &EventLedger) -> BTreeMap<i64, (SchedulerConfirmArm, f64)> {
+    let mut records: Vec<(i64, &str, &EventSchedulerRecord)> = ledger
+        .reviews
+        .iter()
+        .map(|entry| {
+            (
+                entry.seq,
+                entry.payload.card_id.as_str(),
+                &entry.payload.scheduler,
+            )
+        })
+        .chain(ledger.abandoned.iter().map(|entry| {
+            (
+                entry.seq,
+                entry.payload.card_id.as_str(),
+                &entry.payload.scheduler,
+            )
+        }))
+        .collect();
+    records.sort_by_key(|(seq, _, _)| *seq);
+    let mut assignments = BTreeMap::new();
+    for (_, card_id, record) in records {
+        if let (Ok(card_id), Some(arm)) = (card_id_anki_parse(card_id), assignment_arm(record)) {
+            assignments.entry(card_id).or_insert(arm);
+        }
+    }
+    assignments
 }
 
 /// The open learning run of every eligible card whose history can be used: the cards a projected workload is over.
@@ -170,6 +223,7 @@ fn memory_of(
         cached: MemoryCached::new(model, state, threshold),
         last_review_ms: instance.last_review_ms(),
         failure_seq: history.failure_since_lapse().map(|failure| failure.seq),
+        learning: history.learning(),
     }))
 }
 
@@ -210,8 +264,11 @@ impl Live {
             );
         }
         let mut live = Live {
+            device_id: store.device_id().to_string(),
             review_cards: reviews_card(&collected.ledger),
             showings: Vec::new(),
+            study: StudyLog::from_ledger(&collected.ledger),
+            assignments: card_assignments(&collected.ledger),
             model,
             settings,
             scheduler,
@@ -238,33 +295,63 @@ impl Live {
         self.showings = showings;
     }
 
-    fn scheduler_cards(&self) -> Vec<SchedulerCard<MemoryCached>> {
-        self.cards
-            .iter()
-            .filter_map(|(card_id, card)| {
-                let memory = card
-                    .memory
-                    .as_ref()
-                    .ok()?
-                    .as_ref()
-                    .map(|memory| SchedulerMemory {
-                        state: memory.cached,
-                        last_review_ms: memory.last_review_ms,
-                        phase: match memory.failure_seq {
-                            Some(seq) => SchedulerPhase::LapseReturn {
-                                showings_since: showings_since(&self.showings, seq, *card_id),
-                            },
-                            None => SchedulerPhase::Review,
+    /// A card's confirmation arm under the settings in force, with its draw when the arm is randomised: the arm and draw of the card's first assignment in the log if it has one (so that a log merged from another device keeps the arm that was applied there), otherwise its own draw on this device (`scheduler::scheduler_confirm_draw`).
+    fn confirm_of(&self, card_id: i64) -> Result<(SchedulerConfirmArm, Option<f64>), Error> {
+        match &self.settings.learning_confirm {
+            EventLearningConfirm::Fixed1m => Ok((SchedulerConfirmArm::Minute1, None)),
+            EventLearningConfirm::Fixed10m => Ok((SchedulerConfirmArm::Minutes10, None)),
+            EventLearningConfirm::Randomised => match self.assignments.get(&card_id) {
+                Some(&(arm, draw)) => Ok((arm, Some(draw))),
+                None => {
+                    let draw = scheduler_confirm_draw(&self.device_id, &card_id_anki(card_id));
+                    Ok((SchedulerConfirmArm::of_draw(draw), Some(draw)))
+                }
+            },
+            // Settings in force hold only words this version knows (`Settings::scheduler_check`).
+            EventLearningConfirm::Other(word) => Err(Error::Internal(format!(
+                "the confirmation setting in force is {word:?}, which this version does not know"
+            ))),
+        }
+    }
+
+    fn scheduler_cards(&self) -> Result<Vec<SchedulerCard<MemoryCached>>, Error> {
+        let mut cards = Vec::new();
+        for (card_id, card) in &self.cards {
+            // A card whose history cannot be used is left out, and reported among the excluded cards.
+            let Ok(memory) = card.memory.as_ref() else {
+                continue;
+            };
+            let memory = match memory {
+                None => None,
+                Some(memory) => Some(SchedulerMemory {
+                    state: memory.cached,
+                    last_review_ms: memory.last_review_ms,
+                    phase: match (memory.failure_seq, memory.learning) {
+                        (Some(seq), _) => SchedulerPhase::LapseReturn {
+                            showings_since: showings_since(&self.showings, seq, *card_id),
                         },
-                    });
-                Some(SchedulerCard {
-                    card_id: card_id_anki(*card_id),
-                    memory,
-                    last_shown_ms: card.inputs.last_shown_ms,
-                    new_order: card.new_order,
-                })
-            })
-            .collect()
+                        (None, Some(HistoryLearning::Unrecalled)) => SchedulerPhase::Learning,
+                        (None, Some(HistoryLearning::Confirming { recalled_ms })) => {
+                            SchedulerPhase::LearningConfirm {
+                                recalled_ms,
+                                confirm_ms: self.confirm_of(*card_id)?.0.delay_ms(),
+                            }
+                        }
+                        (None, Some(HistoryLearning::Held { confirmed_ms })) => {
+                            SchedulerPhase::LearningHold { confirmed_ms }
+                        }
+                        (None, None) => SchedulerPhase::Review,
+                    },
+                }),
+            };
+            cards.push(SchedulerCard {
+                card_id: card_id_anki(*card_id),
+                memory,
+                last_shown_ms: card.inputs.last_shown_ms,
+                new_order: card.new_order,
+            });
+        }
+        Ok(cards)
     }
 
     fn excluded(&self) -> Vec<CardProblem> {
@@ -284,11 +371,20 @@ impl Live {
             model: &self.model.model,
         };
         self.scheduler
-            .decide(&recall, now_ms, &self.scheduler_cards(), ask)
+            .decide(
+                &recall,
+                now_ms,
+                &self.scheduler_cards()?,
+                ask,
+                SchedulerIntake {
+                    target_minutes: self.settings.daily_target_minutes,
+                    study: &self.study,
+                },
+            )
             .map_err(|error| Error::Internal(format!("scheduling: {error}")))
     }
 
-    /// What the review of a card picked from `survey` records of the decision: how many cards were on offer for each reason, and of each reason the first in offer order up to its cap (`event::event_candidates_max`), the pick appended after them should it lie beyond. The rest can be worked out again from the log (see `event::EventSchedulerRecord`).
+    /// What the review of a card picked from `survey` records of the decision: how many cards were on offer for each reason, and of each reason the first in offer order up to its cap (`event::event_candidates_max`), the pick appended after them should it lie beyond; the constants, the picked card's confirmation delay, and its assignment if the pick fixes or uses that delay and it is randomised. The rest can be worked out again from the log (see `event::EventSchedulerRecord`).
     fn scheduler_record(
         &self,
         now_ms: i64,
@@ -296,44 +392,54 @@ impl Live {
         pick: &SchedulerPick,
         excluded: &[CardProblem],
     ) -> Result<EventSchedulerRecord, Error> {
+        // In offer order, each reason's first up to its cap, and the pick wherever it lies: as the tiers are contiguous, a pick beyond its reason's cap comes right after that reason's first ones.
         let mut candidates = Vec::new();
-        for reason in &EVENT_PACED_REASONS {
-            let max = event_candidates_max(reason).map_err(Error::Internal)?;
-            let of_reason: Vec<(usize, &SchedulerOffered)> = survey
-                .offered
-                .iter()
-                .enumerate()
-                .filter(|(_, offered)| {
-                    EventSchedulerReason::from(offered.offer.reason()) == *reason
-                })
-                .collect();
-            let listed = max.map_or(of_reason.len(), |max| of_reason.len().min(max));
-            let mut chosen: Vec<&SchedulerOffered> = of_reason[..listed]
-                .iter()
-                .map(|(_, offered)| *offered)
-                .collect();
-            if let Some((_, beyond)) = of_reason[listed..]
-                .iter()
-                .find(|(place, _)| *place == pick.place)
-            {
-                chosen.push(beyond);
+        let mut listed: BTreeMap<SchedulerReason, usize> = BTreeMap::new();
+        for (place, offered) in survey.offered.iter().enumerate() {
+            let reason = EventSchedulerReason::from(offered.offer.reason());
+            let max = event_candidates_max(&reason).map_err(Error::Internal)?;
+            let so_far = listed.entry(offered.offer.reason()).or_default();
+            if max.is_none_or(|max| *so_far < max) || place == pick.place {
+                *so_far += 1;
+                candidates.push(EventSchedulerCandidate {
+                    card_id: offered.card_id.clone(),
+                    predicted_recall: offered.offer.predicted_recall(),
+                    reason: Some(reason),
+                    extra: Default::default(),
+                });
             }
-            candidates.extend(chosen.into_iter().map(|offered| EventSchedulerCandidate {
-                card_id: offered.card_id.clone(),
-                predicted_recall: offered.offer.predicted_recall(),
-                reason: Some(reason.clone()),
-                extra: Default::default(),
-            }));
         }
         let count = |reason| Some(survey.offered_count(reason) as u64);
         let offered_counts = EventSchedulerOfferedCounts {
             lapse_return: count(SchedulerReason::LapseReturn),
+            learning: count(SchedulerReason::Learning),
+            learning_confirm: count(SchedulerReason::LearningConfirm),
+            learning_followup: count(SchedulerReason::LearningFollowup),
             due: count(SchedulerReason::Due),
             new: count(SchedulerReason::New),
             ahead: count(SchedulerReason::Ahead),
             extra: Default::default(),
         };
         let reason = pick.offer.reason();
+        let first_day = matches!(
+            reason,
+            SchedulerReason::New
+                | SchedulerReason::Learning
+                | SchedulerReason::LearningConfirm
+                | SchedulerReason::LearningFollowup
+        );
+        let card_id = card_id_anki_parse(&pick.card_id).map_err(Error::Internal)?;
+        let (arm, draw) = self.confirm_of(card_id)?;
+        let assignment = match (first_day, draw) {
+            (true, Some(draw)) => Some(EventSchedulerAssignment {
+                experiment: Some(EventAssignmentExperiment::LearningConfirmDelay),
+                arm: Some(arm.into()),
+                probability: Some(SCHEDULER_CONFIRM_ARM_PROBABILITY),
+                draw: Some(draw),
+                extra: Default::default(),
+            }),
+            _ => None,
+        };
         let (pick_kind, new_available, new_next) = match reason {
             SchedulerReason::New => {
                 let new: Vec<EventSchedulerNewCard> = survey
@@ -355,9 +461,12 @@ impl Live {
                     new.into_iter().take(EVENT_NEW_NEXT_MAX).collect(),
                 )
             }
-            SchedulerReason::LapseReturn | SchedulerReason::Due | SchedulerReason::Ahead => {
-                (EventSchedulerPick::Review, None, Vec::new())
-            }
+            SchedulerReason::LapseReturn
+            | SchedulerReason::Learning
+            | SchedulerReason::LearningConfirm
+            | SchedulerReason::LearningFollowup
+            | SchedulerReason::Due
+            | SchedulerReason::Ahead => (EventSchedulerPick::Review, None, Vec::new()),
         };
         Ok(EventSchedulerRecord {
             name: SCHEDULER_PACED_NAME.to_string(),
@@ -368,20 +477,20 @@ impl Live {
             pick: pick_kind,
             pick_reason: Some(reason.into()),
             predicted_recall: pick.offer.predicted_recall(),
-            // Only due cards are ranked by recall; the rank is the pick's place in the record's own list, which a due pick shares with its place among every card on offer, as no card comes before it but lapse returns, every one of which is listed.
+            // Only due cards are ranked by recall; the rank is the pick's place in the record's own list, which a due pick shares with its place among every card on offer, as no card comes before it but returning ones, every one of which is listed.
             rank: (reason == SchedulerReason::Due).then_some(pick.place as u64),
             candidates,
             offered_counts: Some(offered_counts),
             place: Some(pick.place as u64),
             randomised: false,
             randomisation_probability: None,
-            assignment: None,
+            assignment,
             user_override: pick.user_override,
             lapse_return_ms: Some(SCHEDULER_LAPSE_RETURN_MS),
             lapse_return_showings: Some(SCHEDULER_LAPSE_RETURN_SHOWINGS),
-            learning_reshow_ms: None,
-            learning_confirm_ms: None,
-            learning_hold_ms: None,
+            learning_reshow_ms: Some(self.scheduler.reshow_gap_ms()),
+            learning_confirm_ms: first_day.then_some(arm.delay_ms()),
+            learning_hold_ms: Some(SCHEDULER_LEARNING_HOLD_MS),
             ahead_recall_max: Some(SCHEDULER_AHEAD_RECALL_MAX),
             due_order: Some(EventSchedulerDueOrder::LowestFirst),
             new_available,
@@ -405,6 +514,9 @@ impl From<SchedulerReason> for EventSchedulerReason {
     fn from(reason: SchedulerReason) -> EventSchedulerReason {
         match reason {
             SchedulerReason::LapseReturn => EventSchedulerReason::LapseReturn,
+            SchedulerReason::Learning => EventSchedulerReason::Learning,
+            SchedulerReason::LearningConfirm => EventSchedulerReason::LearningConfirm,
+            SchedulerReason::LearningFollowup => EventSchedulerReason::LearningFollowup,
             SchedulerReason::Due => EventSchedulerReason::Due,
             SchedulerReason::New => EventSchedulerReason::New,
             SchedulerReason::Ahead => EventSchedulerReason::Ahead,
@@ -591,7 +703,7 @@ pub struct SessionPrediction {
     /// Learning runs in the card's history; 0 when it cannot be used.
     pub instances: usize,
     pub last_shown_ms: Option<i64>,
-    /// Over all its learning runs, reviews graded Again (a stuck press included) other than first exposures, and the runs that opened with a first exposure (`history::HistoryInstance::first_exposure`); 0 when the history cannot be used.
+    /// Its lapses (`history::HistoryCard::lapses`: never a first exposure or another failure of a first day before its confirmation is passed), and the runs that opened with a first exposure (`history::HistoryInstance::first_exposure`); 0 when the history cannot be used.
     pub lapses: usize,
     pub first_exposures: usize,
     /// Its reviews whose grade in force is marked as a guess, which the model counts as not recalled.
@@ -753,6 +865,21 @@ impl Session {
         }
         if live.review_cards != fresh.review_cards {
             differences.push("review cards".to_string());
+        }
+        if live.study != fresh.study {
+            differences.push(format!(
+                "study: live {:?}, from the log {:?}",
+                live.study, fresh.study
+            ));
+        }
+        if live.assignments != fresh.assignments {
+            differences.push(format!(
+                "assignments: live {:?}, from the log {:?}",
+                live.assignments, fresh.assignments
+            ));
+        }
+        if live.device_id != fresh.device_id {
+            differences.push("device id".to_string());
         }
         if live.showings != fresh.showings {
             differences.push(format!(
@@ -1355,7 +1482,11 @@ impl Session {
             showing.card_id,
             event.seq,
             Some(&event.event_id),
-            Some(CardShowing::of_review(&entry)),
+            Written {
+                showing: Some(CardShowing::of_review(&entry)),
+                study: StudyShowing::of_review(&entry),
+                assignment: assignment_arm(&entry.payload.scheduler),
+            },
             |inputs| inputs.review_add(&entry),
         );
         Ok(SessionWritten {
@@ -1364,15 +1495,20 @@ impl Session {
         })
     }
 
-    /// Brings one card of the live state, and the showings, up to date after the event at `event_seq` about it was written. Never fails: a problem drops the live state (rebuilt from the log on next use) and is returned.
+    /// Brings one card of the live state, the showings and the study, up to date after the event at `event_seq` about it was written. Never fails: a problem drops the live state (rebuilt from the log on next use) and is returned.
     fn live_update(
         &mut self,
         card_id: i64,
         event_seq: i64,
         review_event_id: Option<&str>,
-        showing: Option<CardShowing>,
+        written: Written,
         update: impl FnOnce(&mut CardInputs) -> Result<(), String>,
     ) -> Option<String> {
+        let Written {
+            showing,
+            study,
+            assignment,
+        } = written;
         if std::mem::take(&mut self.fault_refresh) {
             self.live = None;
             return Some("the live state was not updated (injected for a test)".to_string());
@@ -1381,6 +1517,12 @@ impl Session {
         if let Some(review_event_id) = review_event_id {
             live.review_cards
                 .insert(review_event_id.to_string(), card_id);
+        }
+        if let Some(study) = study {
+            live.study.push(study);
+        }
+        if let Some(arm) = assignment {
+            live.assignments.entry(card_id).or_insert(arm);
         }
         let after_before = live.showings_after();
         let threshold = live.settings.recall_threshold;
@@ -1499,7 +1641,11 @@ impl Session {
             showing.card_id,
             event.seq,
             None,
-            CardShowing::of_abandoned(&entry),
+            Written {
+                showing: CardShowing::of_abandoned(&entry),
+                study: StudyShowing::of_abandoned(&entry),
+                assignment: assignment_arm(&entry.payload.scheduler),
+            },
             |inputs| {
                 inputs.abandoned_add(entry.payload.shown_received_ms);
                 Ok(())
@@ -1561,7 +1707,7 @@ impl Session {
             }
         }
         let seq = event.seq;
-        let refresh_problem = self.live_update(card_id, seq, None, None, |inputs| {
+        let refresh_problem = self.live_update(card_id, seq, None, Written::default(), |inputs| {
             inputs.correction_add(
                 seq,
                 &correction.review_event_id,
@@ -1574,6 +1720,14 @@ impl Session {
             refresh_problem,
         })
     }
+}
+
+/// What a written event adds to the live state beyond its card: a showing (for the lapse returns' counts), the study it took, and the card's assignment to the confirmation-delay experiment.
+#[derive(Default)]
+struct Written {
+    showing: Option<CardShowing>,
+    study: Option<StudyShowing>,
+    assignment: Option<(SchedulerConfirmArm, f64)>,
 }
 
 /// How a review ended: the answer's display time, the grade, or the continue after a stuck press with its front-end and core times.
@@ -1599,17 +1753,89 @@ mod tests {
     use crate::model::MODEL_DEFAULT_PARAMETERS;
 
     #[test]
-    fn the_record_counts_the_reasons_in_the_scheduler_s_order() {
-        let reasons = [
-            SchedulerReason::LapseReturn,
-            SchedulerReason::Due,
-            SchedulerReason::New,
-            SchedulerReason::Ahead,
-        ];
+    fn the_record_counts_the_reasons_in_the_scheduler_s_order_and_tiers() {
+        use crate::event::{EVENT_PACED_REASONS, event_paced_tier};
+        let reasons = SchedulerReason::ALL;
         assert!(reasons.is_sorted(), "in the scheduler's priority order");
+        let tiers: Vec<_> = reasons.iter().map(|reason| reason.tier()).collect();
+        assert!(tiers.is_sorted(), "tiers in priority order");
         let recorded: Vec<EventSchedulerReason> =
             reasons.iter().map(|reason| (*reason).into()).collect();
         assert_eq!(recorded, EVENT_PACED_REASONS);
+        // The log's tiers are the scheduler's: two reasons share one exactly when they share one there.
+        for a in reasons {
+            for b in reasons {
+                assert_eq!(
+                    a.tier() == b.tier(),
+                    event_paced_tier(&a.into()) == event_paced_tier(&b.into()),
+                    "{a:?} {b:?}"
+                );
+                assert_eq!(
+                    a.tier() < b.tier(),
+                    event_paced_tier(&a.into()).unwrap() < event_paced_tier(&b.into()).unwrap()
+                );
+            }
+        }
+        // A tier with several reasons lists every card of each: the record's place arithmetic relies on it.
+        for reason in reasons {
+            let shared = reasons
+                .iter()
+                .filter(|other| other.tier() == reason.tier())
+                .count();
+            if shared > 1 {
+                assert_eq!(event_candidates_max(&reason.into()), Ok(None), "{reason:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_card_s_confirmation_arm_follows_the_setting_and_its_own_draw() {
+        let draw = scheduler_confirm_draw("device", "anki:1");
+        assert_eq!(
+            (SchedulerConfirmArm::of_draw(draw), Some(draw)),
+            confirm_with(EventLearningConfirm::Randomised, "anki:1")
+        );
+        assert_eq!(
+            confirm_with(EventLearningConfirm::Fixed1m, "anki:1"),
+            (SchedulerConfirmArm::Minute1, None)
+        );
+        assert_eq!(
+            confirm_with(EventLearningConfirm::Fixed10m, "anki:1"),
+            (SchedulerConfirmArm::Minutes10, None)
+        );
+    }
+
+    /// `Live::confirm_of` under `setting`, on the device "device".
+    fn confirm_with(
+        setting: EventLearningConfirm,
+        card_id: &str,
+    ) -> (SchedulerConfirmArm, Option<f64>) {
+        let settings = Settings {
+            learning_confirm: setting,
+            ..Settings::defaults()
+        };
+        let model = ModelInUse {
+            model: Model::new(&MODEL_DEFAULT_PARAMETERS).unwrap(),
+            entry: LedgerEntry {
+                seq: 1,
+                event_id: "m".to_string(),
+                time_ms: 0,
+                payload: crate::model_source::model_default_event(),
+            },
+        };
+        let live = Live {
+            model,
+            scheduler: settings.scheduler(),
+            settings,
+            device_id: "device".to_string(),
+            cards: BTreeMap::new(),
+            review_cards: HashMap::new(),
+            showings: Vec::new(),
+            study: StudyLog::default(),
+            assignments: BTreeMap::new(),
+        };
+        live.confirm_of(card_id_anki_parse(card_id).unwrap())
+            .unwrap()
     }
 
     #[test]

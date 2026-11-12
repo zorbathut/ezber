@@ -1,7 +1,7 @@
 <script lang="ts">
 import type { AppModel } from "./app-model.svelte";
 import CardFrame from "./card-frame.svelte";
-import { timeLocalText } from "./home-model";
+import { intakeText, learnersText, timeLocalText } from "./home-model";
 import {
   type ReviewAction,
   type ReviewView,
@@ -10,6 +10,7 @@ import {
   reviewActionLabel,
   reviewKeyEventAction,
   reviewPreviousText,
+  reviewReasonText,
 } from "./review-screen";
 
 let { app, view }: { app: AppModel; view: ReviewView } = $props();
@@ -53,7 +54,8 @@ function frameLoaded(generation: number, timeMs: number): void {
     {/if}
     <span class="muted">
       {#if state.kind === "question" || state.kind === "answer"}
-        {state.card.card_id} · {state.card.pick === "new" ? "new card" : `predicted recall ${state.card.predicted_recall?.toFixed(3) ?? "?"}, ${state.card.ready} cards ready`}{state.card.user_override ? " · asked for" : ""}
+        {@const reason = reviewReasonText(state.card.reason)}
+        {state.card.card_id}{reason === undefined ? "" : ` · ${reason}`} · {state.card.pick === "new" ? "new card" : `predicted recall ${state.card.predicted_recall?.toFixed(3) ?? "?"}, ${state.card.ready} cards ready`}{state.card.user_override ? " · asked for" : ""}
       {:else if state.kind === "undo"}
         <span data-undo-recorded>Undo for {state.previous.card_id}: {reviewPreviousText(state.previous)} Choose the grade it should have, or leave it as it is.</span>
       {/if}
@@ -72,6 +74,8 @@ function frameLoaded(generation: number, timeMs: number): void {
           — no card is scheduled to come due.
         {/if}
       </p>
+      {#if learnersText(state.learners, app.model.nowMs) !== undefined}<p data-learners-waiting>{learnersText(state.learners, app.model.nowMs)}</p>{/if}
+      {#if intakeText(state.intake, state.newAvailable, app.model.nowMs) !== undefined}<p data-intake>{intakeText(state.intake, state.newAvailable, app.model.nowMs)}</p>{/if}
     </div>
   {:else if state.kind === "failed"}
     <div class="message"><p>That did not work; the message above says why. Try again, or go back.</p></div>
@@ -132,6 +136,7 @@ function frameLoaded(generation: number, timeMs: number): void {
   .message {
     flex: 1;
     display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
   }

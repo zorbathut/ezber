@@ -411,7 +411,8 @@ pub enum ModelSource {
 pub struct StatusSettings {
     pub recall_threshold: f32,
     pub reshow_gap_ms: i64,
-    /// The usefulness indicator's settings (see `ezber_core::settings::Settings`); nothing uses them yet.
+    pub learning_confirm: LearningConfirm,
+    /// The usefulness indicator's settings (see `ezber_core::settings::Settings`); of them only the target daily work is used yet, to bound how many new cards come by themselves.
     pub amount_min_minutes: f64,
     pub amount_max_minutes: f64,
     /// A multiple of the indicator's reference rate, not a rate.
@@ -425,6 +426,17 @@ pub struct StatusSettings {
     pub scheduler_event_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub indicator_event_id: Option<String>,
+}
+
+/// How a new card's confirmation delay is chosen (`ezber_core::event::EventLearningConfirm`): randomised per card, or fixed at a minute or ten. A closed set: the settings in force hold only words this version knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+pub enum LearningConfirm {
+    #[serde(rename = "randomised")]
+    Randomised,
+    #[serde(rename = "1m")]
+    Fixed1m,
+    #[serde(rename = "10m")]
+    Fixed10m,
 }
 
 /// An event of the log this version skips, and why.
@@ -482,6 +494,32 @@ pub enum SchedulerAnomalyKind {
     ShownAfterNow,
 }
 
+/// Learners not yet reviewed (`ezber_core::scheduler::SchedulerLearners`): re-shows, confirmations and follow-ups on offer, re-shows and confirmations waiting, and the earliest moment one is on offer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct OutlookLearners {
+    pub on_offer: u64,
+    pub waiting: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_at_ms: Option<i64>,
+}
+
+/// The day's target and what holds new cards back (`ezber_core::scheduler::SchedulerIntakeState`): study minutes in the last 24 hours, the minutes the cards in their first day still cost, whether new cards come by themselves, how many fit, and when they come again if not now.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct OutlookIntake {
+    pub study_minutes: f64,
+    pub target_minutes: f64,
+    pub learning_cards: u64,
+    pub learning_minutes: f64,
+    pub admitted: bool,
+    pub new_fit: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admits_at_ms: Option<i64>,
+}
+
 /// What the scheduler would do now.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -490,16 +528,21 @@ pub enum SchedulerAnomalyKind {
 pub enum StatusOutlook {
     /// Nothing can be scheduled: nothing imported, no model, or another failure (in `error`).
     Unavailable { error: ErrorReport },
-    /// A card would be put up now: `ready` cards are ready for review (lapse returns and due cards on offer), or, with none, a new card.
+    /// A card would be put up now: `ready` cards are ready for review (lapse returns, learners and due cards on offer), or, with none, a new card.
     Ready {
         now_ms: i64,
         eligible: u64,
         ready: u64,
         new_available: u64,
+        learners: OutlookLearners,
+        intake: OutlookIntake,
+        /// When the next returning card not yet on offer comes (a learner, a confirmation, a follow-up, a lapse return): Home reads the status again then.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        returning_next_at_ms: Option<i64>,
         anomalies: Vec<SchedulerAnomaly>,
         cards_excluded: u64,
     },
-    /// Nothing to show now; `next_at_ms` is when there will be, a lapse return included, absent if never. `lapse_returns_pending` lapsed cards wait to come back, the first at `lapse_return_first_at_ms`.
+    /// Nothing to show now; `next_at_ms` is when there will be, a lapse return and a learner included, absent if never. `lapse_returns_pending` lapsed cards wait to come back, the first at `lapse_return_first_at_ms`; `learners` says how many cards in their first day wait and when the first comes; `intake` whether the day's target holds new cards back. `new_available` new cards can be asked for, whatever the target says.
     Nothing {
         now_ms: i64,
         eligible: u64,
@@ -509,6 +552,8 @@ pub enum StatusOutlook {
         lapse_returns_pending: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lapse_return_first_at_ms: Option<i64>,
+        learners: OutlookLearners,
+        intake: OutlookIntake,
         anomalies: Vec<SchedulerAnomaly>,
         cards_excluded: u64,
     },
@@ -562,6 +607,8 @@ pub struct SettingsSetRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reshow_gap_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub learning_confirm: Option<LearningConfirm>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amount_min_minutes: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amount_max_minutes: Option<f64>,
@@ -611,6 +658,12 @@ pub enum ReviewPick {
 pub enum ReviewReason {
     /// A card lapsed in Ezber, back after its spacing.
     LapseReturn,
+    /// A card in its first day, back after its re-show gap until its first successful recall.
+    Learning,
+    /// A card in its first day: its one confirmation, after its delay.
+    LearningConfirm,
+    /// A card in its first day: its follow-up, when the hold after its confirmation ends.
+    LearningFollowup,
     Due,
     New,
     /// Not yet due, on the user's request to work ahead.
@@ -633,7 +686,7 @@ pub struct ReviewCard {
     pub predicted_recall: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rank: Option<u64>,
-    /// Cards ready for review at the decision: lapse returns and due cards on offer, as Home counts them.
+    /// Cards ready for review at the decision: lapse returns, learners and due cards on offer, as Home counts them.
     pub ready: u64,
     /// Whether the user's request chose the card: a new card asked for, or a card worked ahead.
     pub user_override: bool,
@@ -649,7 +702,7 @@ pub enum ReviewNext {
     Presented {
         card: ReviewCard,
     },
-    /// Nothing to show now; `next_at_ms` is when there will be, a lapse return included, absent if never. `lapse_returns_pending` lapsed cards wait to come back, the first at `lapse_return_first_at_ms`.
+    /// Nothing to show now: as `StatusOutlook::Nothing` says.
     Nothing {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next_at_ms: Option<i64>,
@@ -657,6 +710,8 @@ pub enum ReviewNext {
         lapse_returns_pending: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lapse_return_first_at_ms: Option<i64>,
+        learners: OutlookLearners,
+        intake: OutlookIntake,
     },
 }
 

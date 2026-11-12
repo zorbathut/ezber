@@ -3,6 +3,8 @@ import type { AppModel } from "./app-model.svelte";
 import {
   homeNotices,
   importPathInitial,
+  intakeText,
+  learnersText,
   lossAgainstText,
   modelChoiceText,
   modelComparisonText,
@@ -57,12 +59,12 @@ const SETTINGS_GROUPS: readonly { readonly group: SettingsGroup; readonly headin
   {
     group: "indicator",
     heading: "When to work",
-    note: "Nothing uses these yet: they are for the usefulness indicator, which is not built yet.",
+    note: "These are for the usefulness indicator, which is not built yet; only the target daily work is used now, to bound how many new cards come by themselves.",
   },
   {
     group: "efficiency",
     heading: "Efficiency cut-offs (the model's estimate, relative to a review at the threshold)",
-    note: "Nothing uses these yet either.",
+    note: "Nothing uses these yet.",
   },
 ];
 
@@ -111,6 +113,10 @@ function count(value: number | undefined): string {
         {/if}
         <span class="muted">({status.outlook.eligible} cards scheduled by Ezber)</span>
       </p>
+      {@const learnersReady = learnersText(status.outlook.learners, nowMs)}
+      {@const intakeReady = intakeText(status.outlook.intake, status.outlook.new_available, nowMs)}
+      {#if learnersReady !== undefined}<p data-learners-waiting>{learnersReady}</p>{/if}
+      {#if intakeReady !== undefined}<p data-intake>{intakeReady}</p>{/if}
       <button type="button" class="primary" data-action="start" disabled={busy} onclick={() => run(app.reviewStart(false))}>Start</button>
       {#if status.outlook.new_available > 0 && status.outlook.ready > 0}
         <button type="button" data-action="new-card" disabled={busy} onclick={() => run(app.reviewStart(true))}>New card ({status.outlook.new_available} available)</button>
@@ -125,6 +131,10 @@ function count(value: number | undefined): string {
         {/if}
         <span class="muted">({status.outlook.eligible} cards scheduled by Ezber)</span>
       </p>
+      {@const learners = learnersText(status.outlook.learners, nowMs)}
+      {@const intake = intakeText(status.outlook.intake, status.outlook.new_available, nowMs)}
+      {#if learners !== undefined}<p data-learners-waiting>{learners}</p>{/if}
+      {#if intake !== undefined}<p data-intake>{intake}</p>{/if}
       {#if status.outlook.new_available > 0}
         <button type="button" data-action="new-card" disabled={busy} onclick={() => run(app.reviewStart(true))}>New card ({status.outlook.new_available} available)</button>
       {/if}
@@ -305,7 +315,18 @@ function count(value: number | undefined): string {
             {#if group.note !== undefined}<p class="muted">{group.note}</p>{/if}
             <div class="settings">
               {#each SETTINGS_FIELDS.filter((field) => field.group === group.group) as field (field.key)}
-                <label>{field.label} <input data-field={field.key.replaceAll("_", "-")} bind:value={fieldTexts[field.key]} size="6" /></label>
+                {#if field.kind === "choice"}
+                  <label
+                    >{field.label}
+                    <select data-field={field.key.replaceAll("_", "-")} bind:value={fieldTexts[field.key]}>
+                      {#each field.choices as choice (choice.value)}
+                        <option value={choice.value}>{choice.label}</option>
+                      {/each}
+                    </select></label
+                  >
+                {:else}
+                  <label>{field.label} <input data-field={field.key.replaceAll("_", "-")} bind:value={fieldTexts[field.key]} size="6" /></label>
+                {/if}
               {/each}
             </div>
           {/each}

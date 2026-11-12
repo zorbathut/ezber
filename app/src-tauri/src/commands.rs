@@ -8,8 +8,8 @@ use ezber_core::anki_read::AnkiDeckKind;
 use ezber_core::anki_snapshot::SnapshotStored;
 use ezber_core::deck_handover::{CardLeftTo, ConflictKind};
 use ezber_core::event::{
-    EventFocusLapse, EventImport, EventModelKind, EventModelSource, EventRevealButton,
-    EventSchedulerReason, card_id_anki,
+    EventFocusLapse, EventImport, EventLearningConfirm, EventModelKind, EventModelSource,
+    EventRevealButton, EventSchedulerReason, card_id_anki,
 };
 use ezber_core::event_ledger::LedgerEntry;
 use ezber_core::history::Grade;
@@ -19,10 +19,13 @@ use ezber_core::model_fingerprint::{
     MODEL_FINGERPRINT_LAPSE_THRESHOLD, MODEL_FINGERPRINT_RECALL_AFTER_MS,
     MODEL_FINGERPRINT_TWO_PASSES_GAP_MS, MODEL_WORKLOAD_DAYS, ModelFingerprint, ModelFitKind,
 };
-use ezber_core::scheduler::{SchedulerAnomalyKind, SchedulerAsk, SchedulerChoice, SchedulerReason};
+use ezber_core::scheduler::{
+    SchedulerAnomalyKind, SchedulerAsk, SchedulerChoice, SchedulerIntakeState, SchedulerLearners,
+    SchedulerReason,
+};
 use ezber_core::session::{
-    SessionModelComparison, SessionModelStatus, SessionNext, SessionOutlook, SessionStatus,
-    SessionWritten,
+    Session, SessionModelComparison, SessionModelStatus, SessionNext, SessionOutlook,
+    SessionStatus, SessionWritten,
 };
 use ezber_core::settings::SettingsChange;
 use ezber_core::store::anki_import_prepare;
@@ -32,14 +35,14 @@ use crate::app_state::{AppSession, AppState};
 use crate::dto::{
     AppInfo, CardNotice, CardProblem, DeckHandoverRequest, ErrorReport, EventSkipped,
     EventUnreadable, EventWritten, FocusLapse, ImportRun, ImportRunRequest, ImportSnapshot,
-    ImportSummary, MediaSkipKind, MediaSkipped, MediaSound, ModelDue, ModelKind, ModelSource,
-    RevealButton, ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer, ReviewCard,
-    ReviewContinueRequest, ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPick,
-    ReviewPrevious, ReviewPreviousCard, ReviewReason, ReviewRevealRequest, ReviewShownRequest,
-    SchedulerAnomaly, SchedulerAnomalyKind as AnomalyKind, SettingsSetRequest, Status,
-    StatusCardLeft, StatusDeck, StatusMedia, StatusModel, StatusModelComparison,
-    StatusModelFingerprint, StatusModelKept, StatusModelReplaced, StatusOutlook, StatusSettings,
-    StatusUnsupported,
+    ImportSummary, LearningConfirm, MediaSkipKind, MediaSkipped, MediaSound, ModelDue, ModelKind,
+    ModelSource, OutlookIntake, OutlookLearners, RevealButton, ReviewAbandonRequest,
+    ReviewAbandoned, ReviewAnswer, ReviewCard, ReviewContinueRequest, ReviewCorrectRequest,
+    ReviewGradeRequest, ReviewNext, ReviewPick, ReviewPrevious, ReviewPreviousCard, ReviewReason,
+    ReviewRevealRequest, ReviewShownRequest, SchedulerAnomaly, SchedulerAnomalyKind as AnomalyKind,
+    SettingsSetRequest, Status, StatusCardLeft, StatusDeck, StatusMedia, StatusModel,
+    StatusModelComparison, StatusModelFingerprint, StatusModelKept, StatusModelReplaced,
+    StatusOutlook, StatusSettings, StatusUnsupported,
 };
 
 pub fn app_info(state: &AppState) -> Result<AppInfo, ErrorReport> {
@@ -150,8 +153,37 @@ fn anomalies(outlook: &SessionOutlook) -> Vec<SchedulerAnomaly> {
         .collect()
 }
 
-fn outlook(outlook: Result<SessionOutlook, Error>) -> StatusOutlook {
-    let outlook = match outlook {
+/// How many new cards can be shown now when one is asked for, the day's target or not.
+fn new_available(session: &mut Session) -> Result<u64, Error> {
+    Ok(session
+        .peek(SchedulerAsk::New)?
+        .decision
+        .survey
+        .offered_count(SchedulerReason::New) as u64)
+}
+
+fn outlook_learners(learners: SchedulerLearners) -> OutlookLearners {
+    OutlookLearners {
+        on_offer: learners.on_offer as u64,
+        waiting: learners.waiting as u64,
+        first_at_ms: learners.first_at_ms,
+    }
+}
+
+fn outlook_intake(intake: SchedulerIntakeState) -> OutlookIntake {
+    OutlookIntake {
+        study_minutes: intake.study_minutes,
+        target_minutes: intake.target_minutes,
+        learning_cards: intake.learning_cards as u64,
+        learning_minutes: intake.learning_minutes,
+        admitted: intake.admitted,
+        new_fit: intake.new_fit as u64,
+        admits_at_ms: intake.admits_at_ms,
+    }
+}
+
+fn outlook(outlook: Result<(SessionOutlook, u64), Error>) -> StatusOutlook {
+    let (outlook, new_available) = match outlook {
         Ok(outlook) => outlook,
         Err(error) => {
             return StatusOutlook::Unavailable {
@@ -162,7 +194,6 @@ fn outlook(outlook: Result<SessionOutlook, Error>) -> StatusOutlook {
     let anomalies = anomalies(&outlook);
     let eligible = outlook.eligible as u64;
     let survey = &outlook.decision.survey;
-    let new_available = survey.offered_count(SchedulerReason::New) as u64;
     let cards_excluded = outlook.cards_excluded.len() as u64;
     match outlook.decision.choice {
         SchedulerChoice::Card(_) => StatusOutlook::Ready {
@@ -170,6 +201,9 @@ fn outlook(outlook: Result<SessionOutlook, Error>) -> StatusOutlook {
             eligible,
             ready: survey.ready_count() as u64,
             new_available,
+            learners: outlook_learners(survey.learners()),
+            intake: outlook_intake(survey.intake),
+            returning_next_at_ms: survey.returning_next_at_ms(),
             anomalies,
             cards_excluded,
         },
@@ -180,6 +214,8 @@ fn outlook(outlook: Result<SessionOutlook, Error>) -> StatusOutlook {
             next_at_ms: nothing.any_at_ms(),
             lapse_returns_pending: nothing.lapse_returns.pending as u64,
             lapse_return_first_at_ms: nothing.lapse_returns.first_at_ms,
+            learners: outlook_learners(nothing.learners),
+            intake: outlook_intake(nothing.intake),
             anomalies,
             cards_excluded,
         },
@@ -298,7 +334,10 @@ fn status_model(model: SessionModelStatus) -> StatusModel {
     }
 }
 
-fn status_of(status: SessionStatus, outlook_now: Result<SessionOutlook, Error>) -> Status {
+fn status_of(
+    status: SessionStatus,
+    outlook_now: Result<(SessionOutlook, u64), Error>,
+) -> Result<Status, ErrorReport> {
     let mut unsupported: BTreeMap<String, u64> = BTreeMap::new();
     for (_, reason) in &status.unsupported {
         *unsupported.entry(reason.clone()).or_default() += 1;
@@ -308,7 +347,7 @@ fn status_of(status: SessionStatus, outlook_now: Result<SessionOutlook, Error>) 
         .iter()
         .filter(|conflict| conflict.kind == ConflictKind::Kept)
         .count() as u64;
-    Status {
+    Ok(Status {
         import_latest: status.import_latest.as_ref().map(import_summary),
         media: status.media.map(|media| StatusMedia {
             files: media.present,
@@ -374,6 +413,7 @@ fn status_of(status: SessionStatus, outlook_now: Result<SessionOutlook, Error>) 
         settings: StatusSettings {
             recall_threshold: status.settings.recall_threshold,
             reshow_gap_ms: status.settings.reshow_gap_ms,
+            learning_confirm: learning_confirm_dto(&status.settings.learning_confirm)?,
             amount_min_minutes: status.settings.amount_min_minutes,
             amount_max_minutes: status.settings.amount_max_minutes,
             urgent_reference_multiple: status.settings.urgent_reference_multiple,
@@ -423,7 +463,7 @@ fn status_of(status: SessionStatus, outlook_now: Result<SessionOutlook, Error>) 
             })
             .collect(),
         outlook: outlook(outlook_now),
-    }
+    })
 }
 
 /// Runs a command's body, turning a panic (a bug) into an internal error the front end shows, so one bug does not take the window's commands down with it.
@@ -447,8 +487,11 @@ pub fn guarded<T>(
 pub fn status(state: &AppState) -> Result<Status, ErrorReport> {
     let mut locked = state.lock_recovered();
     let status = locked.session.status()?;
-    let outlook = locked.session.peek(SchedulerAsk::Next);
-    Ok(status_of(status, outlook))
+    let outlook = locked
+        .session
+        .peek(SchedulerAsk::Next)
+        .and_then(|outlook| Ok((outlook, new_available(&mut locked.session)?)));
+    status_of(status, outlook)
 }
 
 /// Imports the collection at the path given: the slow preparation without the session lock (so reviewing can go on meanwhile), then a short commit under it, then a fresh media snapshot for the scheme. One import at a time.
@@ -497,6 +540,7 @@ pub fn settings_set(
     let outcome = locked.session.settings_set(&SettingsChange {
         recall_threshold: request.recall_threshold,
         reshow_gap_ms: request.reshow_gap_ms,
+        learning_confirm: request.learning_confirm.map(learning_confirm_core),
         amount_min_minutes: request.amount_min_minutes,
         amount_max_minutes: request.amount_max_minutes,
         urgent_reference_multiple: request.urgent_reference_multiple,
@@ -508,15 +552,30 @@ pub fn settings_set(
     Ok(written(&mut locked, outcome))
 }
 
-/// Puts up the card the scheduler picks for `ask`, with how many other new cards there are, so the front end offers "New card" only when one exists.
+/// The setting in force, for the front end. Settings in force hold only words this version knows (`ezber_core::settings::Settings::scheduler_check`), so another is a bug.
+fn learning_confirm_dto(setting: &EventLearningConfirm) -> Result<LearningConfirm, ErrorReport> {
+    match setting {
+        EventLearningConfirm::Randomised => Ok(LearningConfirm::Randomised),
+        EventLearningConfirm::Fixed1m => Ok(LearningConfirm::Fixed1m),
+        EventLearningConfirm::Fixed10m => Ok(LearningConfirm::Fixed10m),
+        EventLearningConfirm::Other(word) => Err(ErrorReport::internal(format!(
+            "the confirmation setting in force is {word:?}, which this version does not know"
+        ))),
+    }
+}
+
+fn learning_confirm_core(setting: LearningConfirm) -> EventLearningConfirm {
+    match setting {
+        LearningConfirm::Randomised => EventLearningConfirm::Randomised,
+        LearningConfirm::Fixed1m => EventLearningConfirm::Fixed1m,
+        LearningConfirm::Fixed10m => EventLearningConfirm::Fixed10m,
+    }
+}
+
+/// Puts up the card the scheduler picks for `ask`, with how many other new cards can be asked for, so the front end offers "New card" only when one exists.
 fn review_present(state: &AppState, ask: SchedulerAsk) -> Result<ReviewNext, ErrorReport> {
     let mut locked = state.lock()?;
-    let new_available = locked
-        .session
-        .peek(SchedulerAsk::Next)?
-        .decision
-        .survey
-        .offered_count(SchedulerReason::New) as u64;
+    let new_available = new_available(&mut locked.session)?;
     let next = match ask {
         SchedulerAsk::Next => locked.session.review_next()?,
         SchedulerAsk::Ahead => locked.session.review_ahead()?,
@@ -528,6 +587,8 @@ fn review_present(state: &AppState, ask: SchedulerAsk) -> Result<ReviewNext, Err
             new_available,
             lapse_returns_pending: nothing.nothing.lapse_returns.pending as u64,
             lapse_return_first_at_ms: nothing.nothing.lapse_returns.first_at_ms,
+            learners: outlook_learners(nothing.nothing.learners),
+            intake: outlook_intake(nothing.nothing.intake),
         },
         SessionNext::Presented(presented) => {
             let scheduler = &presented.scheduler;
@@ -544,13 +605,17 @@ fn review_present(state: &AppState, ask: SchedulerAsk) -> Result<ReviewNext, Err
             let counts = scheduler.offered_counts.as_ref().ok_or_else(|| {
                 ErrorReport::internal("the core recorded no counts of the cards on offer")
             })?;
-            let ready = [EventSchedulerReason::LapseReturn, EventSchedulerReason::Due]
-                .iter()
-                .map(|reason| counts.count(reason))
+            let ready = SchedulerReason::ALL
+                .into_iter()
+                .filter(|reason| reason.ready())
+                .map(|reason| counts.count(&reason.into()))
                 .sum::<Result<u64, String>>()
                 .map_err(ErrorReport::internal)?;
             let reason = match &scheduler.pick_reason {
                 Some(EventSchedulerReason::LapseReturn) => ReviewReason::LapseReturn,
+                Some(EventSchedulerReason::Learning) => ReviewReason::Learning,
+                Some(EventSchedulerReason::LearningConfirm) => ReviewReason::LearningConfirm,
+                Some(EventSchedulerReason::LearningFollowup) => ReviewReason::LearningFollowup,
                 Some(EventSchedulerReason::Due) => ReviewReason::Due,
                 Some(EventSchedulerReason::New) => ReviewReason::New,
                 Some(EventSchedulerReason::Ahead) => ReviewReason::Ahead,

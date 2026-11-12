@@ -11,10 +11,14 @@ import {
   reviewControllerCreate,
   reviewKeyEventAction,
   reviewPreviousText,
+  reviewReasonText,
   timerDue,
 } from "./review-screen";
 
 type Call = { readonly name: CommandName; readonly request: unknown };
+
+const NOTHING_LEARNERS = { on_offer: 0, waiting: 0 };
+const NOTHING_INTAKE = { study_minutes: 0, target_minutes: 20, learning_cards: 0, learning_minutes: 0, admitted: true, new_fit: 0 };
 type Responder = (request: unknown) => unknown;
 
 /** A fake core: answers each command from a queue the test fills (or a default), and records every call. */
@@ -75,7 +79,14 @@ function presented(id: number, newOther = 0): Responder {
 }
 
 function nothing(nextAtMs: number): Responder {
-  return (): ReviewNext => ({ kind: "nothing", next_at_ms: nextAtMs, new_available: 0, lapse_returns_pending: 0 });
+  return (): ReviewNext => ({
+    kind: "nothing",
+    next_at_ms: nextAtMs,
+    new_available: 0,
+    lapse_returns_pending: 0,
+    learners: { on_offer: 0, waiting: 0 },
+    intake: { study_minutes: 0, target_minutes: 20, learning_cards: 0, learning_minutes: 0, admitted: true, new_fit: 0 },
+  });
 }
 
 const ANSWER: Responder = () => ({ answer_document: "the answer", answer_sounds: [sound("a.mp3")] });
@@ -204,7 +215,9 @@ describe("review actions", () => {
     const stuck: ReviewState = { ...answer, button: "stuck", answerShownMs: 5, sounds: [sound("a.mp3")] };
     expect(allowed(stuck, false).map(reviewActionId), "a stuck press cannot be a guess").toEqual(["continue", "replay", "back"]);
     expect(reviewKeyEventAction(allowed(stuck, false), key("Enter", 0))).toEqual({ kind: "continue" });
-    expect(allowed({ kind: "nothing", nextAtMs: undefined, newAvailable: 0 }, true).map(reviewActionId)).toEqual(["undo", "back"]);
+    expect(
+      allowed({ kind: "nothing", nextAtMs: undefined, newAvailable: 0, learners: NOTHING_LEARNERS, intake: NOTHING_INTAKE }, true).map(reviewActionId),
+    ).toEqual(["undo", "back"]);
   });
 
   it("ignore a held key's repeats and a key pressed with a modifier", () => {
@@ -545,7 +558,7 @@ describe("the review controller", () => {
     expect(s.live(), "no timer while the undo view is up").toHaveLength(0);
     await loaded(s, 4_100);
     await s.controller.key(key("2", 4_500));
-    expect(state(s.controller)).toEqual({ kind: "nothing", nextAtMs: 1_100_000, newAvailable: 0 });
+    expect(state(s.controller)).toEqual({ kind: "nothing", nextAtMs: 1_100_000, newAvailable: 0, learners: NOTHING_LEARNERS, intake: NOTHING_INTAKE });
     expect(s.live()).toHaveLength(1);
     expect(s.core.named("review_correct")).toEqual([{ review_event_id: "event-review", grade: 2 }]);
   });
@@ -562,7 +575,7 @@ describe("the review controller", () => {
     const s = scene();
     s.core.queue("review_next", nothing(1_010_000));
     await s.controller.start(false);
-    expect(state(s.controller)).toEqual({ kind: "nothing", nextAtMs: 1_010_000, newAvailable: 0 });
+    expect(state(s.controller)).toEqual({ kind: "nothing", nextAtMs: 1_010_000, newAvailable: 0, learners: NOTHING_LEARNERS, intake: NOTHING_INTAKE });
     s.live().at(-1)?.fire();
     await s.controller.idle();
     expect(s.core.named("review_next"), "the clock has not reached it: wait more").toHaveLength(1);
@@ -733,5 +746,45 @@ describe("the review controller", () => {
     await questionShown(s, 1_000);
     await s.controller.act({ kind: "grade", grade: 3 }, 2_000);
     expect(s.core.named("review_grade")).toEqual([]);
+  });
+});
+
+describe("the review screen's words for why a card is up", () => {
+  it("names learners and confirmations apart, and adds nothing for a due or new card", () => {
+    const learning = reviewReasonText("learning");
+    const confirming = reviewReasonText("learning-confirm");
+    expect(learning).not.toBe("");
+    expect(confirming).not.toBe("");
+    expect(learning).not.toBe(confirming);
+    expect(reviewReasonText("learning-followup")).not.toBe("");
+    expect(new Set([learning, confirming, reviewReasonText("learning-followup")]).size).toBe(3);
+    expect(reviewReasonText("due")).toBeUndefined();
+    expect(reviewReasonText("new")).toBeUndefined();
+  });
+
+  it("says on the nothing-due screen how many learners wait and when the first comes, and wakes for it", async () => {
+    const s = scene();
+    s.core.queue("review_next", () => ({
+      kind: "nothing",
+      next_at_ms: 1_060_000,
+      new_available: 0,
+      lapse_returns_pending: 0,
+      learners: { on_offer: 0, waiting: 2, first_at_ms: 1_060_000 },
+      intake: { study_minutes: 0, target_minutes: 20, learning_cards: 0, learning_minutes: 0, admitted: true, new_fit: 0 },
+    }));
+    await s.controller.start(false);
+    expect(state(s.controller)).toEqual({
+      kind: "nothing",
+      nextAtMs: 1_060_000,
+      newAvailable: 0,
+      learners: { on_offer: 0, waiting: 2, first_at_ms: 1_060_000 },
+      intake: NOTHING_INTAKE,
+    });
+    expect(s.live(), "a timer for the first learner").toHaveLength(1);
+    s.core.queue("review_next", presented(4));
+    s.clockSet(1_061_000);
+    s.live().at(-1)?.fire();
+    await s.controller.idle();
+    expect(state(s.controller).kind).toBe("question");
   });
 });

@@ -1,7 +1,7 @@
 // The app's state for the views: which screen is up, the home screen's data, the review screen's controller, and the notices shown to the user. Glue between the commands and the views; the logic worth testing lives in `review-screen.ts`, `home-model.ts` and `ipc.ts`.
 
 import type { AppInfo, DeckHandoverRequest, ImportRun, SettingsSetRequest, Status } from "./generated/ipc";
-import { latestOnly } from "./home-model";
+import { homeWakeAtMs, latestOnly } from "./home-model";
 import { type CommandRun, ErrorCommand, errorText } from "./ipc";
 import { type ReviewController, type ReviewView, reviewControllerCreate, timerDue, timerIsDue } from "./review-screen";
 import type { SoundPlayer } from "./sound-player";
@@ -98,8 +98,9 @@ export function appModelCreate(deps: AppDeps) {
       }
       model.status = status;
       const outlook = status.outlook;
-      if (outlook.kind === "nothing" && outlook.next_at_ms !== undefined && model.screen === "home") {
-        outlookTimerCancel = timerDue(deps, outlook.next_at_ms, () => {
+      const wakeAtMs = homeWakeAtMs(outlook);
+      if (wakeAtMs !== undefined && model.screen === "home") {
+        outlookTimerCancel = timerDue(deps, wakeAtMs, () => {
           outlookTimerCancel = undefined;
           if (model.screen === "home") {
             statusLoad().catch(errorShow);
@@ -222,7 +223,8 @@ export function appModelCreate(deps: AppDeps) {
       controller?.focusChanged(effective, timeMs);
       // Back after a sleep: the next card on the home screen may be due although no timer has fired yet.
       const outlook = model.status?.outlook;
-      if (!effective && model.screen === "home" && outlook?.kind === "nothing" && outlook.next_at_ms !== undefined && timerIsDue(deps, outlook.next_at_ms)) {
+      const wakeAtMs = outlook === undefined ? undefined : homeWakeAtMs(outlook);
+      if (!effective && model.screen === "home" && wakeAtMs !== undefined && timerIsDue(deps, wakeAtMs)) {
         statusLoad().catch(errorShow);
       }
       model.nowMs = deps.now();

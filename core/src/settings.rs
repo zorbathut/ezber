@@ -1,6 +1,6 @@
 //! The settings: per group, the values of the latest settings event this version can use for that group, or the defaults when there is none. Every review records the scheduler's values it was scheduled with, so a default is never implicit in the log.
 //!
-//! **Groups.** The settings fall in two groups checked apart: the scheduler's (the recall threshold and the re-show gap) and the usefulness indicator's (the rest). A settings event whose values for one group this version refuses (a later version may allow them) is reported, and for that group only the values before it stay in force; its values for the other group are used if they pass. So an indicator value this version cannot use never discards the scheduler's settings.
+//! **Groups.** The settings fall in two groups checked apart: the scheduler's (the recall threshold, the re-show gap and how the confirmation delay is chosen) and the usefulness indicator's (the rest). A settings event whose values for one group this version refuses (a later version may allow them) is reported, and for that group only the values before it stay in force; its values for the other group are used if they pass. So an indicator value this version cannot use never discards the scheduler's settings.
 //!
 //! **Absent fields.** A field a settings event leaves out (one written before the field existed) means this version's default.
 //!
@@ -8,15 +8,19 @@
 //!
 //! **One table.** `settings_table!` below is the one list of the settings: `Settings`, `SettingsChange`, the defaults, the mapping to and from `EventSettings` and the named values (`Settings::values`, `SETTINGS_NAMES`) are built from it. `EventSettings`, the CLI's flags and the app's DTOs, which cannot be built from it, are pinned to it by tests that set each name.
 
-use crate::event::{EventClient, EventSettings};
+use crate::event::{EventClient, EventLearningConfirm, EventSettings};
 use crate::event_ledger::EventLedger;
-use crate::scheduler::SchedulerPaced;
+use crate::scheduler::{SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES, SchedulerPaced};
 
 /// **[guess]** The owner's Anki target is 0.90, and the model is overconfident near there (design section 7).
 pub const SETTINGS_RECALL_THRESHOLD_DEFAULT: f32 = 0.85;
 
-/// **[guess]** A minute keeps a failed card from coming straight back.
+/// **[guess]** A minute keeps a failed card from coming straight back. It is also how long a learner waits before it is shown again (`scheduler::SchedulerPhase::Learning`).
 pub const SETTINGS_RESHOW_GAP_MS_DEFAULT: i64 = 60_000;
+
+/// The confirmation delay is an experiment until the owner decides otherwise (design section 15, "Decisions for the build").
+pub const SETTINGS_LEARNING_CONFIRM_DEFAULT: EventLearningConfirm =
+    EventLearningConfirm::Randomised;
 
 /// The owner's choices for the usefulness indicator (design section 15, "The indicator").
 pub const SETTINGS_AMOUNT_MIN_MINUTES_DEFAULT: f64 = 2.0;
@@ -33,11 +37,13 @@ pub const SETTINGS_MINUTES_WRITE_MAX: f64 = 1_440.0;
 macro_rules! settings_table {
     (
         scheduler { $($(#[$scheduler_meta:meta])* $scheduler:ident: $scheduler_type:ty = $scheduler_default:expr,)* }
+        scheduler_added { $($(#[$added_meta:meta])* $added:ident: $added_type:ty = $added_default:expr,)* }
         indicator { $($(#[$indicator_meta:meta])* $indicator:ident: $indicator_type:ty = $indicator_default:expr,)* }
     ) => {
         #[derive(Clone, Debug, PartialEq)]
         pub struct Settings {
             $($(#[$scheduler_meta])* pub $scheduler: $scheduler_type,)*
+            $($(#[$added_meta])* pub $added: $added_type,)*
             $($(#[$indicator_meta])* pub $indicator: $indicator_type,)*
             /// The settings event the scheduler's values come from; None for the defaults.
             pub scheduler_event_id: Option<String>,
@@ -49,26 +55,29 @@ macro_rules! settings_table {
         #[derive(Clone, Debug, Default, PartialEq)]
         pub struct SettingsChange {
             $(pub $scheduler: Option<$scheduler_type>,)*
+            $(pub $added: Option<$added_type>,)*
             $(pub $indicator: Option<$indicator_type>,)*
         }
 
         /// Every setting's name, as `EventSettings`, the CLI's flags and the app's DTOs spell it, in table order.
-        pub const SETTINGS_NAMES: &[&str] = &[$(stringify!($scheduler),)* $(stringify!($indicator),)*];
+        pub const SETTINGS_NAMES: &[&str] = &[$(stringify!($scheduler),)* $(stringify!($added),)* $(stringify!($indicator),)*];
 
         impl Settings {
             pub fn defaults() -> Settings {
                 Settings {
                     $($scheduler: $scheduler_default,)*
+                    $($added: $added_default,)*
                     $($indicator: $indicator_default,)*
                     scheduler_event_id: None,
                     indicator_event_id: None,
                 }
             }
 
-            /// These settings with the scheduler's values an event states.
+            /// These settings with the scheduler's values an event states, a value added later that it leaves out taking this version's default.
             fn scheduler_from(&self, event: &EventSettings) -> Settings {
                 Settings {
                     $($scheduler: event.$scheduler,)*
+                    $($added: event.$added.clone().unwrap_or($added_default),)*
                     ..self.clone()
                 }
             }
@@ -85,6 +94,7 @@ macro_rules! settings_table {
             pub fn changed(&self, change: &SettingsChange) -> Settings {
                 Settings {
                     $($scheduler: change.$scheduler.unwrap_or(self.$scheduler),)*
+                    $($added: change.$added.clone().unwrap_or_else(|| self.$added.clone()),)*
                     $($indicator: change.$indicator.unwrap_or(self.$indicator),)*
                     scheduler_event_id: None,
                     indicator_event_id: None,
@@ -95,6 +105,7 @@ macro_rules! settings_table {
             pub(crate) fn event(&self) -> EventSettings {
                 EventSettings {
                     $($scheduler: self.$scheduler,)*
+                    $($added: Some(self.$added.clone()),)*
                     $($indicator: Some(self.$indicator),)*
                     client: None::<EventClient>,
                     extra: Default::default(),
@@ -105,6 +116,7 @@ macro_rules! settings_table {
             pub fn values(&self) -> Vec<(&'static str, String)> {
                 vec![
                     $((stringify!($scheduler), self.$scheduler.to_string()),)*
+                    $((stringify!($added), self.$added.to_string()),)*
                     $((stringify!($indicator), self.$indicator.to_string()),)*
                 ]
             }
@@ -117,6 +129,10 @@ settings_table! {
         recall_threshold: f32 = SETTINGS_RECALL_THRESHOLD_DEFAULT,
         reshow_gap_ms: i64 = SETTINGS_RESHOW_GAP_MS_DEFAULT,
     }
+    scheduler_added {
+        /// How a new card's confirmation delay is chosen: randomised per card, or fixed. The setting in force at each decision governs; under `randomised` a card's delay is its own draw (`scheduler::scheduler_confirm_draw`), so it is the same each time the setting is `randomised`.
+        learning_confirm: EventLearningConfirm = SETTINGS_LEARNING_CONFIRM_DEFAULT,
+    }
     indicator {
         /// The least amount of work, in minutes, worth sitting down for.
         amount_min_minutes: f64 = SETTINGS_AMOUNT_MIN_MINUTES_DEFAULT,
@@ -124,7 +140,7 @@ settings_table! {
         amount_max_minutes: f64 = SETTINGS_AMOUNT_MAX_MINUTES_DEFAULT,
         /// The urgent cut-off for memory saved per minute, as a multiple of the indicator's reference rate.
         urgent_reference_multiple: f64 = SETTINGS_URGENT_REFERENCE_MULTIPLE_DEFAULT,
-        /// Study minutes per rolling 24 hours.
+        /// Study minutes per rolling 24 hours; 0 for no new cards by themselves.
         daily_target_minutes: f64 = SETTINGS_DAILY_TARGET_MINUTES_DEFAULT,
         /// The cut-offs of the model's estimate of work efficiency: good above fair above low.
         efficiency_good: f64 = SETTINGS_EFFICIENCY_GOOD_DEFAULT,
@@ -150,8 +166,8 @@ impl Settings {
     /// Whether this version's scheduler can use the scheduler's values.
     pub fn scheduler_check(&self) -> Result<(), String> {
         SchedulerPaced::new(self.recall_threshold, self.reshow_gap_ms)
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        self.learning_confirm.known()
     }
 
     /// Whether this version can use the indicator's values.
@@ -162,6 +178,13 @@ impl Settings {
                     "{what} must be a positive number of minutes, got {minutes}"
                 ));
             }
+        }
+        // No target is a target of 0: no new cards by themselves.
+        let target = self.daily_target_minutes;
+        if !(target.is_finite() && target >= 0.0) {
+            return Err(format!(
+                "the target daily work must be 0 or a positive number of minutes, got {target}"
+            ));
         }
         if self.amount_min_minutes > self.amount_max_minutes {
             return Err(format!(
@@ -192,6 +215,17 @@ impl Settings {
     pub fn write_check(&self) -> Result<(), String> {
         self.scheduler_check()?;
         self.indicator_check()?;
+        let target = self.daily_target_minutes;
+        if target > 0.0 && target < SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES {
+            return Err(format!(
+                "the target daily work must be 0 (no new cards by themselves) or at least {SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES} minutes, a new card's first day; got {target}"
+            ));
+        }
+        if target > SETTINGS_MINUTES_WRITE_MAX {
+            return Err(format!(
+                "the target daily work must be at most {SETTINGS_MINUTES_WRITE_MAX} minutes (a day), got {target}"
+            ));
+        }
         for (what, minutes) in self.indicator_minutes() {
             if minutes > SETTINGS_MINUTES_WRITE_MAX {
                 return Err(format!(
@@ -202,11 +236,10 @@ impl Settings {
         Ok(())
     }
 
-    fn indicator_minutes(&self) -> [(&'static str, f64); 3] {
+    fn indicator_minutes(&self) -> [(&'static str, f64); 2] {
         [
             ("the minimum amount", self.amount_min_minutes),
             ("the maximum amount", self.amount_max_minutes),
-            ("the target daily work", self.daily_target_minutes),
         ]
     }
 

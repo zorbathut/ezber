@@ -3,8 +3,11 @@ import type { Status, StatusModel, StatusModelComparison, StatusModelFingerprint
 import {
   durationText,
   homeNotices,
+  homeWakeAtMs,
   importPathInitial,
+  intakeText,
   latestOnly,
+  learnersText,
   lossAgainstText,
   modelChangeTexts,
   modelChoiceText,
@@ -20,9 +23,10 @@ import {
   timeLocalText,
 } from "./home-model";
 
-const SETTINGS = {
+const SETTINGS: StatusSettings = {
   recall_threshold: 0.85,
   reshow_gap_ms: 60_000,
+  learning_confirm: "randomised",
   amount_min_minutes: 2,
   amount_max_minutes: 30,
   urgent_reference_multiple: 1.5,
@@ -48,7 +52,17 @@ const STATUS: Status = {
   notices: [],
   events_unknown: 0,
   events_unreadable: [],
-  outlook: { kind: "nothing", now_ms: 0, eligible: 0, new_available: 0, lapse_returns_pending: 0, anomalies: [], cards_excluded: 0 },
+  outlook: {
+    kind: "nothing",
+    now_ms: 0,
+    eligible: 0,
+    new_available: 0,
+    lapse_returns_pending: 0,
+    learners: { on_offer: 0, waiting: 0 },
+    intake: { study_minutes: 0, target_minutes: 20, learning_cards: 0, learning_minutes: 0, admitted: true, new_fit: 0 },
+    anomalies: [],
+    cards_excluded: 0,
+  },
 };
 
 describe("the settings form", () => {
@@ -62,6 +76,18 @@ describe("the settings form", () => {
     );
     expect(SETTINGS_FIELDS.map((field) => field.key).sort()).toEqual(keys.sort());
     expect(new Set(SETTINGS_FIELDS.map((field) => field.label)).size).toBe(SETTINGS_FIELDS.length);
+  });
+
+  it("offers the confirmation delay as a choice of the core's words, and sends it only when changed", () => {
+    const field = SETTINGS_FIELDS.find((candidate) => candidate.key === "learning_confirm");
+    expect(field?.kind).toBe("choice");
+    const choices = field?.kind === "choice" ? field.choices.map((choice) => choice.value) : [];
+    expect([...choices].sort()).toEqual(["10m", "1m", "randomised"]);
+    expect(field?.kind === "choice" && new Set(field.choices.map((choice) => choice.label)).size).toBe(choices.length);
+    expect(texts.learning_confirm).toBe("randomised");
+    expect(changed("learning_confirm", "10m")).toEqual({ ok: true, request: { learning_confirm: "10m" } });
+    const refused = changed("learning_confirm", "5m");
+    expect(refused.ok).toBe(false);
   });
 
   it("sends only what changed, each in the unit the core keeps it in", () => {
@@ -86,6 +112,7 @@ describe("the settings form", () => {
       ["amount_max_minutes", "-1"],
       ["urgent_reference_multiple", "0"],
       ["daily_target_minutes", "twenty"],
+      ["daily_target_minutes", "-1"],
       ["efficiency_good", "0"],
       ["efficiency_fair", "x"],
     ] as const) {
@@ -135,6 +162,8 @@ describe("the home screen's figures", () => {
         eligible: 0,
         new_available: 0,
         lapse_returns_pending: 0,
+        learners: { on_offer: 0, waiting: 0 },
+        intake: { study_minutes: 0, target_minutes: 20, learning_cards: 0, learning_minutes: 0, admitted: true, new_fit: 0 },
         cards_excluded: 0,
         anomalies: [{ card_id: "anki:3", kind: "review-after-now", time_ms: 2, now_ms: 1 }],
       },
@@ -257,3 +286,46 @@ describe("the model's description", () => {
     expect(modelChangeTexts({ ...COMPARISON, first_good_due_change_large: true })).toHaveLength(3);
   });
 });
+
+describe("what the outlook says about learners and the day's target", () => {
+  const intake = { study_minutes: 3, target_minutes: 20, learning_cards: 2, learning_minutes: 0.6, admitted: true, new_fit: 5 };
+  const now = Date.UTC(2026, 10, 11, 12);
+
+  it("says how many learners wait and when the first comes, and nothing when none waits", () => {
+    expect(learnersText({ on_offer: 0, waiting: 0 }, now)).toBeUndefined();
+    const one = learnersText({ on_offer: 0, waiting: 1, first_at_ms: now + 60_000 }, now);
+    const two = learnersText({ on_offer: 1, waiting: 2, first_at_ms: now }, now);
+    expect(one).toBeDefined();
+    expect(two).toBeDefined();
+    expect(one).not.toBe(two);
+  });
+
+  it("says why new cards do not come by themselves, and nothing when they do or none is left", () => {
+    expect(intakeText(intake, 3, now)).toBeUndefined();
+    const used = intakeText({ ...intake, admitted: false, new_fit: 0, admits_at_ms: now + 3_600_000 }, 3, now);
+    const small = intakeText({ ...intake, admitted: false, new_fit: 0, target_minutes: 0.65, study_minutes: 0.1 }, 3, now);
+    const none = intakeText({ ...intake, admitted: false, new_fit: 0, target_minutes: 0 }, 3, now);
+    for (const text of [used, small, none]) {
+      expect(text).toBeDefined();
+    }
+    expect(new Set([used, small, none]).size).toBe(3);
+    expect(intakeText({ ...intake, admitted: false, new_fit: 0, admits_at_ms: now + 1 }, 0, now), "no new card left to hold back").toBeUndefined();
+  });
+
+  it("wakes Home when the next card comes, whether something is ready now or nothing is", () => {
+    const base = { now_ms: now, eligible: 3, new_available: 0, anomalies: [], cards_excluded: 0, learners: { on_offer: 0, waiting: 1 }, intake };
+    expect(homeWakeAtMs({ ...base, kind: "ready", ready: 1, returning_next_at_ms: now + 60_000 })).toBe(now + 60_000);
+    expect(homeWakeAtMs({ ...base, kind: "ready", ready: 1 })).toBeUndefined();
+    expect(homeWakeAtMs({ ...base, kind: "nothing", lapse_returns_pending: 0, next_at_ms: now + 5 })).toBe(now + 5);
+    expect(homeWakeAtMs({ kind: "unavailable", error: { kind: "user", code: "model-none", message: "m" } })).toBeUndefined();
+  });
+
+  it("lets the target daily work be 0, which the core takes as no new cards by themselves", () => {
+    expect(changedTarget("0")).toEqual({ ok: true, request: { daily_target_minutes: 0 } });
+  });
+});
+
+function changedTarget(text: string) {
+  const current = { ...STATUS.settings };
+  return settingsParse({ ...settingsTexts(current), daily_target_minutes: text }, current);
+}

@@ -36,6 +36,7 @@ const STATUS: Status = {
   settings: {
     recall_threshold: 0.85,
     reshow_gap_ms: 60000,
+    learning_confirm: "randomised",
     amount_min_minutes: 2,
     amount_max_minutes: 30,
     urgent_reference_multiple: 1.5,
@@ -82,7 +83,14 @@ describe("the IPC boundary", () => {
       { kind: "presented", card: { ...CARD, ready: "3" } },
       { kind: "presented", card: { ...CARD, pick: "random" } },
       { kind: "elsewhere" },
-      { kind: "nothing", new_available: 0, lapse_returns_pending: 0, next_at_ms: null },
+      {
+        kind: "nothing",
+        new_available: 0,
+        lapse_returns_pending: 0,
+        learners: { on_offer: 0, waiting: 0 },
+        intake: { study_minutes: 0, target_minutes: 20, learning_cards: 0, learning_minutes: 0, admitted: true, new_fit: 0 },
+        next_at_ms: null,
+      },
     ];
     for (const value of accepted) {
       await expect(ipcCreate(invokeReturning(value))("review_next", null)).resolves.toEqual(value);
@@ -95,18 +103,32 @@ describe("the IPC boundary", () => {
 
   it("requires why a card was picked, from the closed set of reasons, and the lapse returns waiting when there is nothing", async () => {
     const { reason: _reason, ...withoutReason } = CARD;
-    for (const reason of ["lapse-return", "due", "new", "ahead"]) {
+    for (const reason of ["lapse-return", "learning", "learning-confirm", "learning-followup", "due", "new", "ahead"]) {
       const value = { kind: "presented", card: { ...CARD, reason } };
       await expect(ipcCreate(invokeReturning(value))("review_ahead", null)).resolves.toEqual(value);
     }
-    const nothing = { kind: "nothing", new_available: 0, next_at_ms: 5, lapse_returns_pending: 1, lapse_return_first_at_ms: 5 };
+    const nothing = {
+      kind: "nothing",
+      new_available: 0,
+      next_at_ms: 5,
+      lapse_returns_pending: 1,
+      lapse_return_first_at_ms: 5,
+      learners: { on_offer: 0, waiting: 2, first_at_ms: 7 },
+      intake: { study_minutes: 0, target_minutes: 20, learning_cards: 0, learning_minutes: 0, admitted: true, new_fit: 0 },
+    };
     await expect(ipcCreate(invokeReturning(nothing))("review_next", null)).resolves.toEqual(nothing);
     const { lapse_returns_pending: _pending, ...withoutPending } = nothing;
+    const { learners: _learners, ...withoutLearners } = nothing;
+    const { intake: _intake, ...withoutIntake } = nothing;
     for (const value of [
       { kind: "presented", card: withoutReason },
-      { kind: "presented", card: { ...CARD, reason: "learning" } },
+      { kind: "presented", card: { ...CARD, reason: "relearning" } },
       withoutPending,
+      withoutLearners,
       { ...nothing, lapse_return_first_at_ms: null },
+      { ...nothing, learners: { on_offer: 0, waiting: 2, first_at_ms: null } },
+      withoutIntake,
+      { ...nothing, intake: { ...nothing.intake, admitted: "no" } },
     ]) {
       await expect(ipcCreate(invokeReturning(value))("review_ahead", null), JSON.stringify(value)).rejects.toBeInstanceOf(ErrorBoundary);
     }
@@ -129,6 +151,17 @@ describe("the IPC boundary", () => {
     await expect(ipcCreate(invokeReturning({ kind: "previous", previous: unmarked }))("review_previous", null)).rejects.toBeInstanceOf(ErrorBoundary);
     const { efficiency_low: _low, ...settings } = STATUS.settings;
     await expect(ipcCreate(invokeReturning({ ...STATUS, settings }))("status", null)).rejects.toBeInstanceOf(ErrorBoundary);
+  });
+
+  it("requires the confirmation setting, as one of its three words", async () => {
+    for (const word of ["randomised", "1m", "10m"]) {
+      const value = { ...STATUS, settings: { ...STATUS.settings, learning_confirm: word } };
+      await expect(ipcCreate(invokeReturning(value))("status", null)).resolves.toEqual(value);
+    }
+    const { learning_confirm: _confirm, ...without } = STATUS.settings;
+    for (const settings of [without, { ...STATUS.settings, learning_confirm: "5m" }]) {
+      await expect(ipcCreate(invokeReturning({ ...STATUS, settings }))("status", null), JSON.stringify(settings)).rejects.toBeInstanceOf(ErrorBoundary);
+    }
   });
 
   it("turns an error report into a typed error and anything else into a boundary error", async () => {

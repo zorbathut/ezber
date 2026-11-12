@@ -1,11 +1,14 @@
-//! The session's live state is a cache of what the log says: after any sequence of steps (grades marked as guesses or not, stuck presses, abandonments at every phase, corrections of the grade, the mark or both, lapses and their returns, working ahead, clock jumps forward and back by days or minutes, imports, settings and handover refreshes), it equals the state a fresh session builds from the log, and a fresh session can always schedule.
+//! The session's live state is a cache of what the log says: after any sequence of steps (grades marked as guesses or not, stuck presses, abandonments at every phase, corrections of the grade, the mark or both, lapses and their returns, first days with their re-shows, confirmations and holds, the confirmation delay randomised or fixed, study time against a target that holds new cards back, scripted reviews, working ahead, clock jumps forward and back by days or minutes, imports, settings and handover refreshes), it equals the state a fresh session builds from the log, and a fresh session can always schedule.
 
 mod support;
 
-use ezber_core::event::{EventBody, EventFocusLapse, EventRevealButton, EventSchedulerReason};
+use ezber_core::event::{
+    EventBody, EventFocusLapse, EventLearningConfirm, EventRevealButton, EventSchedulerReason,
+};
 use ezber_core::history::Grade;
-use ezber_core::scheduler::SchedulerAsk;
+use ezber_core::scheduler::{SchedulerAsk, SchedulerWait};
 use ezber_core::session::{Session, SessionNext};
+use ezber_core::settings::SettingsChange;
 use ezber_core::{Error, ErrorUser};
 use support::{
     AnkiFixture, FIXTURE_DECK_TURKISH, REVIEW_CARD_LEARNED, REVIEW_CARD_SUSPENDED,
@@ -60,6 +63,16 @@ struct Reached {
     ahead: u64,
     /// Corrections that started or ended a pending lapse return.
     corrections_lapse: u64,
+    /// Reviews of learners and of confirmations; decisions that found a card held after its confirmation, or new cards held back by the intake; reviews written with an assignment.
+    learning: u64,
+    learning_confirm: u64,
+    learning_followup: u64,
+    followup_offered: u64,
+    held: u64,
+    intake_closed: u64,
+    assigned: u64,
+    /// Decisions made with study counted against the target.
+    studied: u64,
 }
 
 fn lapse_returns_pending(session: &mut Session) -> usize {
@@ -79,7 +92,7 @@ fn run(seed: u64, steps: usize) -> Reached {
     let mut fixture = AnkiFixture::review_deck();
     let mut reached = Reached::default();
     for step in 0..steps {
-        let action = rng.below(22);
+        let action = rng.below(24);
         let label = format!("seed {seed} step {step} action {action}");
         match action {
             0 | 1 => acceptable(session.review_next(), &label),
@@ -133,9 +146,11 @@ fn run(seed: u64, steps: usize) -> Reached {
                     }
                 }
             }
-            10 => scene
+            // Days now and then, for lapses; otherwise up to a minute and a half, for a first day's steps.
+            10 if rng.below(4) == 0 => scene
                 .clock
                 .advance(1_000 * (1 + rng.below(10 * 86_400) as i64)),
+            10 => scene.clock.advance(1_000 * (1 + rng.below(90) as i64)),
             11 => scene
                 .clock
                 .advance(-1_000 * (1 + rng.below(2 * 86_400) as i64)),
@@ -169,16 +184,29 @@ fn run(seed: u64, steps: usize) -> Reached {
             14 => {
                 let threshold = [0.5, 0.85, 0.95][rng.below(3) as usize];
                 let gap = [0, 60_000, 3_600_000][rng.below(3) as usize];
+                let confirm = [
+                    EventLearningConfirm::Randomised,
+                    EventLearningConfirm::Fixed1m,
+                    EventLearningConfirm::Fixed10m,
+                ][rng.below(3) as usize]
+                    .clone();
+                let target = [0.0, 2.0, 20.0, 60.0][rng.below(4) as usize];
                 session
-                    .settings_set(&support::settings_scheduler(Some(threshold), Some(gap)))
+                    .settings_set(&SettingsChange {
+                        learning_confirm: Some(confirm),
+                        daily_target_minutes: Some(target),
+                        ..support::settings_scheduler(Some(threshold), Some(gap))
+                    })
                     .unwrap();
             }
             15 => {
                 session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
             }
             16 => acceptable(session.review_ahead(), &label),
-            // Minutes, around a lapse's return.
-            17 => scene.clock.advance(60_000 * (1 + rng.below(15) as i64)),
+            // Minutes, around a lapse's return or a confirmation; hours, around a hold.
+            17 | 21 => scene.clock.advance(60_000 * (1 + rng.below(15) as i64)),
+            19 => scene.clock.advance(3_600_000 * (6 + rng.below(8) as i64)),
+            20 => session.scripted_set(rng.below(4) == 0),
             // A whole review, from whichever ask, so that cards get learned, lapse and return.
             _ => {
                 let next = match rng.below(3) {
@@ -188,6 +216,8 @@ fn run(seed: u64, steps: usize) -> Reached {
                 };
                 if let Ok(SessionNext::Presented(_)) = next {
                     session.review_shown(1).unwrap();
+                    // Time to think, which counts as study (up to a minute) unless the review is scripted.
+                    scene.clock.advance(1_000 * rng.below(90) as i64);
                     session
                         .review_reveal(EventRevealButton::Show, 2, Vec::new())
                         .unwrap();
@@ -204,6 +234,39 @@ fn run(seed: u64, steps: usize) -> Reached {
             Vec::<String>::new(),
             "{label}: the live state drifted from the log"
         );
+        if let Ok(outlook) = session.peek(SchedulerAsk::Next) {
+            let survey = &outlook.decision.survey;
+            reached.intake_closed += u64::from(!survey.intake.admitted);
+            reached.studied += u64::from(survey.intake.study_minutes > 0.0);
+            reached.held += u64::from(
+                survey
+                    .waiting
+                    .iter()
+                    .any(|waiting| matches!(waiting.wait, SchedulerWait::LearningHold { .. })),
+            );
+            reached.followup_offered += survey
+                .offered_count(ezber_core::scheduler::SchedulerReason::LearningFollowup)
+                as u64;
+        }
+    }
+    // Then, past any hold, a few of the scheduler's own picks, so that cards held after their confirmation come back for their follow-ups.
+    acceptable(session.review_abandon(None, Vec::new()), "the end");
+    scene.clock.advance(13 * 3_600_000);
+    for step in 0..4 {
+        if let Ok(SessionNext::Presented(_)) = session.review_next() {
+            session.review_shown(1).unwrap();
+            session
+                .review_reveal(EventRevealButton::Show, 2, Vec::new())
+                .unwrap();
+            session
+                .review_grade(grade(&mut rng), false, 3, 4, Vec::new())
+                .unwrap();
+        }
+        assert_eq!(
+            session.live_verify().unwrap(),
+            Vec::<String>::new(),
+            "seed {seed}, after the end, step {step}: the live state drifted from the log"
+        );
     }
     let phase = session.phase();
     reached.reviews_guessed = session.status().unwrap().reviews_guessed;
@@ -212,8 +275,12 @@ fn run(seed: u64, steps: usize) -> Reached {
             match review.scheduler.pick_reason {
                 Some(EventSchedulerReason::LapseReturn) => reached.lapse_returns += 1,
                 Some(EventSchedulerReason::Ahead) => reached.ahead += 1,
+                Some(EventSchedulerReason::Learning) => reached.learning += 1,
+                Some(EventSchedulerReason::LearningConfirm) => reached.learning_confirm += 1,
+                Some(EventSchedulerReason::LearningFollowup) => reached.learning_followup += 1,
                 _ => {}
             }
+            reached.assigned += u64::from(review.scheduler.assignment.is_some());
         }
     }
     let mut fresh = Session::new(
@@ -233,15 +300,34 @@ fn run(seed: u64, steps: usize) -> Reached {
 fn live_state_always_equals_a_fresh_build_from_the_log() {
     let mut total = Reached::default();
     for seed in 1..=40 {
-        let reached = run(seed, 80);
+        let reached = run(seed, 120);
         total.reviews_guessed += reached.reviews_guessed;
         total.lapse_returns += reached.lapse_returns;
         total.ahead += reached.ahead;
         total.corrections_lapse += reached.corrections_lapse;
+        total.learning += reached.learning;
+        total.learning_confirm += reached.learning_confirm;
+        total.learning_followup += reached.learning_followup;
+        total.followup_offered += reached.followup_offered;
+        total.held += reached.held;
+        total.intake_closed += reached.intake_closed;
+        total.assigned += reached.assigned;
+        total.studied += reached.studied;
     }
     eprintln!(
-        "reached: {} guessed, {} lapse returns, {} ahead, {} corrections starting or ending a return",
-        total.reviews_guessed, total.lapse_returns, total.ahead, total.corrections_lapse
+        "reached: {} guessed, {} lapse returns, {} ahead, {} corrections starting or ending a return, {} learning, {} confirmations, {} follow-ups ({} decisions with one on offer), {} decisions with a card held, {} with the intake closed, {} with study counted, {} reviews with an assignment",
+        total.reviews_guessed,
+        total.lapse_returns,
+        total.ahead,
+        total.corrections_lapse,
+        total.learning,
+        total.learning_confirm,
+        total.learning_followup,
+        total.followup_offered,
+        total.held,
+        total.intake_closed,
+        total.studied,
+        total.assigned
     );
     assert!(
         total.reviews_guessed > 0,
@@ -253,4 +339,21 @@ fn live_state_always_equals_a_fresh_build_from_the_log() {
         total.corrections_lapse > 0,
         "the steps corrected lapses into being and out"
     );
+    assert!(total.learning > 0, "the steps reviewed learners");
+    assert!(
+        total.learning_confirm > 0,
+        "the steps reviewed confirmations"
+    );
+    assert!(
+        total.held > 0,
+        "the steps held cards after their confirmation"
+    );
+    // Follow-ups are reviewed in `session_first_day`; here it is enough that the live state carries cards through the end of their hold.
+    assert!(
+        total.followup_offered > 0,
+        "the steps brought follow-ups on offer"
+    );
+    assert!(total.intake_closed > 0, "the steps closed the intake");
+    assert!(total.studied > 0, "the steps counted study");
+    assert!(total.assigned > 0, "the steps recorded assignments");
 }

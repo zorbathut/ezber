@@ -80,6 +80,11 @@ export type ImportSnapshot = "new" | "existing" | "replaced";
 export type ImportSummary = { event_id: string, time_ms: number, source_path: string, snapshot_sha256: string, rows_cards: number, rows_notes: number, rows_revlog: number, revlog_new: number, revlog_changed: number, revlog_vanished: number, revlog_reappeared: number, media_dir?: string, media_dir_present?: boolean, media_files?: number, media_referenced?: number, media_missing?: number, media_skipped?: number, media_stored_new?: number, cards_unsupported?: number, conflicts_kept?: number, conflicts_dropped?: number, handover_cards_left?: number, handover_decks_missing?: number, };
 
 /**
+ * How a new card's confirmation delay is chosen (`ezber_core::event::EventLearningConfirm`): randomised per card, or fixed at a minute or ten. A closed set: the settings in force hold only words this version knows.
+ */
+export type LearningConfirm = "randomised" | "1m" | "10m";
+
+/**
  * Why a media folder entry was not stored. `unknown` is a kind a later version recorded; the manifest reader does not keep its word.
  */
 export type MediaSkipKind = "symlink" | "directory" | "other" | "name-not-utf8" | "unknown";
@@ -105,6 +110,16 @@ export type ModelKind = "recall-keeps-falling" | "recall-levels-off" | { "other"
  * Where the model's parameters came from. `other` carries a word a later version wrote, as the log keeps it.
  */
 export type ModelSource = "fit" | "frozen-file" | "default" | { "other": string };
+
+/**
+ * The day's target and what holds new cards back (`ezber_core::scheduler::SchedulerIntakeState`): study minutes in the last 24 hours, the minutes the cards in their first day still cost, whether new cards come by themselves, how many fit, and when they come again if not now.
+ */
+export type OutlookIntake = { study_minutes: number, target_minutes: number, learning_cards: number, learning_minutes: number, admitted: boolean, new_fit: number, admits_at_ms?: number, };
+
+/**
+ * Learners not yet reviewed (`ezber_core::scheduler::SchedulerLearners`): re-shows, confirmations and follow-ups on offer, re-shows and confirmations waiting, and the earliest moment one is on offer.
+ */
+export type OutlookLearners = { on_offer: number, waiting: number, first_at_ms?: number, };
 
 /**
  * "Show answer" (an unaided attempt) or "I'm stuck".
@@ -141,7 +156,7 @@ question_document: string, question_sounds: Array<MediaSound>, pick: ReviewPick,
  */
 predicted_recall?: number, rank?: number, 
 /**
- * Cards ready for review at the decision: lapse returns and due cards on offer, as Home counts them.
+ * Cards ready for review at the decision: lapse returns, learners and due cards on offer, as Home counts them.
  */
 ready: number, 
 /**
@@ -182,7 +197,7 @@ answered_ms: number,
  */
 guessed: boolean, focus_lapses: Array<FocusLapse>, };
 
-export type ReviewNext = { "kind": "presented", card: ReviewCard, } | { "kind": "nothing", next_at_ms?: number, new_available: number, lapse_returns_pending: number, lapse_return_first_at_ms?: number, };
+export type ReviewNext = { "kind": "presented", card: ReviewCard, } | { "kind": "nothing", next_at_ms?: number, new_available: number, lapse_returns_pending: number, lapse_return_first_at_ms?: number, learners: OutlookLearners, intake: OutlookIntake, };
 
 /**
  * Whether the scheduler picked a card to review or a new one.
@@ -218,7 +233,7 @@ guessed: boolean, };
 /**
  * Why the card was picked. A closed set: the scheduler computes it now, so no word from the log reaches it.
  */
-export type ReviewReason = "lapse-return" | "due" | "new" | "ahead";
+export type ReviewReason = "lapse-return" | "learning" | "learning-confirm" | "learning-followup" | "due" | "new" | "ahead";
 
 export type ReviewRevealRequest = { button: RevealButton, 
 /**
@@ -255,7 +270,7 @@ name: string, };
 /**
  * New settings; a value left out keeps its current one.
  */
-export type SettingsSetRequest = { recall_threshold?: number, reshow_gap_ms?: number, amount_min_minutes?: number, amount_max_minutes?: number, urgent_reference_multiple?: number, daily_target_minutes?: number, efficiency_good?: number, efficiency_fair?: number, efficiency_low?: number, };
+export type SettingsSetRequest = { recall_threshold?: number, reshow_gap_ms?: number, learning_confirm?: LearningConfirm, amount_min_minutes?: number, amount_max_minutes?: number, urgent_reference_multiple?: number, daily_target_minutes?: number, efficiency_good?: number, efficiency_fair?: number, efficiency_low?: number, };
 
 /**
  * Everything the home screen shows.
@@ -384,11 +399,15 @@ comparison?: StatusModelComparison, comparison_problem?: string, };
 /**
  * What the scheduler would do now.
  */
-export type StatusOutlook = { "kind": "unavailable", error: ErrorReport, } | { "kind": "ready", now_ms: number, eligible: number, ready: number, new_available: number, anomalies: Array<SchedulerAnomaly>, cards_excluded: number, } | { "kind": "nothing", now_ms: number, eligible: number, new_available: number, next_at_ms?: number, lapse_returns_pending: number, lapse_return_first_at_ms?: number, anomalies: Array<SchedulerAnomaly>, cards_excluded: number, };
-
-export type StatusSettings = { recall_threshold: number, reshow_gap_ms: number, 
+export type StatusOutlook = { "kind": "unavailable", error: ErrorReport, } | { "kind": "ready", now_ms: number, eligible: number, ready: number, new_available: number, learners: OutlookLearners, intake: OutlookIntake, 
 /**
- * The usefulness indicator's settings (see `ezber_core::settings::Settings`); nothing uses them yet.
+ * When the next returning card not yet on offer comes (a learner, a confirmation, a follow-up, a lapse return): Home reads the status again then.
+ */
+returning_next_at_ms?: number, anomalies: Array<SchedulerAnomaly>, cards_excluded: number, } | { "kind": "nothing", now_ms: number, eligible: number, new_available: number, next_at_ms?: number, lapse_returns_pending: number, lapse_return_first_at_ms?: number, learners: OutlookLearners, intake: OutlookIntake, anomalies: Array<SchedulerAnomaly>, cards_excluded: number, };
+
+export type StatusSettings = { recall_threshold: number, reshow_gap_ms: number, learning_confirm: LearningConfirm, 
+/**
+ * The usefulness indicator's settings (see `ezber_core::settings::Settings`); of them only the target daily work is used yet, to bound how many new cards come by themselves.
  */
 amount_min_minutes: number, amount_max_minutes: number, 
 /**

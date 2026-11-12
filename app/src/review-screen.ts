@@ -9,7 +9,17 @@
 // - Every time sent is the moment of the DOM event (a key or click's `timeStamp`; the frame's load, one animation frame later), not when the handler ran.
 
 import { focusLapsesCreate } from "./focus-lapses";
-import type { EventWritten, MediaSound, RevealButton, ReviewCard, ReviewNext, ReviewPreviousCard } from "./generated/ipc";
+import type {
+  EventWritten,
+  MediaSound,
+  OutlookIntake,
+  OutlookLearners,
+  RevealButton,
+  ReviewCard,
+  ReviewNext,
+  ReviewPreviousCard,
+  ReviewReason,
+} from "./generated/ipc";
 import { type CommandRun, ErrorCommand } from "./ipc";
 import type { SoundPlayer } from "./sound-player";
 
@@ -33,7 +43,14 @@ export type ReviewStateAnswer = {
   readonly guessed: boolean;
 };
 
-export type ReviewStateNothing = { readonly kind: "nothing"; readonly nextAtMs: number | undefined; readonly newAvailable: number };
+/** Nothing due: `nextAtMs` is when anything comes, a learner or lapse return included, which the screen wakes for; `learners` how many cards in their first day wait and when the first comes; `intake` whether the day's target holds new cards back. */
+export type ReviewStateNothing = {
+  readonly kind: "nothing";
+  readonly nextAtMs: number | undefined;
+  readonly newAvailable: number;
+  readonly learners: OutlookLearners;
+  readonly intake: OutlookIntake;
+};
 
 export type ReviewState =
   | { readonly kind: "loading" }
@@ -267,6 +284,27 @@ export function reviewActionLabel(action: ReviewAction, state: ReviewState): str
   }
 }
 
+/** Why the card is up, in words for the header, for a card in its first day; nothing for the other reasons, whose header says enough. */
+export function reviewReasonText(reason: ReviewReason): string | undefined {
+  switch (reason) {
+    case "learning":
+      return "learning";
+    case "learning-confirm":
+      return "confirming";
+    case "learning-followup":
+      return "follow-up";
+    case "lapse-return":
+    case "ahead":
+    case "due":
+    case "new":
+      return undefined;
+    default: {
+      const unknown: never = reason;
+      throw new Error(`unknown reason ${unknown}`);
+    }
+  }
+}
+
 /** What the undo view says was recorded for the previous review. */
 export function reviewPreviousText(previous: ReviewPreviousCard): string {
   const mark = previous.guessed ? " You marked it as a guess." : "";
@@ -420,7 +458,13 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
     deps.sounds.stop();
     lapses.stop();
     if (next.kind === "nothing") {
-      stateSet({ kind: "nothing", nextAtMs: next.next_at_ms, newAvailable: next.new_available });
+      stateSet({
+        kind: "nothing",
+        nextAtMs: next.next_at_ms,
+        newAvailable: next.new_available,
+        learners: next.learners,
+        intake: next.intake,
+      });
       return;
     }
     stateSet({ kind: "question", card: next.card, frame: frame(next.card.question_document), shown: false });

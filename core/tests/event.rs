@@ -120,7 +120,7 @@ fn handover_json() -> Value {
 /// Settings as this version writes them, every field stated.
 fn settings_json() -> Value {
     json!({
-        "recall_threshold": 0.9, "reshow_gap_ms": 30000,
+        "recall_threshold": 0.9, "reshow_gap_ms": 30000, "learning_confirm": "10m",
         "amount_min_minutes": 2.5, "amount_max_minutes": 30.0, "urgent_reference_multiple": 1.5,
         "daily_target_minutes": 20.0, "efficiency_good": 0.9, "efficiency_fair": 0.7, "efficiency_low": 0.4
     })
@@ -131,7 +131,7 @@ fn settings_first_json() -> Value {
     json!({"recall_threshold": 0.9, "reshow_gap_ms": 30000})
 }
 
-/// A review of the paced scheduler: a lapse return picked, every card on offer counted by reason and the first of each listed in offer order, the card assigned to an arm of an experiment (a later stage's), with every one of the scheduler's constants (the learning ones a later stage's).
+/// A review of the paced scheduler: a lapse return picked, every card on offer counted by reason and the first of each listed in offer order, with every one of the scheduler's constants.
 fn review_paced_json() -> Value {
     let mut json = review_json();
     let scheduler = json["scheduler"].as_object_mut().unwrap();
@@ -151,22 +151,17 @@ fn review_paced_json() -> Value {
     );
     scheduler.insert(
         "offered_counts".to_string(),
-        json!({"lapse-return": 1, "due": 2, "new": 1, "ahead": 0}),
+        json!({"lapse-return": 1, "learning": 0, "learning-confirm": 0, "learning-followup": 0, "due": 2, "new": 1, "ahead": 0}),
     );
     scheduler.insert("new_available".to_string(), json!(1));
     scheduler.insert(
         "new_next".to_string(),
         json!([{"card_id": "anki:7", "order": 3}]),
     );
-    scheduler.insert(
-        "assignment".to_string(),
-        json!({"experiment": "learning-confirm-delay", "arm": "confirm-1m", "probability": 0.5, "draw": 0.3125}),
-    );
     for (field, value) in [
         ("lapse_return_ms", json!(600_000)),
         ("lapse_return_showings", json!(30)),
         ("learning_reshow_ms", json!(60_000)),
-        ("learning_confirm_ms", json!(60_000)),
         ("learning_hold_ms", json!(43_200_000)),
         ("ahead_recall_max", json!(0.97)),
         ("due_order", json!("lowest-first")),
@@ -220,9 +215,43 @@ fn paced_with(
         scheduler.insert("rank".to_string(), json!(rank));
     }
     scheduler.insert("candidates".to_string(), candidates);
+    if reason == "new" {
+        scheduler.insert("learning_confirm_ms".to_string(), json!(60_000));
+    }
     scheduler.insert(
         "offered_counts".to_string(),
-        json!({"lapse-return": counts[0], "due": counts[1], "new": counts[2], "ahead": counts[3]}),
+        json!({"lapse-return": counts[0], "learning": 0, "learning-confirm": 0, "learning-followup": 0, "due": counts[1], "new": counts[2], "ahead": counts[3]}),
+    );
+    json
+}
+
+/// A paced review of a confirmation picked first among returning cards of every reason (a learner, a lapse return, another confirmation), listed together in offer order, then a due card; the card assigned to a minute's confirmation by its draw.
+fn review_confirm_json() -> Value {
+    let mut json = review_paced_json();
+    json["card_id"] = json!("anki:3");
+    let scheduler = json["scheduler"].as_object_mut().unwrap();
+    scheduler.insert("pick_reason".to_string(), json!("learning-confirm"));
+    scheduler.insert("predicted_recall".to_string(), json!(0.95));
+    scheduler.insert(
+        "candidates".to_string(),
+        json!([
+            {"card_id": "anki:3", "predicted_recall": 0.95, "reason": "learning-confirm"},
+            {"card_id": "anki:2", "predicted_recall": 0.93, "reason": "lapse-return"},
+            {"card_id": "anki:5", "predicted_recall": 0.4, "reason": "learning"},
+            {"card_id": "anki:6", "predicted_recall": 0.97, "reason": "learning-confirm"},
+            {"card_id": "anki:1", "predicted_recall": 0.5, "reason": "due"}
+        ]),
+    );
+    scheduler.insert(
+        "offered_counts".to_string(),
+        json!({"lapse-return": 1, "learning": 1, "learning-confirm": 2, "learning-followup": 0, "due": 1, "new": 0, "ahead": 0}),
+    );
+    scheduler.insert("learning_confirm_ms".to_string(), json!(60_000));
+    scheduler.remove("new_available");
+    scheduler.remove("new_next");
+    scheduler.insert(
+        "assignment".to_string(),
+        json!({"experiment": "learning-confirm-delay", "arm": "confirm-1m", "probability": 0.5, "draw": 0.3125}),
     );
     json
 }
@@ -329,6 +358,7 @@ fn every_kind() -> Vec<(&'static str, Value)> {
         (EventDeckHandover::KIND, handover_json()),
         (EventSettings::KIND, settings_json()),
         (EventReview::KIND, review_paced_json()),
+        (EventReview::KIND, review_confirm_json()),
         (EventReviewCorrection::KIND, correction_mark_json()),
         (EventModelFit::KIND, model_fit_json()),
         (EventModelFit::KIND, model_fit_fitted_json()),
@@ -499,6 +529,7 @@ fn every_field_of_the_first_version_is_required_unless_absence_means_something()
         "efficiency_good",
         "efficiency_fair",
         "efficiency_low",
+        "learning_confirm",
     ];
     for (kind, json) in every_kind() {
         for field in json.as_object().unwrap().keys() {
@@ -831,7 +862,7 @@ fn settings_numbers_read_back_as_the_same_f32() {
     assert_eq!(settings.recall_threshold, 0.9f32);
     assert_eq!(
         event_payload_write(&settings).unwrap(),
-        r#"{"recall_threshold":0.9,"reshow_gap_ms":30000,"amount_min_minutes":2.5,"amount_max_minutes":30.0,"urgent_reference_multiple":1.5,"daily_target_minutes":20.0,"efficiency_good":0.9,"efficiency_fair":0.7,"efficiency_low":0.4}"#
+        r#"{"recall_threshold":0.9,"reshow_gap_ms":30000,"learning_confirm":"10m","amount_min_minutes":2.5,"amount_max_minutes":30.0,"urgent_reference_multiple":1.5,"daily_target_minutes":20.0,"efficiency_good":0.9,"efficiency_fair":0.7,"efficiency_low":0.4}"#
     );
     // Typed numbers are checked by type only: a gap no version would write still loads.
     assert!(
@@ -899,6 +930,7 @@ fn events_written_before_the_reasons_marks_and_new_settings_load_with_them_absen
         (None, None)
     );
     assert!(settings.extra.is_empty());
+    assert_eq!(settings.learning_confirm, None);
     // This version's writer states why it picked, why each candidate was on offer, the guess mark and every setting.
     writer_refuses(EventReview::KIND, old_review);
     let mut no_candidate_reason = review_json();
@@ -912,6 +944,7 @@ fn events_written_before_the_reasons_marks_and_new_settings_load_with_them_absen
     writer_refuses(EventReview::KIND, unmarked);
     writer_refuses(EventSettings::KIND, settings_first_json());
     for field in [
+        "learning_confirm",
         "amount_min_minutes",
         "amount_max_minutes",
         "urgent_reference_multiple",
@@ -1048,7 +1081,7 @@ fn the_candidates_can_list_every_card_on_offer_new_ones_without_a_prediction() {
 #[test]
 fn an_assignment_states_its_experiment_arm_probability_and_draw_in_range() {
     for field in ["experiment", "arm", "probability", "draw"] {
-        let mut partial = review_paced_json();
+        let mut partial = review_confirm_json();
         partial["scheduler"]["assignment"]
             .as_object_mut()
             .unwrap()
@@ -1057,16 +1090,20 @@ fn an_assignment_states_its_experiment_arm_probability_and_draw_in_range() {
         writer_refuses(EventReview::KIND, partial);
     }
     for (field, value, allowed) in [
-        ("probability", json!(1.0), true),
+        ("probability", json!(0.5), true),
+        ("probability", json!(1.0), false),
         ("probability", json!(0.0), false),
         ("probability", json!(1.5), false),
         ("draw", json!(0.0), true),
+        ("draw", json!(0.4999), true),
+        ("draw", json!(0.5), false),
         ("draw", json!(1.0), false),
         ("draw", json!(-0.1), false),
         ("experiment", json!("hint-timing"), false),
         ("arm", json!("confirm-3m"), false),
+        ("arm", json!("confirm-10m"), false),
     ] {
-        let mut review = review_paced_json();
+        let mut review = review_confirm_json();
         review["scheduler"]["assignment"][field] = value;
         assert_eq!(
             written_ok(EventReview::KIND, &review),
@@ -1075,7 +1112,7 @@ fn an_assignment_states_its_experiment_arm_probability_and_draw_in_range() {
         );
     }
     // Words a later version adds, and fields it adds to the assignment, are kept.
-    let mut later = review_paced_json();
+    let mut later = review_confirm_json();
     later["scheduler"]["assignment"]["experiment"] = json!("hint-timing");
     later["scheduler"]["assignment"]["arm"] = json!("hint-late");
     later["scheduler"]["assignment"]["stratum"] = json!("deck-3");
@@ -1145,7 +1182,8 @@ fn settings_out_of_range_load_and_only_the_writer_refuses_them() {
         ("amount_max_minutes", json!(-1.0)),
         ("amount_max_minutes", json!(1.0)),
         ("urgent_reference_multiple", json!(0.0)),
-        ("daily_target_minutes", json!(0.0)),
+        ("daily_target_minutes", json!(0.5)),
+        ("daily_target_minutes", json!(-1.0)),
         ("efficiency_good", json!(0.7)),
         ("efficiency_fair", json!(0.95)),
         ("efficiency_low", json!(0.0)),
@@ -1169,6 +1207,12 @@ fn settings_out_of_range_load_and_only_the_writer_refuses_them() {
         );
         settings[field] = json!(1_441.0);
         writer_refuses(EventSettings::KIND, settings);
+    }
+    // No target at all: no new cards by themselves. And exactly one first day's worth.
+    for target in [0.0, 0.65] {
+        let mut settings = settings_json();
+        settings["daily_target_minutes"] = json!(target);
+        assert!(written_ok(EventSettings::KIND, &settings), "{target}");
     }
     let mut equal = settings_json();
     equal["amount_min_minutes"] = json!(30.0);
@@ -1315,9 +1359,43 @@ fn a_paced_record_refuses_what_the_paced_scheduler_never_writes() {
                 .unwrap()
                 .remove("ahead");
         }),
-        ("a reason without a count", |json| {
+        ("a learner listed that the counts do not have", |json| {
+            json["scheduler"]["candidates"]
+                .as_array_mut()
+                .unwrap()
+                .insert(
+                    1,
+                    json!({"card_id": "anki:7", "predicted_recall": 0.9, "reason": "learning"}),
+                );
+        }),
+        ("a reason the paced scheduler does not count", |json| {
             json["scheduler"]["candidates"][3] =
-                json!({"card_id": "anki:7", "predicted_recall": 0.9, "reason": "learning"});
+                json!({"card_id": "anki:7", "predicted_recall": 0.9, "reason": "probe"});
+        }),
+        ("no learning count", |json| {
+            json["scheduler"]["offered_counts"]
+                .as_object_mut()
+                .unwrap()
+                .remove("learning-confirm");
+        }),
+        ("no learning re-show", |json| {
+            json["scheduler"]
+                .as_object_mut()
+                .unwrap()
+                .remove("learning_reshow_ms");
+        }),
+        (
+            "a confirmation delay on a lapse return, which has none of its own",
+            |json| json["scheduler"]["learning_confirm_ms"] = json!(60_000),
+        ),
+        ("no learning hold", |json| {
+            json["scheduler"]
+                .as_object_mut()
+                .unwrap()
+                .remove("learning_hold_ms");
+        }),
+        ("an assignment on a lapse return", |json| {
+            json["scheduler"]["assignment"] = json!({"experiment": "learning-confirm-delay", "arm": "confirm-1m", "probability": 0.5, "draw": 0.3125});
         }),
         ("no due order", |json| {
             json["scheduler"]
@@ -1379,12 +1457,217 @@ fn records_written_before_the_counts_load_without_them() {
         (review.scheduler.offered_counts, review.scheduler.place),
         (None, None)
     );
+    // Records written before learners were counted load without their counts.
+    let mut before_learners = review_paced_json();
+    for reason in ["learning", "learning-confirm"] {
+        before_learners["scheduler"]["offered_counts"]
+            .as_object_mut()
+            .unwrap()
+            .remove(reason);
+    }
+    let EventBody::Review(review) =
+        EventBody::parse(EventReview::KIND, &before_learners.to_string()).unwrap()
+    else {
+        panic!("a review")
+    };
+    let counts = review.scheduler.offered_counts.unwrap();
+    assert_eq!(
+        (counts.learning, counts.learning_confirm, counts.due),
+        (None, None, Some(2))
+    );
     // A count a later version adds is kept.
     let mut later = review_paced_json();
-    later["scheduler"]["offered_counts"]["learning"] = json!(4);
+    later["scheduler"]["offered_counts"]["probe"] = json!(4);
     let text = later.to_string();
     assert_eq!(
         serde_json::from_str::<Value>(&rewrite(EventReview::KIND, &text)).unwrap(),
         later
     );
+}
+
+#[test]
+fn returning_cards_of_every_reason_are_listed_together_and_each_counted() {
+    assert!(written_ok(EventReview::KIND, &review_confirm_json()));
+    let mut abandoned = abandoned_json();
+    abandoned["card_id"] = json!("anki:3");
+    abandoned["scheduler"] = review_confirm_json()["scheduler"].clone();
+    assert!(written_ok(EventReviewAbandoned::KIND, &abandoned));
+    // A learner picked first, with the assignment of its own draw; the confirmation delay is the card's.
+    let mut learner = review_confirm_json();
+    learner["card_id"] = json!("anki:5");
+    learner["scheduler"]["pick_reason"] = json!("learning");
+    learner["scheduler"]["predicted_recall"] = json!(0.4);
+    learner["scheduler"]["learning_confirm_ms"] = json!(600_000);
+    learner["scheduler"]["assignment"]["arm"] = json!("confirm-10m");
+    learner["scheduler"]["assignment"]["draw"] = json!(0.75);
+    let candidates = learner["scheduler"]["candidates"].as_array_mut().unwrap();
+    let pick = candidates.remove(2);
+    candidates.insert(0, pick);
+    assert!(written_ok(EventReview::KIND, &learner));
+    // A follow-up picked first, with the card's assignment: the experiment's outcome.
+    let mut follow_up = review_confirm_json();
+    follow_up["scheduler"]["pick_reason"] = json!("learning-followup");
+    follow_up["scheduler"]["candidates"][0]["reason"] = json!("learning-followup");
+    follow_up["scheduler"]["offered_counts"]["learning-confirm"] = json!(1);
+    follow_up["scheduler"]["offered_counts"]["learning-followup"] = json!(1);
+    assert!(written_ok(EventReview::KIND, &follow_up));
+    // With the delay fixed by the setting, no assignment.
+    let mut fixed = learner.clone();
+    fixed["scheduler"]
+        .as_object_mut()
+        .unwrap()
+        .remove("assignment");
+    assert!(written_ok(EventReview::KIND, &fixed));
+    type Edit = fn(&mut Value);
+    let refused: Vec<(&str, Edit)> = vec![
+        ("the pick not first on offer", |json| {
+            let candidates = json["scheduler"]["candidates"].as_array_mut().unwrap();
+            candidates.swap(0, 1);
+        }),
+        ("a due card among the returning ones", |json| {
+            let candidates = json["scheduler"]["candidates"].as_array_mut().unwrap();
+            candidates.swap(3, 4);
+        }),
+        ("a returning card left out", |json| {
+            json["scheduler"]["candidates"]
+                .as_array_mut()
+                .unwrap()
+                .remove(3);
+        }),
+        ("a count that leaves one out", |json| {
+            json["scheduler"]["offered_counts"]["learning-confirm"] = json!(3);
+        }),
+        ("a confirmation pick of the user's request", |json| {
+            json["scheduler"]["user_override"] = json!(true);
+        }),
+        ("a confirmation pick ranked by recall", |json| {
+            json["scheduler"]["rank"] = json!(0);
+        }),
+        ("no confirmation delay on a confirmation pick", |json| {
+            json["scheduler"]
+                .as_object_mut()
+                .unwrap()
+                .remove("learning_confirm_ms");
+        }),
+        ("a confirmation delay that is no arm's", |json| {
+            json["scheduler"]["learning_confirm_ms"] = json!(120_000);
+            json["scheduler"]
+                .as_object_mut()
+                .unwrap()
+                .remove("assignment");
+        }),
+        ("no follow-up count", |json| {
+            json["scheduler"]["offered_counts"]
+                .as_object_mut()
+                .unwrap()
+                .remove("learning-followup");
+        }),
+    ];
+    for (what, edit) in refused {
+        let mut json = review_confirm_json();
+        edit(&mut json);
+        assert!(
+            EventBody::parse(EventReview::KIND, &json.to_string()).is_ok(),
+            "{what}: the reader loads it"
+        );
+        writer_refuses(EventReview::KIND, json);
+    }
+    // Many returning cards are all listed.
+    let many: Vec<Value> = (0..150)
+        .map(|index| json!({"card_id": format!("anki:{}", 1000 + index), "predicted_recall": 0.9, "reason": if index % 2 == 0 { "learning" } else { "lapse-return" }}))
+        .collect();
+    let all = |listed: usize| {
+        let mut json = review_paced_json();
+        json["card_id"] = json!("anki:1000");
+        let scheduler = &mut json["scheduler"];
+        scheduler["pick_reason"] = json!("learning");
+        scheduler["predicted_recall"] = json!(0.9);
+        scheduler["candidates"] = Value::Array(many[..listed].to_vec());
+        scheduler["offered_counts"] = json!({"lapse-return": 75, "learning": 75, "learning-confirm": 0, "learning-followup": 0, "due": 0, "new": 0, "ahead": 0});
+        scheduler["learning_confirm_ms"] = json!(60_000);
+        json
+    };
+    assert!(written_ok(EventReview::KIND, &all(150)));
+    writer_refuses(EventReview::KIND, all(100));
+}
+
+#[test]
+fn a_new_card_pick_records_the_assignment_its_first_showing_fixes() {
+    let mut json = review_stuck_json();
+    let scheduler = json["scheduler"].as_object_mut().unwrap();
+    scheduler.insert("name".to_string(), json!("paced"));
+    scheduler.insert("place".to_string(), json!(0));
+    scheduler.insert(
+        "candidates".to_string(),
+        json!([{"card_id": "anki:7", "reason": "new"}, {"card_id": "anki:8", "reason": "new"}]),
+    );
+    scheduler.insert(
+        "offered_counts".to_string(),
+        json!({"lapse-return": 0, "learning": 0, "learning-confirm": 0, "learning-followup": 0, "due": 0, "new": 2, "ahead": 0}),
+    );
+    for (field, value) in [
+        ("lapse_return_ms", json!(600_000)),
+        ("lapse_return_showings", json!(30)),
+        ("learning_reshow_ms", json!(60_000)),
+        ("learning_confirm_ms", json!(600_000)),
+        ("learning_hold_ms", json!(43_200_000)),
+        ("ahead_recall_max", json!(0.97)),
+        ("due_order", json!("lowest-first")),
+    ] {
+        scheduler.insert(field.to_string(), value);
+    }
+    scheduler.insert(
+        "assignment".to_string(),
+        json!({"experiment": "learning-confirm-delay", "arm": "confirm-10m", "probability": 0.5, "draw": 0.875}),
+    );
+    json["card_id"] = json!("anki:7");
+    assert!(written_ok(EventReview::KIND, &json));
+    // The record's delay is the card's arm.
+    json["scheduler"]["learning_confirm_ms"] = json!(60_000);
+    writer_refuses(EventReview::KIND, json);
+}
+
+#[test]
+fn the_confirmation_setting_is_one_of_three_words_absent_meaning_randomised() {
+    use ezber_core::event::EventLearningConfirm;
+    assert_eq!(EventLearningConfirm::WORDS, ["randomised", "1m", "10m"]);
+    for word in EventLearningConfirm::WORDS {
+        let mut settings = settings_json();
+        settings["learning_confirm"] = json!(word);
+        assert!(written_ok(EventSettings::KIND, &settings), "{word}");
+    }
+    // A word a later version adds loads and is kept; this version's writer never writes it.
+    let mut later = settings_json();
+    later["learning_confirm"] = json!("5m");
+    let text = later.to_string();
+    assert_eq!(
+        serde_json::from_str::<Value>(&rewrite(EventSettings::KIND, &text)).unwrap(),
+        later
+    );
+    writer_refuses(EventSettings::KIND, later);
+}
+
+#[test]
+fn counts_of_learners_absent_from_a_record_written_before_them_are_zero() {
+    use ezber_core::event::EVENT_PACED_REASONS;
+    let mut before = review_paced_json();
+    for reason in ["learning", "learning-confirm", "learning-followup"] {
+        before["scheduler"]["offered_counts"]
+            .as_object_mut()
+            .unwrap()
+            .remove(reason);
+    }
+    let EventBody::Review(review) =
+        EventBody::parse(EventReview::KIND, &before.to_string()).unwrap()
+    else {
+        panic!("a review")
+    };
+    let counts = review.scheduler.offered_counts.unwrap();
+    let read: Vec<u64> = EVENT_PACED_REASONS
+        .iter()
+        .map(|reason| counts.count(reason).unwrap())
+        .collect();
+    assert_eq!(read, [1, 0, 0, 0, 2, 1, 0]);
+    // This version's writer states them all.
+    writer_refuses(EventReview::KIND, before);
 }

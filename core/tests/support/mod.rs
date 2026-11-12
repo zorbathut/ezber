@@ -1034,3 +1034,35 @@ impl AnkiFixture {
         fixture
     }
 }
+
+/// A copy of the store at `data` holding only the events before `seq`, as the log stood when a decision recorded at `seq` was made (nothing else was appended while that card was up).
+pub fn store_copy_before(data: &std::path::Path, seq: i64, to: &std::path::Path) {
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+    copy(data, to);
+    let connection = rusqlite::Connection::open(to.join("ezber.db")).unwrap();
+    let trigger: String = connection
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE name = 'event_append_only_delete'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    connection
+        .execute_batch("DROP TRIGGER event_append_only_delete")
+        .unwrap();
+    connection
+        .execute("DELETE FROM event WHERE seq >= ?1", [seq])
+        .unwrap();
+    connection.execute_batch(&trigger).unwrap();
+}

@@ -8,13 +8,18 @@ use std::collections::BTreeSet;
 use ezber_core::history::{Grade, HistoryCard, HistoryEzberReview, HistoryResponse};
 use ezber_core::model::{MODEL_DEFAULT_PARAMETERS, Model, ModelCrossing};
 use ezber_core::scheduler::{
-    SCHEDULER_AHEAD_RECALL_MAX, SCHEDULER_LAPSE_RETURN_MS, SCHEDULER_LAPSE_RETURN_SHOWINGS,
-    SCHEDULER_RESHOW_GAP_MAX_MS, SchedulerAnomaly, SchedulerAnomalyKind, SchedulerAsk,
-    SchedulerCard, SchedulerChoice, SchedulerDecision, SchedulerError, SchedulerKind,
-    SchedulerLapseReturns, SchedulerMemory, SchedulerNothing, SchedulerOffer, SchedulerOffered,
-    SchedulerPaced, SchedulerPhase, SchedulerPick, SchedulerReason, SchedulerRecall, SchedulerWait,
-    SchedulerWaiting,
+    SCHEDULER_AHEAD_RECALL_MAX, SCHEDULER_CONFIRM_ARM_PROBABILITY,
+    SCHEDULER_FIRST_DAY_REST_CONFIRMING_MINUTES, SCHEDULER_FIRST_DAY_REST_HELD_MINUTES,
+    SCHEDULER_FIRST_DAY_REST_UNRECALLED_MINUTES, SCHEDULER_LAPSE_RETURN_MS,
+    SCHEDULER_LAPSE_RETURN_SHOWINGS, SCHEDULER_LEARNING_HOLD_MS,
+    SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES, SCHEDULER_RESHOW_GAP_MAX_MS, SchedulerAnomaly,
+    SchedulerAnomalyKind, SchedulerAsk, SchedulerCard, SchedulerChoice, SchedulerConfirmArm,
+    SchedulerDecision, SchedulerError, SchedulerIntake, SchedulerIntakeState, SchedulerKind,
+    SchedulerLapseReturns, SchedulerLearners, SchedulerMemory, SchedulerNothing, SchedulerOffer,
+    SchedulerOffered, SchedulerPaced, SchedulerPhase, SchedulerPick, SchedulerReason,
+    SchedulerRecall, SchedulerTier, SchedulerWait, SchedulerWaiting, scheduler_confirm_draw,
 };
+use ezber_core::study::{STUDY_WINDOW_MS, StudyLog, StudyShowing};
 
 /// Recall falls linearly from 1 at the review to 0 after the state's length in milliseconds.
 struct CurveLinear;
@@ -70,12 +75,24 @@ fn new_card(card_id: &str, new_order: i64) -> SchedulerCard<u64> {
     }
 }
 
+/// The owner's target, 20 minutes a day.
+const TARGET_MINUTES: f64 = 20.0;
+
+/// No study in the last 24 hours: room for every new card.
+fn open() -> SchedulerIntake<'static> {
+    static STUDY: StudyLog = StudyLog::EMPTY;
+    SchedulerIntake {
+        target_minutes: TARGET_MINUTES,
+        study: &STUDY,
+    }
+}
+
 fn decide_with(
     recall: &dyn SchedulerRecall<State = u64>,
     cards: &[SchedulerCard<u64>],
     ask: SchedulerAsk,
 ) -> SchedulerDecision {
-    paced().decide(recall, NOW_MS, cards, ask).unwrap()
+    paced().decide(recall, NOW_MS, cards, ask, open()).unwrap()
 }
 
 fn decide(cards: &[SchedulerCard<u64>], ask: SchedulerAsk) -> SchedulerDecision {
@@ -106,12 +123,27 @@ fn nothing(decision: &SchedulerDecision) -> SchedulerNothing {
     }
 }
 
+/// Nothing now, the next at `next_at_ms`, with no lapse return or learner waiting, no study and no new card free to show.
 fn nothing_at(next_at_ms: Option<i64>) -> SchedulerNothing {
     SchedulerNothing {
         next_at_ms,
         lapse_returns: SchedulerLapseReturns {
             pending: 0,
             first_at_ms: None,
+        },
+        learners: SchedulerLearners {
+            on_offer: 0,
+            waiting: 0,
+            first_at_ms: None,
+        },
+        intake: SchedulerIntakeState {
+            study_minutes: 0.0,
+            target_minutes: TARGET_MINUTES,
+            admitted: true,
+            new_fit: 0,
+            admits_at_ms: None,
+            learning_cards: 0,
+            learning_minutes: 0.0,
         },
     }
 }
@@ -183,9 +215,63 @@ fn answer_check(cards: &[SchedulerCard<u64>], ask: SchedulerAsk, decision: &Sche
         .iter()
         .map(|offered| offered.offer.reason())
         .collect();
+    let tiers: Vec<SchedulerTier> = reasons.iter().map(|reason| reason.tier()).collect();
+    assert!(tiers.is_sorted(), "offered in priority order: {reasons:?}");
+    // Returning cards by the moment their time came, which has come.
+    let returning: Vec<i64> = survey
+        .offered
+        .iter()
+        .filter_map(|offered| offered.offer.returning_ms())
+        .collect();
     assert!(
-        reasons.is_sorted(),
-        "offered in priority order: {reasons:?}"
+        returning.is_sorted(),
+        "returning cards oldest first: {returning:?}"
+    );
+    for offered in &survey.offered {
+        // A lapse return can come early, by showings; a learner's time has always come.
+        if let SchedulerOffer::Learning { due_ms, .. }
+        | SchedulerOffer::LearningConfirm { due_ms, .. }
+        | SchedulerOffer::LearningFollowup { due_ms, .. } = offered.offer
+        {
+            assert!(due_ms <= survey.now_ms, "{offered:?}");
+        }
+    }
+    // New cards are on offer for the scheduler's own choice only while the intake admits them; asked for, always.
+    if ask != SchedulerAsk::New && !survey.intake.admitted {
+        assert_eq!(survey.offered_count(SchedulerReason::New), 0);
+    }
+    for waiting in &survey.waiting {
+        if waiting.wait == SchedulerWait::Intake {
+            assert!(ask != SchedulerAsk::New && !survey.intake.admitted);
+        }
+    }
+    let new_free = cards
+        .iter()
+        .filter(|card| card.memory.is_none())
+        .filter(|card| {
+            card.last_shown_ms
+                .is_none_or(|shown_ms| shown_ms + GAP_MS <= survey.now_ms)
+        })
+        .count();
+    assert!(survey.intake.new_fit <= new_free);
+    let learners = survey.learners();
+    assert_eq!(
+        learners.on_offer + learners.waiting,
+        survey
+            .offered
+            .iter()
+            .filter(|offered| matches!(
+                offered.offer.reason(),
+                SchedulerReason::Learning
+                    | SchedulerReason::LearningConfirm
+                    | SchedulerReason::LearningFollowup
+            ))
+            .count()
+            + survey
+                .waiting
+                .iter()
+                .filter(|waiting| waiting.wait.learner())
+                .count()
     );
     for offered in &survey.offered {
         match offered.offer {
@@ -237,18 +323,25 @@ fn answer_check(cards: &[SchedulerCard<u64>], ask: SchedulerAsk, decision: &Sche
                     SchedulerAsk::New => waiting.kind == SchedulerKind::New,
                     SchedulerAsk::Next | SchedulerAsk::Ahead => {
                         !matches!(waiting.wait, SchedulerWait::LapseReturn { .. })
+                            && !waiting.wait.learner()
                     }
                 })
                 .filter_map(|waiting| waiting.until_ms)
                 .min();
             assert_eq!(nothing.next_at_ms, next_at_ms);
             assert_eq!(nothing.lapse_returns, survey.lapse_returns());
+            assert_eq!(nothing.learners, learners);
+            assert_eq!(nothing.intake, survey.intake);
             assert_eq!(
                 nothing.any_at_ms(),
-                [nothing.next_at_ms, nothing.lapse_returns.first_at_ms]
-                    .into_iter()
-                    .flatten()
-                    .min()
+                [
+                    nothing.next_at_ms,
+                    nothing.lapse_returns.first_at_ms,
+                    nothing.learners.first_at_ms
+                ]
+                .into_iter()
+                .flatten()
+                .min()
             );
         }
         (choice, first) => panic!("the choice {choice:?} does not follow the survey ({first:?})"),
@@ -274,7 +367,7 @@ fn answer_check(cards: &[SchedulerCard<u64>], ask: SchedulerAsk, decision: &Sche
         );
     }
     if ask == SchedulerAsk::New {
-        // Asked for a new card: everything on offer for the scheduler's own choice is on offer, in the same order, and any card on offer only now is a new one (in this version there is none: every new card out of its gap is on offer either way).
+        // Asked for a new card: everything on offer for the scheduler's own choice is on offer, in the same order, and any card on offer only now is a new one (one the intake held back).
         let ordinary = decide_with(&CurveLinear, cards, SchedulerAsk::Next).survey;
         let mut asked = survey.offered.iter();
         for offered in &ordinary.offered {
@@ -479,6 +572,7 @@ fn a_lapse_returns_after_ten_minutes_whatever_its_predicted_recall() {
                 pending: 1,
                 first_at_ms: Some(NOW_MS + 1),
             },
+            ..nothing_at(None)
         }
     );
     let on_time = lapsed("a", 1_000_000_000, SCHEDULER_LAPSE_RETURN_MS, 0);
@@ -715,6 +809,7 @@ fn nothing_now_says_when_and_how_many_lapse_returns_wait() {
         SchedulerNothing {
             next_at_ms: Some(NOW_MS + 1000),
             lapse_returns: returns,
+            ..nothing_at(None)
         }
     );
     assert_eq!(nothing(&decision).any_at_ms(), Some(NOW_MS + 1000));
@@ -724,6 +819,7 @@ fn nothing_now_says_when_and_how_many_lapse_returns_wait() {
         SchedulerNothing {
             next_at_ms: None,
             lapse_returns: returns,
+            ..nothing_at(None)
         }
     );
     assert_eq!(only_lapse.any_at_ms(), Some(NOW_MS + 540_000));
@@ -987,7 +1083,8 @@ fn a_card_listed_twice_is_refused() {
                 &CurveLinear,
                 NOW_MS,
                 &[new_card("a", 1), reviewed("a", 1_000, 10)],
-                ask
+                ask,
+                open()
             ),
             Err(SchedulerError::CardDuplicate {
                 card_id: "a".to_string()
@@ -1072,6 +1169,7 @@ fn extreme_times_do_not_overflow() {
             i64::MAX,
             &[ancient, ancient_lapse],
             SchedulerAsk::Ahead,
+            open(),
         )
         .unwrap();
     assert_eq!(
@@ -1098,6 +1196,7 @@ fn extreme_times_do_not_overflow() {
                 i64::MAX - 20,
                 &[late.clone(), late_reviewed.clone()],
                 ask,
+                open(),
             )
             .unwrap();
         assert_eq!(decision.survey.anomalies.len(), 3);
@@ -1106,7 +1205,26 @@ fn extreme_times_do_not_overflow() {
     }
 }
 
-/// A card with a real model history of `grades` (time, grade), its lapse return pending as the history says.
+/// The phase a history puts its card in, as the session maps it, confirming after ten minutes.
+fn phase_of(history: &HistoryCard, showings_since: u64) -> SchedulerPhase {
+    use ezber_core::history::HistoryLearning;
+    match (history.failure_since_lapse(), history.learning()) {
+        (Some(_), _) => SchedulerPhase::LapseReturn { showings_since },
+        (None, Some(HistoryLearning::Unrecalled)) => SchedulerPhase::Learning,
+        (None, Some(HistoryLearning::Confirming { recalled_ms })) => {
+            SchedulerPhase::LearningConfirm {
+                recalled_ms,
+                confirm_ms: SchedulerConfirmArm::Minutes10.delay_ms(),
+            }
+        }
+        (None, Some(HistoryLearning::Held { confirmed_ms })) => {
+            SchedulerPhase::LearningHold { confirmed_ms }
+        }
+        (None, None) => SchedulerPhase::Review,
+    }
+}
+
+/// A card with a real model history of `grades` (time, grade), in the phase the history says.
 fn card_real(
     model: &Model,
     card_id: &str,
@@ -1131,10 +1249,7 @@ fn card_real(
         memory: Some(SchedulerMemory {
             state: model.state(instance.run()).unwrap(),
             last_review_ms: instance.last_review_ms(),
-            phase: match history.failure_since_lapse() {
-                Some(_) => SchedulerPhase::LapseReturn { showings_since },
-                None => SchedulerPhase::Review,
-            },
+            phase: phase_of(&history, showings_since),
         }),
         last_shown_ms: Some(instance.last_review_ms()),
         new_order: 0,
@@ -1143,13 +1258,13 @@ fn card_real(
 
 #[test]
 fn the_real_model_schedules_a_failed_new_card_after_the_gap() {
-    // Default FSRS-7 parameters: a new card failed on first sight crosses 0.85 after about 10 s, so a 60 s gap binds. A first exposure is no lapse.
+    // Default FSRS-7 parameters. A first exposure is no lapse: the card is a learner, back when its gap ends.
     let model = Model::new(&MODEL_DEFAULT_PARAMETERS).unwrap();
     let scheduler = SchedulerPaced::new(0.85, GAP_MS).unwrap();
     let failed = card_real(&model, "failed", &[(NOW_MS - 5_000, Grade::Again)], 0);
     assert_eq!(
         failed.memory.as_ref().unwrap().phase,
-        SchedulerPhase::Review
+        SchedulerPhase::Learning
     );
     let decision = scheduler
         .decide(
@@ -1157,11 +1272,24 @@ fn the_real_model_schedules_a_failed_new_card_after_the_gap() {
             NOW_MS,
             std::slice::from_ref(&failed),
             SchedulerAsk::Next,
+            open(),
         )
         .unwrap();
     assert_eq!(
         nothing(&decision),
-        nothing_at(Some(NOW_MS - 5_000 + GAP_MS))
+        SchedulerNothing {
+            learners: SchedulerLearners {
+                on_offer: 0,
+                waiting: 1,
+                first_at_ms: Some(NOW_MS - 5_000 + GAP_MS)
+            },
+            intake: SchedulerIntakeState {
+                learning_cards: 1,
+                learning_minutes: 0.5,
+                ..nothing_at(None).intake
+            },
+            ..nothing_at(None)
+        }
     );
     let known = card_real(
         &model,
@@ -1180,9 +1308,10 @@ fn the_real_model_schedules_a_failed_new_card_after_the_gap() {
             NOW_MS + 2 * GAP_MS,
             &[known, failed],
             SchedulerAsk::Next,
+            open(),
         )
         .unwrap();
-    assert_eq!(offered(&both), [("failed", SchedulerReason::Due)]);
+    assert_eq!(offered(&both), [("failed", SchedulerReason::Learning)]);
     assert!(3 * 86_400_000 + elapsed_ms as i64 > NOW_MS);
 }
 
@@ -1206,6 +1335,7 @@ fn the_real_model_brings_a_lapse_back_once_and_then_follows_the_threshold() {
                 now_ms,
                 std::slice::from_ref(card),
                 SchedulerAsk::Next,
+                open(),
             )
             .unwrap()
     };
@@ -1308,8 +1438,8 @@ fn report_snapshot_scheduler() {
             memory: card.history.current().map(|instance| SchedulerMemory {
                 state: model.state(instance.run()).unwrap(),
                 last_review_ms: instance.last_review_ms(),
-                // The snapshot is Anki's alone: no lapse in Ezber.
-                phase: SchedulerPhase::Review,
+                // The snapshot is Anki's alone: no lapse in Ezber, but a card may be in its first day.
+                phase: phase_of(&card.history, 0),
             }),
             last_shown_ms: None,
             new_order: card.card_id,
@@ -1347,6 +1477,24 @@ fn report_snapshot_scheduler() {
         recalls.len(),
         cards.len() - recalls.len()
     );
+    let mut phases: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for card in &cards {
+        let phase = match card.memory.as_ref().map(|memory| memory.phase) {
+            None => "new".to_string(),
+            Some(SchedulerPhase::LearningHold { confirmed_ms })
+                if confirmed_ms + SCHEDULER_LEARNING_HOLD_MS <= now_ms =>
+            {
+                "held, released".to_string()
+            }
+            Some(phase) => format!("{phase:?}")
+                .split([' ', '{'])
+                .next()
+                .unwrap()
+                .to_string(),
+        };
+        *phases.entry(phase).or_default() += 1;
+    }
+    println!("phases (by the first-day rule on Anki's rows): {phases:?}");
     println!("below 0.85: {}; below 0.90: {}", below(0.85), below(0.90));
     let deciles: Vec<String> = (0..=10)
         .map(|decile| format!("{:.4}", recalls[(recalls.len() - 1) * decile / 10].0))
@@ -1354,7 +1502,7 @@ fn report_snapshot_scheduler() {
     println!("predicted recall at deciles 0..=10: {}", deciles.join(" "));
     let decision = SchedulerPaced::new(0.85, 60_000)
         .unwrap()
-        .decide(&model, now_ms, &cards, SchedulerAsk::Next)
+        .decide(&model, now_ms, &cards, SchedulerAsk::Next, open())
         .unwrap();
     assert_eq!(decision.survey.anomalies, vec![]);
     let due: Vec<&SchedulerOffered> = decision
@@ -1381,6 +1529,597 @@ fn report_snapshot_scheduler() {
         ),
         SchedulerChoice::Nothing(nothing) => {
             println!("SchedulerPaced(0.85, 60 s) has nothing: {nothing:?}")
+        }
+    }
+}
+
+/// A learner `elapsed_ms` after its last review (and showing), not yet recalled.
+fn learner(card_id: &str, length_ms: u64, elapsed_ms: i64) -> SchedulerCard<u64> {
+    let mut card = reviewed(card_id, length_ms, elapsed_ms);
+    card.memory.as_mut().unwrap().phase = SchedulerPhase::Learning;
+    card
+}
+
+/// A learner recalled at its last review, `elapsed_ms` ago, its confirmation `confirm_ms` after that.
+fn confirming(
+    card_id: &str,
+    length_ms: u64,
+    elapsed_ms: i64,
+    confirm_ms: i64,
+) -> SchedulerCard<u64> {
+    let mut card = reviewed(card_id, length_ms, elapsed_ms);
+    card.memory.as_mut().unwrap().phase = SchedulerPhase::LearningConfirm {
+        recalled_ms: NOW_MS - elapsed_ms,
+        confirm_ms,
+    };
+    card
+}
+
+/// A card whose confirmation, its last review, was passed `elapsed_ms` ago.
+fn held(card_id: &str, length_ms: u64, elapsed_ms: i64) -> SchedulerCard<u64> {
+    let mut card = reviewed(card_id, length_ms, elapsed_ms);
+    card.memory.as_mut().unwrap().phase = SchedulerPhase::LearningHold {
+        confirmed_ms: NOW_MS - elapsed_ms,
+    };
+    card
+}
+
+#[test]
+fn a_learner_comes_back_once_its_reshow_gap_has_passed_whatever_the_model_predicts() {
+    // Inside the gap: a learner waiting, back when it ends.
+    let decision = next(&[learner("a", 1_000, GAP_MS - 1)]);
+    assert_eq!(
+        (
+            waiting(&decision, "a").wait,
+            waiting(&decision, "a").until_ms
+        ),
+        (SchedulerWait::Learning, Some(NOW_MS + 1))
+    );
+    // Out of it: on offer as a learner whether the model has its recall high (a card it could not lose) or gone, never as due or ahead.
+    for length_ms in [1_000, 1_000_000_000] {
+        for ask in ASKS {
+            let decision = decide(&[learner("a", length_ms, GAP_MS)], ask);
+            assert_eq!(
+                decision.survey.offered,
+                [SchedulerOffered {
+                    card_id: "a".to_string(),
+                    offer: SchedulerOffer::Learning {
+                        predicted_recall: recall_of(length_ms, GAP_MS as u64),
+                        due_ms: NOW_MS,
+                    },
+                }],
+                "{length_ms} {ask:?}"
+            );
+        }
+    }
+    // A showing after its review (abandoned) restarts the gap.
+    let mut shown = learner("a", 1_000, 10 * GAP_MS);
+    shown.last_shown_ms = Some(NOW_MS - 1_000);
+    assert_eq!(
+        waiting(&next(&[shown]), "a").until_ms,
+        Some(NOW_MS - 1_000 + GAP_MS)
+    );
+}
+
+#[test]
+fn a_confirmation_comes_once_its_delay_after_the_recall_has_passed() {
+    for arm in [SchedulerConfirmArm::Minute1, SchedulerConfirmArm::Minutes10] {
+        let delay_ms = arm.delay_ms();
+        // Not before its delay, though the model may have it due.
+        for length_ms in [1_000, 1_000_000_000] {
+            let decision = decide(
+                &[confirming("a", length_ms, delay_ms - 1, delay_ms)],
+                SchedulerAsk::Ahead,
+            );
+            assert_eq!(
+                (
+                    waiting(&decision, "a").wait,
+                    waiting(&decision, "a").until_ms
+                ),
+                (
+                    SchedulerWait::LearningConfirm {
+                        recalled_ms: NOW_MS - delay_ms + 1
+                    },
+                    Some(NOW_MS + 1)
+                ),
+                "{arm:?}"
+            );
+        }
+        // Then on offer as the confirmation, ranked by the end of its delay.
+        let decision = next(&[confirming("a", 1_000_000_000, delay_ms + 5, delay_ms)]);
+        assert_eq!(
+            pick(&decision).offer,
+            SchedulerOffer::LearningConfirm {
+                predicted_recall: recall_of(1_000_000_000, delay_ms as u64 + 5),
+                due_ms: NOW_MS - 5,
+            },
+            "{arm:?}"
+        );
+        assert!(!pick(&decision).user_override);
+        // Never inside its re-show gap: shown and abandoned since, it waits for the gap.
+        let mut shown = confirming("a", 1_000_000_000, delay_ms + 5, delay_ms);
+        shown.last_shown_ms = Some(NOW_MS - 10);
+        let decision = next(&[shown]);
+        assert_eq!(
+            (
+                waiting(&decision, "a").wait,
+                waiting(&decision, "a").until_ms
+            ),
+            (
+                SchedulerWait::LearningConfirm {
+                    recalled_ms: NOW_MS - delay_ms - 5
+                },
+                Some(NOW_MS - 10 + GAP_MS)
+            )
+        );
+    }
+    assert_eq!(SchedulerConfirmArm::Minute1.delay_ms(), 60_000);
+    assert_eq!(SchedulerConfirmArm::Minutes10.delay_ms(), 600_000);
+}
+
+#[test]
+fn a_held_card_is_off_offer_for_twelve_hours_then_on_offer_for_its_follow_up_whatever_the_model_predicts()
+ {
+    assert_eq!(SCHEDULER_LEARNING_HOLD_MS, 12 * 3_600_000);
+    let hour = 3_600_000;
+    // Confirmed an hour ago; the model has its recall long gone. Held, whatever is asked.
+    let gone = held("a", 1_000, hour);
+    for ask in ASKS {
+        let decision = decide(std::slice::from_ref(&gone), ask);
+        assert_eq!(
+            (
+                waiting(&decision, "a").wait,
+                waiting(&decision, "a").until_ms
+            ),
+            (
+                SchedulerWait::LearningHold {
+                    confirmed_ms: NOW_MS - hour
+                },
+                Some(NOW_MS - hour + SCHEDULER_LEARNING_HOLD_MS)
+            ),
+            "{ask:?}"
+        );
+        assert_eq!(
+            nothing(&decision).learners.waiting,
+            0,
+            "held is not waiting as a learner"
+        );
+        assert_eq!(
+            decision.survey.returning_next_at_ms(),
+            Some(NOW_MS - hour + SCHEDULER_LEARNING_HOLD_MS)
+        );
+        if ask != SchedulerAsk::New {
+            assert_eq!(
+                nothing(&decision).next_at_ms,
+                Some(NOW_MS - hour + SCHEDULER_LEARNING_HOLD_MS)
+            );
+        }
+    }
+    // Twelve hours on, on offer for its follow-up whether the model has it due or all but certain, ranked by the end of the hold.
+    for length_ms in [1_000, 100 * SCHEDULER_LEARNING_HOLD_MS as u64] {
+        let released = held("a", length_ms, SCHEDULER_LEARNING_HOLD_MS + 5);
+        let decision = next(std::slice::from_ref(&released));
+        assert_eq!(
+            pick(&decision).offer,
+            SchedulerOffer::LearningFollowup {
+                predicted_recall: recall_of(length_ms, SCHEDULER_LEARNING_HOLD_MS as u64 + 5),
+                due_ms: NOW_MS - 5,
+            }
+        );
+        assert_eq!(decision.survey.learners().on_offer, 1);
+        assert_eq!(decision.survey.ready_count(), 1);
+    }
+}
+
+#[test]
+fn cards_in_their_first_day_count_against_the_target_by_what_their_day_still_costs() {
+    assert_eq!(
+        [
+            SCHEDULER_FIRST_DAY_REST_UNRECALLED_MINUTES,
+            SCHEDULER_FIRST_DAY_REST_CONFIRMING_MINUTES,
+            SCHEDULER_FIRST_DAY_REST_HELD_MINUTES
+        ],
+        [0.50, 0.15, 0.10]
+    );
+    let new = [new_card("n1", 1), new_card("n2", 2), new_card("n3", 3)];
+    // Three minutes of target, no study yet: four whole first days fit with no one learning.
+    let intake = |extra: &[SchedulerCard<u64>]| {
+        let mut cards = new.to_vec();
+        cards.extend_from_slice(extra);
+        decide_studied(&cards, SchedulerAsk::Next, &StudyLog::default(), 3.0)
+            .survey
+            .intake
+    };
+    let alone = intake(&[]);
+    assert_eq!(
+        (alone.new_fit, alone.learning_cards, alone.learning_minutes),
+        (3, 0, 0.0)
+    );
+    // Four learners unrecalled (2 minutes to come), one confirming and one held (0.25 together): 0.75 left, one first day.
+    let learning = [
+        learner("l1", 1_000, 1),
+        learner("l2", 1_000, 1),
+        learner("l3", 1_000, 1),
+        learner("l4", 1_000, 1),
+        confirming("c1", 1_000, 1, 600_000),
+        held("h1", 1_000, 1),
+    ];
+    let committed = intake(&learning);
+    assert_eq!(committed.learning_cards, 6);
+    assert!((committed.learning_minutes - 2.25).abs() < 1e-9);
+    assert!(committed.admitted);
+    assert_eq!(committed.new_fit, 1);
+    // One more unrecalled: 0.25 left, no room.
+    let mut more = learning.to_vec();
+    more.push(learner("l5", 1_000, 1));
+    let full = intake(&more);
+    assert!(!full.admitted);
+    assert_eq!(full.new_fit, 0);
+    // Cards past their first day cost nothing here; a follow-up on offer still costs its review.
+    let mut released = learning.to_vec();
+    released.push(reviewed("r", 1_000, 1));
+    released.push(held("f", 1_000, SCHEDULER_LEARNING_HOLD_MS));
+    let with_follow_up = intake(&released);
+    assert!((with_follow_up.learning_minutes - 2.35).abs() < 1e-9);
+}
+
+#[test]
+fn returning_cards_come_first_oldest_due_moment_first_with_ties_by_card_id() {
+    // Due moments: "lapse" failed 15 minutes ago (10 minutes later: 5 minutes ago); "relearn" was shown 3 minutes ago (its gap ended 2 minutes ago); "confirm" was recalled 10 minutes ago with a 1-minute delay (9 minutes ago); "b-tie" and "a-tie" at the same moment as "relearn".
+    let cards = [
+        reviewed("due", 1_000_000, 900_000),
+        lapsed("lapse", 1_000_000_000, 15 * 60_000, 0),
+        learner("relearn", 1_000_000_000, 3 * 60_000),
+        learner("b-tie", 1_000_000_000, 3 * 60_000),
+        confirming("confirm", 1_000_000_000, 10 * 60_000, 60_000),
+        confirming("a-tie", 1_000_000_000, 5 * 60_000, 3 * 60_000),
+        new_card("new", 1),
+    ];
+    let decision = next(&cards);
+    assert_eq!(
+        offered(&decision),
+        [
+            ("confirm", SchedulerReason::LearningConfirm),
+            ("lapse", SchedulerReason::LapseReturn),
+            ("a-tie", SchedulerReason::LearningConfirm),
+            ("b-tie", SchedulerReason::Learning),
+            ("relearn", SchedulerReason::Learning),
+            ("due", SchedulerReason::Due),
+            ("new", SchedulerReason::New),
+        ]
+    );
+    assert_eq!(
+        decision.survey.ready_count(),
+        6,
+        "learners on offer are ready, as due cards are"
+    );
+    assert_eq!(
+        decision.survey.learners(),
+        SchedulerLearners {
+            on_offer: 4,
+            waiting: 0,
+            first_at_ms: Some(NOW_MS)
+        }
+    );
+}
+
+#[test]
+fn nothing_now_counts_the_learners_waiting_and_when_the_first_returns() {
+    let cards = [
+        learner("relearn", 1_000, 20_000),
+        confirming("confirm", 1_000, 30_000, 600_000),
+        held("held", 1_000, 60_000),
+        reviewed("later", 1_000_000_000_000, 1_000_000),
+    ];
+    for ask in [SchedulerAsk::Next, SchedulerAsk::Ahead] {
+        let nothing = nothing(&decide(&cards, ask));
+        assert_eq!(
+            nothing.learners,
+            SchedulerLearners {
+                on_offer: 0,
+                waiting: 2,
+                first_at_ms: Some(NOW_MS - 20_000 + GAP_MS)
+            },
+            "{ask:?}"
+        );
+        // The rest, the held card among them, come later.
+        assert_eq!(
+            nothing.next_at_ms,
+            Some(NOW_MS - 60_000 + SCHEDULER_LEARNING_HOLD_MS)
+        );
+        assert_eq!(nothing.any_at_ms(), Some(NOW_MS - 20_000 + GAP_MS));
+    }
+}
+
+/// Study in the last 24 hours: one showing of `minutes`, ended `ago_ms` before now (split into whole-minute showings and a remainder, as no showing counts more than a minute).
+fn studied(parts: &[(f64, i64)]) -> StudyLog {
+    let mut log = StudyLog::default();
+    let mut ordered = parts.to_vec();
+    ordered.sort_by_key(|(_, ago_ms)| -ago_ms);
+    for (minutes, ago_ms) in ordered {
+        let mut left_ms = (minutes * 60_000.0).round() as i64;
+        while left_ms > 0 {
+            let active_ms = left_ms.min(60_000);
+            log.push(StudyShowing {
+                end_ms: NOW_MS - ago_ms,
+                active_ms,
+            });
+            left_ms -= active_ms;
+        }
+    }
+    log
+}
+
+fn decide_studied(
+    cards: &[SchedulerCard<u64>],
+    ask: SchedulerAsk,
+    study: &StudyLog,
+    target_minutes: f64,
+) -> SchedulerDecision {
+    let intake = SchedulerIntake {
+        target_minutes,
+        study,
+    };
+    let decision = paced()
+        .decide(&CurveLinear, NOW_MS, cards, ask, intake)
+        .unwrap();
+    // The readings agree whatever the intake: the checks that do not depend on it.
+    answer_check_intake(cards, ask, &decision, intake);
+    decision
+}
+
+/// `answer_check` for a decision under `intake`: the same checks, against decisions under the same intake.
+fn answer_check_intake(
+    cards: &[SchedulerCard<u64>],
+    ask: SchedulerAsk,
+    decision: &SchedulerDecision,
+    intake: SchedulerIntake,
+) {
+    let survey = &decision.survey;
+    if ask != SchedulerAsk::New && !survey.intake.admitted {
+        assert_eq!(survey.offered_count(SchedulerReason::New), 0);
+    }
+    if ask == SchedulerAsk::New {
+        let ordinary = paced()
+            .decide(&CurveLinear, NOW_MS, cards, SchedulerAsk::Next, intake)
+            .unwrap()
+            .survey;
+        for offered in &survey.offered {
+            if !ordinary.offered.contains(offered) {
+                assert_eq!(offered.offer.reason(), SchedulerReason::New);
+            }
+        }
+    }
+}
+
+#[test]
+fn new_cards_are_offered_only_while_the_day_s_study_leaves_room_for_a_first_day() {
+    assert_eq!(SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES, 0.65);
+    let cards = [new_card("a", 1), new_card("b", 2), new_card("c", 3)];
+    // 19.35 minutes studied, an hour ago: 0.65 left, room for exactly one more first day.
+    let room = studied(&[(19.35, 3_600_000)]);
+    let decision = decide_studied(&cards, SchedulerAsk::Next, &room, TARGET_MINUTES);
+    assert_eq!(picked(&decision), "a");
+    let intake = decision.survey.intake;
+    assert!(intake.admitted);
+    assert_eq!((intake.new_fit, intake.admits_at_ms), (1, None));
+    assert!((intake.study_minutes - 19.35).abs() < 1e-9);
+    // A little more and there is none: the new cards wait, for when the oldest study leaves the window.
+    let full = studied(&[(19.36, 3_600_000)]);
+    for ask in [SchedulerAsk::Next, SchedulerAsk::Ahead] {
+        let decision = decide_studied(&cards, ask, &full, TARGET_MINUTES);
+        let nothing = nothing(&decision);
+        assert!(!nothing.intake.admitted);
+        assert_eq!(nothing.intake.new_fit, 0);
+        assert_eq!(
+            nothing.intake.admits_at_ms,
+            Some(NOW_MS - 3_600_000 + STUDY_WINDOW_MS)
+        );
+        assert_eq!(
+            (
+                waiting(&decision, "a").wait,
+                waiting(&decision, "a").until_ms
+            ),
+            (
+                SchedulerWait::Intake,
+                Some(NOW_MS - 3_600_000 + STUDY_WINDOW_MS)
+            )
+        );
+        assert_eq!(
+            nothing.next_at_ms,
+            Some(NOW_MS - 3_600_000 + STUDY_WINDOW_MS)
+        );
+    }
+    // Past the target altogether: the same.
+    let past = studied(&[(25.0, 3_600_000)]);
+    assert!(
+        !decide_studied(&cards, SchedulerAsk::Next, &past, TARGET_MINUTES)
+            .survey
+            .intake
+            .admitted
+    );
+    // Asked for, a new card is on offer regardless, as the user's request.
+    let decision = decide_studied(&cards, SchedulerAsk::New, &full, TARGET_MINUTES);
+    assert_eq!(
+        (picked(&decision), pick(&decision).user_override),
+        ("a", true)
+    );
+    assert!(
+        !decision.survey.intake.admitted,
+        "the intake still says what it would do"
+    );
+}
+
+#[test]
+fn the_new_cards_that_fit_are_the_whole_first_days_in_what_is_left() {
+    let cards: Vec<SchedulerCard<u64>> = (0..40)
+        .map(|index| new_card(&format!("n{index:02}"), index))
+        .collect();
+    let fit = |study: &StudyLog, cards: &[SchedulerCard<u64>]| {
+        decide_studied(cards, SchedulerAsk::Next, study, TARGET_MINUTES)
+            .survey
+            .intake
+            .new_fit
+    };
+    // 20 minutes left: 30 whole first days.
+    assert_eq!(fit(&StudyLog::default(), &cards), 30);
+    // 1.3 left: two; 1.29: one.
+    assert_eq!(fit(&studied(&[(18.7, 60_000)]), &cards), 2);
+    assert_eq!(fit(&studied(&[(18.71, 60_000)]), &cards), 1);
+    // At most the new cards out of their gap.
+    let mut few = cards[..3].to_vec();
+    few[0].last_shown_ms = Some(NOW_MS - 1);
+    assert_eq!(fit(&StudyLog::default(), &few), 2);
+}
+
+#[test]
+fn the_rolling_window_frees_room_as_study_ages_and_a_target_too_small_never_admits() {
+    let cards = [new_card("a", 1)];
+    // 15 minutes 23 hours ago and 5 minutes an hour ago: room again once the older study has left the window.
+    let study = studied(&[(15.0, 23 * 3_600_000), (5.0, 3_600_000)]);
+    let decision = decide_studied(&cards, SchedulerAsk::Next, &study, TARGET_MINUTES);
+    let freed_ms = NOW_MS - 23 * 3_600_000 + STUDY_WINDOW_MS;
+    assert_eq!(nothing(&decision).intake.admits_at_ms, Some(freed_ms));
+    let later = paced()
+        .decide(
+            &CurveLinear,
+            freed_ms,
+            &cards,
+            SchedulerAsk::Next,
+            SchedulerIntake {
+                target_minutes: TARGET_MINUTES,
+                study: &study,
+            },
+        )
+        .unwrap();
+    assert!(later.survey.intake.admitted);
+    assert_eq!(later.survey.offered_count(SchedulerReason::New), 1);
+    // A target below one first day never admits a new card by itself: no time to wait for.
+    let decision = decide_studied(&cards, SchedulerAsk::Next, &StudyLog::default(), 0.5);
+    assert_eq!(nothing(&decision).intake.admits_at_ms, None);
+    assert_eq!(waiting(&decision, "a").until_ms, None);
+    assert_eq!(
+        picked(&decide_studied(
+            &cards,
+            SchedulerAsk::New,
+            &StudyLog::default(),
+            0.5
+        )),
+        "a"
+    );
+}
+
+#[test]
+fn the_confirmation_delay_is_drawn_from_the_card_and_the_device_half_each() {
+    assert_eq!(SCHEDULER_CONFIRM_ARM_PROBABILITY, 0.5);
+    let draw = scheduler_confirm_draw("device-1", "anki:1");
+    assert_eq!(
+        draw,
+        scheduler_confirm_draw("device-1", "anki:1"),
+        "reproducible"
+    );
+    assert!((0.0..1.0).contains(&draw));
+    assert_ne!(draw, scheduler_confirm_draw("device-2", "anki:1"));
+    assert_ne!(draw, scheduler_confirm_draw("device-1", "anki:2"));
+    assert_eq!(
+        SchedulerConfirmArm::of_draw(0.0),
+        SchedulerConfirmArm::Minute1
+    );
+    assert_eq!(
+        SchedulerConfirmArm::of_draw(0.4999),
+        SchedulerConfirmArm::Minute1
+    );
+    assert_eq!(
+        SchedulerConfirmArm::of_draw(0.5),
+        SchedulerConfirmArm::Minutes10
+    );
+    // Over many cards, about half each, and the draws spread evenly.
+    let cards = 20_000;
+    let draws: Vec<f64> = (0..cards)
+        .map(|id| {
+            scheduler_confirm_draw(
+                "00000000-0000-4007-8000-000000000001",
+                &format!("anki:{}", 1_700_000_000_000_i64 + id),
+            )
+        })
+        .collect();
+    let short = draws
+        .iter()
+        .filter(|draw| SchedulerConfirmArm::of_draw(**draw) == SchedulerConfirmArm::Minute1)
+        .count();
+    // Binomial with p = 0.5: a standard deviation of about 71; five of them.
+    assert!(
+        (cards as usize / 2).abs_diff(short) < 355,
+        "{short} of {cards}"
+    );
+    for decile in 0..10 {
+        let low = f64::from(decile) / 10.0;
+        let count = draws
+            .iter()
+            .filter(|draw| (low..low + 0.1).contains(*draw))
+            .count();
+        assert!(
+            count.abs_diff(cards as usize / 10) < 250,
+            "decile {decile}: {count}"
+        );
+    }
+}
+
+#[test]
+fn the_decision_does_not_depend_on_input_order_with_learners_and_intake() {
+    let cards = [
+        learner("l1", 1_000_000, 70_000),
+        learner("l2", 1_000_000, 70_000),
+        learner("l3", 1_000_000, 10_000),
+        confirming("c1", 1_000_000, 700_000, 600_000),
+        confirming("c2", 1_000, 100_000, 600_000),
+        held("h1", 1_000, 1_000),
+        lapsed("x", 1_000_000_000, 900_000, 0),
+        new_card("n1", 1),
+        new_card("n2", 1),
+        reviewed("d", 1_000_000, 700_000),
+    ];
+    for study in [StudyLog::default(), studied(&[(19.5, 1_000_000)])] {
+        for ask in ASKS {
+            let expected = decide_studied(&cards, ask, &study, TARGET_MINUTES);
+            let mut permutation = cards.to_vec();
+            for _ in 0..cards.len() {
+                permutation.rotate_left(1);
+                for order in [
+                    permutation.clone(),
+                    permutation.iter().rev().cloned().collect(),
+                ] {
+                    assert_eq!(
+                        decide_studied(&order, ask, &study, TARGET_MINUTES),
+                        expected,
+                        "{ask:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn every_card_stands_in_one_place_with_learners_whatever_is_asked() {
+    let sets: Vec<Vec<SchedulerCard<u64>>> = vec![
+        vec![learner("l", 1_000, 1)],
+        vec![
+            learner("l", 1_000, GAP_MS),
+            confirming("c", 1_000, 1, 60_000),
+            held("h", 1_000, 1),
+        ],
+        vec![
+            confirming("c", 1_000_000_000, 600_000, 600_000),
+            held("h", 1_000, SCHEDULER_LEARNING_HOLD_MS),
+            lapsed("x", 1_000_000_000, 1_000, SCHEDULER_LAPSE_RETURN_SHOWINGS),
+            new_card("n", 1),
+            reviewed("d", 1_000_000, 600_000),
+        ],
+    ];
+    for cards in &sets {
+        for ask in ASKS {
+            decide(cards, ask);
         }
     }
 }

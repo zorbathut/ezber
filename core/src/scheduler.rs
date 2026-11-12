@@ -2,14 +2,25 @@
 //!
 //! **One answer.** `SchedulerPaced::decide` first works out where every eligible card stands now (`SchedulerSurvey`): on offer, with why and what it is ranked by, or not on offer, with why not and when it will be, if that is known. The pick, the candidate list the log records, the "nothing now, next at" answer and every count shown beside them are read off that one answer, so they agree by construction.
 //!
-//! **Priority.** Lapse returns whose time has come, then due cards, then new cards, then, only when the user asks to work ahead, cards not yet due. Within each: lapse returns oldest failure first, due cards lowest predicted recall first, new cards in their order, cards ahead soonest to come due first; ties by card id. A card is never on offer inside the re-show gap of its last showing.
+//! **Priority.** Returning cards whose time has come (lapse returns, learners back after their re-show gap, and confirmations), then due cards, then new cards, then, only when the user asks to work ahead, cards not yet due. Within each: returning cards by the moment their time came, oldest first (a lapse return its failure plus `SCHEDULER_LAPSE_RETURN_MS`, a learner the end of its re-show gap, a confirmation its recall plus its delay), due cards lowest predicted recall first, new cards in their order, cards ahead soonest to come due first; ties by card id. A card is never on offer inside the re-show gap of its last showing.
 //!
 //! **Lapse returns.** A card that lapsed in Ezber, and has not been recalled since, waits for its return whatever the model predicts, and is on offer again `SCHEDULER_LAPSE_RETURN_MS` after its latest failure or once `SCHEDULER_LAPSE_RETURN_SHOWINGS` other cards have been shown since it, whichever comes first (and its re-show gap has passed). A failed return is a failure since the lapse, so it waits again, timed from that failure; the first successful recall ends it, and the threshold rule takes over. The time runs from the failure as the history times it (the running maximum of the core clock over the card's reviews), so if the clock steps back after the failure the return by time is delayed by the step, unless the showings come first: a step back never holds it forever, nor brings it at once.
+//!
+//! **First day of a new card.** Derived from the log (`history::HistoryCard::learning`), so a rebuild always agrees. From its first showing until its first successful recall (a review the model counts as recalled: not a guess, not a stuck press), a card is on offer again whenever its re-show gap has passed (`SchedulerPhase::Learning`). After that recall, its one confirmation is on offer once the card's confirmation delay has passed since the recall (`SchedulerPhase::LearningConfirm`); a card passed on its very first showing goes straight there. A failed confirmation sends it back to the first step, and the next first recall starts a new confirmation with the same delay. A passed confirmation holds the card off offer for `SCHEDULER_LEARNING_HOLD_MS` whatever the model predicts (`SchedulerPhase::LearningHold`); when the hold ends the card is on offer for one follow-up review, whatever the model predicts; after that it is an ordinary card: passed, under the threshold rule; failed, a lapse with its return (it has been recalled before, hours earlier). A recall at least four hours after the review before it ends the first day at once, with no hold and no follow-up (`history::HistoryCard::learning`).
+//!
+//! The follow-up costs every new card one review more than the model would ask for. It mirrors Anki's one-day graduation interval, and it guards against trusting a first-sight pass, which the owner's history shows is often a guess and which the model over-credits: without it a card passed on first sight would next be seen days or weeks later, and later for the ten-minute arm than for the one-minute arm, so the next review would differ by arm for a reason other than the arm. It is the experiment's outcome measure: every new card has its first next-day review at the same moment after its confirmation, whatever its arm and whatever the model says. Nothing waits on a sitting: a learner or confirmation not taken before the user stops is on offer whenever a later moment finds its time has come, hours or days later.
+//!
+//! Stated plainly, as the design does: with the ten-minute confirmation this is Anki's learning steps with the gap enforced. Under Anki the owner's face cards got 6 to 8 showings on their first day and were passed 26% of the time the next day. The model's own preference, about four passes a minute apart, is not supported by his history either. Which confirmation delay is better is therefore tested rather than asserted: each card is assigned one of two delays, a minute or ten (`SchedulerConfirmArm`), by a draw from its id and the device's (`scheduler_confirm_draw`; the session takes a card's first recorded assignment instead when the log has one), recorded with every learning pick, unless a setting fixes one. The setting in force at each decision governs: a change between a card's recall and its confirmation changes that card's delay. Its records stay truthful (each states the delay that applied), but an analysis of the experiment must leave such cards out.
+//!
+//! **Intake.** For the scheduler's own choice (and working ahead), new cards are on offer, after everything else but cards ahead of time, only while the study of the last rolling 24 hours (`study`) and what the cards in their first day still cost (`scheduler_first_day_rest_minutes`) leave room in the day's target for a new card's first day (`scheduler_intake_fit`); otherwise they wait, until the window frees enough if it ever can. A new card asked for is on offer regardless.
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
+use sha2::{Digest, Sha256};
+
 use crate::model::{MODEL_DAY_MS, Model, ModelCrossing, ModelState};
+use crate::study::StudyLog;
 
 /// The longest re-show gap `SchedulerPaced` accepts: a year.
 pub const SCHEDULER_RESHOW_GAP_MAX_MS: i64 = 365 * MODEL_DAY_MS;
@@ -25,6 +36,30 @@ pub const SCHEDULER_LAPSE_RETURN_SHOWINGS: u64 = 30;
 
 /// **[guess]** No card whose predicted recall is above this is offered ahead of time: a review then teaches almost nothing.
 pub const SCHEDULER_AHEAD_RECALL_MAX: f32 = 0.97;
+
+/// **[guess]** How long a card is held after its confirmation is passed, whatever the model predicts: "then leave it until tomorrow" (design section 15, "Scheduling changes the measurements point to").
+pub const SCHEDULER_LEARNING_HOLD_MS: i64 = 12 * 3_600_000;
+
+/// **[measured]** in simulation (stage 0 of the indicator plan, under the first-day rules here): the study minutes a new card takes on its first day. A new card is admitted automatically only while the day's target leaves at least this much.
+pub const SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES: f64 = 0.65;
+
+/// **[guess]**, splitting the measured `SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES` over the steps of a first day: the study minutes still to come for a card not yet recalled (re-shows, its confirmation and its follow-up), for one awaiting its confirmation (the confirmation and the follow-up), and for one held or awaiting its follow-up.
+pub const SCHEDULER_FIRST_DAY_REST_UNRECALLED_MINUTES: f64 = 0.50;
+pub const SCHEDULER_FIRST_DAY_REST_CONFIRMING_MINUTES: f64 = 0.15;
+pub const SCHEDULER_FIRST_DAY_REST_HELD_MINUTES: f64 = 0.10;
+
+/// What a card's first day still costs, in study minutes, by its phase; None for a card past its first day.
+pub fn scheduler_first_day_rest_minutes(phase: SchedulerPhase) -> Option<f64> {
+    match phase {
+        SchedulerPhase::Learning => Some(SCHEDULER_FIRST_DAY_REST_UNRECALLED_MINUTES),
+        SchedulerPhase::LearningConfirm { .. } => Some(SCHEDULER_FIRST_DAY_REST_CONFIRMING_MINUTES),
+        SchedulerPhase::LearningHold { .. } => Some(SCHEDULER_FIRST_DAY_REST_HELD_MINUTES),
+        SchedulerPhase::Review | SchedulerPhase::LapseReturn { .. } => None,
+    }
+}
+
+/// The probability of each arm of the confirmation-delay experiment.
+pub const SCHEDULER_CONFIRM_ARM_PROBABILITY: f64 = 0.5;
 
 /// The recall curve a scheduler reads; `Model` in the program, a fake in tests.
 pub trait SchedulerRecall {
@@ -51,6 +86,47 @@ impl SchedulerRecall for Model {
     }
 }
 
+/// An arm of the confirmation-delay experiment: how long after a new card's first successful recall its one confirmation comes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchedulerConfirmArm {
+    Minute1,
+    Minutes10,
+}
+
+impl SchedulerConfirmArm {
+    pub const ALL: [SchedulerConfirmArm; 2] =
+        [SchedulerConfirmArm::Minute1, SchedulerConfirmArm::Minutes10];
+
+    pub fn delay_ms(self) -> i64 {
+        match self {
+            SchedulerConfirmArm::Minute1 => 60_000,
+            SchedulerConfirmArm::Minutes10 => 600_000,
+        }
+    }
+
+    /// The arm a draw uniform in [0, 1) assigns: the first `SCHEDULER_CONFIRM_ARM_PROBABILITY` of the range to a minute.
+    pub fn of_draw(draw: f64) -> SchedulerConfirmArm {
+        if draw < SCHEDULER_CONFIRM_ARM_PROBABILITY {
+            SchedulerConfirmArm::Minute1
+        } else {
+            SchedulerConfirmArm::Minutes10
+        }
+    }
+}
+
+/// A card's draw for the confirmation-delay experiment, uniform in [0, 1): the first 53 bits of the SHA-256 of the experiment's name, the store's device id and the card id. A pure function of the three, so it is the same on every rebuild and needs nothing stored; and different on another device's store, whose cards are assigned independently.
+pub fn scheduler_confirm_draw(device_id: &str, card_id: &str) -> f64 {
+    let mut hash = Sha256::new();
+    for part in ["learning-confirm-delay", device_id, card_id] {
+        hash.update(part.as_bytes());
+        hash.update([0]);
+    }
+    let digest = hash.finalize();
+    let mut first = [0u8; 8];
+    first.copy_from_slice(&digest[..8]);
+    (u64::from_be_bytes(first) >> 11) as f64 / (1u64 << 53) as f64
+}
+
 /// Which rules decide when a reviewed card is on offer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SchedulerPhase {
@@ -61,6 +137,12 @@ pub enum SchedulerPhase {
         /// Showings of other cards (reviews, and cards shown and abandoned) since the latest failure, by place in the log; counted up to `SCHEDULER_LAPSE_RETURN_SHOWINGS`, beyond which more make no difference.
         showings_since: u64,
     },
+    /// In its first day, not recalled since its first showing or its latest failure (`history::HistoryLearning::Unrecalled`): on offer again once its re-show gap has passed, whatever the model predicts.
+    Learning,
+    /// In its first day, recalled at `recalled_ms` and not yet confirmed: its one confirmation is on offer `confirm_ms` after that recall (and out of its re-show gap), whatever the model predicts.
+    LearningConfirm { recalled_ms: i64, confirm_ms: i64 },
+    /// Its confirmation was passed at `confirmed_ms`: not on offer for `SCHEDULER_LEARNING_HOLD_MS` after it, then on offer for its follow-up, whatever the model predicts.
+    LearningHold { confirmed_ms: i64 },
 }
 
 /// What the model knows about a card that has been reviewed.
@@ -94,13 +176,56 @@ pub enum SchedulerAsk {
     New,
 }
 
-/// Why a card is on offer, in priority order.
+/// Why a card is on offer, in priority order (`SchedulerReason::ALL`); the returning reasons share one tier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SchedulerReason {
     LapseReturn,
+    Learning,
+    LearningConfirm,
+    LearningFollowup,
     Due,
     New,
     Ahead,
+}
+
+/// The tiers cards on offer are offered in, in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SchedulerTier {
+    /// Lapse returns, learners and confirmations, by the moment their time came.
+    Returning,
+    Due,
+    New,
+    Ahead,
+}
+
+impl SchedulerReason {
+    /// Every reason, in priority order.
+    pub const ALL: [SchedulerReason; 7] = [
+        SchedulerReason::LapseReturn,
+        SchedulerReason::Learning,
+        SchedulerReason::LearningConfirm,
+        SchedulerReason::LearningFollowup,
+        SchedulerReason::Due,
+        SchedulerReason::New,
+        SchedulerReason::Ahead,
+    ];
+
+    pub fn tier(self) -> SchedulerTier {
+        match self {
+            SchedulerReason::LapseReturn
+            | SchedulerReason::Learning
+            | SchedulerReason::LearningConfirm
+            | SchedulerReason::LearningFollowup => SchedulerTier::Returning,
+            SchedulerReason::Due => SchedulerTier::Due,
+            SchedulerReason::New => SchedulerTier::New,
+            SchedulerReason::Ahead => SchedulerTier::Ahead,
+        }
+    }
+
+    /// Whether a card on offer for this reason counts as ready for review (as Home counts them): every reason but a new card and one ahead of time.
+    pub fn ready(self) -> bool {
+        matches!(self.tier(), SchedulerTier::Returning | SchedulerTier::Due)
+    }
 }
 
 /// A card on offer, with what it is ranked by.
@@ -111,6 +236,12 @@ pub enum SchedulerOffer {
         predicted_recall: f32,
         failed_ms: i64,
     },
+    /// A learner whose re-show gap ended at `due_ms`.
+    Learning { predicted_recall: f32, due_ms: i64 },
+    /// A learner's confirmation, whose delay after its recall ended at `due_ms`.
+    LearningConfirm { predicted_recall: f32, due_ms: i64 },
+    /// A first day's follow-up, whose hold ended at `due_ms`.
+    LearningFollowup { predicted_recall: f32, due_ms: i64 },
     /// Its predicted recall is below the threshold. Ranked lowest recall first.
     Due { predicted_recall: f32 },
     /// No model history. Ranked by its order key.
@@ -126,6 +257,9 @@ impl SchedulerOffer {
     pub fn reason(&self) -> SchedulerReason {
         match self {
             SchedulerOffer::LapseReturn { .. } => SchedulerReason::LapseReturn,
+            SchedulerOffer::Learning { .. } => SchedulerReason::Learning,
+            SchedulerOffer::LearningConfirm { .. } => SchedulerReason::LearningConfirm,
+            SchedulerOffer::LearningFollowup { .. } => SchedulerReason::LearningFollowup,
             SchedulerOffer::Due { .. } => SchedulerReason::Due,
             SchedulerOffer::New { .. } => SchedulerReason::New,
             SchedulerOffer::Ahead { .. } => SchedulerReason::Ahead,
@@ -138,11 +272,35 @@ impl SchedulerOffer {
             SchedulerOffer::LapseReturn {
                 predicted_recall, ..
             }
+            | SchedulerOffer::Learning {
+                predicted_recall, ..
+            }
+            | SchedulerOffer::LearningConfirm {
+                predicted_recall, ..
+            }
+            | SchedulerOffer::LearningFollowup {
+                predicted_recall, ..
+            }
             | SchedulerOffer::Due { predicted_recall }
             | SchedulerOffer::Ahead {
                 predicted_recall, ..
             } => Some(predicted_recall),
             SchedulerOffer::New { .. } => None,
+        }
+    }
+
+    /// For a returning card, the moment its time came, which it is ranked by among them: a lapse return's failure plus the spacing, a learner's, a confirmation's or a follow-up's `due_ms`.
+    pub fn returning_ms(&self) -> Option<i64> {
+        match *self {
+            SchedulerOffer::LapseReturn { failed_ms, .. } => {
+                Some(failed_ms.saturating_add(SCHEDULER_LAPSE_RETURN_MS))
+            }
+            SchedulerOffer::Learning { due_ms, .. }
+            | SchedulerOffer::LearningConfirm { due_ms, .. }
+            | SchedulerOffer::LearningFollowup { due_ms, .. } => Some(due_ms),
+            SchedulerOffer::Due { .. }
+            | SchedulerOffer::New { .. }
+            | SchedulerOffer::Ahead { .. } => None,
         }
     }
 }
@@ -158,12 +316,30 @@ pub struct SchedulerOffered {
 pub enum SchedulerWait {
     /// Its lapse return is pending and has not come, or has come inside the re-show gap.
     LapseReturn { failed_ms: i64, showings_since: u64 },
+    /// A learner inside its re-show gap.
+    Learning,
+    /// A learner recalled at `recalled_ms` whose confirmation has not come, or has come inside the re-show gap.
+    LearningConfirm { recalled_ms: i64 },
+    /// Held after its confirmation, passed at `confirmed_ms`; its follow-up comes when the hold ends.
+    LearningHold { confirmed_ms: i64 },
+    /// A new card held back because the study of the last 24 hours leaves no room in the day's target for its first day.
+    Intake,
     /// Inside the re-show gap of its last showing.
     ReshowGap,
     /// Its predicted recall is at or above the threshold.
     NotDue,
     /// Asked to work ahead: not due, and its predicted recall has not yet fallen below `SCHEDULER_AHEAD_RECALL_MAX`.
     AheadRecallHigh,
+}
+
+impl SchedulerWait {
+    /// Whether it is a learner waiting for its re-show or its confirmation (`SchedulerLearners`).
+    pub fn learner(self) -> bool {
+        matches!(
+            self,
+            SchedulerWait::Learning | SchedulerWait::LearningConfirm { .. }
+        )
+    }
 }
 
 /// What kind of card a waiting card is.
@@ -180,7 +356,7 @@ pub enum SchedulerKind {
 pub struct SchedulerWaiting {
     pub card_id: String,
     pub wait: SchedulerWait,
-    /// The earliest moment it is on offer for the same ask if nothing else changes, always after now; None if never (it never falls below the threshold within the horizon). A lapse return that more showings would bring sooner says only its time here.
+    /// The earliest moment it is on offer for the same ask if nothing else changes (no more study, in particular), always after now; None if never (it never falls below the threshold within the horizon, or the day's target leaves no room for a new card even with no study in the last 24 hours). A lapse return that more showings would bring sooner says only its time here.
     pub until_ms: Option<i64>,
     pub kind: SchedulerKind,
 }
@@ -195,6 +371,51 @@ pub struct SchedulerSurvey {
     pub waiting: Vec<SchedulerWaiting>,
     /// Ordered by card id, then kind.
     pub anomalies: Vec<SchedulerAnomaly>,
+    pub intake: SchedulerIntakeState,
+}
+
+/// What decides whether new cards are on offer for the scheduler's own choice (and working ahead): the day's target and the study that counts against it.
+#[derive(Debug, Clone, Copy)]
+pub struct SchedulerIntake<'a> {
+    /// The target daily work, in study minutes per rolling 24 hours.
+    pub target_minutes: f64,
+    pub study: &'a StudyLog,
+}
+
+/// How many new cards' first days fit in what `study_ms` of study in the last 24 hours (with what the first days under way still cost) leaves of a target of `target_minutes`: none past the target, otherwise the whole number of `SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES` in the rest. Worked out in whole milliseconds, so that a boundary falls exactly where the minutes say.
+pub fn scheduler_intake_fit(target_minutes: f64, study_ms: i64) -> u64 {
+    let minute_ms = |minutes: f64| (minutes * 60_000.0).round() as i64;
+    let rest_ms = minute_ms(target_minutes).saturating_sub(study_ms);
+    if rest_ms <= 0 {
+        return 0;
+    }
+    (rest_ms / minute_ms(SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES)) as u64
+}
+
+/// The intake at a decision.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SchedulerIntakeState {
+    /// Study minutes in the last 24 hours.
+    pub study_minutes: f64,
+    pub target_minutes: f64,
+    /// Whether new cards are on offer for the scheduler's own choice: while the rest of the target holds a new card's first day (`scheduler_intake_fit`); a new card asked for is on offer either way.
+    pub admitted: bool,
+    /// How many new cards the rest of the target holds (`scheduler_intake_fit`), at most the new cards out of their re-show gap.
+    pub new_fit: usize,
+    /// When, if no more study comes, new cards are admitted again; None when they are now, or never would be.
+    pub admits_at_ms: Option<i64>,
+    /// The cards in their first day, and the study minutes their first days still cost (`scheduler_first_day_rest_minutes`), which the intake counts as already spent.
+    pub learning_cards: usize,
+    pub learning_minutes: f64,
+}
+
+/// Learners not yet reviewed: re-shows, confirmations and follow-ups on offer, and re-shows and confirmations waiting for their time (not cards held after their confirmation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SchedulerLearners {
+    pub on_offer: usize,
+    pub waiting: usize,
+    /// The earliest moment one is on offer (at or before now when one is); None when there is none.
+    pub first_at_ms: Option<i64>,
 }
 
 /// Lapse returns not yet reviewed.
@@ -215,9 +436,51 @@ impl SchedulerSurvey {
             .count()
     }
 
-    /// The cards ready for review: lapse returns and due cards on offer.
+    /// The cards ready for review: every card on offer but new ones and those ahead of time (`SchedulerReason::ready`).
     pub fn ready_count(&self) -> usize {
-        self.offered_count(SchedulerReason::LapseReturn) + self.offered_count(SchedulerReason::Due)
+        self.offered
+            .iter()
+            .filter(|offered| offered.offer.reason().ready())
+            .count()
+    }
+
+    pub fn learners(&self) -> SchedulerLearners {
+        let on_offer = self
+            .offered
+            .iter()
+            .filter(|offered| offered.offer.reason().tier() == SchedulerTier::Returning)
+            .filter(|offered| offered.offer.reason() != SchedulerReason::LapseReturn)
+            .count();
+
+        let waiting: Vec<&SchedulerWaiting> = self
+            .waiting
+            .iter()
+            .filter(|waiting| waiting.wait.learner())
+            .collect();
+        SchedulerLearners {
+            on_offer,
+            waiting: waiting.len(),
+            first_at_ms: if on_offer > 0 {
+                Some(self.now_ms)
+            } else {
+                waiting.iter().filter_map(|waiting| waiting.until_ms).min()
+            },
+        }
+    }
+
+    /// The earliest moment a returning card not yet on offer comes on offer: a lapse return, a learner, a confirmation, or a follow-up at the end of its hold; None when none waits.
+    pub fn returning_next_at_ms(&self) -> Option<i64> {
+        self.waiting
+            .iter()
+            .filter(|waiting| {
+                waiting.wait.learner()
+                    || matches!(
+                        waiting.wait,
+                        SchedulerWait::LapseReturn { .. } | SchedulerWait::LearningHold { .. }
+                    )
+            })
+            .filter_map(|waiting| waiting.until_ms)
+            .min()
     }
 
     pub fn lapse_returns(&self) -> SchedulerLapseReturns {
@@ -241,11 +504,14 @@ impl SchedulerSurvey {
         }
     }
 
-    /// The earliest moment a card waiting for something other than its lapse return comes on offer; None if never.
+    /// The earliest moment a card waiting for something other than its lapse return or as a learner comes on offer; None if never.
     fn next_at_ms(&self, counts: impl Fn(&SchedulerWaiting) -> bool) -> Option<i64> {
         self.waiting
             .iter()
-            .filter(|waiting| !matches!(waiting.wait, SchedulerWait::LapseReturn { .. }))
+            .filter(|waiting| {
+                !matches!(waiting.wait, SchedulerWait::LapseReturn { .. })
+                    && !waiting.wait.learner()
+            })
             .filter(|waiting| counts(waiting))
             .filter_map(|waiting| waiting.until_ms)
             .min()
@@ -264,20 +530,26 @@ pub struct SchedulerPick {
 }
 
 /// Nothing to show now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SchedulerNothing {
-    /// The earliest moment a card comes on offer by the rules for the ask other than a lapse return (for a new card asked for, a new card); None if never.
+    /// The earliest moment a card comes on offer by the rules for the ask other than a lapse return or a learner (for a new card asked for, a new card); None if never.
     pub next_at_ms: Option<i64>,
     pub lapse_returns: SchedulerLapseReturns,
+    pub learners: SchedulerLearners,
+    pub intake: SchedulerIntakeState,
 }
 
 impl SchedulerNothing {
-    /// The earliest moment anything comes on offer, a lapse return included.
+    /// The earliest moment anything comes on offer, a lapse return and a learner included.
     pub fn any_at_ms(&self) -> Option<i64> {
-        [self.next_at_ms, self.lapse_returns.first_at_ms]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            self.next_at_ms,
+            self.lapse_returns.first_at_ms,
+            self.learners.first_at_ms,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 }
 
@@ -354,8 +626,9 @@ impl SchedulerPaced {
         now_ms: i64,
         cards: &[SchedulerCard<S>],
         ask: SchedulerAsk,
+        intake: SchedulerIntake,
     ) -> Result<SchedulerDecision, SchedulerError> {
-        let survey = self.survey(recall, now_ms, cards, ask)?;
+        let survey = self.survey(recall, now_ms, cards, ask, intake)?;
         let place = match ask {
             SchedulerAsk::Next | SchedulerAsk::Ahead => (!survey.offered.is_empty()).then_some(0),
             SchedulerAsk::New => survey
@@ -382,20 +655,50 @@ impl SchedulerPaced {
                     }
                 },
                 lapse_returns: survey.lapse_returns(),
+                learners: survey.learners(),
+                intake: survey.intake,
             }),
         };
         Ok(SchedulerDecision { survey, choice })
     }
 
-    /// Where every card stands at `now_ms` for `ask`: asked to work ahead, cards not yet due are on offer too. What is on offer for a new card asked for may differ from the scheduler's own choice only in the new cards (it is the same in this version).
+    /// Where every card stands at `now_ms` for `ask`: asked to work ahead, cards not yet due are on offer too. What is on offer for a new card asked for differs from the scheduler's own choice only in the new cards: they are on offer whatever the intake says.
     fn survey<S>(
         &self,
         recall: &dyn SchedulerRecall<State = S>,
         now_ms: i64,
         cards: &[SchedulerCard<S>],
         ask: SchedulerAsk,
+        intake: SchedulerIntake,
     ) -> Result<SchedulerSurvey, SchedulerError> {
         let ahead = ask == SchedulerAsk::Ahead;
+        let study_minutes = intake.study.minutes(now_ms);
+        let learning_rest: Vec<f64> = cards
+            .iter()
+            .filter_map(|card| scheduler_first_day_rest_minutes(card.memory.as_ref()?.phase))
+            .collect();
+        let committed_ms: i64 = learning_rest
+            .iter()
+            .map(|minutes| (minutes * 60_000.0).round() as i64)
+            .sum();
+        let fit = scheduler_intake_fit(
+            intake.target_minutes,
+            intake
+                .study
+                .milliseconds(now_ms)
+                .saturating_add(committed_ms),
+        );
+        let admits = |study_ms: i64| {
+            scheduler_intake_fit(intake.target_minutes, study_ms.saturating_add(committed_ms)) > 0
+        };
+        let admitted = fit > 0;
+        let admits_at_ms = if admitted {
+            None
+        } else {
+            intake.study.first_at(now_ms, admits)
+        };
+        let new_admitted = admitted || ask == SchedulerAsk::New;
+        let mut new_free = 0;
         let mut seen = BTreeSet::new();
         let mut anomalies = Vec::new();
         let mut offered = Vec::new();
@@ -425,7 +728,10 @@ impl SchedulerPaced {
                     });
                 }
             }
-            match self.standing(recall, now_ms, card, ahead) {
+            if card.memory.is_none() && self.reshow_at(card).is_none_or(|at_ms| at_ms <= now_ms) {
+                new_free += 1;
+            }
+            match self.standing(recall, now_ms, card, ahead, new_admitted, admits_at_ms) {
                 Ok(offer) => offered.push(SchedulerOffered {
                     card_id: card.card_id.clone(),
                     offer,
@@ -441,6 +747,16 @@ impl SchedulerPaced {
             offered,
             waiting,
             anomalies,
+            intake: SchedulerIntakeState {
+                study_minutes,
+                target_minutes: intake.target_minutes,
+                admitted,
+                new_fit: usize::try_from(fit).unwrap_or(usize::MAX).min(new_free),
+                admits_at_ms,
+                learning_cards: learning_rest.len(),
+                // From the whole milliseconds, so that it does not depend on the order of the cards.
+                learning_minutes: committed_ms as f64 / 60_000.0,
+            },
         })
     }
 
@@ -451,13 +767,15 @@ impl SchedulerPaced {
         Some(seen_ms.saturating_add(self.reshow_gap_ms))
     }
 
-    /// One card's standing: on offer, or waiting.
+    /// One card's standing: on offer, or waiting. A new card is on offer only if `new_admitted` (the intake admits new cards, or one was asked for); otherwise it waits until `admits_at_ms`.
     fn standing<S>(
         &self,
         recall: &dyn SchedulerRecall<State = S>,
         now_ms: i64,
         card: &SchedulerCard<S>,
         ahead: bool,
+        new_admitted: bool,
+        admits_at_ms: Option<i64>,
     ) -> Result<SchedulerOffer, SchedulerWaiting> {
         let reshow_at_ms = self.reshow_at(card);
         let reshow_free = reshow_at_ms.is_none_or(|reshow_ms| reshow_ms <= now_ms);
@@ -467,8 +785,18 @@ impl SchedulerPaced {
             until_ms,
             kind,
         };
+        // The later of a moment and the end of the re-show gap; never, if the moment is never.
+        let after_gap = |at_ms: Option<i64>| {
+            at_ms.map(|at_ms| reshow_at_ms.map_or(at_ms, |gap_ms| at_ms.max(gap_ms)))
+        };
         let Some(memory) = &card.memory else {
-            return if reshow_free {
+            return if !new_admitted {
+                Err(waiting(
+                    SchedulerWait::Intake,
+                    after_gap(admits_at_ms),
+                    SchedulerKind::New,
+                ))
+            } else if reshow_free {
                 Ok(SchedulerOffer::New {
                     order: card.new_order,
                 })
@@ -488,41 +816,112 @@ impl SchedulerPaced {
         };
         let predicted_recall = recall.recall(&memory.state, elapsed_ms);
         let reviewed = SchedulerKind::Reviewed { predicted_recall };
+        match memory.phase {
+            SchedulerPhase::LapseReturn { showings_since } => {
+                let failed_ms = memory.last_review_ms;
+                let by_time_ms = failed_ms.saturating_add(SCHEDULER_LAPSE_RETURN_MS);
+                let returned =
+                    by_time_ms <= now_ms || showings_since >= SCHEDULER_LAPSE_RETURN_SHOWINGS;
+                if returned && reshow_free {
+                    Ok(SchedulerOffer::LapseReturn {
+                        predicted_recall,
+                        failed_ms,
+                    })
+                } else {
+                    let until_ms = if returned {
+                        reshow_at_ms
+                    } else {
+                        after_gap(Some(by_time_ms))
+                    };
+                    Err(waiting(
+                        SchedulerWait::LapseReturn {
+                            failed_ms,
+                            showings_since,
+                        },
+                        until_ms,
+                        reviewed,
+                    ))
+                }
+            }
+            SchedulerPhase::Learning => {
+                // A reviewed card has been seen: its gap runs from the later of its last review and its last showing.
+                let due_ms = card
+                    .last_shown_ms
+                    .map_or(memory.last_review_ms, |shown_ms| {
+                        shown_ms.max(memory.last_review_ms)
+                    })
+                    .saturating_add(self.reshow_gap_ms);
+                if due_ms <= now_ms {
+                    Ok(SchedulerOffer::Learning {
+                        predicted_recall,
+                        due_ms,
+                    })
+                } else {
+                    Err(waiting(SchedulerWait::Learning, Some(due_ms), reviewed))
+                }
+            }
+            SchedulerPhase::LearningConfirm {
+                recalled_ms,
+                confirm_ms,
+            } => {
+                let due_ms = recalled_ms.saturating_add(confirm_ms);
+                if due_ms <= now_ms && reshow_free {
+                    Ok(SchedulerOffer::LearningConfirm {
+                        predicted_recall,
+                        due_ms,
+                    })
+                } else {
+                    Err(waiting(
+                        SchedulerWait::LearningConfirm { recalled_ms },
+                        after_gap(Some(due_ms)),
+                        reviewed,
+                    ))
+                }
+            }
+            SchedulerPhase::LearningHold { confirmed_ms } => {
+                let release_ms = confirmed_ms.saturating_add(SCHEDULER_LEARNING_HOLD_MS);
+                if release_ms <= now_ms && reshow_free {
+                    Ok(SchedulerOffer::LearningFollowup {
+                        predicted_recall,
+                        due_ms: release_ms,
+                    })
+                } else {
+                    Err(waiting(
+                        SchedulerWait::LearningHold { confirmed_ms },
+                        after_gap(Some(release_ms)),
+                        reviewed,
+                    ))
+                }
+            }
+            SchedulerPhase::Review => self
+                .review_standing(
+                    recall,
+                    now_ms,
+                    memory,
+                    predicted_recall,
+                    ahead,
+                    reshow_at_ms,
+                )
+                .map_err(|(wait, until_ms)| waiting(wait, until_ms, reviewed)),
+        }
+    }
+
+    /// A reviewed card's standing by the threshold rule (and the ahead limit, `ahead`): on offer, or why not and until when.
+    fn review_standing<S>(
+        &self,
+        recall: &dyn SchedulerRecall<State = S>,
+        now_ms: i64,
+        memory: &SchedulerMemory<S>,
+        predicted_recall: f32,
+        ahead: bool,
+        reshow_at_ms: Option<i64>,
+    ) -> Result<SchedulerOffer, (SchedulerWait, Option<i64>)> {
+        let reshow_free = reshow_at_ms.is_none_or(|reshow_ms| reshow_ms <= now_ms);
         let crossing_at = |threshold: f32| {
             recall
                 .crossing(&memory.state, threshold)
                 .moment_ms(memory.last_review_ms)
         };
-        // The later of a moment and the end of the re-show gap; never, if the moment is never.
-        let after_gap = |at_ms: Option<i64>| {
-            at_ms.map(|at_ms| reshow_at_ms.map_or(at_ms, |gap_ms| at_ms.max(gap_ms)))
-        };
-        if let SchedulerPhase::LapseReturn { showings_since } = memory.phase {
-            let failed_ms = memory.last_review_ms;
-            let by_time_ms = failed_ms.saturating_add(SCHEDULER_LAPSE_RETURN_MS);
-            let returned =
-                by_time_ms <= now_ms || showings_since >= SCHEDULER_LAPSE_RETURN_SHOWINGS;
-            return if returned && reshow_free {
-                Ok(SchedulerOffer::LapseReturn {
-                    predicted_recall,
-                    failed_ms,
-                })
-            } else {
-                let until_ms = if returned {
-                    reshow_at_ms
-                } else {
-                    after_gap(Some(by_time_ms))
-                };
-                Err(waiting(
-                    SchedulerWait::LapseReturn {
-                        failed_ms,
-                        showings_since,
-                    },
-                    until_ms,
-                    reviewed,
-                ))
-            };
-        }
         let due = predicted_recall < self.recall_threshold;
         if due && reshow_free {
             return Ok(SchedulerOffer::Due { predicted_recall });
@@ -552,17 +951,15 @@ impl SchedulerPaced {
         } else {
             SchedulerWait::NotDue
         };
-        Err(waiting(wait, after_gap(on_offer_ms), reviewed))
+        let until_ms =
+            on_offer_ms.map(|at_ms| reshow_at_ms.map_or(at_ms, |gap_ms| at_ms.max(gap_ms)));
+        Err((wait, until_ms))
     }
 }
 
-/// The order cards on offer are offered in: by reason (`SchedulerReason`'s order), then each reason's own ranking, then card id.
+/// The order cards on offer are offered in: by tier, then each tier's own ranking, then card id.
 fn offer_order(a: &SchedulerOffered, b: &SchedulerOffered) -> Ordering {
     let ranking = match (&a.offer, &b.offer) {
-        (
-            SchedulerOffer::LapseReturn { failed_ms: x, .. },
-            SchedulerOffer::LapseReturn { failed_ms: y, .. },
-        ) => x.cmp(y),
         (
             SchedulerOffer::Due {
                 predicted_recall: x,
@@ -572,14 +969,27 @@ fn offer_order(a: &SchedulerOffered, b: &SchedulerOffered) -> Ordering {
             },
         ) => x.total_cmp(y),
         (SchedulerOffer::New { order: x }, SchedulerOffer::New { order: y }) => x.cmp(y),
+        (
+            SchedulerOffer::LapseReturn { .. }
+            | SchedulerOffer::Learning { .. }
+            | SchedulerOffer::LearningConfirm { .. }
+            | SchedulerOffer::LearningFollowup { .. },
+            SchedulerOffer::LapseReturn { .. }
+            | SchedulerOffer::Learning { .. }
+            | SchedulerOffer::LearningConfirm { .. }
+            | SchedulerOffer::LearningFollowup { .. },
+        ) => a.offer.returning_ms().cmp(&b.offer.returning_ms()),
         // A card that never comes due within the horizon comes last.
         (
             SchedulerOffer::Ahead { due_at_ms: x, .. },
             SchedulerOffer::Ahead { due_at_ms: y, .. },
         ) => x.is_none().cmp(&y.is_none()).then_with(|| x.cmp(y)),
-        // Two reasons: ordered by reason above. Listing the variants makes a new reason fail to compile until it has a ranking.
+        // Two tiers: ordered by tier above. Listing the variants makes a new reason fail to compile until it has a ranking.
         (
             SchedulerOffer::LapseReturn { .. }
+            | SchedulerOffer::Learning { .. }
+            | SchedulerOffer::LearningConfirm { .. }
+            | SchedulerOffer::LearningFollowup { .. }
             | SchedulerOffer::Due { .. }
             | SchedulerOffer::New { .. }
             | SchedulerOffer::Ahead { .. },
@@ -588,7 +998,8 @@ fn offer_order(a: &SchedulerOffered, b: &SchedulerOffered) -> Ordering {
     };
     a.offer
         .reason()
-        .cmp(&b.offer.reason())
+        .tier()
+        .cmp(&b.offer.reason().tier())
         .then(ranking)
         .then_with(|| a.card_id.cmp(&b.card_id))
 }

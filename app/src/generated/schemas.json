@@ -353,6 +353,75 @@
           ],
           "type": "object"
         },
+        "OutlookIntake": {
+          "additionalProperties": false,
+          "description": "The day's target and what holds new cards back (`ezber_core::scheduler::SchedulerIntakeState`): study minutes in the last 24 hours, the minutes the cards in their first day still cost, whether new cards come by themselves, how many fit, and when they come again if not now.",
+          "properties": {
+            "admits_at_ms": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "admitted": {
+              "type": "boolean"
+            },
+            "learning_cards": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "learning_minutes": {
+              "format": "double",
+              "type": "number"
+            },
+            "new_fit": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "study_minutes": {
+              "format": "double",
+              "type": "number"
+            },
+            "target_minutes": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "study_minutes",
+            "target_minutes",
+            "learning_cards",
+            "learning_minutes",
+            "admitted",
+            "new_fit"
+          ],
+          "type": "object"
+        },
+        "OutlookLearners": {
+          "additionalProperties": false,
+          "description": "Learners not yet reviewed (`ezber_core::scheduler::SchedulerLearners`): re-shows, confirmations and follow-ups on offer, re-shows and confirmations waiting, and the earliest moment one is on offer.",
+          "properties": {
+            "first_at_ms": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "on_offer": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "waiting": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "on_offer",
+            "waiting"
+          ],
+          "type": "object"
+        },
         "ReviewCard": {
           "additionalProperties": false,
           "description": "A card put up: its question side, and what the decision was.",
@@ -390,7 +459,7 @@
               "type": "integer"
             },
             "ready": {
-              "description": "Cards ready for review at the decision: lapse returns and due cards on offer, as Home counts them.",
+              "description": "Cards ready for review at the decision: lapse returns, learners and due cards on offer, as Home counts them.",
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
@@ -439,6 +508,21 @@
               "type": "string"
             },
             {
+              "const": "learning",
+              "description": "A card in its first day, back after its re-show gap until its first successful recall.",
+              "type": "string"
+            },
+            {
+              "const": "learning-confirm",
+              "description": "A card in its first day: its one confirmation, after its delay.",
+              "type": "string"
+            },
+            {
+              "const": "learning-followup",
+              "description": "A card in its first day: its follow-up, when the hold after its confirmation ends.",
+              "type": "string"
+            },
+            {
               "const": "ahead",
               "description": "Not yet due, on the user's request to work ahead.",
               "type": "string"
@@ -467,8 +551,11 @@
         },
         {
           "additionalProperties": false,
-          "description": "Nothing to show now; `next_at_ms` is when there will be, a lapse return included, absent if never. `lapse_returns_pending` lapsed cards wait to come back, the first at `lapse_return_first_at_ms`.",
+          "description": "Nothing to show now: as `StatusOutlook::Nothing` says.",
           "properties": {
+            "intake": {
+              "$ref": "#/$defs/OutlookIntake"
+            },
             "kind": {
               "const": "nothing",
               "type": "string"
@@ -481,6 +568,9 @@
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
+            },
+            "learners": {
+              "$ref": "#/$defs/OutlookLearners"
             },
             "new_available": {
               "format": "uint64",
@@ -495,7 +585,9 @@
           "required": [
             "kind",
             "new_available",
-            "lapse_returns_pending"
+            "lapse_returns_pending",
+            "learners",
+            "intake"
           ],
           "type": "object"
         }
@@ -614,6 +706,75 @@
           ],
           "type": "object"
         },
+        "OutlookIntake": {
+          "additionalProperties": false,
+          "description": "The day's target and what holds new cards back (`ezber_core::scheduler::SchedulerIntakeState`): study minutes in the last 24 hours, the minutes the cards in their first day still cost, whether new cards come by themselves, how many fit, and when they come again if not now.",
+          "properties": {
+            "admits_at_ms": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "admitted": {
+              "type": "boolean"
+            },
+            "learning_cards": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "learning_minutes": {
+              "format": "double",
+              "type": "number"
+            },
+            "new_fit": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "study_minutes": {
+              "format": "double",
+              "type": "number"
+            },
+            "target_minutes": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "study_minutes",
+            "target_minutes",
+            "learning_cards",
+            "learning_minutes",
+            "admitted",
+            "new_fit"
+          ],
+          "type": "object"
+        },
+        "OutlookLearners": {
+          "additionalProperties": false,
+          "description": "Learners not yet reviewed (`ezber_core::scheduler::SchedulerLearners`): re-shows, confirmations and follow-ups on offer, re-shows and confirmations waiting, and the earliest moment one is on offer.",
+          "properties": {
+            "first_at_ms": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "on_offer": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "waiting": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "on_offer",
+            "waiting"
+          ],
+          "type": "object"
+        },
         "ReviewCard": {
           "additionalProperties": false,
           "description": "A card put up: its question side, and what the decision was.",
@@ -651,7 +812,7 @@
               "type": "integer"
             },
             "ready": {
-              "description": "Cards ready for review at the decision: lapse returns and due cards on offer, as Home counts them.",
+              "description": "Cards ready for review at the decision: lapse returns, learners and due cards on offer, as Home counts them.",
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
@@ -700,6 +861,21 @@
               "type": "string"
             },
             {
+              "const": "learning",
+              "description": "A card in its first day, back after its re-show gap until its first successful recall.",
+              "type": "string"
+            },
+            {
+              "const": "learning-confirm",
+              "description": "A card in its first day: its one confirmation, after its delay.",
+              "type": "string"
+            },
+            {
+              "const": "learning-followup",
+              "description": "A card in its first day: its follow-up, when the hold after its confirmation ends.",
+              "type": "string"
+            },
+            {
               "const": "ahead",
               "description": "Not yet due, on the user's request to work ahead.",
               "type": "string"
@@ -728,8 +904,11 @@
         },
         {
           "additionalProperties": false,
-          "description": "Nothing to show now; `next_at_ms` is when there will be, a lapse return included, absent if never. `lapse_returns_pending` lapsed cards wait to come back, the first at `lapse_return_first_at_ms`.",
+          "description": "Nothing to show now: as `StatusOutlook::Nothing` says.",
           "properties": {
+            "intake": {
+              "$ref": "#/$defs/OutlookIntake"
+            },
             "kind": {
               "const": "nothing",
               "type": "string"
@@ -742,6 +921,9 @@
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
+            },
+            "learners": {
+              "$ref": "#/$defs/OutlookLearners"
             },
             "new_available": {
               "format": "uint64",
@@ -756,7 +938,9 @@
           "required": [
             "kind",
             "new_available",
-            "lapse_returns_pending"
+            "lapse_returns_pending",
+            "learners",
+            "intake"
           ],
           "type": "object"
         }
@@ -782,6 +966,75 @@
           ],
           "type": "object"
         },
+        "OutlookIntake": {
+          "additionalProperties": false,
+          "description": "The day's target and what holds new cards back (`ezber_core::scheduler::SchedulerIntakeState`): study minutes in the last 24 hours, the minutes the cards in their first day still cost, whether new cards come by themselves, how many fit, and when they come again if not now.",
+          "properties": {
+            "admits_at_ms": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "admitted": {
+              "type": "boolean"
+            },
+            "learning_cards": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "learning_minutes": {
+              "format": "double",
+              "type": "number"
+            },
+            "new_fit": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "study_minutes": {
+              "format": "double",
+              "type": "number"
+            },
+            "target_minutes": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "study_minutes",
+            "target_minutes",
+            "learning_cards",
+            "learning_minutes",
+            "admitted",
+            "new_fit"
+          ],
+          "type": "object"
+        },
+        "OutlookLearners": {
+          "additionalProperties": false,
+          "description": "Learners not yet reviewed (`ezber_core::scheduler::SchedulerLearners`): re-shows, confirmations and follow-ups on offer, re-shows and confirmations waiting, and the earliest moment one is on offer.",
+          "properties": {
+            "first_at_ms": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "on_offer": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "waiting": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "on_offer",
+            "waiting"
+          ],
+          "type": "object"
+        },
         "ReviewCard": {
           "additionalProperties": false,
           "description": "A card put up: its question side, and what the decision was.",
@@ -819,7 +1072,7 @@
               "type": "integer"
             },
             "ready": {
-              "description": "Cards ready for review at the decision: lapse returns and due cards on offer, as Home counts them.",
+              "description": "Cards ready for review at the decision: lapse returns, learners and due cards on offer, as Home counts them.",
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
@@ -868,6 +1121,21 @@
               "type": "string"
             },
             {
+              "const": "learning",
+              "description": "A card in its first day, back after its re-show gap until its first successful recall.",
+              "type": "string"
+            },
+            {
+              "const": "learning-confirm",
+              "description": "A card in its first day: its one confirmation, after its delay.",
+              "type": "string"
+            },
+            {
+              "const": "learning-followup",
+              "description": "A card in its first day: its follow-up, when the hold after its confirmation ends.",
+              "type": "string"
+            },
+            {
               "const": "ahead",
               "description": "Not yet due, on the user's request to work ahead.",
               "type": "string"
@@ -896,8 +1164,11 @@
         },
         {
           "additionalProperties": false,
-          "description": "Nothing to show now; `next_at_ms` is when there will be, a lapse return included, absent if never. `lapse_returns_pending` lapsed cards wait to come back, the first at `lapse_return_first_at_ms`.",
+          "description": "Nothing to show now: as `StatusOutlook::Nothing` says.",
           "properties": {
+            "intake": {
+              "$ref": "#/$defs/OutlookIntake"
+            },
             "kind": {
               "const": "nothing",
               "type": "string"
@@ -910,6 +1181,9 @@
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
+            },
+            "learners": {
+              "$ref": "#/$defs/OutlookLearners"
             },
             "new_available": {
               "format": "uint64",
@@ -924,7 +1198,9 @@
           "required": [
             "kind",
             "new_available",
-            "lapse_returns_pending"
+            "lapse_returns_pending",
+            "learners",
+            "intake"
           ],
           "type": "object"
         }
@@ -1373,6 +1649,15 @@
           ],
           "type": "object"
         },
+        "LearningConfirm": {
+          "description": "How a new card's confirmation delay is chosen (`ezber_core::event::EventLearningConfirm`): randomised per card, or fixed at a minute or ten. A closed set: the settings in force hold only words this version knows.",
+          "enum": [
+            "randomised",
+            "1m",
+            "10m"
+          ],
+          "type": "string"
+        },
         "MediaSkipKind": {
           "description": "Why a media folder entry was not stored. `unknown` is a kind a later version recorded; the manifest reader does not keep its word.",
           "oneOf": [
@@ -1525,6 +1810,75 @@
               "type": "object"
             }
           ]
+        },
+        "OutlookIntake": {
+          "additionalProperties": false,
+          "description": "The day's target and what holds new cards back (`ezber_core::scheduler::SchedulerIntakeState`): study minutes in the last 24 hours, the minutes the cards in their first day still cost, whether new cards come by themselves, how many fit, and when they come again if not now.",
+          "properties": {
+            "admits_at_ms": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "admitted": {
+              "type": "boolean"
+            },
+            "learning_cards": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "learning_minutes": {
+              "format": "double",
+              "type": "number"
+            },
+            "new_fit": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "study_minutes": {
+              "format": "double",
+              "type": "number"
+            },
+            "target_minutes": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "study_minutes",
+            "target_minutes",
+            "learning_cards",
+            "learning_minutes",
+            "admitted",
+            "new_fit"
+          ],
+          "type": "object"
+        },
+        "OutlookLearners": {
+          "additionalProperties": false,
+          "description": "Learners not yet reviewed (`ezber_core::scheduler::SchedulerLearners`): re-shows, confirmations and follow-ups on offer, re-shows and confirmations waiting, and the earliest moment one is on offer.",
+          "properties": {
+            "first_at_ms": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "on_offer": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "waiting": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "on_offer",
+            "waiting"
+          ],
+          "type": "object"
         },
         "SchedulerAnomaly": {
           "additionalProperties": false,
@@ -1994,7 +2348,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "A card would be put up now: `ready` cards are ready for review (lapse returns and due cards on offer), or, with none, a new card.",
+              "description": "A card would be put up now: `ready` cards are ready for review (lapse returns, learners and due cards on offer), or, with none, a new card.",
               "properties": {
                 "anomalies": {
                   "items": {
@@ -2012,9 +2366,15 @@
                   "minimum": 0,
                   "type": "integer"
                 },
+                "intake": {
+                  "$ref": "#/$defs/OutlookIntake"
+                },
                 "kind": {
                   "const": "ready",
                   "type": "string"
+                },
+                "learners": {
+                  "$ref": "#/$defs/OutlookLearners"
                 },
                 "new_available": {
                   "format": "uint64",
@@ -2029,6 +2389,11 @@
                   "format": "uint64",
                   "minimum": 0,
                   "type": "integer"
+                },
+                "returning_next_at_ms": {
+                  "description": "When the next returning card not yet on offer comes (a learner, a confirmation, a follow-up, a lapse return): Home reads the status again then.",
+                  "format": "int64",
+                  "type": "integer"
                 }
               },
               "required": [
@@ -2037,6 +2402,8 @@
                 "eligible",
                 "ready",
                 "new_available",
+                "learners",
+                "intake",
                 "anomalies",
                 "cards_excluded"
               ],
@@ -2044,7 +2411,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Nothing to show now; `next_at_ms` is when there will be, a lapse return included, absent if never. `lapse_returns_pending` lapsed cards wait to come back, the first at `lapse_return_first_at_ms`.",
+              "description": "Nothing to show now; `next_at_ms` is when there will be, a lapse return and a learner included, absent if never. `lapse_returns_pending` lapsed cards wait to come back, the first at `lapse_return_first_at_ms`; `learners` says how many cards in their first day wait and when the first comes; `intake` whether the day's target holds new cards back. `new_available` new cards can be asked for, whatever the target says.",
               "properties": {
                 "anomalies": {
                   "items": {
@@ -2062,6 +2429,9 @@
                   "minimum": 0,
                   "type": "integer"
                 },
+                "intake": {
+                  "$ref": "#/$defs/OutlookIntake"
+                },
                 "kind": {
                   "const": "nothing",
                   "type": "string"
@@ -2074,6 +2444,9 @@
                   "format": "uint64",
                   "minimum": 0,
                   "type": "integer"
+                },
+                "learners": {
+                  "$ref": "#/$defs/OutlookLearners"
                 },
                 "new_available": {
                   "format": "uint64",
@@ -2095,6 +2468,8 @@
                 "eligible",
                 "new_available",
                 "lapse_returns_pending",
+                "learners",
+                "intake",
                 "anomalies",
                 "cards_excluded"
               ],
@@ -2110,7 +2485,7 @@
               "type": "number"
             },
             "amount_min_minutes": {
-              "description": "The usefulness indicator's settings (see `ezber_core::settings::Settings`); nothing uses them yet.",
+              "description": "The usefulness indicator's settings (see `ezber_core::settings::Settings`); of them only the target daily work is used yet, to bound how many new cards come by themselves.",
               "format": "double",
               "type": "number"
             },
@@ -2133,6 +2508,9 @@
             "indicator_event_id": {
               "type": "string"
             },
+            "learning_confirm": {
+              "$ref": "#/$defs/LearningConfirm"
+            },
             "recall_threshold": {
               "format": "float",
               "type": "number"
@@ -2154,6 +2532,7 @@
           "required": [
             "recall_threshold",
             "reshow_gap_ms",
+            "learning_confirm",
             "amount_min_minutes",
             "amount_max_minutes",
             "urgent_reference_multiple",

@@ -1,6 +1,6 @@
 // The self-drive mode of development builds (see `app/src-tauri/src/selfdrive.rs`): runs a script through the app's real handlers, pressing keys by dispatching keyboard events to the window and buttons by clicking them, snapshotting the webview at each step and logging to the console (which the development build sends to stdout). Compiled into development builds only (`__EZBER_SELFDRIVE__`).
 //
-// Script `stage4[:threshold=<t>][:handover=<deck id>][:hold=yes][:import=<absolute path>]`: home; with `import=`, import the collection at that path (only then: the self-drive never imports from a path it was not given, and the app suggests none while self-driving); start; show answer; mark it a guess (`g`); Good, then (standing for the window being away, which the script cannot really do) the next card comes up while away and the window comes back after a while; I'm stuck; continue; undo, leave it; undo, correct the stuck press to Good; undo again to see the correction; leave it; show answer, mark a guess, Good; undo to see the mark, toggle it, leave it; if a new card is offered, ask for one to see its "New to me" button; back; the settings form. With `hold=yes`, the first card stays up for two minutes first, for a signal to interrupt. Then, if given, set the recall threshold and hand over the deck through the home screen, start again, show the answer, and close the window with the card up.
+// Script `stage4[:threshold=<t>][:handover=<deck id>][:hold=yes][:learn=yes][:import=<absolute path>]`: home; with `import=`, import the collection at that path (only then: the self-drive never imports from a path it was not given, and the app suggests none while self-driving); start; show answer; mark it a guess (`g`); Good, then (standing for the window being away, which the script cannot really do) the next card comes up while away and the window comes back after a while; I'm stuck; continue; undo, leave it; undo, correct the stuck press to Good; undo again to see the correction; leave it; show answer, mark a guess, Good; undo to see the mark, toggle it, leave it; if a new card is offered, ask for one to see its "New to me" button; (with `learn=yes`, see below); back; the settings form. With `hold=yes`, the first card stays up for two minutes first, for a signal to interrupt. With `learn=yes`, before going back, fail every card put up until nothing is due, to see the nothing-due screen with learners waiting, then wait (in real time: a minute or more) for a learner or a confirmation to come back on its own, failing any other card that comes first. Then, if given, set the recall threshold and hand over the deck through the home screen, start again, show the answer, and close the window with the card up.
 //
 // The scene: the collection `selfdrive_scene_write` writes (`app/src-tauri/tests/selfdrive_scene.rs`), its Turkish deck handed over and a model loaded. Where the script needs the next question at once, after a guessed card, a card never shown must be on offer, since a failed card comes back only after its re-show gap and a lapse later still; the script checks that before it relies on it.
 
@@ -21,6 +21,8 @@ const PAINT_SETTLE_MS = 400;
 const AWAY_MS = 1_500;
 /** How long `hold=yes` keeps the first card up, waiting for a signal. */
 const HOLD_MS = 120_000;
+/** How long `learn=yes` waits for a learner or a confirmation to come back: longer than the longer confirmation delay. */
+const LEARNER_WAIT_MS = 12 * 60_000;
 
 function log(line: string): void {
   console.log(`[selfdrive] ${line}`);
@@ -34,6 +36,7 @@ export type SelfdriveScript = {
   readonly threshold: string | undefined;
   readonly handover: string | undefined;
   readonly hold: boolean;
+  readonly learn: boolean;
   /** The collection to import, an absolute path; nothing is imported without it. */
   readonly import: string | undefined;
 };
@@ -50,7 +53,7 @@ export function selfdriveScriptParse(text: string): SelfdriveScript {
       throw new Error(`self-drive option ${option} is not name=value`);
     }
     const key = option.slice(0, equals);
-    if (key !== "threshold" && key !== "handover" && key !== "hold" && key !== "import") {
+    if (key !== "threshold" && key !== "handover" && key !== "hold" && key !== "learn" && key !== "import") {
       throw new Error(`unknown self-drive option ${key}`);
     }
     values.set(key, option.slice(equals + 1));
@@ -59,21 +62,31 @@ export function selfdriveScriptParse(text: string): SelfdriveScript {
   if (importPath !== undefined && !importPath.startsWith("/")) {
     throw new Error(`self-drive option import=${importPath}: give the collection's absolute path`);
   }
-  return { threshold: values.get("threshold"), handover: values.get("handover"), hold: values.get("hold") === "yes", import: importPath };
+  return {
+    threshold: values.get("threshold"),
+    handover: values.get("handover"),
+    hold: values.get("hold") === "yes",
+    learn: values.get("learn") === "yes",
+    import: importPath,
+  };
 }
 
 export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Promise<void> {
   const { app } = deps;
   let shot = 0;
 
-  async function waitFor(what: string, done: () => boolean): Promise<void> {
+  async function waitUntil(what: string, done: () => boolean, timeoutMs: number): Promise<void> {
     const start = deps.now();
     while (!done()) {
-      if (deps.now() - start > WAIT_TIMEOUT_MS) {
+      if (deps.now() - start > timeoutMs) {
         throw new Error(`timed out waiting for ${what}`);
       }
       await sleep(50);
     }
+  }
+
+  function waitFor(what: string, done: () => boolean): Promise<void> {
+    return waitUntil(what, done, WAIT_TIMEOUT_MS);
   }
 
   async function snap(name: string): Promise<void> {
@@ -259,6 +272,38 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
       await snap("new-card");
     } else {
       log("no new card is offered here, so the New to me button is not shown");
+    }
+    if (script.learn) {
+      const nothing = () => idle() && review()?.kind === "nothing";
+      const learnerUp = () => {
+        const at = review();
+        return questionShown() && at?.kind === "question" && (at.card.reason === "learning" || at.card.reason === "learning-confirm");
+      };
+      const failUp = async (): Promise<void> => {
+        const failed = frameGeneration();
+        key(" ");
+        await waitFor("the answer on screen", answerLoaded("show"));
+        key("1");
+        await waitFor("the next screen", () => (questionShown() && frameGeneration() > failed + 1) || nothing());
+      };
+      while (!nothing()) {
+        log(`failing ${describe()}`);
+        await failUp();
+      }
+      log(`nothing due: ${document.querySelector("[data-learners-waiting]")?.textContent ?? "(no learners line)"}`);
+      element("[data-learners-waiting]");
+      await snap("nothing-learners-waiting");
+      const waitStart = deps.now();
+      while (!learnerUp()) {
+        await waitUntil("a card to come back", () => questionShown(), LEARNER_WAIT_MS - (deps.now() - waitStart));
+        if (!learnerUp()) {
+          log(`failing ${describe()} while waiting for a learner`);
+          await failUp();
+          await waitUntil("a question or nothing due", () => questionShown() || nothing(), WAIT_TIMEOUT_MS);
+        }
+      }
+      log(`learner back: ${describe()}; header ${document.querySelector("header")?.textContent?.trim() ?? ""}`);
+      await snap("learning-card");
     }
     await click("back");
     await waitFor("the home screen again", homeReady);

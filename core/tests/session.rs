@@ -295,11 +295,12 @@ fn a_new_card_pick_records_the_new_cards_it_chose_among() {
     );
 }
 
-/// The paced scheduler's constants, all recorded; the rules of the first day (stage 3b) are not this scheduler's yet.
+/// The paced scheduler's constants, all recorded, with the picked card's confirmation delay; an assignment exactly on a pick that fixes or uses that delay (the delay being randomised, as it is by default).
 fn assert_constants_recorded(scheduler: &ezber_core::event::EventSchedulerRecord) {
     use ezber_core::event::EventSchedulerDueOrder;
     use ezber_core::scheduler::{
         SCHEDULER_AHEAD_RECALL_MAX, SCHEDULER_LAPSE_RETURN_MS, SCHEDULER_LAPSE_RETURN_SHOWINGS,
+        SCHEDULER_LEARNING_HOLD_MS,
     };
     assert_eq!(scheduler.name, "paced");
     assert_eq!(
@@ -317,14 +318,34 @@ fn assert_constants_recorded(scheduler: &ezber_core::event::EventSchedulerRecord
         )
     );
     assert_eq!(
+        (scheduler.learning_reshow_ms, scheduler.learning_hold_ms),
         (
-            scheduler.learning_reshow_ms,
-            scheduler.learning_confirm_ms,
-            scheduler.learning_hold_ms,
-            &scheduler.assignment,
-        ),
-        (None, None, None, &None)
+            Some(scheduler.reshow_gap_ms),
+            Some(SCHEDULER_LEARNING_HOLD_MS)
+        )
     );
+    let first_day = matches!(
+        scheduler.pick_reason,
+        Some(
+            EventSchedulerReason::New
+                | EventSchedulerReason::Learning
+                | EventSchedulerReason::LearningConfirm
+                | EventSchedulerReason::LearningFollowup
+        )
+    );
+    // The confirmation delay is the card's own, so only a card in its first day states one.
+    assert_eq!(
+        scheduler.learning_confirm_ms.is_some(),
+        first_day,
+        "{scheduler:?}"
+    );
+    if first_day {
+        assert!(matches!(
+            scheduler.learning_confirm_ms,
+            Some(60_000 | 600_000)
+        ));
+    }
+    assert_eq!(scheduler.assignment.is_some(), first_day, "{scheduler:?}");
 }
 
 /// Puts the scheduler's next card up and reports it shown.
@@ -1786,62 +1807,72 @@ fn a_failed_lapse_return_waits_for_the_spacing_again_and_a_pass_ends_it() {
     assert_schedulable(&mut session);
 }
 
-/// A copy of the store at `data` holding only the events before `seq`, as the log stood when a decision recorded at `seq` was made (nothing else was appended while that card was up).
-fn store_copy_before(data: &std::path::Path, seq: i64, to: &std::path::Path) {
-    fn copy(from: &std::path::Path, to: &std::path::Path) {
-        std::fs::create_dir_all(to).unwrap();
-        for entry in std::fs::read_dir(from).unwrap() {
-            let entry = entry.unwrap();
-            let target = to.join(entry.file_name());
-            if entry.file_type().unwrap().is_dir() {
-                copy(&entry.path(), &target);
-            } else {
-                std::fs::copy(entry.path(), target).unwrap();
-            }
-        }
-    }
-    copy(data, to);
-    let connection = rusqlite::Connection::open(to.join("ezber.db")).unwrap();
-    let trigger: String = connection
-        .query_row(
-            "SELECT sql FROM sqlite_master WHERE name = 'event_append_only_delete'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    connection
-        .execute_batch("DROP TRIGGER event_append_only_delete")
-        .unwrap();
-    connection
-        .execute("DELETE FROM event WHERE seq >= ?1", [seq])
-        .unwrap();
-    connection.execute_batch(&trigger).unwrap();
-}
-
 #[test]
 fn a_record_s_full_survey_is_worked_out_again_from_the_log_before_it() {
     use ezber_core::event::{EVENT_PACED_REASONS, EventSchedulerReason};
-    use ezber_core::scheduler::{SCHEDULER_LAPSE_RETURN_MS, SchedulerChoice};
+    use ezber_core::scheduler::SchedulerChoice;
     let scene = SessionScene::new();
     let mut session = scene.session();
-    // A due pick that lapses, a new card the scheduler picks, one asked for, the lapse's return, and a card ahead of time.
+    // A due pick that lapses; a new card the scheduler picks with study already counted against the day's target, failed; one asked for, passed; then the learner, the confirmation and the lapse's return as they come, and a card ahead of time.
     let lapse_ms = learned_lapse(&mut session);
-    up(&mut session);
-    answer(&mut session, Grade::Good);
+    let own = up(&mut session);
+    assert_eq!(own.scheduler.pick_reason, Some(EventSchedulerReason::New));
+    assert!(
+        session
+            .peek(SchedulerAsk::Next)
+            .unwrap()
+            .decision
+            .survey
+            .intake
+            .study_minutes
+            > 0.0
+    );
+    answer(&mut session, Grade::Again);
     presented(session.review_new().unwrap());
     session.review_shown(1).unwrap();
     answer(&mut session, Grade::Good);
-    scene.clock.set(lapse_ms + SCHEDULER_LAPSE_RETURN_MS);
-    up(&mut session);
-    answer(&mut session, Grade::Good);
-    let ahead_at_ms = match session.review_ahead().unwrap() {
-        SessionNext::Nothing(nothing) => nothing.nothing.next_at_ms.unwrap(),
-        SessionNext::Presented(card) => panic!("nothing should be up yet, got {}", card.card_id),
-    };
-    scene.clock.set(ahead_at_ms);
-    presented(session.review_ahead().unwrap());
-    session.review_shown(1).unwrap();
-    answer(&mut session, Grade::Good);
+    scene.clock.set(lapse_ms + 11 * 60_000);
+    let mut ahead_done = false;
+    for _ in 0..20 {
+        match session.review_next().unwrap() {
+            SessionNext::Presented(_) => {
+                session.review_shown(1).unwrap();
+                answer(&mut session, Grade::Good);
+            }
+            SessionNext::Nothing(nothing) => {
+                let nothing = nothing.nothing;
+                if nothing.learners.waiting > 0 || nothing.lapse_returns.pending > 0 {
+                    scene.clock.set(
+                        [
+                            nothing.learners.first_at_ms,
+                            nothing.lapse_returns.first_at_ms,
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .min()
+                        .unwrap(),
+                    );
+                    continue;
+                }
+                match session.review_ahead().unwrap() {
+                    SessionNext::Presented(card) => {
+                        assert_eq!(
+                            card.scheduler.pick_reason,
+                            Some(EventSchedulerReason::Ahead)
+                        );
+                        session.review_shown(1).unwrap();
+                        answer(&mut session, Grade::Good);
+                        ahead_done = true;
+                        break;
+                    }
+                    SessionNext::Nothing(nothing) => {
+                        scene.clock.set(nothing.nothing.next_at_ms.unwrap())
+                    }
+                }
+            }
+        }
+    }
+    assert!(ahead_done);
     let events = session.store().events().unwrap();
     drop(session);
     let mut reasons = Vec::new();
@@ -1853,7 +1884,7 @@ fn a_record_s_full_survey_is_worked_out_again_from_the_log_before_it() {
         let reason = record.pick_reason.clone().unwrap();
         reasons.push((reason.clone(), record.user_override));
         let root = tempfile::tempdir().unwrap();
-        store_copy_before(&scene.scene.data, event.seq, &root.path().join("data"));
+        support::store_copy_before(&scene.scene.data, event.seq, &root.path().join("data"));
         let clock = support::ClockManual::new(record.decided_ms, 1_000);
         let mut again = Session::new(
             support::store_open_clock(&root.path().join("data"), &clock, 9),
@@ -1868,6 +1899,21 @@ fn a_record_s_full_survey_is_worked_out_again_from_the_log_before_it() {
         let decision = again.peek(ask).unwrap().decision;
         let survey = &decision.survey;
         assert_eq!(survey.now_ms, record.decided_ms);
+        // The record's confirmation delay and assignment are the picked card's, as the rebuilt store works them out.
+        let (arm, draw) = {
+            let device_id = again.store().device_id().to_string();
+            let draw = ezber_core::scheduler::scheduler_confirm_draw(&device_id, &review.card_id);
+            (
+                ezber_core::scheduler::SchedulerConfirmArm::of_draw(draw),
+                draw,
+            )
+        };
+        if let Some(confirm_ms) = record.learning_confirm_ms {
+            assert_eq!(confirm_ms, arm.delay_ms(), "seq {}", event.seq);
+        }
+        if let Some(assignment) = &record.assignment {
+            assert_eq!(assignment.draw, Some(draw));
+        }
         let SchedulerChoice::Card(pick) = &decision.choice else {
             panic!("seq {}: the pick is made again", event.seq)
         };
@@ -1909,14 +1955,15 @@ fn a_record_s_full_survey_is_worked_out_again_from_the_log_before_it() {
             );
         }
     }
-    assert_eq!(
-        reasons,
-        [
-            (EventSchedulerReason::Due, false),
-            (EventSchedulerReason::New, false),
-            (EventSchedulerReason::New, true),
-            (EventSchedulerReason::LapseReturn, false),
-            (EventSchedulerReason::Ahead, true),
-        ]
-    );
+    for reason in [
+        (EventSchedulerReason::Due, false),
+        (EventSchedulerReason::New, false),
+        (EventSchedulerReason::New, true),
+        (EventSchedulerReason::Learning, false),
+        (EventSchedulerReason::LearningConfirm, false),
+        (EventSchedulerReason::LapseReturn, false),
+        (EventSchedulerReason::Ahead, true),
+    ] {
+        assert!(reasons.contains(&reason), "{reason:?} among {reasons:?}");
+    }
 }
