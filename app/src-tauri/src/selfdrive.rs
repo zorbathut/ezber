@@ -1,6 +1,10 @@
 //! The self-drive mode of development builds, for checking the app by running it where nobody can click: with `EZBER_SELFDRIVE=<script>` the front end runs that script through its own key and button handlers (`app/src/selfdrive.ts`), and `selfdrive_snapshot` saves a PNG of the webview, card frame included, into the absolute directory `EZBER_SELFDRIVE_SHOTS` at each step. Reviews it writes are marked as scripted. Not compiled into release builds.
 //!
-//! It runs from a build of its own, with the front end built in, which `cargo test` cannot overwrite with a build lacking it: in `app/`, `CARGO_TARGET_DIR=../target/selfdrive npx tauri build --debug --no-bundle`, then `EZBER_DATA_DIR=<a scratch copy> EZBER_SELFDRIVE=<script> EZBER_SELFDRIVE_SHOTS=<absolute dir> xvfb-run -a ../target/selfdrive/debug/ezber-app`.
+//! It runs from a build of its own, with the front end built in, which `cargo test` cannot overwrite with a build lacking it: in `app/`, `CARGO_TARGET_DIR=../../target/selfdrive npx tauri build --debug --no-bundle` (tauri runs cargo in `app/src-tauri`, so the directory is relative to that, and the build lands in the repository's `target/selfdrive`), then `EZBER_DATA_DIR=<a scratch copy> EZBER_SELFDRIVE=<script> EZBER_SELFDRIVE_SHOTS=<absolute dir> WEBKIT_DISABLE_COMPOSITING_MODE=1 xvfb-run -a ../target/selfdrive/debug/ezber-app`.
+//!
+//! Under Xvfb, WebKitGTK's compositing mode can leave the webview painting no animation frame until something forces a paint, and a card's shown time waits for one, so a script stalls at its first question; `WEBKIT_DISABLE_COMPOSITING_MODE=1` avoids it.
+//!
+//! The app builds the efficiency table by itself only for the `efficiency` script, which waits for it; under any other a build would land at a moment that depends on the machine, and change what is offered (`efficiency_builds_on` in `lib.rs`).
 
 use std::path::PathBuf;
 
