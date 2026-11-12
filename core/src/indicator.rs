@@ -4,18 +4,24 @@
 //!
 //! **The integral** is a composite 8-point Gauss–Legendre rule over panels that start at `INDICATOR_PANEL_FIRST_DAYS` and double in width up to the horizon (the last cut at it): 18 panels, 144 points, for a day. Recall after a failure falls steeply over the first minutes, which the short first panels resolve; a test holds it to a finer integration within 1e-6 card-days.
 //!
-//! **The reference rate** `U_ref` is the median over the collection's cards past their first day of U at the moment each falls below the recall threshold (`indicator_crossing`, no sooner than its re-show gap after its last review; cards that never fall below it within the model's horizon are left out); with fewer than `INDICATOR_REFERENCE_CARDS_MIN` such cards it is unknown and the urgent rule is not applied. The urgent cut-off is `urgent_reference_multiple × U_ref`.
+//! **The reference rate** `U_ref` is the median over the collection's cards past their first day of U at the moment each falls below the recall threshold (`indicator_crossing`, no sooner than its re-show gap after its last review; cards that never fall below it within the model's horizon are left out); with fewer than `INDICATOR_REFERENCE_CARDS_MIN` such cards, or a median that is not positive (as at a threshold so high that a review when due mostly loses memory), it is unknown and the urgent rule is not applied. When the efficiency table for the model in use is ready and the collection has fewer than `INDICATOR_REFERENCE_COLLECTION_MIN` such cards, it is the same median over the table's grid states instead (`IndicatorReferenceKind::ModelGrid`), the typical card coming due under the model, for a collection too small to say; if the grid gives none, the collection's own stands. The urgent cut-off is `urgent_reference_multiple × U_ref`.
+//!
+//! **Efficiency** (`IndicatorEfficiency`), the model's estimate (`efficiency`): for every card not due, out of its re-show gap and with predicted recall below `scheduler::SCHEDULER_AHEAD_RECALL_MAX` (`indicator_efficiency_estimated`: the cards the scheduler would offer ahead of time; held cards, lapse returns and learners are never among them), its efficiency relative to a review at the threshold and its expected minutes, and whether it is of the guessable kind (`efficiency::efficiency_guessable`). Unknown ("estimating") until the table for the model and settings in use is ready, never known at a threshold the table does not support, and unknown while there is no reference minute. The reference minute is taken over the collection's cards with a memory, or, with fewer than `INDICATOR_REFERENCE_COLLECTION_MIN` of them, over the table's grid states when they give one (the kind is `IndicatorReferenceKind` again).
 //!
 //! **Levels** (`indicator_level`), from the amounts in minutes: work now when at least `INDICATOR_URGENT_MINUTES_MIN` of due work is at or above the urgent cut-off, or memory-saving work exceeds the maximum; a good time when memory-saving work, or the new cards the intake admits (`scheduler::SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES` each), reach the minimum; otherwise below good, which levels 3 to 1 will tell apart once efficiency is estimated (stage 4b). Below good, cards in their first day on offer or due back within the re-show gap make the display "finishing" instead (`IndicatorFinishing`).
 
 use std::collections::BTreeMap;
 
 use crate::answer_time::AnswerSeconds;
+use crate::efficiency::{
+    EfficiencyNotReady, EfficiencyReference, EfficiencyReferenceNone, EfficiencyTable,
+    efficiency_of,
+};
 use crate::history::Grade;
 use crate::model::{MODEL_DAY_MS, Model, ModelCrossing, ModelError, ModelState};
 use crate::scheduler::{
-    SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES, SchedulerIntakeState, SchedulerKind, SchedulerSurvey,
-    SchedulerTier, SchedulerWait,
+    SCHEDULER_AHEAD_RECALL_MAX, SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES, SchedulerIntakeState,
+    SchedulerKind, SchedulerSurvey, SchedulerTier, SchedulerWait, SchedulerWaiting,
 };
 
 /// **[measured]** in simulation (stage 0): the exponent of κ, fitted against simulated one-day skip costs to within 20%.
@@ -35,6 +41,9 @@ pub const INDICATOR_PANEL_FIRST_DAYS: f64 = 1e-5;
 
 /// Fewer cards than this to take the reference rate over, and it is unknown.
 pub const INDICATOR_REFERENCE_CARDS_MIN: usize = 30;
+
+/// **[guess]** Fewer of the collection's cards than this to take the reference rate or the reference minute of efficiency over, and it is taken over the efficiency table's grid states instead, when the table is ready and they give one.
+pub const INDICATOR_REFERENCE_COLLECTION_MIN: usize = 50;
 
 /// At least this much urgent work, in minutes, makes it time to work now.
 pub const INDICATOR_URGENT_MINUTES_MIN: f64 = 1.0;
@@ -148,13 +157,39 @@ pub fn indicator_crossing(
     }))
 }
 
+/// What a reference (the reference rate, or the reference minute of efficiency) was taken over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndicatorReferenceKind {
+    /// The collection's cards: for the reference rate those past their first day that come due, for the reference minute those with a memory.
+    Collection,
+    /// The efficiency table's grid states, as the collection had only `collection_cards` to take it over (fewer than `INDICATOR_REFERENCE_COLLECTION_MIN`).
+    ModelGrid { collection_cards: usize },
+}
+
+/// Why there is no reference rate.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum IndicatorReferenceUnknown {
+    /// Fewer than `INDICATOR_REFERENCE_CARDS_MIN` to take it over.
+    TooFew,
+    /// The median is this, not a positive number: a cut-off from it would make every due card urgent.
+    NotPositive { median: f64 },
+}
+
 /// The reference rate, card-days per minute, or why there is none.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum IndicatorReference {
-    /// The median over `cards` cards.
-    Known { u_ref: f64, cards: usize },
-    /// Only `cards` cards to take it over, fewer than `INDICATOR_REFERENCE_CARDS_MIN`.
-    Unknown { cards: usize },
+    /// The median over `cards` cards, or grid states, as `kind` says.
+    Known {
+        u_ref: f64,
+        cards: usize,
+        kind: IndicatorReferenceKind,
+    },
+    /// None over `cards` cards, or grid states, as `kind` says: why.
+    Unknown {
+        cards: usize,
+        kind: IndicatorReferenceKind,
+        why: IndicatorReferenceUnknown,
+    },
 }
 
 impl IndicatorReference {
@@ -166,10 +201,11 @@ impl IndicatorReference {
     }
 }
 
-/// The median of the rates at the crossings given, under `answer`.
+/// The median of the rates at the crossings given, under `answer`, taken over what `kind` says.
 pub fn indicator_reference<'a>(
     crossings: impl IntoIterator<Item = &'a IndicatorCrossing>,
     answer: &AnswerSeconds,
+    kind: IndicatorReferenceKind,
 ) -> IndicatorReference {
     let mut rates: Vec<f64> = crossings
         .into_iter()
@@ -177,16 +213,31 @@ pub fn indicator_reference<'a>(
         .collect();
     let cards = rates.len();
     if cards < INDICATOR_REFERENCE_CARDS_MIN {
-        return IndicatorReference::Unknown { cards };
+        return IndicatorReference::Unknown {
+            cards,
+            kind,
+            why: IndicatorReferenceUnknown::TooFew,
+        };
     }
     rates.sort_by(f64::total_cmp);
     let upper = rates[cards / 2];
-    let u_ref = if cards % 2 == 1 {
+    let median = if cards % 2 == 1 {
         upper
     } else {
         (rates[cards / 2 - 1] + upper) / 2.0
     };
-    IndicatorReference::Known { u_ref, cards }
+    if !(median > 0.0 && median.is_finite()) {
+        return IndicatorReference::Unknown {
+            cards,
+            kind,
+            why: IndicatorReferenceUnknown::NotPositive { median },
+        };
+    }
+    IndicatorReference::Known {
+        u_ref: median,
+        cards,
+        kind,
+    }
 }
 
 /// The level of usefulness. The owner's five, and, until efficiency is estimated (stage 4b), one for the three lowest not yet told apart.
@@ -266,6 +317,45 @@ pub struct IndicatorDeckIntake {
     pub introduced_recent: usize,
 }
 
+/// A card's memory, for the cards not due whose efficiency is estimated.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IndicatorNotDueMemory {
+    pub card_id: String,
+    pub state: ModelState,
+    /// Of the guessable kind (`efficiency::efficiency_guessable`).
+    pub guessable: bool,
+}
+
+/// What the efficiency estimate is read from.
+#[derive(Clone, Copy, Debug)]
+pub enum IndicatorEfficiencyInput<'a> {
+    /// The table for the model and settings in use is not ready: why.
+    NotReady(&'a EfficiencyNotReady),
+    /// The table is ready, with `grid_states` grid states, but what `kind` says gives no reference minute: why.
+    Unreferenced {
+        grid_states: usize,
+        kind: IndicatorReferenceKind,
+        reason: EfficiencyReferenceNone,
+    },
+    Ready {
+        table: &'a EfficiencyTable,
+        /// The reference minute, and what it was taken over.
+        reference: EfficiencyReference,
+        reference_kind: IndicatorReferenceKind,
+        /// The memory of every card whose efficiency is estimated (`indicator_efficiency_estimated`), at least; others are ignored.
+        memories: &'a [IndicatorNotDueMemory],
+    },
+}
+
+/// Whether a card waiting is one whose efficiency is estimated (see the module documentation), and if so its predicted recall now.
+pub fn indicator_efficiency_estimated(waiting: &SchedulerWaiting) -> Option<f32> {
+    let SchedulerKind::Reviewed { predicted_recall } = waiting.kind else {
+        return None;
+    };
+    (waiting.wait == SchedulerWait::NotDue && predicted_recall < SCHEDULER_AHEAD_RECALL_MAX)
+        .then_some(predicted_recall)
+}
+
 /// Everything the indicator is read from.
 #[derive(Clone, Copy, Debug)]
 pub struct IndicatorInput<'a> {
@@ -278,6 +368,7 @@ pub struct IndicatorInput<'a> {
     pub answer: AnswerSeconds,
     pub reference: IndicatorReference,
     pub decks: &'a [IndicatorDeckIntake],
+    pub efficiency: IndicatorEfficiencyInput<'a>,
 }
 
 /// Cards in their first day being finished in a sitting: they take the place of a level below a good time.
@@ -350,11 +441,56 @@ pub struct IndicatorDeck {
     pub days_left: Option<f64>,
 }
 
+/// A card not due whose efficiency is estimated.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IndicatorNotDue {
+    pub card_id: String,
+    pub predicted_recall: f32,
+    pub minutes: f64,
+    /// Relative to a review at the threshold (`efficiency::efficiency_of`); None when its slope cannot be taken.
+    pub efficiency: Option<f64>,
+    /// Of the guessable kind (`efficiency::efficiency_guessable`): it keeps its efficiency, but an early review of it is not worth offering unasked.
+    pub guessable: bool,
+}
+
+/// The efficiency of work not due, estimated.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IndicatorEfficient {
+    /// The reference minute, and what it was taken over.
+    pub reference: EfficiencyReference,
+    pub reference_kind: IndicatorReferenceKind,
+    pub grid_states: usize,
+    /// Every card not due whose efficiency is estimated, by card id.
+    pub cards: Vec<IndicatorNotDue>,
+}
+
+impl IndicatorEfficient {
+    /// The minutes of the cards at or above `cutoff` efficiency, those of the guessable kind among them only if `guessable`.
+    pub fn minutes_at_least(&self, cutoff: f64, guessable: bool) -> f64 {
+        self.cards
+            .iter()
+            .filter(|card| guessable || !card.guessable)
+            .filter(|card| {
+                card.efficiency
+                    .is_some_and(|efficiency| efficiency >= cutoff)
+            })
+            // Folded from 0, not summed: an empty float sum is -0.
+            .fold(0.0, |sum, card| sum + card.minutes)
+    }
+}
+
 /// What is known of the efficiency of work not due.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum IndicatorEfficiency {
-    /// Not yet estimated (stage 4b): the lower levels are not told apart.
-    NotEstimated,
+    /// Not estimated: the table for the model and settings in use is not ready, and why.
+    NotReady(EfficiencyNotReady),
+    /// The table is ready, with `grid_states` grid states, but what `kind` says gives no reference minute: why.
+    Unreferenced {
+        grid_states: usize,
+        kind: IndicatorReferenceKind,
+        reason: EfficiencyReferenceNone,
+    },
+    Ready(IndicatorEfficient),
 }
 
 /// The indicator's reading at a moment.
@@ -431,6 +567,10 @@ pub enum IndicatorError {
     MemoryMissing { card_id: String },
     #[error("internal error: card {card_id}'s next state: {error}")]
     Model { card_id: String, error: ModelError },
+    #[error(
+        "internal error: card {card_id} is not due and its efficiency is estimated, with no memory given"
+    )]
+    NotDueMemoryMissing { card_id: String },
 }
 
 /// The indicator's reading (see the module documentation).
@@ -495,6 +635,7 @@ pub fn indicator_read(input: &IndicatorInput) -> Result<Indicator, IndicatorErro
             holdings_cards += f64::from(predicted_recall);
         }
     }
+    let efficiency = indicator_efficiency(input)?;
     let intake = survey.intake;
     let new_fit_cards = if intake.admitted { intake.new_fit } else { 0 };
     let amounts = IndicatorAmounts {
@@ -565,7 +706,7 @@ pub fn indicator_read(input: &IndicatorInput) -> Result<Indicator, IndicatorErro
         reference: input.reference,
         urgent_reference_multiple: input.settings.urgent_reference_multiple,
         new_fit_cards,
-        efficiency: IndicatorEfficiency::NotEstimated,
+        efficiency,
         cost_day_card_days,
         holdings_cards,
         cost_half,
@@ -576,6 +717,60 @@ pub fn indicator_read(input: &IndicatorInput) -> Result<Indicator, IndicatorErro
         due,
         caveat_long_range,
     })
+}
+
+/// The cards whose efficiency is estimated, and their estimates (see the module documentation).
+fn indicator_efficiency(input: &IndicatorInput) -> Result<IndicatorEfficiency, IndicatorError> {
+    let (table, reference, reference_kind, memories) = match input.efficiency {
+        IndicatorEfficiencyInput::NotReady(not_ready) => {
+            return Ok(IndicatorEfficiency::NotReady(not_ready.clone()));
+        }
+        IndicatorEfficiencyInput::Unreferenced {
+            grid_states,
+            kind,
+            reason,
+        } => {
+            return Ok(IndicatorEfficiency::Unreferenced {
+                grid_states,
+                kind,
+                reason,
+            });
+        }
+        IndicatorEfficiencyInput::Ready {
+            table,
+            reference,
+            reference_kind,
+            memories,
+        } => (table, reference, reference_kind, memories),
+    };
+    let memories: BTreeMap<&str, &IndicatorNotDueMemory> = memories
+        .iter()
+        .map(|memory| (memory.card_id.as_str(), memory))
+        .collect();
+    let mut cards = Vec::new();
+    for waiting in &input.survey.waiting {
+        let Some(predicted_recall) = indicator_efficiency_estimated(waiting) else {
+            continue;
+        };
+        let memory = memories.get(waiting.card_id.as_str()).ok_or_else(|| {
+            IndicatorError::NotDueMemoryMissing {
+                card_id: waiting.card_id.clone(),
+            }
+        })?;
+        cards.push(IndicatorNotDue {
+            card_id: waiting.card_id.clone(),
+            predicted_recall,
+            minutes: input.answer.expected_minutes(f64::from(predicted_recall)),
+            efficiency: efficiency_of(table, &reference, &memory.state, predicted_recall),
+            guessable: memory.guessable,
+        });
+    }
+    Ok(IndicatorEfficiency::Ready(IndicatorEfficient {
+        reference,
+        reference_kind,
+        grid_states: table.entries().len(),
+        cards,
+    }))
 }
 
 /// The fewest due cards whose costs, each at 0 or more as `indicator_cost_day` counts them, reach half of `total`, costliest first, ties by card id.

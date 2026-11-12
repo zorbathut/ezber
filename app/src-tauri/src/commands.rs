@@ -223,21 +223,19 @@ fn indicator_dto(indicator: &CoreIndicator) -> Indicator {
         urgent_cards: indicator.urgent_cards as u64,
         urgent_minutes_min: INDICATOR_URGENT_MINUTES_MIN,
         reference: match indicator.reference {
-            CoreReference::Known { u_ref, cards } => IndicatorReference::Known {
+            CoreReference::Known { u_ref, cards, .. } => IndicatorReference::Known {
                 u_ref,
                 cards: cards as u64,
                 urgent_cutoff: indicator_urgent_cutoff(u_ref, indicator.urgent_reference_multiple),
             },
-            CoreReference::Unknown { cards } => IndicatorReference::Unknown {
+            CoreReference::Unknown { cards, .. } => IndicatorReference::Unknown {
                 cards: cards as u64,
                 cards_min: INDICATOR_REFERENCE_CARDS_MIN as u64,
             },
         },
         new_fit_cards: indicator.new_fit_cards as u64,
         new_fit_minutes: amounts.new_fit_minutes,
-        efficiency_estimated: match indicator.efficiency {
-            IndicatorEfficiency::NotEstimated => false,
-        },
+        efficiency_estimated: matches!(indicator.efficiency, IndicatorEfficiency::Ready(_)),
         cost_day_card_days: indicator.cost_day_card_days,
         holdings_cards: indicator.holdings_cards,
         cost_day_share: indicator.cost_day_share(),

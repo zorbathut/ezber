@@ -1,7 +1,10 @@
-//! The session's live state is a cache of what the log says: after any sequence of steps (grades marked as guesses or not, stuck presses, abandonments at every phase, corrections of the grade, the mark or both, lapses and their returns, first days with their re-shows, confirmations and holds, the confirmation delay randomised or fixed, study time against a target that holds new cards back, scripted reviews, working ahead, clock jumps forward and back by days or minutes, imports, settings and handover refreshes), it equals the state a fresh session builds from the log, and a fresh session can always schedule.
+//! The session's live state is a cache of what the log says: after any sequence of steps (grades marked as guesses or not, stuck presses, abandonments at every phase, corrections of the grade, the mark or both, lapses and their returns, first days with their re-shows, confirmations and holds, the confirmation delay randomised or fixed, study time against a target that holds new cards back, scripted reviews, working ahead, clock jumps forward and back by days or minutes, imports, settings and handover refreshes), it equals the state a fresh session builds from the log (and the index's efficiency table), and a fresh session can always schedule.
 
 mod support;
 
+use std::num::NonZeroUsize;
+
+use ezber_core::efficiency::EfficiencyRecipe;
 use ezber_core::event::{
     EventBody, EventFocusLapse, EventLearningConfirm, EventRevealButton, EventSchedulerReason,
 };
@@ -76,6 +79,9 @@ struct Reached {
     /// Decisions with the indicator's reference rate known, and steps that changed it.
     reference_known: u64,
     reference_changed: u64,
+    /// Decisions with efficiency estimated, and the cards estimated in them.
+    efficiency_ready: u64,
+    efficiency_cards: u64,
 }
 
 fn lapse_returns_pending(session: &mut Session) -> usize {
@@ -88,9 +94,21 @@ fn lapse_returns_pending(session: &mut Session) -> usize {
         .pending
 }
 
-fn run(seed: u64, steps: usize, mut fixture: AnkiFixture) -> Reached {
+/// `steps` random steps from `seed` on a scene of `fixture`; with `efficiency`, the session looks for tables of that recipe, and one is built before the first step.
+fn run(
+    seed: u64,
+    steps: usize,
+    mut fixture: AnkiFixture,
+    efficiency: Option<EfficiencyRecipe>,
+) -> Reached {
     let scene = SessionScene::with_fixture(&fixture);
     let mut session = scene.session();
+    if let Some(recipe) = efficiency {
+        session.efficiency_recipe_set(recipe);
+        session
+            .efficiency_build(NonZeroUsize::new(2).unwrap())
+            .unwrap();
+    }
     let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let mut reached = Reached::default();
     let mut reference_last = None;
@@ -238,7 +256,14 @@ fn run(seed: u64, steps: usize, mut fixture: AnkiFixture) -> Reached {
             "{label}: the live state drifted from the log"
         );
         if let Ok(outlook) = session.peek(SchedulerAsk::Next) {
-            let reference = outlook.indicator.as_ref().unwrap().reference;
+            let indicator = outlook.indicator.as_ref().unwrap();
+            if let ezber_core::indicator::IndicatorEfficiency::Ready(efficient) =
+                &indicator.efficiency
+            {
+                reached.efficiency_ready += 1;
+                reached.efficiency_cards += efficient.cards.len() as u64;
+            }
+            let reference = indicator.reference;
             reached.reference_known += u64::from(reference.u_ref().is_some());
             reached.reference_changed +=
                 u64::from(reference_last.is_some_and(|last| last != reference));
@@ -308,7 +333,7 @@ fn run(seed: u64, steps: usize, mut fixture: AnkiFixture) -> Reached {
 fn live_state_always_equals_a_fresh_build_from_the_log() {
     let mut total = Reached::default();
     for seed in 1..=40 {
-        let reached = run(seed, 120, AnkiFixture::review_deck());
+        let reached = run(seed, 120, AnkiFixture::review_deck(), None);
         total.reviews_guessed += reached.reviews_guessed;
         total.lapse_returns += reached.lapse_returns;
         total.ahead += reached.ahead;
@@ -371,7 +396,7 @@ fn live_state_always_equals_a_fresh_build_from_the_log() {
 fn live_state_with_a_reference_rate_always_equals_a_fresh_build_from_the_log() {
     let (mut known, mut changed) = (0, 0);
     for seed in 1..=8 {
-        let reached = run(seed, 120, AnkiFixture::review_deck_wide(40));
+        let reached = run(seed, 120, AnkiFixture::review_deck_wide(40), None);
         known += reached.reference_known;
         changed += reached.reference_changed;
     }
@@ -380,4 +405,39 @@ fn live_state_with_a_reference_rate_always_equals_a_fresh_build_from_the_log() {
     );
     assert!(known > 0, "the reference rate was known");
     assert!(changed > 0, "the steps changed the reference rate");
+}
+
+/// The same with the efficiency table built at the start, which the live state reads from the index, and whose reference minute every review and correction changes.
+#[test]
+fn live_state_with_the_efficiency_table_built_always_equals_a_fresh_build_from_the_log() {
+    let recipe = EfficiencyRecipe {
+        deck_cards: 30,
+        deck_days: 20,
+        deck_new_per_day: 10,
+        deck_new_days: 3,
+        deck_seed: 777,
+        sample_days: vec![1, 7, 19],
+        cell_states_max: 2,
+        cell_draw_seed: 6,
+        cell_draw_share: 0.5,
+        replicates: 1,
+        replicate_seed: 11,
+        horizon_days: 30,
+    };
+    let (mut ready, mut cards) = (0, 0);
+    for seed in 1..=8 {
+        let reached = run(
+            seed,
+            120,
+            AnkiFixture::review_deck_wide(40),
+            Some(recipe.clone()),
+        );
+        ready += reached.efficiency_ready;
+        cards += reached.efficiency_cards;
+    }
+    eprintln!(
+        "reached: {ready} decisions with efficiency estimated, {cards} cards estimated in them"
+    );
+    assert!(ready > 0, "efficiency was estimated");
+    assert!(cards > 0, "cards were estimated");
 }

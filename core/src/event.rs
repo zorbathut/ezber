@@ -941,6 +941,8 @@ event_vocabulary!(
     EventIndicatorReference {
         /// The median over the collection's cards past their first day of the rate at the moment each comes due (`indicator::indicator_reference`).
         CollectionMedian = "collection-median",
+        /// The same median over the efficiency table's grid states, for a collection with too few cards to take it over (`indicator::IndicatorReferenceKind::ModelGrid`).
+        ModelGridMedian = "model-grid-median",
     }
 );
 

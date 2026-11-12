@@ -123,6 +123,10 @@ pub enum ErrorUser {
     FrozenInvalid { path: PathBuf, detail: String },
     #[error("invalid settings: {detail}")]
     SettingsInvalid { detail: String },
+    #[error("no efficiency table can be built: {reason}")]
+    EfficiencyUnsupported {
+        reason: crate::efficiency::EfficiencyUnsupported,
+    },
     #[error("there is no card {card_id} in the latest import")]
     CardUnknown { card_id: String },
     #[error("there is no review event {event_id}")]
@@ -168,6 +172,7 @@ impl ErrorUser {
             ErrorUser::FitSeeds { .. } => "fit-seeds",
             ErrorUser::FrozenInvalid { .. } => "frozen-invalid",
             ErrorUser::SettingsInvalid { .. } => "settings-invalid",
+            ErrorUser::EfficiencyUnsupported { .. } => "efficiency-unsupported",
             ErrorUser::CardUnknown { .. } => "card-unknown",
             ErrorUser::ReviewUnknown { .. } => "review-unknown",
             ErrorUser::CorrectionEmpty => "correction-empty",

@@ -1551,7 +1551,7 @@ fn indicator_text(out: &mut String, indicator: &Indicator) {
         indicator.amount_max_minutes
     );
     match (indicator.reference, indicator.urgent_cutoff()) {
-        (IndicatorReference::Known { u_ref, cards }, Some(cutoff)) => out_line!(
+        (IndicatorReference::Known { u_ref, cards, .. }, Some(cutoff)) => out_line!(
             out,
             "  urgent: {} minutes ({}) saving at least {cutoff:.3} card-days a minute (the reference {u_ref:.3}, the median over {} when they come due)",
             figure_beside(amounts.urgent_minutes, 1, &[INDICATOR_URGENT_MINUTES_MIN]),
@@ -1562,8 +1562,8 @@ fn indicator_text(out: &mut String, indicator: &Indicator) {
             out,
             "  urgent: not judged; the reference rate needs {INDICATOR_REFERENCE_CARDS_MIN} cards past their first day that come due, and there are {}",
             match reference {
-                IndicatorReference::Known { cards, .. } | IndicatorReference::Unknown { cards } =>
-                    cards,
+                IndicatorReference::Known { cards, .. }
+                | IndicatorReference::Unknown { cards, .. } => cards,
             }
         ),
     }
@@ -1644,7 +1644,9 @@ fn indicator_text(out: &mut String, indicator: &Indicator) {
         }
     );
     match indicator.efficiency {
-        IndicatorEfficiency::NotEstimated => out_line!(
+        IndicatorEfficiency::NotReady(_)
+        | IndicatorEfficiency::Unreferenced { .. }
+        | IndicatorEfficiency::Ready(_) => out_line!(
             out,
             "  efficiency of work not due: not yet estimated, so the levels below a good time are not told apart"
         ),

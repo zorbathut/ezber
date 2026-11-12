@@ -1,6 +1,6 @@
 //! The review session: an in-memory state machine over a `Store` that picks cards with the scheduler, takes the front end's steps through a review, and appends the review events.
 //!
-//! **Live state.** Built on first use from the log and the index: the model in use, the settings, the store's device id (which a card's confirmation-delay draw is made from), for every eligible card (see `deck_handover`) its history inputs, its memory state with the threshold crossing for the current threshold (cached, so a decision only evaluates each card's recall now), the failure whose lapse return is pending if it has one, where it stands in its first day, when it was last shown and its new-card order, the study that can still count against the day's target (`study::StudyLog`), and the log's showings (`card_history::CardShowing`) since the earliest pending failure, from which each pending return's count of other showings is worked out at each decision (none are kept while no return is pending; a correction that makes an earlier failure pending reads them from the log again). A card whose history cannot be used is left out of decisions and reported (in each decision's `cards_excluded` and in `status`); it never stops the others. A review, correction or abandonment this session appends updates just that card and, for a showing, the list of showings; anything else this session appends (an import, a handover, settings, a model) drops the live state, which is rebuilt from the log on next use. The live state is only ever a cache of the log: `live_verify` compares it with a fresh build.
+//! **Live state.** Built on first use from the log and the index: the model in use, the settings, the store's device id (which a card's confirmation-delay draw is made from), for every eligible card (see `deck_handover`) its history inputs, its memory state with the threshold crossing for the current threshold (cached, so a decision only evaluates each card's recall now), the failure whose lapse return is pending if it has one, where it stands in its first day, when it was last shown and its new-card order, the study that can still count against the day's target (`study::StudyLog`), the efficiency table for the model and settings in use as the index holds it (`efficiency`; read when the live state is built, so building one drops the live state), and the log's showings (`card_history::CardShowing`) since the earliest pending failure, from which each pending return's count of other showings is worked out at each decision (none are kept while no return is pending; a correction that makes an earlier failure pending reads them from the log again). A card whose history cannot be used is left out of decisions and reported (in each decision's `cards_excluded` and in `status`); it never stops the others. A review, correction or abandonment this session appends updates just that card and, for a showing, the list of showings; anything else this session appends (an import, a handover, settings, a model) drops the live state, which is rebuilt from the log on next use. The live state is only ever a cache of the log: `live_verify` compares it with a fresh build.
 //!
 //! **Steps.** `review_next`, `review_ahead` or `review_new` puts a card up (its question); then `review_shown` (the question frame has loaded), `review_reveal` (which gives the answer) and either `review_grade`, or, after a stuck press, `review_continue`. `review_abandon` takes a card down. A step out of order is `Error::SessionTransition`, and nothing is written for it. Each step that can carry focus lapses carries those since the previous step; nothing a step is given is dropped (a step that would have to drop something is refused).
 //!
@@ -30,6 +30,11 @@ use crate::deck_handover::{
     CardEligibility, CardLeft, Conflict, DeckSummary, cards_eligibility, cards_left_find,
     deck_handover_event, decks_missing_find, decks_summary,
 };
+use crate::efficiency::{
+    EfficiencyError, EfficiencyKey, EfficiencyNotReady, EfficiencyRecipe, EfficiencyReference,
+    EfficiencyReferenceNone, EfficiencyStatus, EfficiencyTable, efficiency_guessable,
+    efficiency_recipe, efficiency_reference, efficiency_table_build,
+};
 use crate::event::{
     EVENT_NEW_NEXT_MAX, EventAssignmentArm, EventAssignmentExperiment, EventCardContent,
     EventFocusLapse, EventImport, EventIndicatorLevel, EventIndicatorReference,
@@ -44,9 +49,11 @@ use crate::event::{
 use crate::event_ledger::{EventLedger, LedgerEntry, LedgerUnreadable};
 use crate::history::{Grade, HistoryInForce, HistoryInstance, HistoryLearning};
 use crate::indicator::{
-    INDICATOR_DECK_RATE_DAYS, Indicator, IndicatorCrossing, IndicatorDeckIntake, IndicatorInput,
-    IndicatorLevel, IndicatorMemory, IndicatorReference, IndicatorSettings, indicator_crossing,
-    indicator_read, indicator_reference,
+    INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_COLLECTION_MIN, Indicator, IndicatorCrossing,
+    IndicatorDeckIntake, IndicatorEfficiencyInput, IndicatorInput, IndicatorLevel, IndicatorMemory,
+    IndicatorNotDueMemory, IndicatorReference, IndicatorReferenceKind, IndicatorReferenceUnknown,
+    IndicatorSettings, indicator_crossing, indicator_efficiency_estimated, indicator_read,
+    indicator_reference,
 };
 use crate::media::MediaResolver;
 use crate::model::{MODEL_DAY_MS, Model, ModelCrossing, ModelFitBest, ModelState, model_fit};
@@ -120,6 +127,8 @@ struct LiveMemory {
     learning: Option<HistoryLearning>,
     /// When its open learning run began: when it was introduced, or introduced again after a reset.
     first_review_ms: i64,
+    /// Its open run is of the guessable kind (`efficiency::efficiency_guessable`).
+    guessable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -155,6 +164,111 @@ struct Live {
     reference: IndicatorReference,
     /// The names of the eligible cards' home decks, by id.
     deck_names: BTreeMap<i64, String>,
+    /// The efficiency table for the model and settings in use, read from the index when the live state is built, with the reference minute (`LiveEfficiency`).
+    efficiency: LiveEfficiency,
+}
+
+/// The efficiency table as the live state holds it.
+#[derive(Clone, Debug, PartialEq)]
+enum LiveEfficiency {
+    /// Not ready for the model and settings in use, and why.
+    NotReady(EfficiencyNotReady),
+    /// Ready, with what a review of each of its grid states would be worth when it comes due (`indicator::indicator_crossing`), for a reference rate the collection is too small to give.
+    Ready {
+        table: Box<EfficiencyTable>,
+        grid_crossings: Vec<IndicatorCrossing>,
+        /// The reference minute over the cards as they now stand: worked out again with the reference rate (`Live::reference_refresh`).
+        minute: LiveMinute,
+    },
+}
+
+/// The reference minute of efficiency, or why there is none, and what it was taken over.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LiveMinute {
+    kind: IndicatorReferenceKind,
+    minute: Result<EfficiencyReference, EfficiencyReferenceNone>,
+}
+
+/// The reference minute over the collection's card `states` at `threshold`, or, with fewer than `INDICATOR_REFERENCE_COLLECTION_MIN` of them, over `table`'s grid states when they give one.
+fn live_minute(table: &EfficiencyTable, states: &[&ModelState], threshold: f32) -> LiveMinute {
+    let collection = LiveMinute {
+        kind: IndicatorReferenceKind::Collection,
+        minute: efficiency_reference(table, states.iter().copied(), threshold),
+    };
+    if states.len() >= INDICATOR_REFERENCE_COLLECTION_MIN {
+        return collection;
+    }
+    let grid = table.entries().iter().map(|entry| &entry.state);
+    match efficiency_reference(table, grid, threshold) {
+        Ok(reference) => LiveMinute {
+            kind: IndicatorReferenceKind::ModelGrid {
+                collection_cards: states.len(),
+            },
+            minute: Ok(reference),
+        },
+        // The grid gives none: the collection's own stands, and says why if it has none either.
+        Err(_) => collection,
+    }
+}
+
+/// The key of the efficiency table for `model` and `settings`, built with `recipe`.
+fn efficiency_key(
+    model: &ModelInUse,
+    settings: &Settings,
+    recipe: &EfficiencyRecipe,
+) -> EfficiencyKey {
+    EfficiencyKey::new(
+        &model.entry.event_id,
+        settings.recall_threshold,
+        settings.reshow_gap_ms,
+        recipe.clone(),
+    )
+}
+
+/// The efficiency table for `key` from `store`'s index, or why there is none.
+fn efficiency_read(
+    store: &mut Store,
+    key: &EfficiencyKey,
+) -> Result<Result<EfficiencyTable, EfficiencyNotReady>, Error> {
+    let stored = store.index()?.efficiency_table_read()?;
+    Ok(EfficiencyTable::read(stored.as_ref(), key))
+}
+
+/// The table for `key` from `store`'s index, as the live state holds it.
+fn live_efficiency(
+    store: &mut Store,
+    model: &Model,
+    key: &EfficiencyKey,
+) -> Result<LiveEfficiency, Error> {
+    let table = match efficiency_read(store, key)? {
+        Ok(table) => table,
+        Err(not_ready) => return Ok(LiveEfficiency::NotReady(not_ready)),
+    };
+    let mut grid_crossings = Vec::new();
+    for entry in table.entries() {
+        let crossing = model.crossing_time(&entry.state, key.recall_threshold);
+        match indicator_crossing(model, &entry.state, 0, crossing, key.reshow_gap_ms) {
+            Ok(Some(crossing)) => grid_crossings.push(crossing),
+            // A state that never comes due within the model's horizon has no value then, as a card's has none.
+            Ok(None) => {}
+            Err(error) => {
+                return Ok(LiveEfficiency::NotReady(EfficiencyNotReady::Unreadable {
+                    detail: format!(
+                        "a grid state's value when it comes due cannot be worked out: {error}"
+                    ),
+                }));
+            }
+        }
+    }
+    Ok(LiveEfficiency::Ready {
+        table: Box::new(table),
+        grid_crossings,
+        // Worked out by `Live::reference_refresh` as the live state is built.
+        minute: LiveMinute {
+            kind: IndicatorReferenceKind::Collection,
+            minute: Err(EfficiencyReferenceNone::Empty),
+        },
+    })
 }
 
 /// The confirmation-delay arm of a record's assignment: its arm and draw, when it is to that experiment, names an arm this version knows and states a draw that puts the card in it (as our writer requires); None otherwise, so an assignment some other writer made inconsistently is passed over.
@@ -244,6 +358,7 @@ fn memory_of(
         failure_seq: history.failure_since_lapse().map(|failure| failure.seq),
         learning: history.learning(),
         first_review_ms: instance.reviews()[0].time_ms,
+        guessable: efficiency_guessable(instance),
     }))
 }
 
@@ -295,7 +410,7 @@ fn showings_since(showings: &[CardShowing], seq: i64, card_id: i64) -> u64 {
 }
 
 impl Live {
-    fn build(store: &mut Store) -> Result<Live, Error> {
+    fn build(store: &mut Store, recipe: &EfficiencyRecipe) -> Result<Live, Error> {
         if store.index()?.import_latest()?.is_none() {
             return Err(ErrorUser::ImportNone.into());
         }
@@ -344,6 +459,11 @@ impl Live {
             );
         }
         let answer = answer_times.seconds();
+        let efficiency = live_efficiency(
+            store,
+            &model.model,
+            &efficiency_key(&model, &settings, recipe),
+        )?;
         let mut live = Live {
             device_id: store.device_id().to_string(),
             review_cards: reviews_card(&collected.ledger),
@@ -356,23 +476,86 @@ impl Live {
             cards,
             answer_times,
             answer,
-            reference: IndicatorReference::Unknown { cards: 0 },
+            reference: IndicatorReference::Unknown {
+                cards: 0,
+                kind: IndicatorReferenceKind::Collection,
+                why: IndicatorReferenceUnknown::TooFew,
+            },
             deck_names,
+            efficiency,
         };
         live.showings_keep(card_showings(&collected.ledger));
         live.reference_refresh();
         Ok(live)
     }
 
-    /// The expected answer seconds and the reference rate, from the answer times and the cards as they now stand.
+    /// The expected answer seconds, the reference rate and the reference minute of efficiency, from the answer times and the cards as they now stand.
     fn reference_refresh(&mut self) {
         self.answer = self.answer_times.seconds();
-        self.reference = indicator_reference(
-            self.cards
-                .values()
-                .filter_map(|card| card.crossing.as_ref().ok()?.as_ref()),
+        let collection: Vec<&IndicatorCrossing> = self
+            .cards
+            .values()
+            .filter_map(|card| card.crossing.as_ref().ok()?.as_ref())
+            .collect();
+        let collection_reference = indicator_reference(
+            collection.iter().copied(),
             &self.answer,
+            IndicatorReferenceKind::Collection,
         );
+        self.reference = match &self.efficiency {
+            LiveEfficiency::Ready { grid_crossings, .. }
+                if collection.len() < INDICATOR_REFERENCE_COLLECTION_MIN =>
+            {
+                match indicator_reference(
+                    grid_crossings,
+                    &self.answer,
+                    IndicatorReferenceKind::ModelGrid {
+                        collection_cards: collection.len(),
+                    },
+                ) {
+                    known @ IndicatorReference::Known { .. } => known,
+                    // The grid gives none: the collection's own stands, and says why if it has none either.
+                    IndicatorReference::Unknown { .. } => collection_reference,
+                }
+            }
+            _ => collection_reference,
+        };
+        let threshold = self.settings.recall_threshold;
+        if let LiveEfficiency::Ready { table, minute, .. } = &mut self.efficiency {
+            let states: Vec<&ModelState> = self
+                .cards
+                .values()
+                .filter_map(|card| Some(&card.memory.as_ref().ok()?.as_ref()?.cached.state))
+                .collect();
+            *minute = live_minute(table, &states, threshold);
+        }
+    }
+
+    /// The memories of the cards whose efficiency is estimated in `survey` (`indicator::indicator_efficiency_estimated`).
+    fn not_due_memories(
+        &self,
+        survey: &SchedulerSurvey,
+    ) -> Result<Vec<IndicatorNotDueMemory>, Error> {
+        let mut memories = Vec::new();
+        for waiting in &survey.waiting {
+            if indicator_efficiency_estimated(waiting).is_none() {
+                continue;
+            }
+            let card_id = card_id_anki_parse(&waiting.card_id).map_err(Error::Internal)?;
+            let memory = self
+                .cards
+                .get(&card_id)
+                .and_then(|card| card.memory.as_ref().ok()?.as_ref())
+                .ok_or_else(|| {
+                    Error::Internal(format!("card {card_id} is not due with no memory"))
+                })?;
+            memories.push(IndicatorNotDueMemory {
+                card_id: waiting.card_id.clone(),
+                state: memory.cached.state,
+                guessable: memory.guessable,
+            });
+        }
+        Ok(memories)
     }
 
     /// What the indicator says for `survey`, the scheduler's own choice at its moment.
@@ -441,6 +624,40 @@ impl Live {
             }
         }
         let decks: Vec<IndicatorDeckIntake> = decks.into_values().collect();
+        let not_due;
+        let efficiency = match &self.efficiency {
+            LiveEfficiency::NotReady(not_ready) => IndicatorEfficiencyInput::NotReady(not_ready),
+            LiveEfficiency::Ready {
+                table,
+                minute:
+                    LiveMinute {
+                        kind,
+                        minute: Err(reason),
+                    },
+                ..
+            } => IndicatorEfficiencyInput::Unreferenced {
+                grid_states: table.entries().len(),
+                kind: *kind,
+                reason: *reason,
+            },
+            LiveEfficiency::Ready {
+                table,
+                minute:
+                    LiveMinute {
+                        kind,
+                        minute: Ok(reference),
+                    },
+                ..
+            } => {
+                not_due = self.not_due_memories(survey)?;
+                IndicatorEfficiencyInput::Ready {
+                    table,
+                    reference: *reference,
+                    reference_kind: *kind,
+                    memories: &not_due,
+                }
+            }
+        };
         indicator_read(&IndicatorInput {
             survey,
             model: &self.model.model,
@@ -454,6 +671,7 @@ impl Live {
             answer: self.answer,
             reference: self.reference,
             decks: &decks,
+            efficiency,
         })
         .map_err(|error| Error::Internal(format!("the indicator: {error}")))
     }
@@ -748,10 +966,17 @@ pub fn indicator_record(
         urgent_minutes: Some(indicator.amounts.urgent_minutes),
         new_fit_minutes: Some(indicator.amounts.new_fit_minutes),
         u_ref: indicator.reference.u_ref(),
-        u_ref_kind: indicator
-            .reference
-            .u_ref()
-            .map(|_| EventIndicatorReference::CollectionMedian),
+        u_ref_kind: match indicator.reference {
+            IndicatorReference::Known {
+                kind: IndicatorReferenceKind::Collection,
+                ..
+            } => Some(EventIndicatorReference::CollectionMedian),
+            IndicatorReference::Known {
+                kind: IndicatorReferenceKind::ModelGrid { .. },
+                ..
+            } => Some(EventIndicatorReference::ModelGridMedian),
+            IndicatorReference::Unknown { .. } => None,
+        },
         u,
         cost_day_card_days: Some(indicator.cost_day_card_days),
         extra: Default::default(),
@@ -1040,11 +1265,52 @@ pub struct SessionStatus {
     pub events_unknown: u64,
     /// Events of known kinds this version cannot read.
     pub events_unreadable: Vec<LedgerUnreadable>,
+    /// Where the efficiency table for the model and settings in use stands; None with no model in use.
+    pub efficiency: Option<SessionEfficiency>,
+}
+
+/// The efficiency table for the model and settings in use: what it is keyed by, and where it stands.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionEfficiency {
+    pub key: EfficiencyKey,
+    pub status: EfficiencyStatus,
+}
+
+/// What building the efficiency table for the model and settings in use takes, to run on any thread (`SessionEfficiencyJob::run`); `Session::efficiency_store` then keeps the table.
+#[derive(Clone, Debug)]
+pub struct SessionEfficiencyJob {
+    pub model: Model,
+    pub key: EfficiencyKey,
+}
+
+impl SessionEfficiencyJob {
+    /// Builds the table on `threads` threads: seconds of work for the program's recipe.
+    pub fn run(&self, threads: NonZeroUsize) -> Result<EfficiencyTable, Error> {
+        efficiency_table_build(&self.model, self.key.clone(), threads).map_err(
+            |error| match error {
+                EfficiencyError::Unsupported(reason) => {
+                    ErrorUser::EfficiencyUnsupported { reason }.into()
+                }
+                error => Error::Internal(format!("building the efficiency table: {error}")),
+            },
+        )
+    }
+}
+
+/// What became of a table given to `Session::efficiency_store`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionEfficiencyStored {
+    /// Kept in the index: it is the table for the model and settings in use.
+    Kept,
+    /// Not kept: it was built for a model or settings no longer in use.
+    OutOfDate,
 }
 
 pub struct Session {
     store: Store,
     media_base: MediaBase,
+    /// The recipe of the efficiency table the session looks for and builds: `efficiency::efficiency_recipe` but in a test.
+    efficiency_recipe: EfficiencyRecipe,
     live: Option<Live>,
     media_resolver: Option<MediaResolver>,
     showing: Option<Showing>,
@@ -1059,6 +1325,7 @@ impl Session {
         Session {
             store,
             media_base,
+            efficiency_recipe: efficiency_recipe(),
             live: None,
             media_resolver: None,
             showing: None,
@@ -1099,6 +1366,13 @@ impl Session {
         self.previous.as_ref()
     }
 
+    /// Makes the session look for and build efficiency tables of `recipe` instead of the program's, as a test seam: the program's takes seconds even in a release build.
+    #[doc(hidden)]
+    pub fn efficiency_recipe_set(&mut self, recipe: EfficiencyRecipe) {
+        self.efficiency_recipe = recipe;
+        self.live = None;
+    }
+
     /// Makes the next update of the live state after a write fail, as a test seam for that path.
     #[doc(hidden)]
     pub fn fault_refresh_next(&mut self) {
@@ -1107,7 +1381,7 @@ impl Session {
 
     fn live(&mut self) -> Result<&mut Live, Error> {
         if self.live.is_none() {
-            self.live = Some(Live::build(&mut self.store)?);
+            self.live = Some(Live::build(&mut self.store, &self.efficiency_recipe)?);
         }
         self.live
             .as_mut()
@@ -1120,7 +1394,7 @@ impl Session {
         let Some(live) = &self.live else {
             return Ok(Vec::new());
         };
-        let fresh = Live::build(&mut self.store)?;
+        let fresh = Live::build(&mut self.store, &self.efficiency_recipe)?;
         let mut differences = Vec::new();
         if live.model.entry.event_id != fresh.model.entry.event_id {
             differences.push("model in use".to_string());
@@ -1160,6 +1434,33 @@ impl Session {
         }
         if live.deck_names != fresh.deck_names {
             differences.push("deck names".to_string());
+        }
+        match (&live.efficiency, &fresh.efficiency) {
+            (
+                LiveEfficiency::Ready {
+                    table,
+                    grid_crossings,
+                    minute,
+                },
+                LiveEfficiency::Ready {
+                    table: fresh_table,
+                    grid_crossings: fresh_grid_crossings,
+                    minute: fresh_minute,
+                },
+            ) => {
+                if (table, grid_crossings) != (fresh_table, fresh_grid_crossings) {
+                    differences.push("efficiency table".to_string());
+                }
+                if minute != fresh_minute {
+                    differences.push(format!(
+                        "efficiency reference minute: live {minute:?}, from the log {fresh_minute:?}"
+                    ));
+                }
+            }
+            (live_efficiency, fresh_efficiency) if live_efficiency != fresh_efficiency => {
+                differences.push("efficiency table".to_string());
+            }
+            _ => {}
         }
         if live.showings != fresh.showings {
             differences.push(format!(
@@ -1307,6 +1608,66 @@ impl Session {
         self.append_rebuilding(&model_default_event())
     }
 
+    // The efficiency table.
+
+    /// The model in use and the key of its efficiency table under the settings in use.
+    fn efficiency_in_use(&mut self) -> Result<(Model, EfficiencyKey), Error> {
+        let ledger = self.store.ledger()?;
+        let model = ModelInUse::required(&ledger)?;
+        let key = efficiency_key(&model, &Settings::current(&ledger), &self.efficiency_recipe);
+        Ok((model.model, key))
+    }
+
+    /// Where the efficiency table for the model and settings in use stands in the index.
+    pub fn efficiency_status(&mut self) -> Result<SessionEfficiency, Error> {
+        let (_, key) = self.efficiency_in_use()?;
+        let read = efficiency_read(&mut self.store, &key)?;
+        Ok(SessionEfficiency {
+            key,
+            status: EfficiencyStatus::of(&read),
+        })
+    }
+
+    /// What building the efficiency table for the model and settings in use takes, for `SessionEfficiencyJob::run` on another thread. Refused (`ErrorUser::EfficiencyUnsupported`) when no table can be built for them.
+    pub fn efficiency_job(&mut self) -> Result<SessionEfficiencyJob, Error> {
+        let (model, key) = self.efficiency_in_use()?;
+        if let Some(reason) = key.unsupported() {
+            return Err(ErrorUser::EfficiencyUnsupported { reason }.into());
+        }
+        Ok(SessionEfficiencyJob { model, key })
+    }
+
+    /// Keeps `table` in the index in place of any there was, if it is the table for the model and settings in use, and drops the live state so that the next decision reads it; otherwise keeps nothing.
+    pub fn efficiency_store(
+        &mut self,
+        table: &EfficiencyTable,
+    ) -> Result<SessionEfficiencyStored, Error> {
+        let (_, key) = self.efficiency_in_use()?;
+        if table.key() != &key {
+            // An expected race: the model or the settings changed while a job built the table on another thread. The table for them comes from a job taken now.
+            return Ok(SessionEfficiencyStored::OutOfDate);
+        }
+        let stored = table
+            .stored()
+            .map_err(|error| Error::Internal(format!("storing the efficiency table: {error}")))?;
+        self.store.index()?.efficiency_table_write(&stored)?;
+        self.live = None;
+        Ok(SessionEfficiencyStored::Kept)
+    }
+
+    /// Builds the efficiency table for the model and settings in use on `threads` threads and keeps it: `efficiency_job`, `SessionEfficiencyJob::run` and `efficiency_store` in one call. Returns where the table now stands.
+    pub fn efficiency_build(&mut self, threads: NonZeroUsize) -> Result<SessionEfficiency, Error> {
+        let job = self.efficiency_job()?;
+        let table = job.run(threads)?;
+        match self.efficiency_store(&table)? {
+            SessionEfficiencyStored::Kept => self.efficiency_status(),
+            SessionEfficiencyStored::OutOfDate => Err(Error::Internal(
+                "the efficiency table just built was for another model or settings than those in use"
+                    .to_string(),
+            )),
+        }
+    }
+
     // Queries.
 
     /// The decision the review step for `ask` (`review_next`, `review_ahead` or `review_new`) would make now; changes nothing.
@@ -1436,6 +1797,15 @@ impl Session {
         let replaced = model
             .as_ref()
             .and_then(|model| ModelInUse::latest_before(ledger, model.entry.seq));
+        let efficiency = match &model {
+            Some(model) => {
+                let key = efficiency_key(model, &settings, &self.efficiency_recipe);
+                let stored = index.efficiency_table_read()?;
+                let status = EfficiencyStatus::of(&EfficiencyTable::read(stored.as_ref(), &key));
+                Some(SessionEfficiency { key, status })
+            }
+            None => None,
+        };
         let mut cards_excluded = Vec::new();
         let mut cards_unreferenced = Vec::new();
         for (card_id, state) in &eligibility {
@@ -1520,6 +1890,7 @@ impl Session {
             events_unknown: ledger.unknown,
             events_unreadable: ledger.unreadable.clone(),
             conflicts: collected.conflicts,
+            efficiency,
         })
     }
 
@@ -2172,8 +2543,13 @@ mod tests {
             assignments: BTreeMap::new(),
             answer_times: AnswerTimes::default(),
             answer: AnswerTimes::default().seconds(),
-            reference: IndicatorReference::Unknown { cards: 0 },
+            reference: IndicatorReference::Unknown {
+                cards: 0,
+                kind: IndicatorReferenceKind::Collection,
+                why: IndicatorReferenceUnknown::TooFew,
+            },
             deck_names: BTreeMap::new(),
+            efficiency: LiveEfficiency::NotReady(EfficiencyNotReady::Absent),
         };
         live.confirm_of(card_id_anki_parse(card_id).unwrap())
             .unwrap()

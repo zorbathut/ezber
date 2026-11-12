@@ -1743,7 +1743,22 @@ fn the_indicator_s_record_round_trips_keeping_what_a_later_version_adds() {
         EventIndicatorLevel::WORDS,
         ["work-now", "good-time", "below-good", "finishing"]
     );
-    assert_eq!(EventIndicatorReference::WORDS, ["collection-median"]);
+    assert_eq!(
+        EventIndicatorReference::WORDS,
+        ["collection-median", "model-grid-median"]
+    );
+    // A reference taken over the efficiency table's grid is written and read as such.
+    let mut grid = review_due_json();
+    grid["scheduler"]["indicator"]["u_ref_kind"] = json!("model-grid-median");
+    assert!(written_ok(EventReview::KIND, &grid));
+    let EventBody::Review(parsed) = EventBody::parse(EventReview::KIND, &grid.to_string()).unwrap()
+    else {
+        panic!("a review")
+    };
+    assert_eq!(
+        parsed.scheduler.indicator.unwrap().u_ref_kind,
+        Some(EventIndicatorReference::ModelGridMedian)
+    );
     // A way of taking the reference this version does not know loads, and is kept.
     let mut later = review_due_json();
     later["scheduler"]["indicator"]["u_ref_kind"] = json!("deck-median");

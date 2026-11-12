@@ -3,16 +3,21 @@
 mod support;
 
 use ezber_core::answer_time::{AnswerSeconds, AnswerSecondsSource};
+use ezber_core::efficiency::{
+    EfficiencyEntry, EfficiencyKey, EfficiencyKeyPart, EfficiencyNotReady, EfficiencyReference,
+    EfficiencyReferenceNone, EfficiencyTable, EfficiencyUnsupported, efficiency_recipe,
+};
 use ezber_core::event::EventRevealButton;
 use ezber_core::history::{Grade, HistoryInstance, HistoryReview};
 use ezber_core::indicator::{
     INDICATOR_HALF_LISTED_MAX, INDICATOR_KAPPA_EXPONENT, INDICATOR_LONG_RANGE_DUE_DAYS,
     INDICATOR_PANEL_FIRST_DAYS, INDICATOR_REFERENCE_CARDS_MIN, INDICATOR_URGENT_MINUTES_MIN,
     Indicator, IndicatorAmounts, IndicatorCrossing, IndicatorDay, IndicatorDeck,
-    IndicatorDeckIntake, IndicatorEfficiency, IndicatorFinishing, IndicatorInput, IndicatorLevel,
-    IndicatorMemory, IndicatorReference, IndicatorReturning, IndicatorSettings, indicator_cost_day,
-    indicator_crossing, indicator_day, indicator_due, indicator_integrate, indicator_kappa,
-    indicator_level, indicator_read, indicator_reference,
+    IndicatorDeckIntake, IndicatorEfficiency, IndicatorEfficiencyInput, IndicatorFinishing,
+    IndicatorInput, IndicatorLevel, IndicatorMemory, IndicatorNotDueMemory, IndicatorReference,
+    IndicatorReferenceKind, IndicatorReferenceUnknown, IndicatorReturning, IndicatorSettings,
+    indicator_cost_day, indicator_crossing, indicator_day, indicator_due, indicator_integrate,
+    indicator_kappa, indicator_level, indicator_read, indicator_reference,
 };
 use ezber_core::model::{MODEL_DAY_MS, MODEL_DEFAULT_PARAMETERS, Model, ModelCrossing, ModelState};
 use ezber_core::scheduler::{
@@ -173,12 +178,25 @@ fn read(
         answer,
         reference,
         decks: &[],
+        efficiency: IndicatorEfficiencyInput::NotReady(&EfficiencyNotReady::Absent),
     })
     .unwrap()
 }
 
+fn unknown(cards: usize) -> IndicatorReference {
+    IndicatorReference::Unknown {
+        cards,
+        kind: IndicatorReferenceKind::Collection,
+        why: IndicatorReferenceUnknown::TooFew,
+    }
+}
+
 fn known(u_ref: f64) -> IndicatorReference {
-    IndicatorReference::Known { u_ref, cards: 100 }
+    IndicatorReference::Known {
+        u_ref,
+        cards: 100,
+        kind: IndicatorReferenceKind::Collection,
+    }
 }
 
 #[test]
@@ -353,48 +371,60 @@ fn the_reference_is_the_median_rate_at_the_crossings_and_unknown_under_thirty_ca
         .map(|cost| crossing_with(cost as f64, 0.85))
         .collect();
     assert_eq!(
-        indicator_reference(&odd, &minute),
+        indicator_reference(&odd, &minute, IndicatorReferenceKind::Collection),
         IndicatorReference::Known {
             u_ref: 16.0,
-            cards: 31
+            cards: 31,
+            kind: IndicatorReferenceKind::Collection
         }
     );
     // Thirty: the mean of the middle two; in any order.
     let mut even: Vec<IndicatorCrossing> = odd[..30].to_vec();
     even.reverse();
     assert_eq!(
-        indicator_reference(&even, &minute),
+        indicator_reference(&even, &minute, IndicatorReferenceKind::Collection),
         IndicatorReference::Known {
             u_ref: 15.5,
-            cards: 30
+            cards: 30,
+            kind: IndicatorReferenceKind::Collection
         }
     );
     // Twenty-nine: unknown.
     assert_eq!(
-        indicator_reference(&odd[..29], &minute),
-        IndicatorReference::Unknown { cards: 29 }
+        indicator_reference(&odd[..29], &minute, IndicatorReferenceKind::Collection),
+        unknown(29)
     );
     assert_eq!(
-        indicator_reference(&[], &minute),
-        IndicatorReference::Unknown { cards: 0 }
+        indicator_reference(&[], &minute, IndicatorReferenceKind::Collection),
+        unknown(0)
     );
     // The rate divides by each card's expected minutes at its own recall: here all at 0.5 between 30 and 90 seconds, a minute.
     let halves: Vec<IndicatorCrossing> = (1..=31)
         .map(|cost| crossing_with(cost as f64, 0.5))
         .collect();
     assert_eq!(
-        indicator_reference(&halves, &answer(30.0, 90.0)),
+        indicator_reference(
+            &halves,
+            &answer(30.0, 90.0),
+            IndicatorReferenceKind::Collection
+        ),
         IndicatorReference::Known {
             u_ref: 16.0,
-            cards: 31
+            cards: 31,
+            kind: IndicatorReferenceKind::Collection
         }
     );
     // Slower answers, a lower rate.
     assert_eq!(
-        indicator_reference(&odd, &answer(120.0, 120.0)),
+        indicator_reference(
+            &odd,
+            &answer(120.0, 120.0),
+            IndicatorReferenceKind::Collection
+        ),
         IndicatorReference::Known {
             u_ref: 8.0,
-            cards: 31
+            cards: 31,
+            kind: IndicatorReferenceKind::Collection
         }
     );
 }
@@ -443,13 +473,7 @@ fn urgent_minutes_are_the_due_cards_at_or_above_the_cut_off_and_exactly_one_minu
     let card = due_card(&model, "anki:1", &[(0, Grade::Good)], 6 * DAY_MS);
     let survey = survey(vec![due_offer(&card)], vec![]);
     let memories = [card.memory.clone()];
-    let base = read(
-        &model,
-        &survey,
-        &memories,
-        minute_each(),
-        IndicatorReference::Unknown { cards: 3 },
-    );
+    let base = read(&model, &survey, &memories, minute_each(), unknown(3));
     let u = base.due[0].u;
     assert_eq!(base.due[0].minutes, 1.0);
     assert_eq!(u, base.due[0].day.cost_card_days);
@@ -472,6 +496,7 @@ fn urgent_minutes_are_the_due_cards_at_or_above_the_cut_off_and_exactly_one_minu
             answer: minute_each(),
             reference,
             decks: &[],
+            efficiency: IndicatorEfficiencyInput::NotReady(&EfficiencyNotReady::Absent),
         })
         .unwrap()
     };
@@ -602,7 +627,10 @@ fn held_waiting_and_new_cards_count_for_nothing_but_are_held_in_memory() {
     assert_eq!(indicator.returning_soon, None);
     assert!((indicator.holdings_cards - (0.95 + 0.9 + 0.3)).abs() < 1e-6);
     assert_eq!(indicator.next_on_offer_ms, Some(NOW_MS + 30_000));
-    assert_eq!(indicator.efficiency, IndicatorEfficiency::NotEstimated);
+    assert_eq!(
+        indicator.efficiency,
+        IndicatorEfficiency::NotReady(EfficiencyNotReady::Absent)
+    );
     // The new card the intake holds back is on offer all the same.
     assert_eq!(indicator.on_offer_cards, 1);
 }
@@ -658,7 +686,7 @@ fn the_long_range_caveat_is_set_by_a_due_card_on_offer_due_for_more_than_a_week(
             &survey(vec![due_offer(&card)], vec![]),
             std::slice::from_ref(&card.memory),
             minute_each(),
-            IndicatorReference::Unknown { cards: 0 },
+            unknown(0),
         );
         assert_ne!(indicator.level, IndicatorLevel::WorkNow);
         indicator.caveat_long_range
@@ -1019,6 +1047,7 @@ fn a_deck_s_days_left_are_its_unseen_cards_at_the_last_week_s_rate_and_unknown_w
         answer: minute_each(),
         reference: known(1.0),
         decks: &decks,
+        efficiency: IndicatorEfficiencyInput::NotReady(&EfficiencyNotReady::Absent),
     })
     .unwrap();
     assert_eq!(
@@ -1062,6 +1091,7 @@ fn a_due_card_on_offer_without_its_memory_is_an_internal_error() {
         answer: minute_each(),
         reference: known(1.0),
         decks: &[],
+        efficiency: IndicatorEfficiencyInput::NotReady(&EfficiencyNotReady::Absent),
     })
     .unwrap_err();
     assert!(error.to_string().contains("anki:1"), "{error}");
@@ -1219,4 +1249,335 @@ fn a_week_away_from_a_deck_kept_up_daily_reads_work_now_then_a_good_time_then_be
     scene.clock.set(back_ms + DAY_MS);
     let later = session.peek(SchedulerAsk::Next).unwrap().indicator.unwrap();
     assert_eq!(later.level, IndicatorLevel::GoodTime);
+}
+
+/// A table of two states, at a stability of a day (slope 1 card-day a minute) and of a thousand days (slope 20), each the same along the recall grid.
+fn table_two() -> EfficiencyTable {
+    let at = |stability: f32, slope: f64| EfficiencyEntry {
+        state: ModelState::new(stability, 5.0, stability),
+        knowledge: std::array::from_fn(|i| slope * i as f64),
+        minutes: std::array::from_fn(|i| i as f64),
+    };
+    EfficiencyTable::new(
+        EfficiencyKey::new("test-model-fit", 0.85, GAP_MS, efficiency_recipe()),
+        vec![at(1.0, 1.0), at(1000.0, 20.0)],
+    )
+    .unwrap()
+}
+
+fn not_due(card_id: &str, stability: f32, guessable: bool) -> IndicatorNotDueMemory {
+    IndicatorNotDueMemory {
+        card_id: card_id.to_string(),
+        state: ModelState::new(stability, 5.0, stability),
+        guessable,
+    }
+}
+
+fn read_efficiency(
+    survey: &SchedulerSurvey,
+    efficiency: IndicatorEfficiencyInput,
+) -> Result<Indicator, ezber_core::indicator::IndicatorError> {
+    let model = model();
+    indicator_read(&IndicatorInput {
+        survey,
+        model: &model,
+        memories: &[],
+        settings: settings(),
+        answer: answer(3.0, 6.0),
+        reference: known(1.0),
+        decks: &[],
+        efficiency,
+    })
+}
+
+#[test]
+fn efficiency_is_estimated_for_the_cards_not_due_out_of_their_gap_and_below_the_ahead_limit() {
+    let survey = survey(
+        Vec::new(),
+        vec![
+            wait(
+                "anki:1",
+                SchedulerWait::NotDue,
+                Some(NOW_MS + DAY_MS),
+                Some(0.9),
+            ),
+            // At the ahead limit and above it: near-certain, no estimate.
+            wait(
+                "anki:2",
+                SchedulerWait::NotDue,
+                Some(NOW_MS + DAY_MS),
+                Some(0.97),
+            ),
+            wait(
+                "anki:3",
+                SchedulerWait::NotDue,
+                Some(NOW_MS + DAY_MS),
+                Some(0.9699),
+            ),
+            wait(
+                "anki:9",
+                SchedulerWait::NotDue,
+                Some(NOW_MS + DAY_MS),
+                Some(0.99),
+            ),
+            // Just reviewed, held, returning, learning, new: none.
+            wait(
+                "anki:4",
+                SchedulerWait::ReshowGap,
+                Some(NOW_MS + 30_000),
+                Some(0.95),
+            ),
+            wait(
+                "anki:5",
+                SchedulerWait::LearningHold {
+                    confirmed_ms: NOW_MS - HOUR_MS,
+                },
+                Some(NOW_MS + 11 * HOUR_MS),
+                Some(0.95),
+            ),
+            wait(
+                "anki:6",
+                SchedulerWait::LapseReturn {
+                    failed_ms: NOW_MS - MINUTE_MS,
+                    showings_since: 0,
+                },
+                Some(NOW_MS + 9 * MINUTE_MS),
+                Some(0.6),
+            ),
+            wait("anki:7", SchedulerWait::Intake, None, None),
+            wait(
+                "anki:8",
+                SchedulerWait::Learning,
+                Some(NOW_MS + 30_000),
+                Some(0.5),
+            ),
+        ],
+    );
+    let table = table_two();
+    let reference = EfficiencyReference {
+        card_days_per_minute: 10.0,
+        states: 3,
+    };
+    let reference_kind = IndicatorReferenceKind::ModelGrid {
+        collection_cards: 2,
+    };
+    let memories = [
+        not_due("anki:1", 1.0, false),
+        not_due("anki:3", 1000.0, true),
+        not_due("anki:4", 1.0, false),
+    ];
+    let indicator = read_efficiency(
+        &survey,
+        IndicatorEfficiencyInput::Ready {
+            table: &table,
+            reference,
+            reference_kind,
+            memories: &memories,
+        },
+    )
+    .unwrap();
+    let IndicatorEfficiency::Ready(efficient) = &indicator.efficiency else {
+        panic!("{:?}", indicator.efficiency)
+    };
+    assert_eq!(
+        (
+            efficient.reference,
+            efficient.reference_kind,
+            efficient.grid_states
+        ),
+        (reference, reference_kind, 2)
+    );
+    let ids: Vec<&str> = efficient
+        .cards
+        .iter()
+        .map(|card| card.card_id.as_str())
+        .collect();
+    assert_eq!(ids, ["anki:1", "anki:3"]);
+    let [short, long] = [&efficient.cards[0], &efficient.cards[1]];
+    // Each its slope over the reference minute, and its expected minutes at its recall.
+    for (card, memory, recall) in [(short, &memories[0], 0.9f32), (long, &memories[1], 0.9699)] {
+        let slope = table.slope_parts(&memory.state, recall).slope().unwrap();
+        assert_eq!(card.efficiency, Some(slope / 10.0));
+        assert_eq!(
+            card.minutes,
+            answer(3.0, 6.0).expected_minutes(f64::from(recall))
+        );
+        assert_eq!(card.predicted_recall, recall);
+        assert_eq!(card.guessable, memory.guessable);
+    }
+    let (short_e, long_e) = (short.efficiency.unwrap(), long.efficiency.unwrap());
+    assert!(short_e < 0.2 && long_e > 1.9, "{short_e} {long_e}");
+    // Minutes at a cut-off count the cards at or above it; the guessable kind only when asked.
+    assert_eq!(efficient.minutes_at_least(long_e, true), long.minutes);
+    assert_eq!(efficient.minutes_at_least(long_e, false), 0.0);
+    assert_eq!(efficient.minutes_at_least(long_e + 1e-9, true), 0.0);
+    assert_eq!(
+        efficient.minutes_at_least(short_e, true),
+        short.minutes + long.minutes
+    );
+    assert_eq!(efficient.minutes_at_least(short_e, false), short.minutes);
+    // The level is not read from it yet.
+    let estimating = read_efficiency(
+        &survey,
+        IndicatorEfficiencyInput::NotReady(&EfficiencyNotReady::Absent),
+    )
+    .unwrap();
+    assert_eq!(indicator.level, estimating.level);
+    assert_eq!(indicator.amounts, estimating.amounts);
+}
+
+#[test]
+fn a_card_not_due_without_its_memory_is_an_internal_error_once_efficiency_is_estimated() {
+    let survey = survey(
+        Vec::new(),
+        vec![wait(
+            "anki:1",
+            SchedulerWait::NotDue,
+            Some(NOW_MS + DAY_MS),
+            Some(0.9),
+        )],
+    );
+    let table = table_two();
+    let error = read_efficiency(
+        &survey,
+        IndicatorEfficiencyInput::Ready {
+            table: &table,
+            reference: EfficiencyReference {
+                card_days_per_minute: 10.0,
+                states: 1,
+            },
+            reference_kind: IndicatorReferenceKind::Collection,
+            memories: &[],
+        },
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("anki:1"), "{error}");
+}
+
+#[test]
+fn while_the_table_is_not_ready_or_has_no_reference_efficiency_is_unknown_and_needs_no_memories() {
+    let survey = survey(
+        Vec::new(),
+        vec![wait(
+            "anki:1",
+            SchedulerWait::NotDue,
+            Some(NOW_MS + DAY_MS),
+            Some(0.9),
+        )],
+    );
+    for not_ready in [
+        EfficiencyNotReady::Absent,
+        EfficiencyNotReady::Stale {
+            changes: vec![EfficiencyKeyPart::ModelFit],
+        },
+        EfficiencyNotReady::Unreadable {
+            detail: "damaged".to_string(),
+        },
+        EfficiencyNotReady::Unsupported {
+            reason: EfficiencyUnsupported::RecallThreshold { threshold: 0.99 },
+        },
+    ] {
+        let indicator =
+            read_efficiency(&survey, IndicatorEfficiencyInput::NotReady(&not_ready)).unwrap();
+        assert_eq!(
+            indicator.efficiency,
+            IndicatorEfficiency::NotReady(not_ready)
+        );
+    }
+    let reason = EfficiencyReferenceNone::NotPositive {
+        states: 2,
+        slope: -0.5,
+    };
+    let indicator = read_efficiency(
+        &survey,
+        IndicatorEfficiencyInput::Unreferenced {
+            grid_states: 2,
+            kind: IndicatorReferenceKind::Collection,
+            reason,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        indicator.efficiency,
+        IndicatorEfficiency::Unreferenced {
+            grid_states: 2,
+            kind: IndicatorReferenceKind::Collection,
+            reason
+        }
+    );
+}
+
+#[test]
+fn a_reference_rate_that_is_not_positive_is_unknown_and_no_card_is_urgent() {
+    let minute = minute_each();
+    // Most cards would lose memory by a review when they come due, as at a threshold near 1.
+    let crossings: Vec<IndicatorCrossing> = (1..=31)
+        .map(|cost| crossing_with(if cost <= 20 { -1.0 } else { cost as f64 }, 0.85))
+        .collect();
+    let reference = indicator_reference(&crossings, &minute, IndicatorReferenceKind::Collection);
+    assert_eq!(
+        reference,
+        IndicatorReference::Unknown {
+            cards: 31,
+            kind: IndicatorReferenceKind::Collection,
+            why: IndicatorReferenceUnknown::NotPositive { median: -1.0 }
+        }
+    );
+    // A median of exactly 0 is no cut-off either.
+    let zero: Vec<IndicatorCrossing> = (0..30)
+        .map(|index| crossing_with(if index < 15 { -1.0 } else { 1.0 }, 0.85))
+        .collect();
+    assert_eq!(
+        indicator_reference(&zero, &minute, IndicatorReferenceKind::Collection),
+        IndicatorReference::Unknown {
+            cards: 30,
+            kind: IndicatorReferenceKind::Collection,
+            why: IndicatorReferenceUnknown::NotPositive { median: 0.0 }
+        }
+    );
+    // A due card with a positive rate, which any negative cut-off would make urgent.
+    let model = model();
+    let card = due_card(&model, "anki:1", &[(0, Grade::Good)], 6 * DAY_MS);
+    let survey = survey(vec![due_offer(&card)], vec![]);
+    let indicator = read(
+        &model,
+        &survey,
+        std::slice::from_ref(&card.memory),
+        minute,
+        reference,
+    );
+    assert!(indicator.due[0].u > 0.0);
+    assert_eq!(indicator.urgent_cutoff(), None);
+    assert_eq!(
+        (indicator.urgent_cards, indicator.due[0].urgent),
+        (0, false)
+    );
+}
+
+#[test]
+fn a_reference_taken_over_the_grid_says_so() {
+    let minute = minute_each();
+    let crossings: Vec<IndicatorCrossing> = (1..=31)
+        .map(|cost| crossing_with(cost as f64, 0.85))
+        .collect();
+    let kind = IndicatorReferenceKind::ModelGrid {
+        collection_cards: 12,
+    };
+    assert_eq!(
+        indicator_reference(&crossings, &minute, kind),
+        IndicatorReference::Known {
+            u_ref: 16.0,
+            cards: 31,
+            kind
+        }
+    );
+    // Too few grid states: counted as grid states.
+    assert_eq!(
+        indicator_reference(&crossings[..3], &minute, kind),
+        IndicatorReference::Unknown {
+            cards: 3,
+            kind,
+            why: IndicatorReferenceUnknown::TooFew
+        }
+    );
 }
