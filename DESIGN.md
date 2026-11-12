@@ -502,7 +502,5 @@ The owner asked whether ordering every card by value per minute, instead of by g
 1. Whether the follow-up review at the end of the hold is worth its extra review per new card.
 2. Whether a marked guess should stay as harsh as a lapse.
 3. Whether a sitting should finish all due cards instead of stopping under the minimum.
-4. Four commits (`2acfca9`, `49f6d69`, `43ea1d0`, `4cf64e2`) name the wrong co-author; rewriting them is a history rewrite and has not been done.
-5. Whether early reviews should stop counting toward the daily target, so that they do not hold new cards back. Recommended.
-6. What rule, if any, should remove old backups of the event log.
-7. Seven more commits (`eb72048` to `bb7011d`) name the co-author as Opus 5.5 where the session's rule says Fable 5.2; as with item 4, not rewritten.
+4. Whether early reviews should stop counting toward the daily target, so that they do not hold new cards back. Recommended.
+5. What rule, if any, should remove old backups of the event log.
