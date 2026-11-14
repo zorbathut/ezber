@@ -1510,7 +1510,8 @@ fn the_indicator_crosses_with_the_status_and_each_card_and_agrees_with_the_recor
 }
 
 #[test]
-fn nothing_due_carries_the_indicator_below_a_good_time_and_finishing_with_a_learner_back_soon() {
+fn nothing_due_carries_the_indicator_below_a_good_time_and_a_learner_back_soon_left_unfinished_beside_it()
+ {
     use ezber_app::dto::IndicatorLevel;
     let scene = scene_learned_only();
     let state = state_ready(&scene);
@@ -1521,11 +1522,11 @@ fn nothing_due_carries_the_indicator_below_a_good_time_and_finishing_with_a_lear
         panic!("nothing is due")
     };
     assert_eq!(
-        (indicator.level, indicator.finishing.clone()),
+        (indicator.level, indicator.unfinished.clone()),
         (IndicatorLevel::BelowGood, None)
     );
     assert_eq!(indicator.memory_saving_minutes, 0.0);
-    // The plain review deck: a new card failed comes back within the gap, which reads as finishing.
+    // The plain review deck: a new card failed comes back within the gap, left unfinished beside the level.
     let scene = SessionScene::new();
     let state = state_ready(&scene);
     scene.clock.step_set(0);
@@ -1534,8 +1535,10 @@ fn nothing_due_carries_the_indicator_below_a_good_time_and_finishing_with_a_lear
     let indicator = home_indicator(&state);
     assert_eq!(indicator.level, IndicatorLevel::BelowGood);
     assert_eq!(
-        indicator.finishing.map(|finishing| finishing.cards),
-        Some(1)
+        indicator
+            .unfinished
+            .map(|unfinished| (unfinished.first_day_cards, unfinished.returns_cards)),
+        Some((1, 0))
     );
     assert_eq!(
         indicator.returning_soon.map(|returning| returning.cards),

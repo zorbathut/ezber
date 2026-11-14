@@ -1340,15 +1340,7 @@ fn record_rebuilt(
         .unwrap()
         .indicator
         .unwrap();
-    let mut rebuilt = ezber_core::session::indicator_record(&indicator, pick).unwrap();
-    // A record written before the minimum was recorded states none: it was read against the setting's, as here.
-    if record
-        .indicator
-        .as_ref()
-        .is_some_and(|indicator| indicator.amount_min.is_none())
-    {
-        rebuilt.amount_min = None;
-    }
+    let rebuilt = ezber_core::session::indicator_record_again(record, &indicator, pick).unwrap();
     same!(record.indicator, Some(rebuilt), "the indicator");
     match record
         .efficiency

@@ -13,6 +13,7 @@
 //! - `tests/fixtures/store-v1-session10/` was written by `store_fixture_v1_session10_write` below, by the version whose intake does not count reviews of cards not yet due toward the day's target, and whose records say so (`intake_study`): settings with no new cards by themselves and nine learned cards long overdue, reviewed; a month on, all nine not yet due, and a target with room for one first day; then one sitting: a new card failed, cards not yet due while it waits out its re-show gap, its re-show passed, and at once a second new card, which the early reviews, had they counted, would have held back.
 //! - `tests/fixtures/store-v1-session11/` was written by `store_fixture_v1_session11_write` below, by the version whose reading while reviewing has no minimum, and whose records name the minimum each was read against (`amount_min`): settings with no new cards by themselves and the efficiency table built; every card of a 13-card deck long overdue, all but three failed and their returns passed; two days and more later, as soon as two or more cards are due, efficiency cut-offs between the highest efficiencies of the cards not yet due; then one sitting: the due cards, a good time to the last though far under the minimum the reading to start applies, then the cards not yet due, the level falling a step with each down to stop.
 //! - `tests/fixtures/store-v1-session12/` was written by `store_fixture_v1_session12_write` below, by the version that fits as a job off the session and by itself, and records who asked for each fit (`request`), by which rule it was chosen (`chosen`) and why a refit kept the model (`kept_reason`): no model; an automatic first fit of two seeds, one trained (its recall levels off) and one standing in with the research frozen file's parameters (its recall keeps falling, at a higher loss), adopted by kind; an automatic refit whose best fit levels off and beats it, kept by the kind guard; the same fit asked for, adopted by the loss; settings refitting after two reviews; two reviews; an automatic refit kept by the margin.
+//! - `tests/fixtures/store-v1-session13/` was written by `store_fixture_v1_session13_write` below, by the version that states the cards left unfinished beside the indicator's level (`unfinished_cards`, `unfinished_minutes`) and never writes `finishing` in its place: settings with no new cards by themselves; the learned card due, reviewed at a good time with none left unfinished, and failed; a new card asked for while its lapse return waits, below a good time with none left unfinished, and failed; a second new card asked for while the first waits out its re-show gap, below a good time with one left unfinished, and passed; past the lapse return's wait, the returning cards, each passed at a good time with cards left unfinished beside it: the first new card's re-show and the second's confirmation with three (the return and both new cards in their first day), then the return with two.
 //!
 //! A writer function is kept only as a record of how its fixture was made. The checked-in fixture is the truth: a writer run by a later version writes something different (other APIs, other fields), so it is never rerun to "update" a fixture, and it is not expected to reproduce one.
 
@@ -77,6 +78,10 @@ fn fixture11_dir() -> PathBuf {
 
 fn fixture12_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/store-v1-session12")
+}
+
+fn fixture13_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/store-v1-session13")
 }
 
 fn fixture8_dir() -> PathBuf {
@@ -1413,7 +1418,7 @@ fn store_fixture_v1_session7_loads() {
                 )
             );
         }
-        let again = ezber_core::session::indicator_record(&indicator, &pick).unwrap();
+        let again = ezber_core::session::indicator_record_again(record, &indicator, &pick).unwrap();
         let read = record.indicator.as_ref().unwrap();
         // Worked out again the numbers may differ in their last bits from the build that wrote them; what is read back is compared exactly below.
         let close = |a: Option<f64>, b: Option<f64>| match (a, b) {
@@ -1422,8 +1427,18 @@ fn store_fixture_v1_session7_loads() {
         };
         let seq = events[*index].seq;
         assert_eq!(
-            (&read.level, &read.u_ref_kind),
-            (&again.level, &again.u_ref_kind),
+            (
+                &read.level,
+                &read.amount_min,
+                read.unfinished_cards,
+                &read.u_ref_kind
+            ),
+            (
+                &again.level,
+                &again.amount_min,
+                again.unfinished_cards,
+                &again.u_ref_kind
+            ),
             "seq {seq}"
         );
         for (what, read_value, again_value) in [
@@ -2453,6 +2468,163 @@ fn store_fixture_v1_session12_write() {
     let data_out = out.join("data");
     std::fs::create_dir_all(&data_out).unwrap();
     std::fs::copy(&paths.log, data_out.join("ezber.db")).unwrap();
+    for dir in ["snapshots", "media-manifests"] {
+        copy_dir(&scene.scene.data.join(dir), &data_out.join(dir));
+    }
+    assert!(!scene.scene.data.join("media").exists());
+    std::fs::write(out.join("events.jsonl"), exported).unwrap();
+}
+
+/// What each review of the thirteenth fixture's sitting records of the indicator: why its card was picked, the level, the cards left unfinished.
+fn fixture13_said(
+    records: &[ezber_core::event::EventSchedulerRecord],
+) -> Vec<(
+    ezber_core::event::EventSchedulerReason,
+    ezber_core::event::EventIndicatorLevel,
+    u64,
+)> {
+    records
+        .iter()
+        .map(|record| {
+            let indicator = record.indicator.as_ref().unwrap();
+            (
+                record.pick_reason.clone().unwrap(),
+                indicator.level.clone().unwrap(),
+                indicator.unfinished_cards.unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// The thirteenth fixture's sitting as its writer made it (see the module documentation).
+fn fixture13_said_expected() -> Vec<(
+    ezber_core::event::EventSchedulerReason,
+    ezber_core::event::EventIndicatorLevel,
+    u64,
+)> {
+    use ezber_core::event::EventIndicatorLevel::{BelowGood, GoodTime};
+    use ezber_core::event::EventSchedulerReason::{
+        Due, LapseReturn, Learning, LearningConfirm, New,
+    };
+    vec![
+        (Due, GoodTime, 0),
+        (New, BelowGood, 0),
+        (New, BelowGood, 1),
+        (Learning, GoodTime, 3),
+        (LearningConfirm, GoodTime, 3),
+        (LapseReturn, GoodTime, 2),
+    ]
+}
+
+#[test]
+fn store_fixture_v1_session13_loads() {
+    use ezber_core::event::EventIndicatorMinimum;
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    copy_dir(&fixture13_dir().join("data"), &data);
+    let store = store_open_mode(&data, StoreOpenMode::Existing).expect("the fixture loads");
+    let events = store.events().unwrap();
+    let records: Vec<ezber_core::event::EventSchedulerRecord> = events
+        .iter()
+        .filter_map(|event| match event.body().unwrap() {
+            EventBody::Review(review) => {
+                assert!(review.extra.is_empty() && review.scheduler.extra.is_empty());
+                Some(review.scheduler)
+            }
+            _ => None,
+        })
+        .collect();
+    for record in &records {
+        let indicator = record.indicator.as_ref().unwrap();
+        assert!(indicator.extra.is_empty());
+        assert_eq!(indicator.amount_min, Some(EventIndicatorMinimum::Zero));
+        // The minutes are stated with the cards: none for none, some for some.
+        let minutes = indicator.unfinished_minutes.unwrap();
+        assert_eq!(
+            minutes > 0.0,
+            indicator.unfinished_cards.unwrap() > 0,
+            "{indicator:?}"
+        );
+    }
+    assert_eq!(fixture13_said(&records), fixture13_said_expected());
+    let mut exported = Vec::new();
+    event_export_jsonl(&events, &mut exported).unwrap();
+    let expected = std::fs::read_to_string(fixture13_dir().join("events.jsonl")).unwrap();
+    assert_eq!(String::from_utf8(exported).unwrap(), expected);
+    let mut session = Session::new(store, MediaBase::new(SESSION_MEDIA_BASE).unwrap());
+    let status = session.status().unwrap();
+    assert!(
+        status.events_unreadable.is_empty()
+            && status.notices.is_empty()
+            && status.settings_unusable.is_empty()
+    );
+    assert_eq!(session.live_verify().unwrap(), Vec::<String>::new());
+    drop(session);
+    // Every record worked out again from the log before it, under the rule it states.
+    let rebuilt = support::records_rebuilt_check(&data, &events, None, &mut Default::default());
+    assert_eq!(rebuilt.len(), records.len());
+}
+
+/// Wrote the thirteenth fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p ezber-core --test store_fixture_session -- --ignored store_fixture_v1_session13_write`). Kept as a record of how it was made (see the module documentation).
+#[test]
+#[ignore]
+fn store_fixture_v1_session13_write() {
+    use ezber_core::scheduler::SCHEDULER_LAPSE_RETURN_MS;
+    use ezber_core::settings::SettingsChange;
+    let out = PathBuf::from(
+        std::env::var("EZBER_FIXTURE_OUT").expect("set EZBER_FIXTURE_OUT to an empty directory"),
+    );
+    assert!(
+        dir_names(&out).is_empty(),
+        "EZBER_FIXTURE_OUT must be empty or absent"
+    );
+    // The plain review deck: the learned card due and two new cards.
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    session
+        .settings_set(&SettingsChange {
+            daily_target_minutes: Some(0.0),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut records = Vec::new();
+    let mut review = |session: &mut Session, next: SessionNext, grade: Grade| {
+        let SessionNext::Presented(card) = next else {
+            panic!("a card is up: {next:?}")
+        };
+        records.push(card.scheduler.clone());
+        session.review_shown(1_800_000_100_000).unwrap();
+        scene.clock.advance(5_000);
+        session
+            .review_reveal(EventRevealButton::Show, 1_800_000_101_000, vec![])
+            .unwrap();
+        scene.clock.advance(3_000);
+        session
+            .review_grade(grade, false, 1_800_000_101_200, 1_800_000_102_000, vec![])
+            .unwrap();
+        scene.clock.advance(20_000);
+    };
+    let next = session.review_next().unwrap();
+    review(&mut session, next, Grade::Again);
+    let next = session.review_new().unwrap();
+    review(&mut session, next, Grade::Again);
+    let next = session.review_new().unwrap();
+    review(&mut session, next, Grade::Good);
+    scene.clock.advance(SCHEDULER_LAPSE_RETURN_MS);
+    for _ in 0..3 {
+        let next = session.review_next().unwrap();
+        review(&mut session, next, Grade::Good);
+    }
+    assert_eq!(fixture13_said(&records), fixture13_said_expected());
+    let store = session.into_store();
+    let mut exported = Vec::new();
+    event_export_jsonl(&store.events().unwrap(), &mut exported).unwrap();
+    drop(store);
+    let paths = StorePaths::new(&scene.scene.data);
+    let data_out = out.join("data");
+    std::fs::create_dir_all(&data_out).unwrap();
+    std::fs::copy(&paths.log, data_out.join("ezber.db")).unwrap();
+    // This collection has no media folder, so the store has no media.
     for dir in ["snapshots", "media-manifests"] {
         copy_dir(&scene.scene.data.join(dir), &data_out.join(dir));
     }

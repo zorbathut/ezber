@@ -548,12 +548,14 @@ pub enum IndicatorMinimum {
     Zero,
 }
 
-/// Cards in their first day being finished in a sitting, which the display shows in place of a level below a good time.
+/// Cards left unfinished (`ezber_core::indicator::IndicatorUnfinished`), shown beside the level: lapse returns on offer, failed earlier and due back, and cards in their first day, each with its minutes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct IndicatorFinishing {
-    pub cards: u64,
-    pub minutes: f64,
+pub struct IndicatorUnfinished {
+    pub returns_cards: u64,
+    pub returns_minutes: f64,
+    pub first_day_cards: u64,
+    pub first_day_minutes: f64,
 }
 
 /// Returning cards waiting (lapse returns, re-shows, confirmations), and when the first comes back.
@@ -700,9 +702,9 @@ pub struct IndicatorAnswerSeconds {
 pub struct Indicator {
     pub now_ms: i64,
     pub level: IndicatorLevel,
-    /// When present, shown in place of the level.
+    /// Shown beside the level, whatever it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub finishing: Option<IndicatorFinishing>,
+    pub unfinished: Option<IndicatorUnfinished>,
     /// Shown beside whatever level applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub returning_soon: Option<IndicatorReturning>,

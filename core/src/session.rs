@@ -994,19 +994,18 @@ impl Live {
     }
 }
 
-/// What a record keeps of the indicator at a pick: the level (or the display state in its place) and the minimum it was read against, the amounts, the reference rate, the early work at each cut-off, and, for a due pick, the card's own rate, for a card not due with an efficiency, its efficiency.
+/// What a record keeps of the indicator at a pick: the level and the minimum it was read against, the cards left unfinished, the amounts, the reference rate, the early work at each cut-off, and, for a due pick, the card's own rate, for a card not due with an efficiency, its efficiency.
 pub fn indicator_record(
     indicator: &Indicator,
     pick: &SchedulerPick,
 ) -> Result<EventSchedulerIndicator, Error> {
-    let level = match (indicator.finishing, indicator.level) {
-        (Some(_), _) => EventIndicatorLevel::Finishing,
-        (None, IndicatorLevel::WorkNow) => EventIndicatorLevel::WorkNow,
-        (None, IndicatorLevel::GoodTime) => EventIndicatorLevel::GoodTime,
-        (None, IndicatorLevel::TakeItOrLeaveIt) => EventIndicatorLevel::TakeItOrLeaveIt,
-        (None, IndicatorLevel::TimeToBurn) => EventIndicatorLevel::TimeToBurn,
-        (None, IndicatorLevel::Stop) => EventIndicatorLevel::Stop,
-        (None, IndicatorLevel::BelowGood) => EventIndicatorLevel::BelowGood,
+    let level = match indicator.level {
+        IndicatorLevel::WorkNow => EventIndicatorLevel::WorkNow,
+        IndicatorLevel::GoodTime => EventIndicatorLevel::GoodTime,
+        IndicatorLevel::TakeItOrLeaveIt => EventIndicatorLevel::TakeItOrLeaveIt,
+        IndicatorLevel::TimeToBurn => EventIndicatorLevel::TimeToBurn,
+        IndicatorLevel::Stop => EventIndicatorLevel::Stop,
+        IndicatorLevel::BelowGood => EventIndicatorLevel::BelowGood,
     };
     let early = indicator.amounts.early;
     let u = match pick.offer.reason() {
@@ -1029,6 +1028,16 @@ pub fn indicator_record(
             IndicatorMinimum::Setting => EventIndicatorMinimum::Setting,
             IndicatorMinimum::Zero => EventIndicatorMinimum::Zero,
         }),
+        unfinished_cards: Some(
+            indicator
+                .unfinished
+                .map_or(0, |unfinished| unfinished.cards() as u64),
+        ),
+        unfinished_minutes: Some(
+            indicator
+                .unfinished
+                .map_or(0.0, |unfinished| unfinished.minutes()),
+        ),
         memory_saving_minutes: Some(indicator.amounts.memory_saving_minutes),
         urgent_minutes: Some(indicator.amounts.urgent_minutes),
         new_fit_minutes: Some(indicator.amounts.new_fit_minutes),
@@ -1056,6 +1065,30 @@ pub fn indicator_record(
             .and_then(|card| card.efficiency),
         extra: Default::default(),
     })
+}
+
+/// What `record`'s indicator would say if written again from `indicator`, the reading at its decision worked out again (read against the minimum `session_record_indicator_minimum` gives), by the rules of the version that wrote it, as the record shows them:
+///
+/// - **Cards left unfinished.** A record that states them (`EventSchedulerIndicator::unfinished_cards`) is `indicator_record`'s. One that does not was written while they took the place of a level below a good time: it is written without them, and with `finishing` in place of such a level while any card was left unfinished, as `indicator::IndicatorUnfinished` counts them, lapse returns on offer included. That is the rule of the versions from the one that wrote fixture `store-v1-session9` on; the versions before it (fixtures 7 and 8) did not count a lapse return, so a record of theirs below a good time with a lapse return on offer, and no card in its first day on offer or due back within the re-show gap, would be worked out here as `finishing` where it says its level. No fixture holds such a record.
+/// - **The minimum.** A record that does not state the minimum its level was read against (`EventSchedulerIndicator::amount_min`), written before it existed, is written without it.
+pub fn indicator_record_again(
+    record: &EventSchedulerRecord,
+    indicator: &Indicator,
+    pick: &SchedulerPick,
+) -> Result<EventSchedulerIndicator, Error> {
+    let mut again = indicator_record(indicator, pick)?;
+    let recorded = record.indicator.as_ref();
+    if recorded.is_none_or(|recorded| recorded.unfinished_cards.is_none()) {
+        again.unfinished_cards = None;
+        again.unfinished_minutes = None;
+        if indicator.unfinished.is_some() && !indicator.level.good_or_better() {
+            again.level = Some(EventIndicatorLevel::Finishing);
+        }
+    }
+    if recorded.is_none_or(|recorded| recorded.amount_min.is_none()) {
+        again.amount_min = None;
+    }
+    Ok(again)
 }
 
 /// Whether a record's efficiencies can be checked against the table at hand (`efficiency`, where the table for the record's model and settings stands where the check is made).

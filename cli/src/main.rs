@@ -24,7 +24,8 @@ use ezber_core::history::{Grade, HISTORY_LAPSE_GAP_MIN_MS};
 use ezber_core::indicator::{
     INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_CARDS_MIN, INDICATOR_REFERENCE_COLLECTION_MIN,
     INDICATOR_URGENT_MINUTES_MIN, Indicator, IndicatorEfficiency, IndicatorLevel, IndicatorMinimum,
-    IndicatorReference, IndicatorReferenceKind, IndicatorReferenceUnknown, indicator_urgent_cutoff,
+    IndicatorReference, IndicatorReferenceKind, IndicatorReferenceUnknown, IndicatorUnfinished,
+    indicator_urgent_cutoff,
 };
 use ezber_core::model::{
     MODEL_DAY_MS, MODEL_FIT_SEEDS_DEFAULT, MODEL_FIT_SEEDS_MAX, ModelCrossing, ModelSeedOutcome,
@@ -1848,6 +1849,38 @@ fn efficiency_text(out: &mut String, indicator: &Indicator) {
     }
 }
 
+/// Cards left unfinished, of each kind there is, and what they still cost.
+fn unfinished_text(unfinished: &IndicatorUnfinished) -> String {
+    let mut kinds = Vec::new();
+    if unfinished.returns_cards > 0 {
+        kinds.push(format!(
+            "{} failed earlier and due back",
+            unfinished.returns_cards
+        ));
+    }
+    if unfinished.first_day_cards > 0 {
+        kinds.push(format!(
+            "{} in {} first day",
+            unfinished.first_day_cards,
+            if unfinished.first_day_cards == 1 {
+                "its"
+            } else {
+                "their"
+            }
+        ));
+    }
+    let kinds = if kinds.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", kinds.join(", "))
+    };
+    format!(
+        "{}{kinds}, about {:.1} minutes",
+        cards_text(unfinished.cards()),
+        unfinished.minutes()
+    )
+}
+
 /// What the usefulness indicator says, and the numbers behind it. A reading while reviewing says so, as its level can be higher than the reading to decide whether to start at the same moment.
 fn indicator_text(out: &mut String, indicator: &Indicator) {
     let amounts = &indicator.amounts;
@@ -1864,15 +1897,9 @@ fn indicator_text(out: &mut String, indicator: &Indicator) {
             ),
         ),
     };
-    match indicator.finishing {
-        Some(finishing) => out_line!(
-            out,
-            "{name}: finishing {} (in their first day or returning after a lapse), about {:.1} minutes (below a good time: {})",
-            cards_text(finishing.cards),
-            finishing.minutes,
-            level_numbered_text(indicator.level)
-        ),
-        None => out_line!(out, "{name}: {}", level_numbered_text(indicator.level)),
+    out_line!(out, "{name}: {}", level_numbered_text(indicator.level));
+    if let Some(unfinished) = indicator.unfinished {
+        out_line!(out, "  left unfinished: {}", unfinished_text(&unfinished));
     }
     out_line!(
         out,
@@ -2925,6 +2952,57 @@ mod tests {
                 .unwrap_or_else(|| panic!("{prefix} in {out}"));
             assert!(line.contains("0.04 minutes"), "{line}");
         }
+    }
+
+    #[test]
+    fn the_indicator_heads_with_its_level_and_cards_left_unfinished_go_on_the_line_under_it() {
+        let root = tempfile::tempdir().unwrap();
+        let data = DataDir {
+            data_dir: root.path().join("data"),
+        };
+        fixture_copy(&data.data_dir);
+        handover_run(&data, 1_700_000_000_001).unwrap_or_else(|_| panic!("handover"));
+        model_default_run(&data).unwrap_or_else(|_| panic!("model-default"));
+        let mut session =
+            session_open(&data, StoreOpenMode::ReadOnly).unwrap_or_else(|_| panic!("open"));
+        let indicator = session
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+            .unwrap_or_else(|_| panic!("peek"))
+            .indicator
+            .unwrap();
+        assert_eq!(indicator.unfinished, None);
+        let text = |indicator: &Indicator| {
+            let mut out = String::new();
+            indicator_text(&mut out, indicator);
+            out.lines().map(str::to_string).collect::<Vec<String>>()
+        };
+        let none = text(&indicator);
+        let headline = format!("indicator: {}", level_numbered_text(indicator.level));
+        assert_eq!(none[0], headline);
+        // Of each kind, and of both: the headline is the level all the same, and the cards left unfinished are the line under it, reading differently for each.
+        let unfinished = |returns_cards: usize, first_day_cards: usize| {
+            text(&Indicator {
+                unfinished: Some(IndicatorUnfinished {
+                    returns_cards,
+                    returns_minutes: 0.2 * returns_cards as f64,
+                    first_day_cards,
+                    first_day_minutes: 0.5 * first_day_cards as f64,
+                }),
+                ..indicator.clone()
+            })
+        };
+        let mut seconds = Vec::new();
+        for lines in [unfinished(3, 0), unfinished(0, 2), unfinished(3, 2)] {
+            assert_eq!(lines[0], headline);
+            assert_eq!(lines.len(), none.len() + 1, "{lines:?}");
+            assert_eq!(lines[2..], none[1..]);
+            assert!(lines[1].starts_with("  "), "{lines:?}");
+            assert!(!none.contains(&lines[1]), "{lines:?}");
+            seconds.push(lines[1].clone());
+        }
+        seconds.sort();
+        seconds.dedup();
+        assert_eq!(seconds.len(), 3);
     }
 
     #[test]

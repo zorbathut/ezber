@@ -14,9 +14,9 @@ use ezber_core::indicator::{
     INDICATOR_PANEL_FIRST_DAYS, INDICATOR_REFERENCE_CARDS_MIN, INDICATOR_URGENT_MINUTES_MIN,
     Indicator, IndicatorAmounts, IndicatorBand, IndicatorCrossing, IndicatorDay, IndicatorDeck,
     IndicatorDeckIntake, IndicatorEarly, IndicatorEfficiency, IndicatorEfficiencyInput,
-    IndicatorFinishing, IndicatorInput, IndicatorLevel, IndicatorMemory, IndicatorMinimum,
-    IndicatorReference, IndicatorReferenceKind, IndicatorReferenceUnknown, IndicatorReturning,
-    IndicatorSettings, indicator_cost_day, indicator_crossing, indicator_day, indicator_due,
+    IndicatorInput, IndicatorLevel, IndicatorMemory, IndicatorMinimum, IndicatorReference,
+    IndicatorReferenceKind, IndicatorReferenceUnknown, IndicatorReturning, IndicatorSettings,
+    IndicatorUnfinished, indicator_cost_day, indicator_crossing, indicator_day, indicator_due,
     indicator_integrate, indicator_kappa, indicator_level, indicator_read, indicator_reference,
 };
 use ezber_core::model::{MODEL_DAY_MS, MODEL_DEFAULT_PARAMETERS, Model, ModelCrossing, ModelState};
@@ -632,7 +632,7 @@ fn held_waiting_and_new_cards_count_for_nothing_but_are_held_in_memory() {
     );
     assert_eq!(indicator.memory_saving_cards, 0);
     assert_eq!(indicator.level, IndicatorLevel::BelowGood);
-    assert_eq!(indicator.finishing, None);
+    assert_eq!(indicator.unfinished, None);
     // The held card is no returning card soon; the cards waiting are held in memory.
     assert_eq!(indicator.returning_soon, None);
     assert!((indicator.holdings_cards - (0.95 + 0.98 + 0.3)).abs() < 1e-6);
@@ -777,7 +777,7 @@ fn new_cards_count_only_when_the_intake_admits_them() {
 }
 
 #[test]
-fn cards_in_their_first_day_on_offer_or_back_within_the_gap_make_it_finishing_below_a_good_time() {
+fn cards_in_their_first_day_on_offer_or_back_within_the_gap_are_left_unfinished_beside_the_level() {
     let model = model();
     let learning_intake = SchedulerIntakeState {
         learning_cards: 3,
@@ -786,16 +786,18 @@ fn cards_in_their_first_day_on_offer_or_back_within_the_gap_make_it_finishing_be
         learning_active_minutes: 1.0,
         ..intake()
     };
-    let finishing = Some(IndicatorFinishing {
-        cards: 2,
-        minutes: 1.0,
+    let unfinished = Some(IndicatorUnfinished {
+        returns_cards: 0,
+        returns_minutes: 0.0,
+        first_day_cards: 2,
+        first_day_minutes: 1.0,
     });
     let with = |offered: Vec<SchedulerOffered>, waiting: Vec<SchedulerWaiting>| {
         let mut survey = survey(offered, waiting);
         survey.intake = learning_intake;
         read(&model, &survey, &[], minute_each(), known(1.0))
     };
-    // A learner on offer.
+    // A learner on offer: the level stands, the cards left unfinished beside it.
     let on_offer = with(
         vec![offer(
             "anki:1",
@@ -807,13 +809,13 @@ fn cards_in_their_first_day_on_offer_or_back_within_the_gap_make_it_finishing_be
         vec![],
     );
     assert_eq!(
-        (on_offer.level, on_offer.finishing),
-        (IndicatorLevel::BelowGood, finishing)
+        (on_offer.level, on_offer.unfinished),
+        (IndicatorLevel::BelowGood, unfinished)
     );
     // One back exactly at the end of a gap from now, or sooner; not later.
     for (until_ms, expected) in [
-        (NOW_MS + GAP_MS, finishing),
-        (NOW_MS + 1, finishing),
+        (NOW_MS + GAP_MS, unfinished),
+        (NOW_MS + 1, unfinished),
         (NOW_MS + GAP_MS + 1, None),
     ] {
         let waiting = with(
@@ -826,8 +828,8 @@ fn cards_in_their_first_day_on_offer_or_back_within_the_gap_make_it_finishing_be
             )],
         );
         assert_eq!(
-            waiting.finishing,
-            expected,
+            (waiting.level, waiting.unfinished),
+            (IndicatorLevel::BelowGood, expected),
             "back at now + {}",
             until_ms - NOW_MS
         );
@@ -850,8 +852,8 @@ fn cards_in_their_first_day_on_offer_or_back_within_the_gap_make_it_finishing_be
             Some(0.9),
         )],
     );
-    assert_eq!(confirming.finishing, finishing);
-    // A lapse return waiting is no card being finished; a held card neither.
+    assert_eq!(confirming.unfinished, unfinished);
+    // A lapse return waiting is no card left unfinished; a held card neither.
     let lapse = with(
         vec![],
         vec![wait(
@@ -864,7 +866,7 @@ fn cards_in_their_first_day_on_offer_or_back_within_the_gap_make_it_finishing_be
             Some(0.4),
         )],
     );
-    assert_eq!(lapse.finishing, None);
+    assert_eq!(lapse.unfinished, None);
     let held = with(
         vec![],
         vec![wait(
@@ -876,8 +878,8 @@ fn cards_in_their_first_day_on_offer_or_back_within_the_gap_make_it_finishing_be
             Some(0.9),
         )],
     );
-    assert_eq!(held.finishing, None);
-    // At a good time there is no finishing: the level stands.
+    assert_eq!(held.unfinished, None);
+    // At a good time too: the level and the cards left unfinished both.
     let mut good = survey(
         vec![offer(
             "anki:1",
@@ -894,13 +896,14 @@ fn cards_in_their_first_day_on_offer_or_back_within_the_gap_make_it_finishing_be
     };
     let good = read(&model, &good, &[], minute_each(), known(1.0));
     assert_eq!(
-        (good.level, good.finishing),
-        (IndicatorLevel::GoodTime, None)
+        (good.level, good.unfinished),
+        (IndicatorLevel::GoodTime, unfinished)
     );
 }
 
 #[test]
-fn a_lapse_return_on_offer_below_a_good_time_makes_it_finishing_with_its_card_and_minutes_added() {
+fn a_lapse_return_on_offer_is_left_unfinished_apart_from_cards_in_their_first_day_whatever_the_level()
+ {
     let model = model();
     let lapse = |card_id: &str, predicted_recall: f32| {
         offer(
@@ -917,17 +920,19 @@ fn a_lapse_return_on_offer_below_a_good_time_makes_it_finishing_with_its_card_an
         survey.intake = intake;
         read(&model, &survey, &[], slow, known(1.0))
     };
-    // Alone: the return is the finishing, its card and its expected minutes.
+    // Alone: the return, its card and its expected minutes.
     let alone = reading(vec![lapse("anki:1", 0.3)], intake());
-    assert_eq!(alone.level, IndicatorLevel::BelowGood);
+    let returned = Some(IndicatorUnfinished {
+        returns_cards: 1,
+        returns_minutes: slow.expected_minutes(f64::from(0.3_f32)),
+        first_day_cards: 0,
+        first_day_minutes: 0.0,
+    });
     assert_eq!(
-        alone.finishing,
-        Some(IndicatorFinishing {
-            cards: 1,
-            minutes: slow.expected_minutes(f64::from(0.3_f32)),
-        })
+        (alone.level, alone.unfinished),
+        (IndicatorLevel::BelowGood, returned)
     );
-    // With cards in their first day: added to theirs.
+    // With cards in their first day: each kind on its own, and the two together.
     let learning = SchedulerIntakeState {
         learning_cards: 3,
         learning_minutes: 1.1,
@@ -937,12 +942,21 @@ fn a_lapse_return_on_offer_below_a_good_time_makes_it_finishing_with_its_card_an
     };
     let both = reading(vec![lapse("anki:1", 0.3), lapse("anki:2", 0.6)], learning);
     assert_eq!(both.level, IndicatorLevel::BelowGood);
-    let finishing = both.finishing.unwrap();
-    assert_eq!(finishing.cards, 4);
+    let unfinished = both.unfinished.unwrap();
     let returns =
         slow.expected_minutes(f64::from(0.3_f32)) + slow.expected_minutes(f64::from(0.6_f32));
-    assert!((finishing.minutes - (1.0 + returns)).abs() < 1e-12);
-    // At a good time the level stands.
+    assert_eq!(
+        (
+            unfinished.returns_cards,
+            unfinished.first_day_cards,
+            unfinished.first_day_minutes,
+            unfinished.cards()
+        ),
+        (2, 2, 1.0, 4)
+    );
+    assert!((unfinished.returns_minutes - returns).abs() < 1e-12);
+    assert!((unfinished.minutes() - (1.0 + returns)).abs() < 1e-12);
+    // At a good time: the level, and the return beside it all the same.
     let good = reading(
         vec![lapse("anki:1", 0.3)],
         SchedulerIntakeState {
@@ -951,8 +965,8 @@ fn a_lapse_return_on_offer_below_a_good_time_makes_it_finishing_with_its_card_an
         },
     );
     assert_eq!(
-        (good.level, good.finishing),
-        (IndicatorLevel::GoodTime, None)
+        (good.level, good.unfinished),
+        (IndicatorLevel::GoodTime, returned)
     );
 }
 
@@ -1285,7 +1299,7 @@ fn sitting(session: &mut Session, clock: &ClockManual, answers: &mut u64) -> Sit
         let outlook = session.peek(SchedulerAsk::Next, minimum).unwrap();
         let indicator = outlook.indicator.unwrap();
         let on_offer = matches!(outlook.decision.choice, SchedulerChoice::Card(_));
-        if on_offer && !indicator.level.good_or_better() && indicator.finishing.is_none() {
+        if on_offer && !indicator.level.good_or_better() && indicator.unfinished.is_none() {
             return SittingEnd {
                 levels,
                 indicator,
@@ -1385,7 +1399,7 @@ fn a_week_away_from_a_deck_kept_up_daily_reads_work_now_then_a_good_time_then_be
         end.levels
     );
     assert_eq!(
-        (end.indicator.level, end.indicator.finishing, end.on_offer),
+        (end.indicator.level, end.indicator.unfinished, end.on_offer),
         (IndicatorLevel::BelowGood, None, true)
     );
     // A day later: a good time again.
@@ -2076,7 +2090,6 @@ fn while_reviewing_exactly_one_card_on_offer_reaches_its_level_where_deciding_to
             Indicator {
                 level: setting.level,
                 minimum: setting.minimum,
-                finishing: setting.finishing,
                 ..zero
             },
             setting,
@@ -2086,7 +2099,7 @@ fn while_reviewing_exactly_one_card_on_offer_reaches_its_level_where_deciding_to
 }
 
 #[test]
-fn while_reviewing_cards_being_finished_stand_in_only_below_a_good_time() {
+fn cards_left_unfinished_read_the_same_to_start_and_while_reviewing_whatever_the_level() {
     let model = model();
     let read = |offered: Vec<SchedulerOffered>, waiting: Vec<SchedulerWaiting>, minimum| {
         let survey = survey(offered, waiting);
@@ -2103,7 +2116,7 @@ fn while_reviewing_cards_being_finished_stand_in_only_below_a_good_time() {
         })
         .unwrap()
     };
-    // A lapse return on offer: finishing below a good time to start; while reviewing it is work enough, a good time, and nothing stands in.
+    // A lapse return on offer: below a good time to start; while reviewing it is work enough, a good time; left unfinished in both.
     let lapse = || {
         vec![offer(
             "anki:1",
@@ -2115,13 +2128,13 @@ fn while_reviewing_cards_being_finished_stand_in_only_below_a_good_time() {
     };
     let starting = read(lapse(), Vec::new(), IndicatorMinimum::Setting);
     assert_eq!(starting.level, IndicatorLevel::Stop);
-    assert!(starting.finishing.is_some());
+    assert!(starting.unfinished.is_some());
     let reviewing = read(lapse(), Vec::new(), IndicatorMinimum::Zero);
     assert_eq!(
-        (reviewing.level, reviewing.finishing),
-        (IndicatorLevel::GoodTime, None)
+        (reviewing.level, reviewing.unfinished),
+        (IndicatorLevel::GoodTime, starting.unfinished)
     );
-    // A learner back within the gap, with only an early card at the fair cut-off on offer: below a good time while reviewing too, and finishing stands in.
+    // A learner back within the gap, with only an early card at the fair cut-off on offer: below a good time while reviewing too, the learner left unfinished.
     let learner = || {
         vec![wait(
             "anki:2",
@@ -2136,15 +2149,16 @@ fn while_reviewing_cards_being_finished_stand_in_only_below_a_good_time() {
         IndicatorMinimum::Zero,
     );
     assert_eq!(reviewing.level, IndicatorLevel::TakeItOrLeaveIt);
-    assert!(reviewing.finishing.is_some());
-    // With the early card at the good cut-off instead: a good time, and nothing stands in.
+    let learner_unfinished = reviewing.unfinished;
+    assert!(learner_unfinished.is_some());
+    // With the early card at the good cut-off instead: a good time, the learner left unfinished all the same.
     let reviewing = read(
         vec![early("anki:3", 0.9, 0.95)],
         learner(),
         IndicatorMinimum::Zero,
     );
     assert_eq!(
-        (reviewing.level, reviewing.finishing),
-        (IndicatorLevel::GoodTime, None)
+        (reviewing.level, reviewing.unfinished),
+        (IndicatorLevel::GoodTime, learner_unfinished)
     );
 }

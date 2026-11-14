@@ -622,10 +622,6 @@
               "$ref": "#/$defs/IndicatorEfficiency",
               "description": "The model's estimate of the efficiency of work not due, which tells the three lowest levels apart; or why there is none."
             },
-            "finishing": {
-              "$ref": "#/$defs/IndicatorFinishing",
-              "description": "When present, shown in place of the level."
-            },
             "holdings_cards": {
               "format": "double",
               "type": "number"
@@ -682,6 +678,10 @@
             "returning_soon": {
               "$ref": "#/$defs/IndicatorReturning",
               "description": "Shown beside whatever level applies."
+            },
+            "unfinished": {
+              "$ref": "#/$defs/IndicatorUnfinished",
+              "description": "Shown beside the level, whatever it is."
             },
             "urgent_cards": {
               "format": "uint64",
@@ -937,26 +937,6 @@
             }
           ]
         },
-        "IndicatorFinishing": {
-          "additionalProperties": false,
-          "description": "Cards in their first day being finished in a sitting, which the display shows in place of a level below a good time.",
-          "properties": {
-            "cards": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "minutes": {
-              "format": "double",
-              "type": "number"
-            }
-          },
-          "required": [
-            "cards",
-            "minutes"
-          ],
-          "type": "object"
-        },
         "IndicatorLevel": {
           "description": "The usefulness indicator's level (`ezber_core::indicator::IndicatorLevel`): the owner's five, and `below-good` while the three lowest cannot be told apart (the efficiency of work not due is not estimated). A closed set: the core computes it now.",
           "enum": [
@@ -1066,6 +1046,37 @@
           "required": [
             "cards",
             "first_at_ms"
+          ],
+          "type": "object"
+        },
+        "IndicatorUnfinished": {
+          "additionalProperties": false,
+          "description": "Cards left unfinished (`ezber_core::indicator::IndicatorUnfinished`), shown beside the level: lapse returns on offer, failed earlier and due back, and cards in their first day, each with its minutes.",
+          "properties": {
+            "first_day_cards": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "first_day_minutes": {
+              "format": "double",
+              "type": "number"
+            },
+            "returns_cards": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "returns_minutes": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "returns_cards",
+            "returns_minutes",
+            "first_day_cards",
+            "first_day_minutes"
           ],
           "type": "object"
         },
@@ -1519,10 +1530,6 @@
               "$ref": "#/$defs/IndicatorEfficiency",
               "description": "The model's estimate of the efficiency of work not due, which tells the three lowest levels apart; or why there is none."
             },
-            "finishing": {
-              "$ref": "#/$defs/IndicatorFinishing",
-              "description": "When present, shown in place of the level."
-            },
             "holdings_cards": {
               "format": "double",
               "type": "number"
@@ -1579,6 +1586,10 @@
             "returning_soon": {
               "$ref": "#/$defs/IndicatorReturning",
               "description": "Shown beside whatever level applies."
+            },
+            "unfinished": {
+              "$ref": "#/$defs/IndicatorUnfinished",
+              "description": "Shown beside the level, whatever it is."
             },
             "urgent_cards": {
               "format": "uint64",
@@ -1834,26 +1845,6 @@
             }
           ]
         },
-        "IndicatorFinishing": {
-          "additionalProperties": false,
-          "description": "Cards in their first day being finished in a sitting, which the display shows in place of a level below a good time.",
-          "properties": {
-            "cards": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "minutes": {
-              "format": "double",
-              "type": "number"
-            }
-          },
-          "required": [
-            "cards",
-            "minutes"
-          ],
-          "type": "object"
-        },
         "IndicatorLevel": {
           "description": "The usefulness indicator's level (`ezber_core::indicator::IndicatorLevel`): the owner's five, and `below-good` while the three lowest cannot be told apart (the efficiency of work not due is not estimated). A closed set: the core computes it now.",
           "enum": [
@@ -1963,6 +1954,37 @@
           "required": [
             "cards",
             "first_at_ms"
+          ],
+          "type": "object"
+        },
+        "IndicatorUnfinished": {
+          "additionalProperties": false,
+          "description": "Cards left unfinished (`ezber_core::indicator::IndicatorUnfinished`), shown beside the level: lapse returns on offer, failed earlier and due back, and cards in their first day, each with its minutes.",
+          "properties": {
+            "first_day_cards": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "first_day_minutes": {
+              "format": "double",
+              "type": "number"
+            },
+            "returns_cards": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "returns_minutes": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "returns_cards",
+            "returns_minutes",
+            "first_day_cards",
+            "first_day_minutes"
           ],
           "type": "object"
         },
@@ -2902,10 +2924,6 @@
               "$ref": "#/$defs/IndicatorEfficiency",
               "description": "The model's estimate of the efficiency of work not due, which tells the three lowest levels apart; or why there is none."
             },
-            "finishing": {
-              "$ref": "#/$defs/IndicatorFinishing",
-              "description": "When present, shown in place of the level."
-            },
             "holdings_cards": {
               "format": "double",
               "type": "number"
@@ -2962,6 +2980,10 @@
             "returning_soon": {
               "$ref": "#/$defs/IndicatorReturning",
               "description": "Shown beside whatever level applies."
+            },
+            "unfinished": {
+              "$ref": "#/$defs/IndicatorUnfinished",
+              "description": "Shown beside the level, whatever it is."
             },
             "urgent_cards": {
               "format": "uint64",
@@ -3217,26 +3239,6 @@
             }
           ]
         },
-        "IndicatorFinishing": {
-          "additionalProperties": false,
-          "description": "Cards in their first day being finished in a sitting, which the display shows in place of a level below a good time.",
-          "properties": {
-            "cards": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "minutes": {
-              "format": "double",
-              "type": "number"
-            }
-          },
-          "required": [
-            "cards",
-            "minutes"
-          ],
-          "type": "object"
-        },
         "IndicatorLevel": {
           "description": "The usefulness indicator's level (`ezber_core::indicator::IndicatorLevel`): the owner's five, and `below-good` while the three lowest cannot be told apart (the efficiency of work not due is not estimated). A closed set: the core computes it now.",
           "enum": [
@@ -3346,6 +3348,37 @@
           "required": [
             "cards",
             "first_at_ms"
+          ],
+          "type": "object"
+        },
+        "IndicatorUnfinished": {
+          "additionalProperties": false,
+          "description": "Cards left unfinished (`ezber_core::indicator::IndicatorUnfinished`), shown beside the level: lapse returns on offer, failed earlier and due back, and cards in their first day, each with its minutes.",
+          "properties": {
+            "first_day_cards": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "first_day_minutes": {
+              "format": "double",
+              "type": "number"
+            },
+            "returns_cards": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "returns_minutes": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "returns_cards",
+            "returns_minutes",
+            "first_day_cards",
+            "first_day_minutes"
           ],
           "type": "object"
         },

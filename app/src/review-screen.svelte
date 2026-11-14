@@ -67,7 +67,7 @@ function frameLoaded(generation: number, timeMs: number): void {
       {/if}
     </span>
     {#if indicator !== undefined && drawnState.kind !== "undo"}
-      <span class="indicator" data-indicator-compact={indicator.finishing === undefined ? indicator.level : "finishing"}>{indicatorCompactText(indicator, app.model.nowMs)}</span>
+      <span class="indicator" data-indicator-compact={indicator.level} data-indicator-unfinished={indicator.unfinished === undefined ? undefined : indicator.unfinished.returns_cards + indicator.unfinished.first_day_cards}>{indicatorCompactText(indicator, app.model.nowMs)}</span>
     {/if}
     {#if drawn.waiting}
       <div class="waiting" role="progressbar" aria-label="Waiting for the card"></div>

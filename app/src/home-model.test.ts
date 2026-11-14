@@ -32,6 +32,7 @@ import {
   indicatorMinimumMinutes,
   indicatorOfferText,
   indicatorReturningText,
+  indicatorUnfinishedText,
   intakeText,
   latestOnly,
   learnersText,
@@ -365,13 +366,31 @@ describe("what Home says of the indicator", () => {
     expect(names.every((name) => name.length > 0)).toBe(true);
   });
 
-  it("leads with the level, or with the cards being finished in its place", () => {
-    const good = indicatorFixture();
-    const finishing = indicatorFixture({ level: "below-good", finishing: { cards: 3, minutes: 1.25 } });
-    expect(indicatorHeadline(good)).toBe(indicatorLevelText("good-time"));
-    expect(indicatorHeadline(finishing)).not.toBe(indicatorLevelText("below-good"));
-    expect(indicatorHeadline(finishing)).toContain("3");
-    expect(indicatorHeadline(indicatorFixture({ level: "work-now" }))).toBe(indicatorLevelText("work-now"));
+  it("leads with the level whatever is left unfinished, and says what is on a line of its own", () => {
+    const returns = { returns_cards: 3, returns_minutes: 0.2, first_day_cards: 0, first_day_minutes: 0 };
+    for (const level of LEVELS) {
+      const plain = indicatorFixture({ level });
+      const unfinished = indicatorFixture({ level, unfinished: returns });
+      expect(indicatorHeadline(plain)).toBe(indicatorLevelText(level));
+      expect(indicatorHeadline(unfinished)).toBe(indicatorLevelText(level));
+      expect(indicatorUnfinishedText(plain)).toBeUndefined();
+      const line = indicatorUnfinishedText(unfinished);
+      expect(line).toContain("3");
+      expect(line).not.toContain(indicatorLevelText(level));
+    }
+  });
+
+  it("tells the cards left unfinished apart by kind", () => {
+    const texts = [
+      { returns_cards: 3, returns_minutes: 0.2, first_day_cards: 0, first_day_minutes: 0 },
+      { returns_cards: 0, returns_minutes: 0, first_day_cards: 3, first_day_minutes: 0.2 },
+      { returns_cards: 3, returns_minutes: 0.2, first_day_cards: 2, first_day_minutes: 1 },
+    ].map((unfinished) => indicatorUnfinishedText(indicatorFixture({ unfinished })));
+    expect(texts.every((text) => text !== undefined && text.length > 0)).toBe(true);
+    expect(new Set(texts).size).toBe(texts.length);
+    // Both kinds: the whole and each part.
+    expect(texts[2]).toContain("5");
+    expect(texts[2]).toContain("2");
   });
 
   it("gives the numbers behind each state, differently for each", () => {
@@ -379,7 +398,7 @@ describe("what Home says of the indicator", () => {
       good: indicatorFixture(),
       workNow: indicatorFixture({ level: "work-now", urgent_minutes: 2.5, urgent_cards: 25, caveat_long_range: true }),
       belowGood: indicatorFixture({ level: "below-good", memory_saving_minutes: 0.6, memory_saving_cards: 6 }),
-      finishing: indicatorFixture({ level: "below-good", finishing: { cards: 2, minutes: 0.8 }, returning_soon: { cards: 2, first_at_ms: now + 40_000 } }),
+      returning: indicatorFixture({ level: "below-good", returning_soon: { cards: 2, first_at_ms: now + 40_000 } }),
       unknown: indicatorFixture({ reference: { kind: "unknown", cards: 4, cards_min: 30, over: { kind: "collection" }, why: { kind: "too-few" } } }),
       notPositive: indicatorFixture({
         reference: { kind: "unknown", cards: 400, cards_min: 30, over: { kind: "collection" }, why: { kind: "not-positive", median: -0.3 } },
@@ -489,22 +508,33 @@ describe("what Home says of the indicator", () => {
     const compact = indicatorCompactText(untold, now);
     expect(compact).not.toContain(indicatorHeadline(untold));
     expect(compact).toContain(INDICATOR_REVIEW_BELOW_GOOD);
-    // Every other level, and finishing, reads as on Home.
+    // Every other level reads as on Home.
     for (const level of ["work-now", "good-time", "take-it-or-leave-it", "time-to-burn", "stop"] as const) {
       expect(indicatorCompactText(indicatorReviewingFixture({ level }), now)).toContain(indicatorLevelText(level));
     }
-    const finishing = indicatorReviewingFixture({ level: "below-good", finishing: { cards: 2, minutes: 0.8 } });
-    expect(indicatorCompactText(finishing, now)).toContain(indicatorHeadline(finishing));
+    // With cards left unfinished, so does below a good time.
+    const unfinished = indicatorReviewingFixture({
+      level: "below-good",
+      unfinished: { returns_cards: 0, returns_minutes: 0, first_day_cards: 1, first_day_minutes: 0.5 },
+    });
+    expect(indicatorCompactText(unfinished, now)).toContain(INDICATOR_REVIEW_BELOW_GOOD);
   });
 
   it("puts the level, the work left and the cards coming back on one compact line", () => {
     const plain = indicatorCompactText(indicatorFixture(), now);
     const returning = indicatorCompactText(indicatorFixture({ returning_soon: { cards: 2, first_at_ms: now + 9 * 60_000 } }), now);
-    const finishing = indicatorCompactText(indicatorFixture({ level: "below-good", finishing: { cards: 2, minutes: 0.8 } }), now);
+    const leftIndicator = indicatorFixture({ unfinished: { returns_cards: 3, returns_minutes: 0.2, first_day_cards: 0, first_day_minutes: 0 } });
+    const left = indicatorCompactText(leftIndicator, now);
     expect(plain).toContain(indicatorLevelText("good-time"));
     expect(returning.startsWith(plain)).toBe(true);
     expect(returning.length).toBeGreaterThan(plain.length);
-    expect(finishing).toContain(indicatorHeadline(indicatorFixture({ level: "below-good", finishing: { cards: 2, minutes: 0.8 } })));
+    // The cards left unfinished come right after the level, which still leads.
+    const unfinishedText = indicatorUnfinishedText(leftIndicator)?.replace(/\.$/, "") ?? "";
+    expect(unfinishedText.length).toBeGreaterThan(0);
+    expect(left.startsWith(indicatorLevelText("good-time"))).toBe(true);
+    expect(left).toContain(unfinishedText);
+    expect(left.indexOf(unfinishedText)).toBeLessThan(left.indexOf(plain.slice(indicatorLevelText("good-time").length)));
+    expect(plain).not.toContain(unfinishedText);
     expect(plain.includes("\n")).toBe(false);
   });
 });

@@ -51,8 +51,8 @@ use crate::dto::{
     AnswerSecondsSource, AppInfo, CardNotice, CardProblem, DeckHandoverRequest, EfficiencyBuild,
     EfficiencyNotReadyWhy, ErrorReport, EventSkipped, EventUnreadable, EventWritten, FocusLapse,
     ImportRun, ImportRunRequest, ImportSnapshot, ImportSummary, Indicator, IndicatorAnswerSeconds,
-    IndicatorBand, IndicatorDeck, IndicatorEfficiency as DtoEfficiency, IndicatorFinishing,
-    IndicatorLevel, IndicatorMinimum, IndicatorReference, IndicatorReturning, LearningConfirm,
+    IndicatorBand, IndicatorDeck, IndicatorEfficiency as DtoEfficiency, IndicatorLevel,
+    IndicatorMinimum, IndicatorReference, IndicatorReturning, IndicatorUnfinished, LearningConfirm,
     MediaSkipKind, MediaSkipped, MediaSound, ModelDue, ModelFitDue, ModelFitRun, ModelFitSince,
     ModelKind, ModelSource, OutlookIntake, OutlookLearners, ReferenceOver, ReferenceUnknownWhy,
     RevealButton, ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer, ReviewCard,
@@ -217,9 +217,11 @@ fn indicator_dto(indicator: &CoreIndicator) -> Result<Indicator, Error> {
             CoreLevel::Stop => IndicatorLevel::Stop,
             CoreLevel::BelowGood => IndicatorLevel::BelowGood,
         },
-        finishing: indicator.finishing.map(|finishing| IndicatorFinishing {
-            cards: finishing.cards as u64,
-            minutes: finishing.minutes,
+        unfinished: indicator.unfinished.map(|unfinished| IndicatorUnfinished {
+            returns_cards: unfinished.returns_cards as u64,
+            returns_minutes: unfinished.returns_minutes,
+            first_day_cards: unfinished.first_day_cards as u64,
+            first_day_minutes: unfinished.first_day_minutes,
         }),
         returning_soon: indicator
             .returning_soon

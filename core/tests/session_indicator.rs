@@ -7,9 +7,13 @@ use ezber_core::event::{
     EventBody, EventIndicatorLevel, EventIndicatorMinimum, EventRevealButton, EventSchedulerReason,
 };
 use ezber_core::history::Grade;
-use ezber_core::indicator::{Indicator, IndicatorLevel, IndicatorMinimum, IndicatorReference};
+use ezber_core::indicator::{
+    Indicator, IndicatorLevel, IndicatorMinimum, IndicatorReference, IndicatorUnfinished,
+};
 use ezber_core::scheduler::{SchedulerAsk, SchedulerChoice};
-use ezber_core::session::{Session, SessionNext, SessionPhase, SessionPresented, indicator_record};
+use ezber_core::session::{
+    Session, SessionNext, SessionPhase, SessionPresented, indicator_record, indicator_record_again,
+};
 use ezber_core::settings::SettingsChange;
 use support::{AnkiFixture, FIT_FLAT_PARAMETERS, FIXTURE_DECK_TURKISH, SessionScene, revlog_kind};
 
@@ -204,41 +208,51 @@ fn the_reference_rate_follows_the_model_the_threshold_the_gap_and_the_answer_tim
 }
 
 #[test]
-fn a_first_day_in_a_sitting_reads_as_finishing_and_returning_cards_as_coming_back() {
+fn a_first_day_in_a_sitting_is_left_unfinished_beside_the_level_and_returning_cards_come_back() {
     // The plain review deck: one learned card due, two new ones; 2 new cards that fit make 1.3 minutes, under the minimum.
     let scene = SessionScene::new();
     let mut session = scene.session();
     scene.clock.step_set(0);
     let before = indicator_now(&mut session);
     assert_eq!(
-        (before.level, before.finishing, before.returning_soon),
+        (before.level, before.unfinished, before.returning_soon),
         (IndicatorLevel::BelowGood, None, None)
     );
     assert_eq!(before.new_fit_cards, 2);
     let _ = presented(session.review_new().unwrap());
     answer(&mut session, Grade::Again);
-    // Back within the gap: finishing one card in learning.
-    let finishing = indicator_now(&mut session);
-    let rest = finishing.finishing.unwrap();
-    assert_eq!(rest.cards, 1);
-    assert!(rest.minutes > 0.0);
-    let soon = finishing.returning_soon.unwrap();
+    // Back within the gap: one card in its first day left unfinished, beside the level.
+    let after_failure = indicator_now(&mut session);
+    assert_eq!(after_failure.level, IndicatorLevel::BelowGood);
+    let rest = after_failure.unfinished.unwrap();
+    assert_eq!((rest.first_day_cards, rest.returns_cards), (1, 0));
+    assert!(rest.minutes() > 0.0);
+    let soon = after_failure.returning_soon.unwrap();
     assert_eq!(soon.cards, 1);
-    assert!(soon.first_at_ms > finishing.now_ms);
-    // While reviewing, the learned card due and the other new card are work enough, however little: a good time, which the record says on a pick made then.
+    assert!(soon.first_at_ms > after_failure.now_ms);
+    // While reviewing, the learned card due and the other new card are work enough, however little: a good time, with the same card left unfinished, which the record says on a pick made then.
     let reviewing = indicator_reviewing(&mut session);
     assert_eq!(
-        (reviewing.level, reviewing.finishing),
-        (IndicatorLevel::GoodTime, None)
+        (reviewing.level, reviewing.unfinished),
+        (IndicatorLevel::GoodTime, Some(rest))
     );
     let next = presented(session.review_next().unwrap());
+    let recorded = next.scheduler.indicator.unwrap();
     assert_eq!(
-        next.scheduler.indicator.unwrap().level,
-        Some(EventIndicatorLevel::GoodTime)
+        (
+            recorded.level,
+            recorded.unfinished_cards,
+            recorded.unfinished_minutes
+        ),
+        (
+            Some(EventIndicatorLevel::GoodTime),
+            Some(1),
+            Some(rest.minutes())
+        )
     );
     session.review_abandon(None, Vec::new()).unwrap();
     // The deck's intake: one card introduced this week, one left.
-    let deck = finishing
+    let deck = after_failure
         .decks
         .iter()
         .find(|deck| deck.deck_id == FIXTURE_DECK_TURKISH)
@@ -273,7 +287,7 @@ fn below_a_good_time_to_start_the_step_still_puts_the_scheduler_s_pick_up_with_t
     scene.clock.step_set(0);
     let before = indicator_now(&mut session);
     assert_eq!(
-        (before.level, before.finishing, before.on_offer_cards),
+        (before.level, before.unfinished, before.on_offer_cards),
         (IndicatorLevel::BelowGood, None, 3)
     );
     let ezber_core::scheduler::SchedulerChoice::Card(pick) = session
@@ -297,6 +311,101 @@ fn below_a_good_time_to_start_the_step_still_puts_the_scheduler_s_pick_up_with_t
         (before.amounts, before.on_offer_cards)
     );
     assert_eq!(session.phase(), SessionPhase::Presented);
+}
+
+#[test]
+fn a_record_is_written_again_by_the_rule_it_states_and_one_without_cards_left_unfinished_had_finishing_in_place_of_a_level_below_a_good_time()
+ {
+    // A real pick and its record; the readings below are that pick's, with the level and the cards left unfinished set, which is all the rule reads.
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    scene.clock.step_set(0);
+    let SchedulerChoice::Card(pick) = session
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Zero)
+        .unwrap()
+        .decision
+        .choice
+    else {
+        panic!("a card is on offer")
+    };
+    let card = presented(session.review_next().unwrap());
+    let reading = |level: IndicatorLevel, unfinished: Option<IndicatorUnfinished>| Indicator {
+        level,
+        unfinished,
+        ..card.indicator.clone()
+    };
+    let returns_only = Some(IndicatorUnfinished {
+        returns_cards: 2,
+        returns_minutes: 0.3,
+        first_day_cards: 0,
+        first_day_minutes: 0.0,
+    });
+    let first_day_only = Some(IndicatorUnfinished {
+        returns_cards: 0,
+        returns_minutes: 0.0,
+        first_day_cards: 1,
+        first_day_minutes: 0.5,
+    });
+    let new = card.scheduler.clone();
+    assert!(new.indicator.as_ref().unwrap().unfinished_cards.is_some());
+    // Written before cards left unfinished were stated beside the level, and before the minimum was: states neither.
+    let mut old = new.clone();
+    let recorded = old.indicator.as_mut().unwrap();
+    recorded.unfinished_cards = None;
+    recorded.unfinished_minutes = None;
+    recorded.amount_min = None;
+    let again = |record, level, unfinished| {
+        let again = indicator_record_again(record, &reading(level, unfinished), &pick).unwrap();
+        (
+            again.level.unwrap(),
+            again.unfinished_cards,
+            again.amount_min,
+        )
+    };
+    use EventIndicatorLevel::{BelowGood, Finishing, GoodTime, Stop, WorkNow};
+    // The old rule: below a good time, lapse returns on offer alone take the level's place, as cards in their first day do; at a good time or better, or with nothing left unfinished, the level stands.
+    for (level, unfinished, expected) in [
+        (IndicatorLevel::Stop, returns_only, Finishing),
+        (IndicatorLevel::BelowGood, returns_only, Finishing),
+        (IndicatorLevel::Stop, first_day_only, Finishing),
+        (IndicatorLevel::GoodTime, returns_only, GoodTime),
+        (IndicatorLevel::WorkNow, first_day_only, WorkNow),
+        (IndicatorLevel::Stop, None, Stop),
+        (IndicatorLevel::BelowGood, None, BelowGood),
+    ] {
+        assert_eq!(
+            again(&old, level, unfinished),
+            (expected, None, None),
+            "{level:?} {unfinished:?}"
+        );
+    }
+    // A record that states them is this version's: the level, the cards left unfinished beside it, the minimum.
+    for (level, unfinished) in [
+        (IndicatorLevel::Stop, returns_only),
+        (IndicatorLevel::BelowGood, first_day_only),
+        (IndicatorLevel::GoodTime, returns_only),
+        (IndicatorLevel::Stop, None),
+    ] {
+        let reading = reading(level, unfinished);
+        assert_eq!(
+            indicator_record_again(&new, &reading, &pick).unwrap(),
+            indicator_record(&reading, &pick).unwrap(),
+            "{level:?} {unfinished:?}"
+        );
+    }
+    assert_eq!(
+        again(&new, IndicatorLevel::Stop, returns_only),
+        (Stop, Some(2), Some(EventIndicatorMinimum::Zero))
+    );
+    // Each rule on its own: a record stating the minimum but not the cards left unfinished keeps the minimum.
+    let mut between = new.clone();
+    let recorded = between.indicator.as_mut().unwrap();
+    recorded.unfinished_cards = None;
+    recorded.unfinished_minutes = None;
+    assert_eq!(
+        again(&between, IndicatorLevel::Stop, returns_only),
+        (Finishing, None, Some(EventIndicatorMinimum::Zero))
+    );
 }
 
 fn recipe_small() -> ezber_core::efficiency::EfficiencyRecipe {

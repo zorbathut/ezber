@@ -281,12 +281,30 @@ export function cardsText(cards: number): string {
   return `${cards} ${cards === 1 ? "card" : "cards"}`;
 }
 
-/** The headline: the level, or the cards being finished that take its place. */
+/** The headline: the level, whatever is left unfinished, which `indicatorUnfinishedText` says beside it. */
 export function indicatorHeadline(indicator: Indicator): string {
-  if (indicator.finishing !== undefined) {
-    return `Finishing ${cardsText(indicator.finishing.cards)} in learning, about ${minutesText(indicator.finishing.minutes)}`;
-  }
   return indicatorLevelText(indicator.level);
+}
+
+/** The cards left unfinished, of each kind there is, and what they still cost; undefined when there are none. */
+export function indicatorUnfinishedText(indicator: Indicator): string | undefined {
+  const unfinished = indicator.unfinished;
+  if (unfinished === undefined) {
+    return undefined;
+  }
+  const returns = unfinished.returns_cards;
+  const firstDay = unfinished.first_day_cards;
+  const returnsText = "failed earlier and due back";
+  const firstDayText = `in ${firstDay === 1 ? "its" : "their"} first day`;
+  const kinds =
+    returns > 0 && firstDay > 0
+      ? ` (${returns} ${returnsText}, ${firstDay} ${firstDayText})`
+      : returns > 0
+        ? ` (${returnsText})`
+        : firstDay > 0
+          ? ` (${firstDayText})`
+          : "";
+  return `${cardsText(returns + firstDay)} left unfinished${kinds}, about ${minutesText(unfinished.returns_minutes + unfinished.first_day_minutes)}.`;
 }
 
 /** "N cards come back in M": the returning cards waiting, with how long until the first. */
@@ -543,11 +561,13 @@ export function homeBuildWakeAtMs(status: Status, nowMs: number): number | undef
 /** What the review screen says below a good time while the three lowest levels cannot be told apart: to someone already reviewing, that how far below needs the estimate, not that nothing is worth sitting down for. */
 export const INDICATOR_REVIEW_BELOW_GOOD = "Below a good time; how far needs the efficiency estimate";
 
-/** The review screen's compact line: the level, the memory-saving work left (beside the minimum in force, so that any work left never reads as none) and the cards coming back. */
+/** The review screen's compact line: the level, the cards left unfinished, the memory-saving work left (beside the minimum in force, so that any work left never reads as none) and the cards coming back. */
 export function indicatorCompactText(indicator: Indicator, nowMs: number): string {
   const returning = indicatorReturningText(indicator, nowMs);
+  const unfinished = indicatorUnfinishedText(indicator);
   return [
-    indicator.finishing === undefined && indicator.level === "below-good" ? INDICATOR_REVIEW_BELOW_GOOD : indicatorHeadline(indicator),
+    indicator.level === "below-good" ? INDICATOR_REVIEW_BELOW_GOOD : indicatorHeadline(indicator),
+    ...(unfinished === undefined ? [] : [unfinished.replace(/\.$/, "")]),
     `${minutesText(indicator.memory_saving_minutes, [indicatorMinimumMinutes(indicator)])} of memory-saving work left`,
     ...(returning === undefined ? [] : [returning.replace(/\.$/, "")]),
   ].join(" · ");

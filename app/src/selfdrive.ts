@@ -4,7 +4,7 @@
 //
 // Script `efficiency`: the levels below a good time and the efficiency estimate, on a scratch copy of a store with a model and at least 2.5 minutes of memory-saving work, such as `stage9/fresh` (any copy of the owner's store with cards due). Home estimating while the app builds the table, or, if the table for the model and settings is already in the index, Home with it at once; Home with the estimate; the urgent cut-off raised out of reach, so that no card is urgent however long it has waited; the maximum set under the memory-saving work, Home at work now; back to 30, a good time; the minimum set past the work above each of the three lowest levels, Home at take it or leave it, time to burn and stop; the minimum just under the memory-saving work and the early work at the good cut-off, start, Good, and the next card, the header at a good time (read while reviewing, against no minimum) though Home's would now be below it. Each settings change is written to the store, so run it on a scratch copy. It is the one script under which the app builds the table by itself (`efficiency_builds_on` in `app/src-tauri/src/lib.rs`), and it waits for the build; under the others what is offered does not depend on when a build lands.
 //
-// Script `indicator`: the usefulness indicator's states read from the memory-saving work alone, on a scratch copy of a store with a model and cards due: the scene `selfdrive_scene_indicator_write` writes (many cards long overdue), or a copy of the owner's store such as `stage9/fresh`. What it reads is set through the settings form, not found in the data: the efficiency cut-offs out of reach of any card, so that no card not yet due counts whether or not a table is in the index (below a good time, Home then reads stop with a table and below good without one, and the script takes either); the urgent cut-off far under every due card's rate, Home at work now; far over it, Home at a good time. Then a minimum or maximum just past the memory-saving work, Home with the figure kept to its side of it; the minimum just under the work, Home at a good time; start, show the answer, Good, and the next card, the header at a good time (read while reviewing, against no minimum); back, Home below a good time (read to start, against the minimum); then, if a new card can be asked for (the scene has some; the owner's store may have none, and the script says so and ends), ask for one, fail it, and the next card, the header at a good time while due cards are on offer; back, Home finishing the new card in learning. Each settings change is written to the store, so run it on a scratch copy.
+// Script `indicator`: the usefulness indicator's states read from the memory-saving work alone, on a scratch copy of a store with a model and cards due: the scene `selfdrive_scene_indicator_write` writes (many cards long overdue), or a copy of the owner's store such as `stage9/fresh`. What it reads is set through the settings form, not found in the data: the efficiency cut-offs out of reach of any card, so that no card not yet due counts whether or not a table is in the index (below a good time, Home then reads stop with a table and below good without one, and the script takes either); the urgent cut-off far under every due card's rate, Home at work now; far over it, Home at a good time. Then a minimum or maximum just past the memory-saving work, Home with the figure kept to its side of it; the minimum just under the work, Home at a good time; start, show the answer, Good, and the next card, the header at a good time (read while reviewing, against no minimum); back, Home below a good time (read to start, against the minimum); then, if a new card can be asked for (the scene has some; the owner's store may have none, and the script says so and ends), ask for one, fail it, and the next card, the header at a good time while due cards are on offer, the failed card left unfinished beside it; back, Home at its level with the failed card left unfinished on the line under it. Each settings change is written to the store, so run it on a scratch copy.
 //
 // Script `frame[:cards=<n>]`: whether the card frame ever goes blank or moves, on a scratch copy of a store with cards due, such as `stage9/fresh` (whose cards include large pictures; the log says which documents had images). Start; for each of up to `n` cards (default 10): an unhandled key, show the answer, mark it a guess and unmark it, Good; after the first card, undo, toggle the mark there, and leave it. Every animation frame from the first card's question on is sampled: whether the frame on show (the topmost at the box's centre, as the browser's hit testing finds it) has loaded its document, whether a frame kept out of reach is painted over it, and the sizes of the frame's box, the header and the footer. Each step logs how many frames were put in, the most at once, the samples without a loaded frame on show, and the sizes seen; it fails the script if any sample had no loaded frame on show, if the sizes changed while the same frame stayed on show (they may change when the next document goes on show, its header with it), or if frames were put in where the document did not change (more than one where it did, or more than two at once). Each review is written to the store, so run it on a scratch copy.
 //
@@ -349,8 +349,11 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     return outlook.indicator.memory_saving_minutes;
   };
   const compact = () => document.querySelector("[data-indicator-compact]")?.textContent?.trim() ?? "(no compact line)";
-  /** The level (or `finishing`) the review screen's header shows. */
+  /** The level the review screen's header shows. */
   const compactLevel = () => document.querySelector("[data-indicator-compact]")?.getAttribute("data-indicator-compact") ?? "none";
+  /** How many cards Home, or the review screen's header, says are left unfinished; `none` when it says nothing of them. */
+  const unfinished = () => document.querySelector("[data-indicator-unfinished]")?.getAttribute("data-indicator-unfinished") ?? "none";
+  const unfinishedText = () => document.querySelector("[data-indicator-unfinished]")?.textContent?.trim() ?? "(no line of cards left unfinished)";
 
   /** A level Home can show for a reading below a good time: the three lowest when the efficiency is estimated, or the three as one when it is not. The scripts do not depend on whether a table happens to be in the index. */
   const BELOW_GOOD: readonly string[] = ["take-it-or-leave-it", "time-to-burn", "stop", "below-good"];
@@ -505,16 +508,19 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     key(" ");
     await waitFor("the answer on screen", answerLoaded("show"));
     key("1");
-    // The due cards still on offer make it a good time while reviewing, which the header shows in place of finishing.
+    // The due cards still on offer make it a good time while reviewing, which the header shows with the failed card left unfinished beside it.
     await waitFor(
-      "the next question after the failed new card, the header at a good time",
-      () => questionShown() && frameGeneration() > failed + 1 && compactLevel() === "good-time",
+      "the next question after the failed new card, the header at a good time with a card left unfinished",
+      () => questionShown() && frameGeneration() > failed + 1 && compactLevel() === "good-time" && unfinished() !== "none",
     );
     log(`after the failure: ${describe()}; header ${compact()}`);
     await snap("review-after-failure");
     await click("back");
-    await waitFor("the home screen, finishing", () => homeReady() && level() === "finishing");
-    await snap("home-finishing");
+    // Home at its level, whatever it is, with the failed card left unfinished on the line under it.
+    await waitFor("the home screen at a level with a card left unfinished", () => homeReady() && level() !== "none" && unfinished() !== "none");
+    log(`home: ${level()}; ${unfinishedText()}`);
+    element("[data-indicator-level]").scrollIntoView();
+    await snap("home-unfinished");
   }
 
   /** The number of images a document refers to. */

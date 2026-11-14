@@ -264,7 +264,11 @@ fn review_confirm_json() -> Value {
         "assignment".to_string(),
         json!({"experiment": "learning-confirm-delay", "arm": "confirm-1m", "probability": 0.5, "draw": 0.3125}),
     );
-    scheduler.insert("indicator".to_string(), indicator_json("finishing", None));
+    // The confirmation, the learner and the lapse return on offer are left unfinished, beside the level.
+    let mut indicator = indicator_json("good-time", None);
+    indicator["unfinished_cards"] = json!(3);
+    indicator["unfinished_minutes"] = json!(0.9);
+    scheduler.insert("indicator".to_string(), indicator);
     json
 }
 
@@ -273,6 +277,8 @@ fn indicator_json(level: &str, u: Option<f64>) -> Value {
     let mut indicator = json!({
         "level": level,
         "amount_min": "zero",
+        "unfinished_cards": 0,
+        "unfinished_minutes": 0.0,
         "memory_saving_minutes": 1.25,
         "urgent_minutes": 0.0,
         "new_fit_minutes": 0.65,
@@ -2049,6 +2055,59 @@ fn the_indicator_names_the_minimum_it_was_read_against_and_a_record_without_one_
 }
 
 #[test]
+fn cards_left_unfinished_are_stated_beside_the_level_and_a_record_with_finishing_in_its_place_loads()
+ {
+    let parsed = |json: &Value| {
+        let EventBody::Review(parsed) =
+            EventBody::parse(EventReview::KIND, &json.to_string()).unwrap()
+        else {
+            panic!("a review")
+        };
+        let indicator = parsed.scheduler.indicator.unwrap();
+        (
+            indicator.level,
+            indicator.unfinished_cards,
+            indicator.unfinished_minutes,
+        )
+    };
+    // Beside a level below a good time: round trips, and the writer takes it.
+    let mut beside = review_due_json();
+    beside["scheduler"]["indicator"]["level"] = json!("below-good");
+    beside["scheduler"]["indicator"]["unfinished_cards"] = json!(3);
+    beside["scheduler"]["indicator"]["unfinished_minutes"] = json!(0.25);
+    let text = beside.to_string();
+    assert_eq!(
+        serde_json::from_str::<Value>(&rewrite(EventReview::KIND, &text)).unwrap(),
+        beside
+    );
+    assert_eq!(
+        parsed(&beside),
+        (Some(EventIndicatorLevel::BelowGood), Some(3), Some(0.25))
+    );
+    assert!(written_ok(EventReview::KIND, &beside));
+    // In place of the level, as records written before they were stated beside it have them: it loads, and is written back as it was; this version's writer refuses it.
+    let mut in_place = review_due_json();
+    in_place["scheduler"]["indicator"]["level"] = json!("finishing");
+    let indicator = in_place["scheduler"]["indicator"].as_object_mut().unwrap();
+    indicator.remove("unfinished_cards");
+    indicator.remove("unfinished_minutes");
+    let text = in_place.to_string();
+    assert_eq!(
+        serde_json::from_str::<Value>(&rewrite(EventReview::KIND, &text)).unwrap(),
+        in_place
+    );
+    assert_eq!(
+        parsed(&in_place),
+        (Some(EventIndicatorLevel::Finishing), None, None)
+    );
+    writer_refuses(EventReview::KIND, in_place);
+    // Both at once is no record any version wrote.
+    let mut both = review_due_json();
+    both["scheduler"]["indicator"]["level"] = json!("finishing");
+    writer_refuses(EventReview::KIND, both);
+}
+
+#[test]
 fn records_written_before_the_indicator_load_without_it_and_one_missing_fields_loads_too() {
     for json in [review_json(), review_paced_json()] {
         let EventBody::Review(review) =
@@ -2077,6 +2136,8 @@ fn the_writer_states_every_amount_finite_and_the_minutes_not_negative_and_the_ca
     assert!(written_ok(EventReview::KIND, &review_due_json()));
     for field in [
         "level",
+        "unfinished_cards",
+        "unfinished_minutes",
         "memory_saving_minutes",
         "urgent_minutes",
         "new_fit_minutes",
@@ -2112,6 +2173,7 @@ fn the_writer_states_every_amount_finite_and_the_minutes_not_negative_and_the_ca
     kind_other["scheduler"]["indicator"]["u_ref_kind"] = json!("deck-median");
     writer_refuses(EventReview::KIND, kind_other);
     for field in [
+        "unfinished_minutes",
         "memory_saving_minutes",
         "urgent_minutes",
         "new_fit_minutes",
@@ -2496,7 +2558,7 @@ fn the_indicator_s_early_minutes_and_lowest_levels_go_with_an_estimate_and_its_c
             json
         };
         assert!(written_ok(EventReview::KIND, &base()));
-        for level in ["below-good", "finishing", "good-time"] {
+        for level in ["below-good", "good-time"] {
             assert!(
                 written_ok(EventReview::KIND, &with_level(base(), level)),
                 "{level}"
@@ -2524,7 +2586,6 @@ fn the_indicator_s_early_minutes_and_lowest_levels_go_with_an_estimate_and_its_c
         "take-it-or-leave-it",
         "time-to-burn",
         "stop",
-        "finishing",
     ] {
         assert!(
             written_ok(EventReview::KIND, &with_level(estimated(), level)),

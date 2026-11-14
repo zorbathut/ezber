@@ -232,7 +232,10 @@ describe("the IPC boundary", () => {
       indicatorFixture({ level: "take-it-or-leave-it" }),
       indicatorFixture({ level: "stop", efficiency: { kind: "not-ready", why: "stale", detail: "the table was built for another model" } }),
       indicatorFixture({ level: "below-good", efficiency: { kind: "unreferenced", grid_states: 3, over: { kind: "collection" }, detail: "x" } }),
-      indicatorFixture({ finishing: { cards: 2, minutes: 0.6 }, returning_soon: { cards: 2, first_at_ms: 5 } }),
+      indicatorFixture({
+        unfinished: { returns_cards: 1, returns_minutes: 0.1, first_day_cards: 2, first_day_minutes: 0.6 },
+        returning_soon: { cards: 2, first_at_ms: 5 },
+      }),
       indicatorFixture({ cost_day_share: undefined, next_on_offer_ms: undefined }),
       indicatorFixture({ decks: [{ deck_id: 1, name: "D", cards_left: 3, introduced_recent: 0, rate_days: 7 }] }),
     ];
@@ -250,7 +253,8 @@ describe("the IPC boundary", () => {
       { ...indicator, reference: { kind: "unknown", cards: 3, cards_min: 30, u_ref: 1 } },
       { ...indicator, cost_day_share: null },
       { ...indicator, answer: { ...indicator.answer, source: "guessed" } },
-      { ...indicator, finishing: { cards: 2 } },
+      { ...indicator, unfinished: { returns_cards: 2, returns_minutes: 0.1, first_day_cards: 0 } },
+      { ...indicator, finishing: { cards: 2, minutes: 0.6 } },
       { ...indicator, reference: { kind: "unknown", cards: 3, cards_min: 30, over: { kind: "collection" } } },
       { ...indicator, reference: { kind: "unknown", cards: 3, cards_min: 30, over: { kind: "collection" }, why: { kind: "median-zero" } } },
       { ...indicator, reference: { kind: "known", u_ref: 1, cards: 3, urgent_cutoff: 1.5, over: { kind: "grid" } } },

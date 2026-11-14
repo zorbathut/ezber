@@ -99,9 +99,9 @@ export type ImportSummary = { event_id: string, time_ms: number, source_path: st
  */
 export type Indicator = { now_ms: number, level: IndicatorLevel, 
 /**
- * When present, shown in place of the level.
+ * Shown beside the level, whatever it is.
  */
-finishing?: IndicatorFinishing, 
+unfinished?: IndicatorUnfinished, 
 /**
  * Shown beside whatever level applies.
  */
@@ -173,11 +173,6 @@ export type IndicatorDeck = { deck_id: number, name: string, cards_left: number,
 export type IndicatorEfficiency = { "kind": "not-ready", why: EfficiencyNotReadyWhy, detail: string, } | { "kind": "unreferenced", grid_states: number, over: ReferenceOver, detail: string, } | { "kind": "ready", reference: number, reference_states: number, over: ReferenceOver, grid_states: number, good: IndicatorBand, fair: IndicatorBand, low: IndicatorBand, guessable: IndicatorBand, };
 
 /**
- * Cards in their first day being finished in a sitting, which the display shows in place of a level below a good time.
- */
-export type IndicatorFinishing = { cards: number, minutes: number, };
-
-/**
  * The usefulness indicator's level (`ezber_core::indicator::IndicatorLevel`): the owner's five, and `below-good` while the three lowest cannot be told apart (the efficiency of work not due is not estimated). A closed set: the core computes it now.
  */
 export type IndicatorLevel = "work-now" | "good-time" | "take-it-or-leave-it" | "time-to-burn" | "stop" | "below-good";
@@ -196,6 +191,11 @@ export type IndicatorReference = { "kind": "known", u_ref: number, cards: number
  * Returning cards waiting (lapse returns, re-shows, confirmations), and when the first comes back.
  */
 export type IndicatorReturning = { cards: number, first_at_ms: number, };
+
+/**
+ * Cards left unfinished (`ezber_core::indicator::IndicatorUnfinished`), shown beside the level: lapse returns on offer, failed earlier and due back, and cards in their first day, each with its minutes.
+ */
+export type IndicatorUnfinished = { returns_cards: number, returns_minutes: number, first_day_cards: number, first_day_minutes: number, };
 
 /**
  * How a new card's confirmation delay is chosen (`ezber_core::event::EventLearningConfirm`): randomised per card, or fixed at a minute or ten. A closed set: the settings in force hold only words this version knows.

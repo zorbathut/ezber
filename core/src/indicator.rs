@@ -10,9 +10,11 @@
 //!
 //! **Early work** (`IndicatorEarly`): of the cards whose efficiency is estimated, those not of the guessable kind at or above each of the settings' three cut-offs (good, fair, low), in cards and expected minutes; the guessable kind at or above the lowest cut-off is counted apart, as left out. Cards of the guessable kind never count towards a level; the scheduler offers them after every card whose efficiency is estimated.
 //!
-//! **Levels** (`indicator_level`), from the amounts in minutes: work now when at least `INDICATOR_URGENT_MINUTES_MIN` of due work is at or above the urgent cut-off, or memory-saving work exceeds the maximum; a good time when memory-saving work and early work at the good cut-off together, or the new cards the intake admits (`scheduler::SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES` each), reach the minimum in force. Below that, once efficiency is estimated: take it or leave it when memory-saving work and early work at the fair cut-off together reach it; time to burn when they do at the low cut-off; otherwise stop. Work reaches a minimum when it is more than none and at least the minimum. While efficiency is not estimated the three are not told apart (`IndicatorLevel::BelowGood`). The level is a reading only: what is on offer does not depend on it. Below good, cards in their first day on offer or due back within the re-show gap, or a lapse return on offer, make the display "finishing" instead (`IndicatorFinishing`).
+//! **Levels** (`indicator_level`), from the amounts in minutes: work now when at least `INDICATOR_URGENT_MINUTES_MIN` of due work is at or above the urgent cut-off, or memory-saving work exceeds the maximum; a good time when memory-saving work and early work at the good cut-off together, or the new cards the intake admits (`scheduler::SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES` each), reach the minimum in force. Below that, once efficiency is estimated: take it or leave it when memory-saving work and early work at the fair cut-off together reach it; time to burn when they do at the low cut-off; otherwise stop. Work reaches a minimum when it is more than none and at least the minimum. While efficiency is not estimated the three are not told apart (`IndicatorLevel::BelowGood`). The level is a reading only: what is on offer does not depend on it.
 //!
-//! **Two readings** (`IndicatorMinimum`): deciding whether to start, the minimum in force is the setting's, as sitting down costs something; while reviewing, there is none, as going on costs nothing. So while reviewing it is a good time as long as any due or returning card, any card not yet due at the good cut-off, or a new card that fits is on offer, and "finishing" stands in for a lower level only while cards in their first day wait out their re-show gap. Work now is read the same way in both.
+//! **Cards left unfinished** (`IndicatorUnfinished`): while cards in their first day are on offer or one is due back within the re-show gap, or a lapse return is on offer, the reading says so beside the level, whatever the level; they never take its place.
+//!
+//! **Two readings** (`IndicatorMinimum`): deciding whether to start, the minimum in force is the setting's, as sitting down costs something; while reviewing, there is none, as going on costs nothing. So while reviewing it is a good time as long as any due or returning card, any card not yet due at the good cut-off, or a new card that fits is on offer. Work now, and the cards left unfinished, are read the same way in both.
 
 use std::collections::BTreeMap;
 
@@ -259,7 +261,7 @@ pub enum IndicatorLevel {
 }
 
 impl IndicatorLevel {
-    /// A good time or better: at which cards being finished do not take the level's place (`IndicatorFinishing`).
+    /// A good time or better.
     pub fn good_or_better(self) -> bool {
         matches!(self, IndicatorLevel::WorkNow | IndicatorLevel::GoodTime)
     }
@@ -425,12 +427,27 @@ pub struct IndicatorInput<'a> {
     pub minimum: IndicatorMinimum,
 }
 
-/// Cards being finished in a sitting: they take the place of a level below a good time.
+/// Cards left unfinished, shown beside the level: lapse returns on offer, with their expected minutes, and cards in their first day and not held (`scheduler::SchedulerIntakeState::learning_active_cards`), on offer or waiting, with what their first days still cost.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct IndicatorFinishing {
-    /// In their first day and not held (`scheduler::SchedulerIntakeState::learning_active_cards`) and lapse returns on offer, and what they still cost: the first days' rest and the returns' expected minutes.
-    pub cards: usize,
-    pub minutes: f64,
+pub struct IndicatorUnfinished {
+    /// Lapse returns on offer: failed earlier and due back.
+    pub returns_cards: usize,
+    /// Their expected minutes at the answer times.
+    pub returns_minutes: f64,
+    /// Cards in their first day and not held, whether on offer or waiting.
+    pub first_day_cards: usize,
+    /// What their first days still cost (`scheduler::scheduler_first_day_rest_minutes`).
+    pub first_day_minutes: f64,
+}
+
+impl IndicatorUnfinished {
+    pub fn cards(&self) -> usize {
+        self.returns_cards + self.first_day_cards
+    }
+
+    pub fn minutes(&self) -> f64 {
+        self.returns_minutes + self.first_day_minutes
+    }
 }
 
 /// Returning cards not yet on offer: lapse returns, re-shows and confirmations waiting (not cards held after their confirmation).
@@ -572,8 +589,8 @@ pub enum IndicatorEfficiency {
 pub struct Indicator {
     pub now_ms: i64,
     pub level: IndicatorLevel,
-    /// When set, the display shows this in place of the level.
-    pub finishing: Option<IndicatorFinishing>,
+    /// Shown beside whatever level applies.
+    pub unfinished: Option<IndicatorUnfinished>,
     /// Shown beside whatever level applies.
     pub returning_soon: Option<IndicatorReturning>,
     pub amounts: IndicatorAmounts,
@@ -741,14 +758,16 @@ pub fn indicator_read(input: &IndicatorInput) -> Result<Indicator, IndicatorErro
     };
     let level = indicator_level(&amounts, &input.settings, input.minimum);
     let learners = survey.learners();
-    let finishing_due = learners.on_offer > 0
+    let unfinished_due = learners.on_offer > 0
         || returns_cards > 0
         || learners
             .first_at_ms
             .is_some_and(|at_ms| at_ms <= now_ms.saturating_add(input.settings.reshow_gap_ms));
-    let finishing = (!level.good_or_better() && finishing_due).then_some(IndicatorFinishing {
-        cards: intake.learning_active_cards + returns_cards,
-        minutes: intake.learning_active_minutes + returns_minutes,
+    let unfinished = unfinished_due.then_some(IndicatorUnfinished {
+        returns_cards,
+        returns_minutes,
+        first_day_cards: intake.learning_active_cards,
+        first_day_minutes: intake.learning_active_minutes,
     });
     let returning: Vec<i64> = survey
         .waiting
@@ -791,7 +810,7 @@ pub fn indicator_read(input: &IndicatorInput) -> Result<Indicator, IndicatorErro
     Ok(Indicator {
         now_ms,
         level,
-        finishing,
+        unfinished,
         returning_soon,
         amounts,
         on_offer_cards: survey

@@ -1036,7 +1036,7 @@ pub struct EventSchedulerOfferedCounts {
 }
 
 event_vocabulary!(
-    /// What the usefulness indicator said at a decision: its level, or the display state that took its place.
+    /// What the usefulness indicator said at a decision: its level, or, in records written before cards left unfinished were stated beside it, the display state that took its place.
     EventIndicatorLevel {
         /// "You should absolutely work right now".
         WorkNow = "work-now",
@@ -1050,7 +1050,7 @@ event_vocabulary!(
         Stop = "stop",
         /// Below a good time, with the efficiency of work not due not estimated, so the three lowest levels were not told apart.
         BelowGood = "below-good",
-        /// Below a good time, in a sitting finishing cards in their first day.
+        /// Below a good time, with cards left unfinished in a sitting, which took the level's place: written only by versions before the indicator stated them beside the level (`EventSchedulerIndicator::unfinished_cards`), and never with them.
         Finishing = "finishing",
     }
 );
@@ -1093,6 +1093,12 @@ pub struct EventSchedulerIndicator {
     /// The minimum the level was read against, as `EventIndicatorMinimum` says; required in a record this version writes. Absent from records written before it existed, read against the setting's (`setting`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amount_min: Option<EventIndicatorMinimum>,
+    /// The cards left unfinished, shown beside the level (`indicator::IndicatorUnfinished::cards`): 0 when none were; required in a record this version writes. Absent from records written before they were stated, where cards left unfinished took the place of a level below a good time (`EventIndicatorLevel::Finishing`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unfinished_cards: Option<u64>,
+    /// What the cards left unfinished still cost (`indicator::IndicatorUnfinished::minutes`): 0 when none were; stated exactly with `unfinished_cards`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unfinished_minutes: Option<f64>,
     /// Due cards and returning cards on offer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_saving_minutes: Option<f64>,
@@ -1232,7 +1238,7 @@ fn scheduler_efficiency_check(
     }
 }
 
-/// A record's indicator: a level this version knows, the minimum it was read against stated and known, every amount stated, every number finite, minutes and the reference rate not negative, the reference rate's kind known and stated exactly with it, and the card's own rate exactly on a due pick.
+/// A record's indicator: a level this version knows and writes, the minimum it was read against stated and known, the cards left unfinished stated, every amount stated, every number finite, minutes and the reference rate not negative, the reference rate's kind known and stated exactly with it, and the card's own rate exactly on a due pick.
 fn scheduler_indicator_check(
     record: &EventSchedulerRecord,
     indicator: &EventSchedulerIndicator,
@@ -1247,10 +1253,20 @@ fn scheduler_indicator_check(
         .as_ref()
         .ok_or("an indicator states the minimum its level was read against")?
         .known()?;
+    if indicator.unfinished_cards.is_none() {
+        return Err("an indicator states its cards left unfinished".to_string());
+    }
+    if indicator.level == Some(EventIndicatorLevel::Finishing) {
+        return Err(
+            "an indicator states cards left unfinished beside its level, not in its place"
+                .to_string(),
+        );
+    }
     let stated = [
         ("memory-saving minutes", indicator.memory_saving_minutes),
         ("urgent minutes", indicator.urgent_minutes),
         ("new-card minutes", indicator.new_fit_minutes),
+        ("minutes left unfinished", indicator.unfinished_minutes),
         ("cost of waiting a day", indicator.cost_day_card_days),
     ];
     for (what, value) in stated {
@@ -1263,6 +1279,7 @@ fn scheduler_indicator_check(
         ("memory-saving minutes", indicator.memory_saving_minutes),
         ("urgent minutes", indicator.urgent_minutes),
         ("new-card minutes", indicator.new_fit_minutes),
+        ("minutes left unfinished", indicator.unfinished_minutes),
         ("reference rate", indicator.u_ref),
     ];
     for (what, value) in not_negative {
