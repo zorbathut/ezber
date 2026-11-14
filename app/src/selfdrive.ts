@@ -8,9 +8,14 @@
 //
 // Script `frame[:cards=<n>]`: whether the card frame ever goes blank or moves, on a scratch copy of a store with cards due, such as `stage9/fresh` (whose cards include large pictures; the log says which documents had images). Start; for each of up to `n` cards (default 10): an unhandled key, show the answer, mark it a guess and unmark it, Good; after the first card, undo, toggle the mark there, and leave it. Every animation frame from the first card's question on is sampled: whether the frame on show (the topmost at the box's centre, as the browser's hit testing finds it) has loaded its document, whether a frame kept out of reach is painted over it, and the sizes of the frame's box, the header and the footer. Each step logs how many frames were put in, the most at once, the samples without a loaded frame on show, and the sizes seen; it fails the script if any sample had no loaded frame on show, if the sizes changed while the same frame stayed on show (they may change when the next document goes on show, its header with it), or if frames were put in where the document did not change (more than one where it did, or more than two at once). Each review is written to the store, so run it on a scratch copy.
 //
+// Script `fit`: the button that fits the model, on a scratch copy of a store with the library's defaults in use and a history enough to fit, such as the scene `selfdrive_scene_fit_write` writes (imported, its Turkish deck handed over and `ezber-cli model-default` run). Home; press "Fit the model"; Home fitting, with the seeds done; Home when it has ended, which must be with a new fit adopted (one trained on the history beats the defaults by far); then the model's lines. The fit is written to the store, so run it on a scratch copy. The app does not fit by itself under it.
+//
+// Script `autofit`: the app's first fit by itself, on a scratch copy of a store with that history imported and no model (the same scene, imported and handed over, no model loaded). Home saying the model is being fitted for the first time (on the scene's small history the fit may land before Home's first reading, and the script says so); Home once it has landed, with a model and the outcome; a failed first fit fails the script at once, as the app does not try it again by itself. That an automatic fit lands only at Home's reading, never in a sitting, is not shown here: only a reading of the status can tell, and that reading is what stores it; `app/src-tauri/tests/model_fit.rs` checks it. It is the one script under which the app fits by itself (`fits_automatic_on` in `app/src-tauri/src/lib.rs`).
+//
 // The scene: the collection `selfdrive_scene_write` writes (`app/src-tauri/tests/selfdrive_scene.rs`), its Turkish deck handed over and a model loaded. Where the script needs the next question at once, after a guessed card, a card never shown must be on offer, since a failed card comes back only after its re-show gap and a lapse later still; the script checks that before it relies on it.
 
 import type { AppModel } from "./app-model.svelte";
+import type { Status } from "./generated/ipc";
 import type { CommandRun } from "./ipc";
 import { type ReviewState, reviewStateLive } from "./review-screen";
 
@@ -29,6 +34,8 @@ const AWAY_MS = 1_500;
 const HOLD_MS = 120_000;
 /** How long the `efficiency` script waits for the app to build the efficiency table, which a development build does slowly. */
 const EFFICIENCY_BUILD_WAIT_MS = 20 * 60_000;
+/** How long the `fit` and `autofit` scripts wait for a fit of 40 seeds to land. */
+const FIT_WAIT_MS = 20 * 60_000;
 /** How long `learn=yes` waits for a learner or a confirmation to come back: longer than the longer confirmation delay. */
 const LEARNER_WAIT_MS = 12 * 60_000;
 
@@ -41,7 +48,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 export type SelfdriveScript = {
-  readonly name: "stage4" | "indicator" | "efficiency" | "frame";
+  readonly name: "stage4" | "indicator" | "efficiency" | "frame" | "fit" | "autofit";
   readonly threshold: string | undefined;
   readonly handover: string | undefined;
   readonly hold: boolean;
@@ -56,7 +63,7 @@ const FRAME_CARDS_DEFAULT = 10;
 
 export function selfdriveScriptParse(text: string): SelfdriveScript {
   const [name, ...options] = text.split(":");
-  if (name !== "stage4" && name !== "indicator" && name !== "efficiency" && name !== "frame") {
+  if (name !== "stage4" && name !== "indicator" && name !== "efficiency" && name !== "frame" && name !== "fit" && name !== "autofit") {
     throw new Error(`unknown self-drive script ${name}`);
   }
   const values = new Map<string, string>();
@@ -605,6 +612,82 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     await waitFor("the home screen again", homeReady);
   }
 
+  const fitRun = () => app.model.status?.model_fit.run;
+  const fitText = () => document.querySelector("[data-model-fit]")?.textContent?.trim() ?? "(no fit line)";
+  const modelLines = () => document.querySelector("[data-model-fit-lines]")?.textContent?.trim() ?? "(no fit lines)";
+
+  async function fitRunScript(): Promise<void> {
+    await waitFor("the home screen", homeReady);
+    const model = app.model.status?.model;
+    if (model === undefined) {
+      throw new Error("the fit script needs a store with a model in use; see the scene at the top of this file");
+    }
+    const before = model.event_id;
+    log(`model ${before}; ${modelLines()}`);
+    element('[data-action="model-fit"]').scrollIntoView();
+    await click("model-fit");
+    // A small history fits in less time than the window takes to read the status after the press: the fit may have ended by then.
+    await waitFor("the fit running or ended", () => {
+      const kind = fitRun()?.kind;
+      return kind !== undefined && kind !== "idle";
+    });
+    if (fitRun()?.kind === "running") {
+      await waitFor("the fit's seeds counted, or the fit ended", () => {
+        const run = fitRun();
+        return run?.kind !== "running" || run.seeds_total !== undefined;
+      });
+      log(`fitting: ${fitText()}`);
+      element('[data-action="model-fit"]').scrollIntoView();
+      await snap("fitting");
+    } else {
+      log("the fit ended before Home's first reading after the press");
+    }
+    await waitUntil("the fit to end", () => homeReady() && fitRun()?.kind !== "running", FIT_WAIT_MS);
+    const run = fitRun();
+    // The scene's model is the library's defaults, which a fit trained on its history beats by far.
+    if (run?.kind !== "done" || run.outcome !== "adopted") {
+      throw new Error(`the fit did not end adopted: ${JSON.stringify(run)}`);
+    }
+    if (app.model.status?.model?.event_id === before) {
+      throw new Error("the fit ended adopted, but the model in use is the one before it");
+    }
+    log(`ended: ${fitText()}; model ${app.model.status?.model?.event_id}; ${modelLines()}`);
+    element('[data-action="model-fit"]').scrollIntoView();
+    await snap(`fit-${run.outcome}`);
+  }
+
+  async function autofitRun(): Promise<void> {
+    await waitFor("the home screen", homeReady);
+    if (app.model.status?.model === undefined) {
+      log(`no model: ${document.querySelector('[data-model="none"]')?.textContent?.trim() ?? "(no line)"}; ${fitText()}`);
+      element('[data-model="none"]').scrollIntoView();
+      await snap("no-model-fitting");
+    } else {
+      // A small history fits in less time than the window takes to read the status first: the fit has landed, or is landing, already. That it was this run's own, by itself, is checked below: the script presses nothing.
+      log("the first fit landed before Home's first reading");
+    }
+    await waitUntil(
+      "the first fit to land",
+      () => {
+        const run = fitRun();
+        // A failed first fit is not tried again by itself: no point waiting for it.
+        if (run?.kind === "failed") {
+          throw new Error(`the first fit failed: ${run.message}`);
+        }
+        return homeReady() && app.model.status?.model !== undefined && run?.kind !== "running";
+      },
+      FIT_WAIT_MS,
+    );
+    const run = fitRun();
+    if (run?.kind !== "done" || run.outcome !== "adopted") {
+      throw new Error(`the first fit did not end adopted: ${JSON.stringify(run)}`);
+    }
+    const landed = (): Status | undefined => app.model.status;
+    log(`landed: ${fitText()}; model ${landed()?.model?.event_id}; ${modelLines()}; outlook ${landed()?.outlook.kind}`);
+    element("[data-model]").scrollIntoView();
+    await snap("first-fit-landed");
+  }
+
   // The app exits with a failure status when the script failed, so that whoever ran it can tell without reading the log.
   let failed = false;
   try {
@@ -620,6 +703,12 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     }
     if (script.name === "efficiency") {
       await efficiencyRun();
+      log(`done; closing the window with ${describe()}`);
+      await deps.run("selfdrive_close", { failed: false });
+      return;
+    }
+    if (script.name === "fit" || script.name === "autofit") {
+      await (script.name === "fit" ? fitRunScript() : autofitRun());
       log(`done; closing the window with ${describe()}`);
       await deps.run("selfdrive_close", { failed: false });
       return;

@@ -51,3 +51,15 @@ fn selfdrive_scene_indicator_write() {
     std::fs::create_dir_all(&out).unwrap();
     selfdrive_scene_on(AnkiFixture::review_deck_wide(40)).write(&out.join("collection.anki2"));
 }
+
+/// Writes the `fit` and `autofit` scripts' scene likewise: the review deck's collection with the history of 60 more cards, enough for a fit that trains: `EZBER_SELFDRIVE_SCENE_OUT=<dir> cargo test -p ezber-app --test selfdrive_scene -- --ignored selfdrive_scene_fit_write`. For `fit`, import it, hand over deck 1700000000001 and put the library's defaults in use (`ezber-cli model-default`); for `autofit`, import it and hand the deck over only.
+#[test]
+#[ignore = "writes the self-drive scene where it is asked to"]
+fn selfdrive_scene_fit_write() {
+    let out = std::path::PathBuf::from(
+        std::env::var("EZBER_SELFDRIVE_SCENE_OUT")
+            .expect("set EZBER_SELFDRIVE_SCENE_OUT to a directory"),
+    );
+    std::fs::create_dir_all(&out).unwrap();
+    selfdrive_scene_on(AnkiFixture::trainable()).write(&out.join("collection.anki2"));
+}

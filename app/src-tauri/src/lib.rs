@@ -68,6 +68,11 @@ fn efficiency_builds_on(selfdrive: Option<&str>) -> bool {
     selfdrive.is_none_or(|script| script.split(':').next() == Some("efficiency"))
 }
 
+/// Whether the app fits the model by itself when a fit is due: always, but while self-driving a script other than `autofit`, so that no fit lands at a moment that depends on the machine. A fit asked for with the button runs under any script.
+fn fits_automatic_on(selfdrive: Option<&str>) -> bool {
+    selfdrive.is_none_or(|script| script.split(':').next() == Some("autofit"))
+}
+
 fn app_open(selfdrive: Option<&str>) -> Result<AppState, ErrorReport> {
     let env = DataDirEnv::current();
     let dir = data_dir_current(&env)?;
@@ -80,8 +85,7 @@ fn app_open(selfdrive: Option<&str>) -> Result<AppState, ErrorReport> {
         collection_path_default(&env, selfdrive.is_some()),
         efficiency_builds_on(selfdrive).then(efficiency_runner_default),
         model_fit_runner_default(),
-        // Not while self-driving: a fit would land at a moment that depends on the machine. A fit asked for with the button runs under any script.
-        selfdrive.is_none(),
+        fits_automatic_on(selfdrive),
     )?;
     state.info_mut().selfdrive = selfdrive.map(str::to_string);
     Ok(state)
@@ -217,5 +221,13 @@ mod tests {
         assert!(efficiency_builds_on(Some("efficiency")));
         assert!(!efficiency_builds_on(Some("indicator")));
         assert!(!efficiency_builds_on(Some("stage4:threshold=0.9")));
+    }
+
+    #[test]
+    fn a_self_driving_app_fits_by_itself_only_for_the_autofit_script() {
+        assert!(fits_automatic_on(None));
+        assert!(fits_automatic_on(Some("autofit")));
+        assert!(!fits_automatic_on(Some("fit")));
+        assert!(!fits_automatic_on(Some("efficiency")));
     }
 }

@@ -6,7 +6,7 @@
 //!
 //! Under Xvfb, WebKitGTK's compositing mode can leave the webview painting no animation frame until something forces a paint, and a card's shown time waits for one, so a script stalls at its first question; `WEBKIT_DISABLE_COMPOSITING_MODE=1` avoids it.
 //!
-//! The app builds the efficiency table by itself only for the `efficiency` script, which waits for it; under any other a build would land at a moment that depends on the machine, and change what is offered (`efficiency_builds_on` in `lib.rs`).
+//! The app builds the efficiency table by itself only for the `efficiency` script, which waits for it; under any other a build would land at a moment that depends on the machine, and change what is offered (`efficiency_builds_on` in `lib.rs`). Likewise it fits the model by itself only for the `autofit` script (`fits_automatic_on`); a fit asked for with the button, as the `fit` script asks, runs under any.
 //!
 //! Each script's scene is described with the script in `app/src/selfdrive.ts`. A script sets through the settings form what its readings depend on (the urgent cut-off, and for `indicator` the efficiency cut-offs) rather than relying on how a store stands on a given day, and does not depend on whether the efficiency table is in the index: the command-line tool may have built it there.
 
