@@ -102,12 +102,17 @@ export type ReviewAction =
   | { readonly kind: "retry" }
   | { readonly kind: "back" };
 
+/** A live state and the actions it offered then. */
+export type ReviewLive = { readonly state: ReviewState; readonly actions: readonly ReviewAction[] };
+
 export type ReviewView = {
   readonly state: ReviewState;
   /** A step is running; actions arriving meanwhile are dropped. */
   readonly busy: boolean;
   readonly undoAvailable: boolean;
   readonly actions: readonly ReviewAction[];
+  /** The last state that was live (see `reviewStateLive`), with the actions it offered then: the state up if it is live; nothing before any state was. The screen goes on drawing it until the state up is live. */
+  readonly live: ReviewLive | undefined;
 };
 
 /** A key press as the DOM reports it. */
@@ -236,6 +241,35 @@ export function reviewActions(state: ReviewState, undoAvailable: boolean): reado
   }
 }
 
+export type ReviewDrawn = {
+  /** The state whose header, and without a frame whose message, is drawn. */
+  readonly state: ReviewState;
+  /** The buttons drawn, Back among them. */
+  readonly actions: readonly ReviewAction[];
+  /** Whether those buttons work: they are the state's up, and no step is running. */
+  readonly enabled: boolean;
+  /** Whether Back works: the state up offers it and no step is running. */
+  readonly backEnabled: boolean;
+  /** The document the card frame is given: the side up, or between cards the one on screen. */
+  readonly frame: ReviewFrame | undefined;
+  /** Whether the screen is waiting for a step or for a side to go on screen. */
+  readonly waiting: boolean;
+};
+
+/** What the screen draws for `view`: the state up once it is live, and until then the last live one, its buttons idle (Back aside, which works whenever the state up offers it), so that the header, the buttons and the card change together when the next side goes on screen, and no button goes and comes back while a document loads. The frame is given the next document at once, to load it beneath the one on screen. */
+export function reviewDrawn(view: ReviewView): ReviewDrawn {
+  const live = reviewStateLive(view.state);
+  const drawn = live ? { state: view.state, actions: view.actions } : (view.live ?? { state: view.state, actions: view.actions });
+  return {
+    state: drawn.state,
+    actions: drawn.actions,
+    enabled: live && !view.busy,
+    backEnabled: !view.busy && view.actions.some((action) => action.kind === "back"),
+    frame: "frame" in view.state ? view.state.frame : "frame" in drawn.state ? drawn.state.frame : undefined,
+    waiting: view.busy || !live,
+  };
+}
+
 /** The keys that trigger an action. */
 export function reviewActionKeys(action: ReviewAction): readonly string[] {
   switch (action.kind) {
@@ -303,7 +337,7 @@ function stateGuessed(state: ReviewState): boolean {
   return (state.kind === "answer" || state.kind === "undo") && state.guessed;
 }
 
-/** An action's label in `state`, which words the stuck button for a new card and shows the guess mark. */
+/** An action's label in `state`, which words the stuck button for a new card and shows the guess mark on its toggle alone, so that no other button changes width with it. */
 export function reviewActionLabel(action: ReviewAction, state: ReviewState): string {
   switch (action.kind) {
     case "reveal":
@@ -313,7 +347,7 @@ export function reviewActionLabel(action: ReviewAction, state: ReviewState): str
       return state.kind === "question" && state.card.pick === "new" ? "New to me" : "I'm stuck";
     case "grade":
     case "correct":
-      return stateGuessed(state) ? `${GRADE_LABELS[action.grade]} (a guess)` : GRADE_LABELS[action.grade];
+      return GRADE_LABELS[action.grade];
     case "guess":
       return stateGuessed(state) ? "Marked as a guess" : "That was a guess";
     case "correct-mark":
@@ -460,13 +494,20 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
   let timerCancel: (() => void) | undefined;
   let finished = false;
   let closing: Promise<void> | undefined;
+  /** The last live state and its actions, for `ReviewView.live`: kept here, where every change passes, rather than in the view. */
+  let live: ReviewLive | undefined;
   const lapses = focusLapsesCreate(deps.away());
 
   function view(): ReviewView {
-    return { state, busy, undoAvailable, actions: reviewActions(state, undoAvailable) };
+    const actions = reviewActions(state, undoAvailable);
+    return { state, busy, undoAvailable, actions, live: reviewStateLive(state) ? { state, actions } : live };
   }
 
+  /** Reports the view after every change; the only place `live` moves on. */
   function notify(): void {
+    if (reviewStateLive(state)) {
+      live = { state, actions: reviewActions(state, undoAvailable) };
+    }
     deps.onChange(view());
   }
 

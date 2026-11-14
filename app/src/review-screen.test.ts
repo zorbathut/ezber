@@ -5,12 +5,16 @@ import { ErrorCommand } from "./ipc";
 import {
   type ReviewController,
   type ReviewKeyEvent,
+  type ReviewLive,
   type ReviewState,
+  type ReviewStateQuestion,
+  type ReviewView,
   reviewActionId,
   reviewActionLabel,
   reviewActions,
   reviewCardEfficiencyText,
   reviewControllerCreate,
+  reviewDrawn,
   reviewKeyEventAction,
   reviewPreviousText,
   reviewReasonText,
@@ -202,6 +206,94 @@ async function stuckThenNext(s: Scene, at: number, next: Responder): Promise<voi
   await s.controller.key(key(" ", at + 200));
 }
 
+describe("what the review screen draws", () => {
+  const frame = (generation: number) => ({ document: `document ${generation}`, generation });
+  const liveOf = (state: ReviewState): ReviewLive => ({ state, actions: reviewActions(state, false) });
+  const viewOf = (state: ReviewState, live: ReviewLive | undefined, busy = false): ReviewView => ({
+    state,
+    busy,
+    undoAvailable: false,
+    actions: reviewActions(state, false),
+    live,
+  });
+  const question = (generation: number, shown: boolean, onScreen: boolean): ReviewStateQuestion => ({
+    kind: "question",
+    card: card(1),
+    frame: frame(generation),
+    shown,
+    onScreen,
+  });
+  const answer = (generation: number, answerShownMs: number | undefined, onScreen: boolean): ReviewState => ({
+    kind: "answer",
+    card: card(1),
+    button: "show",
+    frame: frame(generation),
+    sounds: [],
+    answerShownMs,
+    guessed: false,
+    onScreen,
+  });
+
+  it("draws a live view as it is, its buttons working unless a step runs", () => {
+    const up = question(1, true, true);
+    const drawn = reviewDrawn(viewOf(up, liveOf(up)));
+    expect(drawn).toEqual({ state: up, actions: reviewActions(up, false), enabled: true, backEnabled: true, frame: frame(1), waiting: false });
+    expect(reviewDrawn(viewOf(up, liveOf(up), true))).toMatchObject({ state: up, enabled: false, backEnabled: false, waiting: true });
+  });
+
+  it("goes on drawing the last live state and its buttons, idle, until the next side is live, while the frame is given the next document", () => {
+    const before = question(1, true, true);
+    for (const next of [answer(2, undefined, false), answer(2, 2_000, false)]) {
+      const drawn = reviewDrawn(viewOf(next, liveOf(before)));
+      expect(drawn).toEqual({ state: before, actions: reviewActions(before, false), enabled: false, backEnabled: true, frame: frame(2), waiting: true });
+    }
+  });
+
+  it("draws the undo view, not the card returned to, until that card is on screen again", () => {
+    const undo: ReviewState = { kind: "undo", previous: PREVIOUS, frame: frame(3), onScreen: true, guessed: false, resume: question(1, true, true) };
+    const returned = question(4, true, false);
+    expect(reviewDrawn(viewOf(returned, liveOf(undo)))).toMatchObject({ state: undo, enabled: false, frame: frame(4) });
+  });
+
+  it("keeps the side on screen in the frame between cards, and has no frame between cards with none before", () => {
+    const graded = answer(2, 1_000, true);
+    const loading: ReviewState = { kind: "loading" };
+    expect(reviewDrawn(viewOf(loading, liveOf(graded), true))).toMatchObject({
+      state: graded,
+      frame: frame(2),
+      enabled: false,
+      backEnabled: false,
+      waiting: true,
+    });
+    expect(reviewDrawn(viewOf(loading, undefined, true))).toMatchObject({ state: loading, frame: undefined });
+    const nothing: ReviewState = {
+      kind: "nothing",
+      nextAtMs: undefined,
+      newAvailable: 0,
+      learners: NOTHING_LEARNERS,
+      intake: NOTHING_INTAKE,
+      indicator: NOTHING_INDICATOR,
+    };
+    expect(reviewDrawn(viewOf(loading, liveOf(nothing), true)), "the nothing-due screen has no frame to keep").toMatchObject({
+      state: nothing,
+      frame: undefined,
+    });
+    expect(reviewDrawn(viewOf(nothing, liveOf(nothing))), "nor once it is up").toMatchObject({ frame: undefined, waiting: false });
+  });
+
+  it("draws the first question of a sitting as it is while it loads, with Back working", () => {
+    const first = question(1, false, false);
+    expect(reviewDrawn(viewOf(first, undefined))).toEqual({
+      state: first,
+      actions: [{ kind: "back" }],
+      enabled: false,
+      backEnabled: true,
+      frame: frame(1),
+      waiting: true,
+    });
+  });
+});
+
 describe("review actions", () => {
   it("derive the keys from the actions allowed, so a key does nothing a button could not", () => {
     const question: ReviewState = { kind: "question", card: card(1), frame: { document: "", generation: 1 }, shown: true, onScreen: true };
@@ -277,11 +369,13 @@ describe("guesses and new cards", () => {
     expect(reviewActionLabel({ kind: "reveal", button: "show" }, newCard)).toBe(reviewActionLabel({ kind: "reveal", button: "show" }, question));
   });
 
-  it("show the mark on the grade buttons and the toggle while it is set", () => {
+  it("show the mark once, on the toggle, so the grade buttons keep their width when it changes", () => {
     const marked: ReviewState = { ...answer, guessed: true };
     for (const grade of [1, 2, 3, 4] as const) {
-      const action = { kind: "grade", grade } as const;
-      expect(reviewActionLabel(action, marked)).not.toBe(reviewActionLabel(action, answer));
+      for (const kind of ["grade", "correct"] as const) {
+        const action = { kind, grade } as const;
+        expect(reviewActionLabel(action, marked)).toBe(reviewActionLabel(action, answer));
+      }
     }
     expect(reviewActionLabel({ kind: "guess" }, marked)).not.toBe(reviewActionLabel({ kind: "guess" }, answer));
   });
@@ -565,6 +659,30 @@ describe("the review controller", () => {
       await s.controller.act(leave, 5_000);
       expect(s.stops(), leave.kind).toBeGreaterThan(before);
     }
+  });
+
+  it("keeps the last live state with the actions it offered then, for the screen to go on drawing", async () => {
+    const s = scene();
+    s.core.queue("review_next", presented(1));
+    await s.controller.start({ newCard: false });
+    expect(s.controller.view().live, "nothing live yet").toBeUndefined();
+    await loaded(s, 1_000);
+    s.core.queue("review_reveal", ANSWER);
+    await s.controller.key(key(" ", 2_000));
+    expect(s.controller.view().live?.state.kind).toBe("question");
+    await loaded(s, 2_100);
+    const answered = s.controller.view().live;
+    expect(answered?.state).toBe(state(s.controller));
+    let release: () => void = () => undefined;
+    s.core.queue("review_next", () => new Promise((resolve) => (release = () => resolve(presented(2)(null)))));
+    const grading = s.controller.key(key("3", 3_000));
+    await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(state(s.controller).kind).toBe("loading");
+    expect(s.controller.view().undoAvailable).toBe(true);
+    expect(s.controller.view().live, "the answer as it was offered, without the undo that came with its grade").toEqual(answered);
+    release();
+    await grading;
   });
 
   it("drops every key while a side is up but not yet on screen, and acts on none of them once it is", async () => {

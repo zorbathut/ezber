@@ -9,6 +9,7 @@ import {
   reviewActionKeys,
   reviewActionLabel,
   reviewCardEfficiencyText,
+  reviewDrawn,
   reviewKeyEventAction,
   reviewPreviousText,
   reviewReasonText,
@@ -17,10 +18,11 @@ import {
 
 let { app, view }: { app: AppModel; view: ReviewView } = $props();
 
-const state = $derived(view.state);
-const back = $derived(view.actions.find((action) => action.kind === "back"));
-const actions = $derived(view.actions.filter((action) => action.kind !== "back"));
-const indicator = $derived(reviewStateIndicator(state));
+const drawn = $derived(reviewDrawn(view));
+const drawnState = $derived(drawn.state);
+const back = $derived(drawn.actions.find((action) => action.kind === "back"));
+const actions = $derived(drawn.actions.filter((action) => action.kind !== "back"));
+const indicator = $derived(reviewStateIndicator(drawnState));
 
 function report(error: unknown): void {
   console.error(error);
@@ -50,60 +52,65 @@ function frameLoaded(generation: number, timeMs: number): void {
 
 <svelte:window onkeydown={keyDown} />
 
-<main class="review" data-review-state={state.kind}>
+<main class="review" data-review-state={view.state.kind}>
   <header>
     {#if back !== undefined}
-      <button type="button" data-action="back" disabled={view.busy} onclick={(event) => act(back, event)}>← Back</button>
+      <button type="button" data-action="back" disabled={!drawn.backEnabled} onclick={(event) => act(back, event)}>← Back</button>
     {/if}
     <span class="muted">
-      {#if state.kind === "question" || state.kind === "answer"}
-        {@const reason = reviewReasonText(state.card.reason)}
-        {@const efficiency = reviewCardEfficiencyText(state.card)}
-        {state.card.card_id}{reason === undefined ? "" : ` · ${reason}`} · {state.card.pick === "new" ? "new card" : `predicted recall ${state.card.predicted_recall?.toFixed(3) ?? "?"}, ${cardsText(state.card.ready)} ready`}{#if efficiency !== undefined}{" · "}<span data-card-efficiency>{efficiency}</span>{/if}{state.card.user_override ? " · asked for" : ""}
-      {:else if state.kind === "undo"}
-        <span data-undo-recorded>Undo for {state.previous.card_id}: {reviewPreviousText(state.previous)} Choose the grade it should have, or leave it as it is.</span>
+      {#if drawnState.kind === "question" || drawnState.kind === "answer"}
+        {@const reason = reviewReasonText(drawnState.card.reason)}
+        {@const efficiency = reviewCardEfficiencyText(drawnState.card)}
+        {drawnState.card.card_id}{reason === undefined ? "" : ` · ${reason}`} · {drawnState.card.pick === "new" ? "new card" : `predicted recall ${drawnState.card.predicted_recall?.toFixed(3) ?? "?"}, ${cardsText(drawnState.card.ready)} ready`}{#if efficiency !== undefined}{" · "}<span data-card-efficiency>{efficiency}</span>{/if}{drawnState.card.user_override ? " · asked for" : ""}
+      {:else if drawnState.kind === "undo"}
+        <span data-undo-recorded>Undo for {drawnState.previous.card_id}: {reviewPreviousText(drawnState.previous)} Choose the grade it should have, or leave it as it is.</span>
       {/if}
     </span>
-    {#if indicator !== undefined && state.kind !== "undo"}
+    {#if indicator !== undefined && drawnState.kind !== "undo"}
       <span class="indicator" data-indicator-compact={indicator.finishing === undefined ? indicator.level : "finishing"}>{indicatorCompactText(indicator, app.model.nowMs)}</span>
+    {/if}
+    {#if drawn.waiting}
+      <div class="waiting" role="progressbar" aria-label="Waiting for the card"></div>
     {/if}
   </header>
 
-  {#if state.kind === "question" || state.kind === "answer" || state.kind === "undo"}
-    <CardFrame frame={state.frame} eventTime={app.eventTime} onLoaded={frameLoaded} />
-  {:else if state.kind === "nothing"}
+  {#if drawn.frame !== undefined}
+    <CardFrame frame={drawn.frame} eventTime={app.eventTime} onLoaded={frameLoaded} />
+  {:else if drawnState.kind === "nothing"}
     <div class="message" data-nothing>
       <p>
         <strong>Nothing to review now</strong>
-        {#if state.nextAtMs !== undefined}
-          — next card at {timeLocalText(state.nextAtMs, app.model.nowMs)}. This screen will show it then.
+        {#if drawnState.nextAtMs !== undefined}
+          — next card at {timeLocalText(drawnState.nextAtMs, app.model.nowMs)}. This screen will show it then.
         {:else}
           — no card is waiting for a time to come up.
         {/if}
       </p>
-      {#if learnersText(state.learners, app.model.nowMs) !== undefined}<p data-learners-waiting>{learnersText(state.learners, app.model.nowMs)}</p>{/if}
-      {#if intakeText(state.intake, state.newAvailable, app.model.nowMs) !== undefined}<p data-intake>{intakeText(state.intake, state.newAvailable, app.model.nowMs)}</p>{/if}
+      {#if learnersText(drawnState.learners, app.model.nowMs) !== undefined}<p data-learners-waiting>{learnersText(drawnState.learners, app.model.nowMs)}</p>{/if}
+      {#if intakeText(drawnState.intake, drawnState.newAvailable, app.model.nowMs) !== undefined}<p data-intake>{intakeText(drawnState.intake, drawnState.newAvailable, app.model.nowMs)}</p>{/if}
     </div>
-  {:else if state.kind === "failed"}
+  {:else if drawnState.kind === "failed"}
     <div class="message"><p>That did not work; the message above says why. Try again, or go back.</p></div>
   {:else}
     <div class="message"><p class="muted">Loading…</p></div>
   {/if}
 
   <footer>
-    {#each actions as action (reviewActionId(action))}
-      <button
-        type="button"
-        class:primary={action.kind === "reveal" && action.button === "show"}
-        class:pressed={action.kind === "guess" && "guessed" in state && state.guessed}
-        aria-pressed={action.kind === "guess" ? "guessed" in state && state.guessed : undefined}
-        data-action={reviewActionId(action)}
-        disabled={view.busy}
-        onclick={(event) => act(action, event)}
-      >
-        {reviewActionLabel(action, state)}{#if keyHint(action) !== ""}<kbd>{keyHint(action)}</kbd>{/if}
-      </button>
-    {/each}
+    <div class="row">
+      {#each actions as action (reviewActionId(action))}
+        <button
+          type="button"
+          class:primary={action.kind === "reveal" && action.button === "show"}
+          class:pressed={action.kind === "guess" && "guessed" in drawnState && drawnState.guessed}
+          aria-pressed={action.kind === "guess" ? "guessed" in drawnState && drawnState.guessed : undefined}
+          data-action={reviewActionId(action)}
+          disabled={!drawn.enabled}
+          onclick={(event) => act(action, event)}
+        >
+          {reviewActionLabel(action, drawnState)}{#if keyHint(action) !== ""}<kbd>{keyHint(action)}</kbd>{/if}
+        </button>
+      {/each}
+    </div>
   </footer>
 </main>
 
@@ -115,34 +122,89 @@ function frameLoaded(generation: number, timeMs: number): void {
     min-height: 0;
     outline: none;
   }
+  /* The header and the footer keep one height whatever they hold (Back or not, one line of text or two, a row of buttons that would not fit), so the card's box never moves under the card. */
   header,
   footer {
     display: flex;
     gap: 0.6em;
     align-items: center;
+    flex-shrink: 0;
+    box-sizing: border-box;
     padding: 0.5em 1em;
     background: var(--panel);
     border-color: var(--border);
   }
   header {
+    position: relative;
+    height: calc(2 * 1.4em + 1em + 1px);
     border-bottom: 1px solid var(--border);
   }
   header button {
     flex-shrink: 0;
     white-space: nowrap;
   }
+  header > span {
+    min-width: 0;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+  }
   .indicator {
     margin-left: auto;
     text-align: right;
   }
   footer {
+    height: calc(3.4em + 1px);
     border-top: 1px solid var(--border);
-    justify-content: center;
-    min-height: 2.4em;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+  /* Centred while it fits, scrolled from its start when it does not. */
+  .row {
+    display: flex;
+    gap: 0.6em;
+    width: max-content;
+    margin-inline: auto;
+  }
+  .row button {
+    white-space: nowrap;
+  }
+  /* Buttons dim only for a step that takes a while, not for each quick one. */
+  button:disabled {
+    transition: opacity 0s linear 150ms;
   }
   .pressed {
     outline: 2px solid var(--border);
     font-weight: bold;
+  }
+  /* A thin moving line along the header's foot, shown only once the wait has lasted a moment; placed over the header, so it moves nothing. */
+  .waiting {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 2px;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent) no-repeat;
+    background-size: 30% 100%;
+    opacity: 0;
+    animation:
+      waiting-appear 0s linear 300ms forwards,
+      waiting-sweep 1.2s linear infinite;
+  }
+  @keyframes waiting-appear {
+    to {
+      opacity: 1;
+    }
+  }
+  @keyframes waiting-sweep {
+    from {
+      background-position: -40% 0;
+    }
+    to {
+      background-position: 140% 0;
+    }
   }
   .message {
     flex: 1;
