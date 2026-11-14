@@ -16,7 +16,8 @@ use ezber_core::efficiency::{
 };
 use ezber_core::env::{Clock, Moment, Random};
 use ezber_core::event::{
-    EventBody, EventClient, EventImport, EventLearningConfirm, EventModelSource, EventRevealButton,
+    EventBody, EventClient, EventImport, EventLearningConfirm, EventModelFitChosen,
+    EventModelFitKeptReason, EventModelFitRequest, EventModelSource, EventRevealButton,
     EventSchedulerReason, card_id_anki, card_id_anki_parse,
 };
 use ezber_core::history::{Grade, HISTORY_LAPSE_GAP_MIN_MS};
@@ -34,15 +35,17 @@ use ezber_core::model_fingerprint::{
     MODEL_FINGERPRINT_TWO_PASSES_GAP_MS, MODEL_WORKLOAD_DAYS, ModelChange, ModelFingerprint,
     ModelFitKind, ModelWorkload,
 };
-use ezber_core::model_source::{MODEL_FIT_MARGIN_OTHER_KIND, MODEL_FIT_MARGIN_SAME_KIND};
+use ezber_core::model_source::{
+    MODEL_FIT_MARGIN_OTHER_KIND, MODEL_FIT_MARGIN_SAME_KIND, ModelRefitDue,
+};
 use ezber_core::scheduler::{
     SCHEDULER_AHEAD_RECALL_MAX, SCHEDULER_LAPSE_RETURN_SHOWINGS, SCHEDULER_LEARNING_HOLD_MS,
     SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES, SchedulerAsk, SchedulerChoice, SchedulerIntakeState,
     SchedulerLapseReturns, SchedulerLearners, SchedulerOffer, SchedulerWait,
 };
 use ezber_core::session::{
-    Session, SessionEfficiency, SessionFitted, SessionModelStatus, SessionNext, SessionOutlook,
-    SessionStatus, SessionWritten,
+    Session, SessionEfficiency, SessionFitted, SessionModelRefit, SessionModelStatus, SessionNext,
+    SessionOutlook, SessionStatus, SessionWritten,
 };
 use ezber_core::settings::{Settings, SettingsChange};
 use ezber_core::store::{Store, StoreBackup, StoreOpenMode};
@@ -124,7 +127,7 @@ enum Command {
         #[arg(long)]
         frozen: PathBuf,
     },
-    /// Make the library's default FSRS-7 parameters the model in use, for a collection with too little data to fit.
+    /// Make the library's default FSRS-7 parameters the model in use, for a collection with too little data to fit. They are no fit of the reviews: the app fits the model by itself as soon as the history is enough to train.
     ModelDefault {
         #[command(flatten)]
         data: DataDir,
@@ -668,6 +671,7 @@ fn status_detail_text(out: &mut String, status: &SessionStatus) {
         None => out_line!(out, "model: none (run fit or model-load)"),
         Some(model) => model_status_text(out, model, status.settings.recall_threshold),
     }
+    refit_text(out, &status.refit);
     if let Some(efficiency) = &status.efficiency {
         efficiency_status_text(out, efficiency);
     }
@@ -876,8 +880,16 @@ fn model_status_text(out: &mut String, model: &SessionModelStatus, threshold: f3
         ),
         (_, Some(seeds), Some(loss)) => out_line!(
             out,
-            "  chosen from {} seeds tried: log loss {loss:.6} over {} training reviews",
+            "  chosen from {} seeds tried{}: log loss {loss:.6} over {} training reviews",
             seeds.len(),
+            match (&fit.source, &fit.chosen) {
+                (EventModelSource::Fit, Some(EventModelFitChosen::FirstKind)) => {
+                    " by a refit the app started by itself, as its first fit: the lowest loss of the kind whose recall keeps falling, not the lowest of all".to_string()
+                }
+                (EventModelSource::Fit, _) =>
+                    format!(" by a refit {}", fit_request_text(fit.request.as_ref())),
+                _ => String::new(),
+            },
             fit.training_targets
                 .map_or("an unrecorded number of".to_string(), |count| count
                     .to_string())
@@ -910,20 +922,80 @@ fn model_status_text(out: &mut String, model: &SessionModelStatus, threshold: f3
     }
     if let Some(kept) = &model.kept {
         let payload = &kept.entry.payload;
+        let why = match &payload.kept_reason {
+            Some(EventModelFitKeptReason::AutomaticKindGuard) => "lower by more than the margin, but its recall levels off and an automatic refit never replaces a model whose recall keeps falling with one that levels off".to_string(),
+            Some(EventModelFitKeptReason::Other(word)) => format!("kept for a reason this version does not know ({word:?})"),
+            None | Some(EventModelFitKeptReason::Margin) => format!(
+                "not lower by more than {} for its kind or {} for the other",
+                payload.margin_same_kind, payload.margin_other_kind
+            ),
+        };
         out_line!(
             out,
-            "  refit {} (event {}) kept it: the best of {} seeds (seed {}) scored {} on the same {} reviews, not lower by more than {} for its kind or {} for the other",
+            "  a refit {} {} (event {}) kept it: the best of {} seeds (seed {}) scored {} on the same {} reviews, {why}",
+            fit_request_text(payload.request.as_ref()),
             time_text(kept.entry.time_ms),
             kept.entry.event_id,
             payload.seeds_tried.len(),
             payload.best_seed,
             loss_against_text(payload.best_loss, payload.incumbent_loss),
-            payload.training_targets,
-            payload.margin_same_kind,
-            payload.margin_other_kind
+            payload.training_targets
         );
         comparison_text(out, "that refit's best fit", &kept.comparison);
     }
+}
+
+/// Who asked for a fit, in words: absent, it was written before the field existed, when every fit was asked for.
+fn fit_request_text(request: Option<&EventModelFitRequest>) -> String {
+    match request {
+        None | Some(EventModelFitRequest::Asked) => "asked for".to_string(),
+        Some(EventModelFitRequest::Automatic) => "the app started by itself".to_string(),
+        Some(EventModelFitRequest::Other(word)) => format!("asked for by {word:?}"),
+    }
+}
+
+/// What `status` says of the rule for fitting the model automatically: the last fit attempt (or the model's load), the reviews it has not seen and the rows imports changed since, and whether the app would fit now.
+fn refit_text(out: &mut String, refit: &SessionModelRefit) {
+    match &refit.since {
+        Some(since) => out_line!(
+            out,
+            "last {}: event {} ({}); since then {} reviews it has not seen, {} rows of Anki's history changed by imports",
+            if since.fit {
+                "fit attempt"
+            } else {
+                "model load, no fit attempt since"
+            },
+            since.event_id,
+            time_text(since.time_ms),
+            refit.reviews_since,
+            refit.rows_changed_since
+        ),
+        None => out_line!(
+            out,
+            "no fit attempt yet; {} reviews to fit",
+            refit.reviews_since
+        ),
+    }
+    let after = refit.refit_after_reviews;
+    out_line!(
+        out,
+        "automatic fit: {}",
+        match refit.due {
+            ModelRefitDue::First => "due: there is no fitted model (none, or the library's defaults), and enough history to fit; a first fit is made whatever refit_after_reviews says".to_string(),
+            ModelRefitDue::Reviews => format!(
+                "due: {} reviews not seen, at least {after}",
+                refit.reviews_since
+            ),
+            ModelRefitDue::Imported => format!(
+                "due: {} rows changed by imports, at least {after}",
+                refit.rows_changed_since
+            ),
+            ModelRefitDue::NotDue =>
+                format!("not due; at {after} reviews not seen or rows changed by imports"),
+            ModelRefitDue::Off => "off (refit_after_reviews is 0)".to_string(),
+            ModelRefitDue::TooLittle(why) => format!("none: too little history to fit, as {why}"),
+        }
+    );
 }
 
 /// What `status` says of the usefulness indicator: its reading for the scheduler's own choice now, to decide whether to start (against the setting's minimum), or why there is none.
@@ -2540,6 +2612,16 @@ mod tests {
         assert_ne!(
             kind_text(ModelFitKind::RecallKeepsFalling),
             kind_text(ModelFitKind::RecallLevelsOff)
+        );
+    }
+
+    #[test]
+    fn a_fit_with_no_request_on_record_reads_as_asked_for() {
+        let absent = fit_request_text(None);
+        assert_eq!(absent, fit_request_text(Some(&EventModelFitRequest::Asked)));
+        assert_ne!(
+            absent,
+            fit_request_text(Some(&EventModelFitRequest::Automatic))
         );
     }
 
