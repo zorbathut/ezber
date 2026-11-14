@@ -119,13 +119,19 @@ function refused(kind: "user" | "transition"): Responder {
 function scene(awayInitially = false) {
   const core = fakeCore();
   const played: (readonly MediaSound[])[] = [];
+  let stops = 0;
   const errors: unknown[] = [];
   const timers: { delayMs: number; fire: () => void; cancelled: boolean }[] = [];
   let left = false;
   let nowMs = 1_000_000;
   const controller = reviewControllerCreate({
     run: core.run,
-    sounds: { play: (sounds) => played.push(sounds), stop: () => undefined },
+    sounds: {
+      play: (sounds) => played.push(sounds),
+      stop: () => {
+        stops += 1;
+      },
+    },
     now: () => nowMs,
     away: () => awayInitially,
     eventTime: (timeStamp) => timeStamp,
@@ -147,6 +153,7 @@ function scene(awayInitially = false) {
     core,
     controller,
     played,
+    stops: () => stops,
     errors,
     timers,
     live: () => timers.filter((timer) => !timer.cancelled),
@@ -534,6 +541,22 @@ describe("the review controller", () => {
         { lost_ms: 6_000, regained_ms: 7_000 },
       ],
     });
+  });
+
+  it("leaving the undo view, or correcting from it, stops its sounds", async () => {
+    for (const leave of [{ kind: "undo-leave" } as const, { kind: "correct", grade: 3 } as const]) {
+      const s = scene();
+      await questionShown(s, 1_000);
+      await stuckThenNext(s, 2_000, presented(2));
+      await loaded(s, 3_000);
+      s.core.queue("review_previous", PREVIOUS_ANSWER);
+      await s.controller.key(key("u", 4_000));
+      await loaded(s, 4_100);
+      expect(s.played.at(-1)).toEqual([sound("p.mp3")]);
+      const before = s.stops();
+      await s.controller.act(leave, 5_000);
+      expect(s.stops(), leave.kind).toBeGreaterThan(before);
+    }
   });
 
   it("undo on an answer returns to the same answer, its load time kept", async () => {

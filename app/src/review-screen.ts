@@ -577,6 +577,7 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
 
   /** Back from the undo view to what it covered, at `timeMs`, re-rendering the card's frame. */
   function undoReturn(at: Extract<ReviewState, { kind: "undo" }>, timeMs: number): void {
+    deps.sounds.stop();
     const resume = at.resume;
     if (resume.kind === "nothing") {
       stateSet(resume);
