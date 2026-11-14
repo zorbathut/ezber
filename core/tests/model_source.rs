@@ -15,8 +15,8 @@ use ezber_core::model::{
 };
 use ezber_core::model_fingerprint::ModelFitKind;
 use ezber_core::model_source::{
-    MODEL_FIT_MARGIN_OTHER_KIND, MODEL_FIT_MARGIN_SAME_KIND, ModelFitScore, ModelInUse,
-    model_fit_choose,
+    MODEL_FIT_MARGIN_OTHER_KIND, MODEL_FIT_MARGIN_SAME_KIND, ModelFitChoice, ModelFitChosen,
+    ModelFitKeptReason, ModelFitRequest, ModelFitScore, ModelInUse, model_fit_choose,
 };
 use support::{
     AnkiFixture, FIXTURE_DECK_TURKISH, SessionScene, error_user, frozen_write, sha256_hex,
@@ -423,11 +423,27 @@ fn fits(scores: &[(u64, f64, ModelFitKind)]) -> ModelFitBest {
 }
 
 fn chosen_seed(best: &ModelFitBest, incumbent: Option<(f64, ModelFitKind)>) -> Option<u64> {
-    model_fit_choose(
+    choice(best, incumbent, ModelFitRequest::Asked).ok()
+}
+
+/// The seed adopted, or why the model in use was kept.
+fn choice(
+    best: &ModelFitBest,
+    incumbent: Option<(f64, ModelFitKind)>,
+    request: ModelFitRequest,
+) -> Result<u64, ModelFitKeptReason> {
+    match model_fit_choose(
         best,
-        incumbent.map(|(loss, kind)| ModelFitScore { loss, kind }),
-    )
-    .map(|chosen| chosen.seed)
+        incumbent.map(|(loss, kind)| ModelFitScore {
+            loss,
+            kind,
+            fitted: true,
+        }),
+        request,
+    ) {
+        ModelFitChoice::Adopt { fit, .. } => Ok(fit.seed),
+        ModelFitChoice::Keep(reason) => Err(reason),
+    }
 }
 
 const FALLING: ModelFitKind = ModelFitKind::RecallKeepsFalling;
@@ -639,4 +655,85 @@ fn fitting_nothing_is_a_user_error() {
         error_user(session.model_fit(&[1], threads())),
         ErrorUser::FitNothing
     ));
+}
+
+#[test]
+fn an_automatic_refit_never_replaces_a_model_whose_recall_keeps_falling_with_one_that_levels_off() {
+    use ModelFitRequest::{Asked, Automatic};
+    let falling = Some((0.53, FALLING));
+    // A levelling-off fit better by more than the margin for another kind: asked for, it is adopted; automatic, the model in use is kept, for that reason.
+    let best = fits(&[(1, 0.525, LEVELS), (2, 0.5295, FALLING)]);
+    assert_eq!(choice(&best, falling, Asked), Ok(1));
+    assert_eq!(
+        choice(&best, falling, Automatic),
+        Err(ModelFitKeptReason::AutomaticKindGuard)
+    );
+    // Both beat it: automatic adopts the one of the same kind, though the other is lower.
+    let best = fits(&[(1, 0.52, LEVELS), (2, 0.528, FALLING)]);
+    assert_eq!(choice(&best, falling, Asked), Ok(1));
+    assert_eq!(choice(&best, falling, Automatic), Ok(2));
+    // Neither beats it: kept by the margin, whichever asked.
+    let best = fits(&[(1, 0.528, LEVELS), (2, 0.5295, FALLING)]);
+    for request in [Asked, Automatic] {
+        assert_eq!(
+            choice(&best, falling, request),
+            Err(ModelFitKeptReason::Margin)
+        );
+    }
+    // The other way round is not guarded: a falling fit replaces a levelling-off model by the larger margin, automatic or not.
+    let levels = Some((0.53, LEVELS));
+    let best = fits(&[(1, 0.526, FALLING)]);
+    for request in [Asked, Automatic] {
+        assert_eq!(choice(&best, levels, request), Ok(1));
+    }
+}
+
+/// The choice an automatic first fit makes, and the rule it records.
+fn chosen_by(
+    best: &ModelFitBest,
+    incumbent: Option<ModelFitScore>,
+    request: ModelFitRequest,
+) -> Result<(u64, ModelFitChosen), ModelFitKeptReason> {
+    match model_fit_choose(best, incumbent, request) {
+        ModelFitChoice::Adopt { fit, chosen } => Ok((fit.seed, chosen)),
+        ModelFitChoice::Keep(reason) => Err(reason),
+    }
+}
+
+#[test]
+fn an_automatic_first_fit_takes_the_lowest_loss_whose_recall_keeps_falling_and_a_fit_asked_for_the_lowest_loss()
+ {
+    use ModelFitChosen::{FirstKind, Loss};
+    use ModelFitRequest::{Asked, Automatic};
+    let defaults = |loss| ModelFitScore {
+        loss,
+        kind: FALLING,
+        fitted: false,
+    };
+    let mixed = fits(&[(1, 0.52, LEVELS), (2, 0.53, FALLING), (3, 0.54, FALLING)]);
+    // No model in use, or the defaults: automatic chooses by kind, asked by loss.
+    assert_eq!(chosen_by(&mixed, None, Automatic), Ok((2, FirstKind)));
+    assert_eq!(chosen_by(&mixed, None, Asked), Ok((1, Loss)));
+    assert_eq!(
+        chosen_by(&mixed, Some(defaults(0.6)), Automatic),
+        Ok((2, FirstKind))
+    );
+    assert_eq!(chosen_by(&mixed, Some(defaults(0.6)), Asked), Ok((1, Loss)));
+    // Over the defaults the fit chosen by kind must still beat them by its margin.
+    assert_eq!(
+        chosen_by(&mixed, Some(defaults(0.531)), Automatic),
+        Err(ModelFitKeptReason::Margin)
+    );
+    // The lowest loss is of that kind already, or none trained to it: chosen by the loss.
+    let falling_lowest = fits(&[(1, 0.52, FALLING), (2, 0.51, LEVELS), (3, 0.50, FALLING)]);
+    assert_eq!(chosen_by(&falling_lowest, None, Automatic), Ok((3, Loss)));
+    let levels_only = fits(&[(1, 0.52, LEVELS), (2, 0.51, LEVELS)]);
+    assert_eq!(chosen_by(&levels_only, None, Automatic), Ok((2, Loss)));
+    // A fitted model in use, a frozen file's included: the margins, never the first fit's rule.
+    let fitted = Some(ModelFitScore {
+        loss: 0.6,
+        kind: LEVELS,
+        fitted: true,
+    });
+    assert_eq!(chosen_by(&mixed, fitted, Automatic), Ok((1, Loss)));
 }

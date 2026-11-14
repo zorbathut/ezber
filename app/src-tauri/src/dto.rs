@@ -421,6 +421,8 @@ pub struct StatusSettings {
     pub efficiency_good: f64,
     pub efficiency_fair: f64,
     pub efficiency_low: f64,
+    /// How many reviews the last fit attempt has not seen make the app refit the model by itself; 0 for no refits, though a first fit is still made while no fitted model is in use.
+    pub refit_after_reviews: u64,
     /// The settings events the scheduler's and the indicator's values come from; absent for the defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheduler_event_id: Option<String>,
@@ -856,6 +858,8 @@ pub struct SettingsSetRequest {
     pub efficiency_fair: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub efficiency_low: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refit_after_reviews: Option<u64>,
 }
 
 // Review

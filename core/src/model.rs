@@ -145,6 +145,42 @@ impl ModelItems {
     pub fn targets(&self) -> &[ModelTarget] {
         &self.targets
     }
+
+    /// Whether the library would train on these items, by its own rule (`training_card_prefixes.rs` at the pinned revision): it returns its default parameters instead when there are fewer than `MODEL_FIT_TARGETS_MIN` targets, or when every target is the first review of its card a day or more after the one before (each prefix holds exactly one gap of a day or more). A test holds this to what the library does.
+    pub fn fit_enough(&self) -> Result<(), ModelFitTooLittle> {
+        let prefixes = &self.prefixes.prefixes;
+        if prefixes.len() < MODEL_FIT_TARGETS_MIN {
+            return Err(ModelFitTooLittle::Targets {
+                targets: prefixes.len(),
+            });
+        }
+        let long_term = |prefix: &CardPrefix| {
+            self.prefixes.cards[prefix.card_index as usize].reviews[..prefix.len as usize]
+                .iter()
+                .filter(|review| review.delta_t >= 1.0)
+                .count()
+        };
+        if prefixes.iter().all(|prefix| long_term(prefix) == 1) {
+            return Err(ModelFitTooLittle::FirstLongTermOnly);
+        }
+        Ok(())
+    }
+}
+
+/// The fewest targets the library trains on: fsrs-rs's `MIN_ITEMS_TO_TRAIN`, crate-private at the pinned revision (a test holds the two together).
+pub const MODEL_FIT_TARGETS_MIN: usize = 64;
+
+/// Why the library would return its defaults for a fit instead of training (`ModelItems::fit_enough`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ModelFitTooLittle {
+    #[error(
+        "there are {targets} reviews to learn from (every review after a card's first), and a fit needs at least {MODEL_FIT_TARGETS_MIN}"
+    )]
+    Targets { targets: usize },
+    #[error(
+        "no card has been reviewed on two later days yet, which a fit needs to learn how memory holds over days"
+    )]
+    FirstLongTermOnly,
 }
 
 /// Whether a fit actually trained.
@@ -250,8 +286,11 @@ pub const MODEL_FIT_SEEDS_DEFAULT: u64 = 40;
 /// The most seeds one fit tries: each is a full training run, and the event that records the fit lists them all.
 pub const MODEL_FIT_SEEDS_MAX: u64 = 1000;
 
-/// The most fits run at once. Each concurrent fit holds its own copy of the training set while it trains, and fsrs-rs trains FSRS-7 on two threads of its own, so beyond this memory grows with no gain on a typical machine.
+/// The most fits run at once. Each concurrent fit holds its own copy of the training set while it trains, and keeps `MODEL_FIT_THREADS_PER_FIT` processors busy, so beyond this memory grows with no gain on a typical machine.
 pub const MODEL_FIT_THREADS_MAX: usize = 8;
+
+/// The threads one fit keeps busy: the one that trains, and a helper fsrs-rs starts beside it at the pinned revision to lay out the batches ahead of use (`training_windowed.rs`, `analytic_v6/worker.rs`), on any machine with two processors or more.
+pub const MODEL_FIT_THREADS_PER_FIT: usize = 2;
 
 /// The seeds a fit of `count` seeds tries: 1 to `count`; refused for none or more than `MODEL_FIT_SEEDS_MAX`.
 pub fn model_fit_seeds(count: u64) -> Result<Vec<u64>, ModelError> {
@@ -621,5 +660,94 @@ mod tests {
         );
         assert_eq!(model_loss_one(true, 0.0), -(MODEL_LOSS_CLIP.ln()));
         assert_eq!(model_loss_one(true, 1.0), -((1.0 - MODEL_LOSS_CLIP).ln()));
+    }
+}
+
+#[cfg(test)]
+mod tests_fit_enough {
+    use super::*;
+    use crate::history::{HistoryInstance, HistoryReview};
+
+    /// `cards` learning runs of `reviews` reviews each, a day or more apart, some failed.
+    fn items(cards: i64, reviews: i64) -> ModelItems {
+        let runs: Vec<HistoryInstance> = (0..cards)
+            .map(|card| {
+                let mut time_ms = card * 1_000;
+                let mut run = HistoryInstance::new(HistoryReview {
+                    time_ms,
+                    grade: Grade::Good,
+                });
+                for review in 1..reviews {
+                    time_ms += (1 + (card + review) % 3) * MODEL_DAY_MS;
+                    let grade = if (card + review) % 4 == 0 {
+                        Grade::Again
+                    } else {
+                        Grade::Good
+                    };
+                    run = run.extended(HistoryReview { time_ms, grade }).unwrap();
+                }
+                run
+            })
+            .collect();
+        ModelItems::from_instances(&runs)
+    }
+
+    /// Whether the library trained on `items` or returned its defaults.
+    fn trains(items: &ModelItems) -> bool {
+        model_fit(items, 1).unwrap().fallback == ModelFallback::None
+    }
+
+    #[test]
+    fn fit_enough_says_what_the_library_does() {
+        // 63 targets: too few; 64: enough.
+        let few = items(21, 4);
+        assert_eq!(few.targets().len(), MODEL_FIT_TARGETS_MIN - 1);
+        assert_eq!(
+            few.fit_enough(),
+            Err(ModelFitTooLittle::Targets {
+                targets: MODEL_FIT_TARGETS_MIN - 1
+            })
+        );
+        assert!(!trains(&few));
+        let enough = items(16, 5);
+        assert_eq!(enough.targets().len(), MODEL_FIT_TARGETS_MIN);
+        assert_eq!(enough.fit_enough(), Ok(()));
+        assert!(trains(&enough));
+        // Many targets, but each the first review of its card a day or more on.
+        let first = items(80, 2);
+        assert_eq!(
+            first.fit_enough(),
+            Err(ModelFitTooLittle::FirstLongTermOnly)
+        );
+        assert!(!trains(&first));
+        // Exactly one review a day or more on in every target but those with none, the same day's: enough, for the library as for the rule.
+        let same_day = items_spaced(32, &[10 * 60_000, MODEL_DAY_MS]);
+        assert_eq!(same_day.targets().len(), MODEL_FIT_TARGETS_MIN);
+        assert_eq!(same_day.fit_enough(), Ok(()));
+        assert!(trains(&same_day));
+    }
+
+    /// `cards` learning runs, each a first review and then one after each of `gaps_ms`, some failed.
+    fn items_spaced(cards: i64, gaps_ms: &[i64]) -> ModelItems {
+        let runs: Vec<HistoryInstance> = (0..cards)
+            .map(|card| {
+                let mut time_ms = card * 1_000;
+                let mut run = HistoryInstance::new(HistoryReview {
+                    time_ms,
+                    grade: Grade::Good,
+                });
+                for (index, gap_ms) in gaps_ms.iter().enumerate() {
+                    time_ms += gap_ms;
+                    let grade = if (card + index as i64) % 3 == 0 {
+                        Grade::Again
+                    } else {
+                        Grade::Good
+                    };
+                    run = run.extended(HistoryReview { time_ms, grade }).unwrap();
+                }
+                run
+            })
+            .collect();
+        ModelItems::from_instances(&runs)
     }
 }

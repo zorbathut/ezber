@@ -1,6 +1,6 @@
 //! The settings: per group, the values of the latest settings event this version can use for that group, or the defaults when there is none. Every review records the scheduler's values it was scheduled with, so a default is never implicit in the log.
 //!
-//! **Groups.** The settings fall in two groups checked apart: the scheduler's (the recall threshold, the re-show gap and how the confirmation delay is chosen) and the usefulness indicator's (the rest). A settings event whose values for one group this version refuses (a later version may allow them) is reported, and for that group only the values before it stay in force; its values for the other group are used if they pass. So an indicator value this version cannot use never discards the scheduler's settings.
+//! **Groups.** The settings fall in two groups checked apart: the scheduler's (the recall threshold, the re-show gap and how the confirmation delay is chosen) and the rest: the usefulness indicator's, and when the app refits the model by itself, which every count of reviews passes, so that it never makes an event's other values unusable. A settings event whose values for one group this version refuses (a later version may allow them) is reported, and for that group only the values before it stay in force; its values for the other group are used if they pass. So an indicator value this version cannot use never discards the scheduler's settings.
 //!
 //! **Absent fields.** A field a settings event leaves out (one written before the field existed) means this version's default.
 //!
@@ -30,6 +30,9 @@ pub const SETTINGS_DAILY_TARGET_MINUTES_DEFAULT: f64 = 20.0;
 pub const SETTINGS_EFFICIENCY_GOOD_DEFAULT: f64 = 0.9;
 pub const SETTINGS_EFFICIENCY_FAIR_DEFAULT: f64 = 0.7;
 pub const SETTINGS_EFFICIENCY_LOW_DEFAULT: f64 = 0.4;
+
+/// **[guess]** About ten days of the owner's reviews (53 Anki rows a day in the last 60 days, design section 15): often enough that the model follows the history, rarely enough that the fit in use does not change every few days by chance (each refit can switch between near-equal fits, which the damping only partly prevents).
+pub const SETTINGS_REFIT_AFTER_REVIEWS_DEFAULT: u64 = 500;
 
 /// The most minutes this writer writes for an amount of work: a day.
 pub const SETTINGS_MINUTES_WRITE_MAX: f64 = 1_440.0;
@@ -146,6 +149,8 @@ settings_table! {
         efficiency_good: f64 = SETTINGS_EFFICIENCY_GOOD_DEFAULT,
         efficiency_fair: f64 = SETTINGS_EFFICIENCY_FAIR_DEFAULT,
         efficiency_low: f64 = SETTINGS_EFFICIENCY_LOW_DEFAULT,
+        /// How many reviews the last fit attempt did not see (`model_source::model_refit_due`) make the app refit the model by itself; 0 for no refits, though a first fit is still made while no fitted model is in use.
+        refit_after_reviews: u64 = SETTINGS_REFIT_AFTER_REVIEWS_DEFAULT,
     }
 }
 

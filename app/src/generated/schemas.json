@@ -4196,6 +4196,12 @@
               "format": "float",
               "type": "number"
             },
+            "refit_after_reviews": {
+              "description": "How many reviews the last fit attempt has not seen make the app refit the model by itself; 0 for no refits, though a first fit is still made while no fitted model is in use.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
             "reshow_gap_ms": {
               "format": "int64",
               "type": "integer"
@@ -4220,7 +4226,8 @@
             "daily_target_minutes",
             "efficiency_good",
             "efficiency_fair",
-            "efficiency_low"
+            "efficiency_low",
+            "refit_after_reviews"
           ],
           "type": "object"
         },

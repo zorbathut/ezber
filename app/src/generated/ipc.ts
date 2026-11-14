@@ -412,7 +412,7 @@ name: string, };
 /**
  * New settings; a value left out keeps its current one.
  */
-export type SettingsSetRequest = { recall_threshold?: number, reshow_gap_ms?: number, learning_confirm?: LearningConfirm, amount_min_minutes?: number, amount_max_minutes?: number, urgent_reference_multiple?: number, daily_target_minutes?: number, efficiency_good?: number, efficiency_fair?: number, efficiency_low?: number, };
+export type SettingsSetRequest = { recall_threshold?: number, reshow_gap_ms?: number, learning_confirm?: LearningConfirm, amount_min_minutes?: number, amount_max_minutes?: number, urgent_reference_multiple?: number, daily_target_minutes?: number, efficiency_good?: number, efficiency_fair?: number, efficiency_low?: number, refit_after_reviews?: number, };
 
 /**
  * Everything the home screen shows.
@@ -564,6 +564,10 @@ amount_min_minutes: number, amount_max_minutes: number,
  * A multiple of the indicator's reference rate, not a rate.
  */
 urgent_reference_multiple: number, daily_target_minutes: number, efficiency_good: number, efficiency_fair: number, efficiency_low: number, 
+/**
+ * How many reviews the last fit attempt has not seen make the app refit the model by itself; 0 for no refits, though a first fit is still made while no fitted model is in use.
+ */
+refit_after_reviews: number, 
 /**
  * The settings events the scheduler's and the indicator's values come from; absent for the defaults.
  */

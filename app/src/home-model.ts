@@ -32,8 +32,8 @@ export type SettingsKey = Exclude<keyof StatusSettings, "scheduler_event_id" | "
 type SettingsKeyChoice = "learning_confirm";
 type SettingsKeyNumber = Exclude<SettingsKey, SettingsKeyChoice>;
 
-/** Where Home shows a setting: with the scheduler's, with the usefulness indicator's, or with the efficiency cut-offs, which wait for the model's estimate of efficiency. */
-export type SettingsGroup = "scheduler" | "indicator" | "efficiency";
+/** Where Home shows a setting: with the scheduler's, with the usefulness indicator's, with the efficiency cut-offs, which wait for the model's estimate of efficiency, or with the model's. */
+export type SettingsGroup = "scheduler" | "indicator" | "efficiency" | "model";
 
 export type SettingsField =
   | {
@@ -119,6 +119,14 @@ export const SETTINGS_FIELDS: readonly SettingsField[] = [
   { kind: "number", key: "efficiency_good", group: "efficiency", label: "Good: at or above", formDivisor: 1, refuse: positive("The good cut-off") },
   { kind: "number", key: "efficiency_fair", group: "efficiency", label: "Fair: at or above", formDivisor: 1, refuse: positive("The fair cut-off") },
   { kind: "number", key: "efficiency_low", group: "efficiency", label: "Low: at or above", formDivisor: 1, refuse: positive("The low cut-off") },
+  {
+    kind: "number",
+    key: "refit_after_reviews",
+    group: "model",
+    label: "Refit the model by itself after this many new reviews (0 for never; a first fit is still made)",
+    formDivisor: 1,
+    refuse: (value) => (Number.isInteger(value) ? undefined : "The number of reviews must be a whole number."),
+  },
 ];
 
 export type SettingsTexts = Readonly<Record<SettingsKey, string>>;

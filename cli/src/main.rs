@@ -216,6 +216,9 @@ struct SettingsArgs {
     efficiency_fair: Option<f64>,
     #[arg(long)]
     efficiency_low: Option<f64>,
+    /// How many reviews the last fit attempt has not seen make the app refit the model by itself; 0 for no refits, though the app still makes a first fit while no fitted model is in use (none, or the library's defaults).
+    #[arg(long)]
+    refit_after_reviews: Option<u64>,
 }
 
 impl SettingsArgs {
@@ -235,6 +238,7 @@ impl SettingsArgs {
             efficiency_good: self.efficiency_good,
             efficiency_fair: self.efficiency_fair,
             efficiency_low: self.efficiency_low,
+            refit_after_reviews: self.refit_after_reviews,
         }
     }
 }
@@ -2579,6 +2583,7 @@ mod tests {
             ("efficiency_good", "0.95"),
             ("efficiency_fair", "0.75"),
             ("efficiency_low", "0.45"),
+            ("refit_after_reviews", "250"),
         ];
         let names: Vec<&str> = samples.iter().map(|(name, _)| *name).collect();
         assert_eq!(names, SETTINGS_NAMES);

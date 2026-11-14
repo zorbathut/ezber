@@ -88,6 +88,11 @@ struct Reached {
     guessable: u64,
     efficiency_stale: u64,
     rebuilt: u64,
+    /// Fits stored, of them adopted and landing while a card was up, and fits found out of date.
+    fits: u64,
+    fits_adopted: u64,
+    fits_card_up: u64,
+    fits_out_of_date: u64,
 }
 
 fn lapse_returns_pending(session: &mut Session) -> usize {
@@ -174,6 +179,9 @@ fn run(
         clear(&mut session);
     }
     let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    // Fits landing mid-sitting draw from a stream of their own, so the other steps are those every seed has always made.
+    let mut fit_rng = Rng(seed.wrapping_mul(0x2545_f491_4f6c_dd1d) | 1);
+    let mut fit_job: Option<ezber_core::session::SessionFitJob> = None;
     let mut reached = Reached::default();
     let mut reference_last = None;
     for step in 0..steps {
@@ -344,6 +352,47 @@ fn run(
                 }
             }
         }
+        // Now and then a fit's job is taken, whatever is up, and stored some steps later; with a table, the table for an adopted fit is built at a later step, as for any stale one.
+        if fit_rng.below(12) == 0 {
+            match fit_job.take() {
+                None => {
+                    let request = if fit_rng.below(2) == 0 {
+                        ezber_core::model_source::ModelFitRequest::Asked
+                    } else {
+                        ezber_core::model_source::ModelFitRequest::Automatic
+                    };
+                    fit_job = Some(session.model_fit_job(&[1, 2], request).unwrap());
+                }
+                Some(job) => {
+                    let scale = [1.0, 1.5, 0.7][fit_rng.below(3) as usize];
+                    let run = job
+                        .run_with(NonZeroUsize::new(2).unwrap(), |_, seed| {
+                            let mut parameters =
+                                ezber_core::model::MODEL_DEFAULT_PARAMETERS.to_vec();
+                            for start in &mut parameters[..4] {
+                                *start *= scale * (1.0 + seed as f32 / 100.0);
+                            }
+                            Ok(ezber_core::model::ModelFit {
+                                parameters,
+                                fallback: ezber_core::model::ModelFallback::None,
+                            })
+                        })
+                        .unwrap();
+                    match session.model_fit_store(run).unwrap() {
+                        ezber_core::session::SessionFitStored::Written(fitted) => {
+                            reached.fits += 1;
+                            reached.fits_adopted += u64::from(fitted.adopted);
+                            reached.fits_card_up += u64::from(
+                                session.phase() != ezber_core::session::SessionPhase::Idle,
+                            );
+                        }
+                        ezber_core::session::SessionFitStored::OutOfDate(_) => {
+                            reached.fits_out_of_date += 1
+                        }
+                    }
+                }
+            }
+        }
         assert_eq!(
             session.live_verify().unwrap(),
             Vec::<String>::new(),
@@ -487,7 +536,19 @@ fn live_state_always_equals_a_fresh_build_from_the_log() {
         total.assigned += reached.assigned;
         total.studied += reached.studied;
         total.early_left_out += reached.early_left_out;
+        total.fits += reached.fits;
+        total.fits_adopted += reached.fits_adopted;
+        total.fits_card_up += reached.fits_card_up;
+        total.fits_out_of_date += reached.fits_out_of_date;
     }
+    eprintln!(
+        "fits: {} stored ({} adopted, {} while a card was up), {} out of date",
+        total.fits, total.fits_adopted, total.fits_card_up, total.fits_out_of_date
+    );
+    assert!(
+        total.fits_adopted > 0 && total.fits > total.fits_adopted && total.fits_card_up > 0,
+        "fits landed, adopted, kept and while a card was up"
+    );
     eprintln!(
         "reached: {} guessed, {} lapse returns, {} cards not due with no estimate, {} corrections starting or ending a return, {} learning, {} confirmations, {} follow-ups ({} decisions with one on offer), {} decisions with a card held, {} with the intake closed, {} with study counted ({} leaving out study of cards not yet due), {} reviews with an assignment",
         total.reviews_guessed,
@@ -603,6 +664,8 @@ fn live_state_with_the_efficiency_table_built_always_equals_a_fresh_build_from_t
         total.efficiency_stale += reached.efficiency_stale;
         total.rebuilt += reached.rebuilt;
         total.early_left_out += reached.early_left_out;
+        total.fits_adopted += reached.fits_adopted;
+        total.fits_card_up += reached.fits_card_up;
         decisions += STEPS_TABLED as u64;
     }
     eprintln!(
@@ -632,4 +695,10 @@ fn live_state_with_the_efficiency_table_built_always_equals_a_fresh_build_from_t
         total.early_left_out
     );
     assert!(total.rebuilt > 0, "stale tables were built again");
+    assert!(
+        total.fits_adopted > 0 && total.fits_card_up > 0,
+        "fits were adopted, and landed while a card was up: {} adopted, {} while a card was up",
+        total.fits_adopted,
+        total.fits_card_up
+    );
 }

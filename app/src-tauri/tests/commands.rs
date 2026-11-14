@@ -1151,6 +1151,7 @@ fn every_setting_goes_from_the_request_to_the_status() {
         ("efficiency_good", serde_json::json!(0.95)),
         ("efficiency_fair", serde_json::json!(0.75)),
         ("efficiency_low", serde_json::json!(0.45)),
+        ("refit_after_reviews", serde_json::json!(250)),
     ];
     let names: Vec<&str> = samples.iter().map(|(name, _)| *name).collect();
     assert_eq!(names, ezber_core::settings::SETTINGS_NAMES);

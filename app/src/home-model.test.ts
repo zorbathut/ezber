@@ -560,3 +560,13 @@ describe("what Home says of the efficiency of work not yet due", () => {
     expect(homeNewCardOffered({ ...nothing, new_available: 0 })).toBe(false);
   });
 });
+
+describe("the refit setting", () => {
+  it("takes the refit setting as a whole number of reviews", () => {
+    const texts = settingsTexts(SETTINGS);
+    expect(texts.refit_after_reviews).toBe("500");
+    expect(settingsParse({ ...texts, refit_after_reviews: "0" }, SETTINGS)).toEqual({ ok: true, request: { refit_after_reviews: 0 } });
+    expect(settingsParse({ ...texts, refit_after_reviews: "250" }, SETTINGS)).toEqual({ ok: true, request: { refit_after_reviews: 250 } });
+    expect(settingsParse({ ...texts, refit_after_reviews: "2.5" }, SETTINGS).ok).toBe(false);
+  });
+});

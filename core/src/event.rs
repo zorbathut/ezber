@@ -393,6 +393,9 @@ pub struct EventSettings {
     pub efficiency_fair: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub efficiency_low: Option<f64>,
+    /// How many new reviews the model must not have seen before the app refits it by itself; 0 for no refits, though a first fit is still made while no fitted model is in use (`model_source::model_refit_due`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refit_after_reviews: Option<u64>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -445,6 +448,34 @@ event_vocabulary!(
     EventModelKind {
         RecallKeepsFalling = "recall-keeps-falling",
         RecallLevelsOff = "recall-levels-off",
+    }
+);
+
+event_vocabulary!(
+    /// Who asked for a fit: the person, by the app's button or the command-line tool, or the app by itself when the refit rule found one due (`model_source::model_refit_due`). Absent from events written before the field existed, which were all asked for.
+    EventModelFitRequest {
+        Asked = "asked",
+        Automatic = "automatic",
+    }
+);
+
+event_vocabulary!(
+    /// Why a refit kept the model in use (`model_source::model_fit_choose`). Absent from events written before the field existed, which were all kept by the margin.
+    EventModelFitKeptReason {
+        /// No fit was better on the same reviews by the margin for its kind.
+        Margin = "margin",
+        /// A fit of the kind whose recall levels off beat a model in use of the kind whose recall keeps falling by the margin, but an automatic refit never makes that change (`model_source::model_fit_choose`).
+        AutomaticKindGuard = "automatic-kind-guard",
+    }
+);
+
+event_vocabulary!(
+    /// By which rule a fit was chosen among its seeds (`model_source::model_fit_choose`). Absent from events written before the field existed, which were all chosen by the loss.
+    EventModelFitChosen {
+        /// The lowest loss, or, against a model in use, the lower loss of the fits that beat it by the margin for their kinds.
+        Loss = "loss",
+        /// An automatic first fit (no fitted model in use): the lowest loss of the kind whose recall keeps falling, over a fit of lower loss whose recall levels off.
+        FirstKind = "first-kind",
     }
 );
 
@@ -522,6 +553,12 @@ pub struct EventModelFit {
     /// Which kind of fit the parameters are, as the writer classified them; absent from events written before the field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<EventModelKind>,
+    /// For a fit (`source` `fit`): who asked for it; absent means asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<EventModelFitRequest>,
+    /// For a fit: by which rule it was chosen among its seeds; absent means by the loss.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen: Option<EventModelFitChosen>,
     /// For a fit adopted over a model in use that was scored on the same reviews: that model and the rule it lost by. Absent when there was none.
     #[serde(
         default,
@@ -599,6 +636,29 @@ event_fields_checked!(EventModelFit, |fit| {
     }
     if let Some(kind) = &fit.kind {
         kind.known()?;
+    }
+    if let Some(request) = &fit.request {
+        request.known()?;
+        if fit.source != EventModelSource::Fit {
+            return Err("only a fit states who asked for it".to_string());
+        }
+    }
+    match &fit.chosen {
+        None | Some(EventModelFitChosen::Loss) => {}
+        Some(EventModelFitChosen::FirstKind) => {
+            if fit.request != Some(EventModelFitRequest::Automatic)
+                || fit.kind != Some(EventModelKind::RecallKeepsFalling)
+            {
+                return Err(
+                    "only an automatic fit whose recall keeps falling is chosen by kind"
+                        .to_string(),
+                );
+            }
+        }
+        Some(chosen @ EventModelFitChosen::Other(_)) => chosen.known()?,
+    }
+    if fit.chosen.is_some() && fit.source != EventModelSource::Fit {
+        return Err("only a fit states how it was chosen".to_string());
     }
     if let Some(replaced) = &fit.replaced {
         replaced.kind.known()?;
@@ -680,6 +740,12 @@ pub struct EventModelFitKept {
     pub training_targets: u64,
     pub training_instances: u64,
     pub data_cutoff_ms: i64,
+    /// Who asked for the refit; absent means asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<EventModelFitRequest>,
+    /// Why the model in use was kept; absent means by the margin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_reason: Option<EventModelFitKeptReason>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -699,18 +765,35 @@ event_fields_checked!(EventModelFitKept, |kept| {
     loss_check(kept.incumbent_loss)?;
     loss_check(kept.best_loss)?;
     margins_check(kept.margin_same_kind, kept.margin_other_kind)?;
-    if margin_beaten(
+    if let Some(request) = &kept.request {
+        request.known()?;
+    }
+    let beaten = margin_beaten(
         kept.best_loss,
         &kept.best_kind,
         kept.incumbent_loss,
         &kept.incumbent_kind,
         kept.margin_same_kind,
         kept.margin_other_kind,
-    ) {
-        return Err(
-            "a fit better by the margin for its kind replaces the model; it is not kept"
-                .to_string(),
-        );
+    );
+    match &kept.kept_reason {
+        None | Some(EventModelFitKeptReason::Margin) if beaten => {
+            return Err(
+                "a fit better by the margin for its kind replaces the model; it is not kept"
+                    .to_string(),
+            );
+        }
+        None | Some(EventModelFitKeptReason::Margin) => {}
+        Some(EventModelFitKeptReason::AutomaticKindGuard) => {
+            if kept.request != Some(EventModelFitRequest::Automatic)
+                || kept.incumbent_kind != EventModelKind::RecallKeepsFalling
+                || kept.best_kind != EventModelKind::RecallLevelsOff
+                || !beaten
+            {
+                return Err("only an automatic refit whose best fit levels off and beat a model in use whose recall keeps falling by the margin is kept by the kind guard".to_string());
+            }
+        }
+        Some(reason @ EventModelFitKeptReason::Other(_)) => reason.known()?,
     }
     crate::model::Model::new(&kept.best_parameters)
         .map(|_| ())

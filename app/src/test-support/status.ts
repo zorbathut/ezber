@@ -16,6 +16,7 @@ export function settingsFixture(): StatusSettings {
     efficiency_good: 0.9,
     efficiency_fair: 0.7,
     efficiency_low: 0.4,
+    refit_after_reviews: 500,
   };
 }
 

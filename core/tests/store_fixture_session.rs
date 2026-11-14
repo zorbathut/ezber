@@ -12,6 +12,7 @@
 //! - `tests/fixtures/store-v1-session9/` was written by `store_fixture_v1_session9_write` below, by the version that offers every card not yet due by itself, in three tiers, and tells the three lowest levels apart: settings with no new cards by themselves; every card of a 13-card deck failed and its return passed but for three passed at once, and two new cards asked for and passed at first sight through their first day (all five of the guessable kind); two days later, settings putting the efficiency cut-offs among the cards' own and a minimum the early work reaches, then one sitting: the early cards highest efficiency first, records with each of the levels 4 to 1 as the early work runs down, the band minutes and the card's efficiency; then, when one comes on offer, a guessable card with its efficiency; then the re-show gap changed, so that the table is stale, and one more card not due, with no estimate.
 //! - `tests/fixtures/store-v1-session10/` was written by `store_fixture_v1_session10_write` below, by the version whose intake does not count reviews of cards not yet due toward the day's target, and whose records say so (`intake_study`): settings with no new cards by themselves and nine learned cards long overdue, reviewed; a month on, all nine not yet due, and a target with room for one first day; then one sitting: a new card failed, cards not yet due while it waits out its re-show gap, its re-show passed, and at once a second new card, which the early reviews, had they counted, would have held back.
 //! - `tests/fixtures/store-v1-session11/` was written by `store_fixture_v1_session11_write` below, by the version whose reading while reviewing has no minimum, and whose records name the minimum each was read against (`amount_min`): settings with no new cards by themselves and the efficiency table built; every card of a 13-card deck long overdue, all but three failed and their returns passed; two days and more later, as soon as two or more cards are due, efficiency cut-offs between the highest efficiencies of the cards not yet due; then one sitting: the due cards, a good time to the last though far under the minimum the reading to start applies, then the cards not yet due, the level falling a step with each down to stop.
+//! - `tests/fixtures/store-v1-session12/` was written by `store_fixture_v1_session12_write` below, by the version that fits as a job off the session and by itself, and records who asked for each fit (`request`), by which rule it was chosen (`chosen`) and why a refit kept the model (`kept_reason`): no model; an automatic first fit of two seeds, one trained (its recall levels off) and one standing in with the research frozen file's parameters (its recall keeps falling, at a higher loss), adopted by kind; an automatic refit whose best fit levels off and beats it, kept by the kind guard; the same fit asked for, adopted by the loss; settings refitting after two reviews; two reviews; an automatic refit kept by the margin.
 //!
 //! A writer function is kept only as a record of how its fixture was made. The checked-in fixture is the truth: a writer run by a later version writes something different (other APIs, other fields), so it is never rerun to "update" a fixture, and it is not expected to reproduce one.
 
@@ -72,6 +73,10 @@ fn fixture10_dir() -> PathBuf {
 
 fn fixture11_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/store-v1-session11")
+}
+
+fn fixture12_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/store-v1-session12")
 }
 
 fn fixture8_dir() -> PathBuf {
@@ -2287,6 +2292,167 @@ fn store_fixture_v1_session11_write() {
     std::fs::create_dir_all(&data_out).unwrap();
     std::fs::copy(&paths.log, data_out.join("ezber.db")).unwrap();
     // This collection has no media folder, so the store has no media.
+    for dir in ["snapshots", "media-manifests"] {
+        copy_dir(&scene.scene.data.join(dir), &data_out.join(dir));
+    }
+    assert!(!scene.scene.data.join("media").exists());
+    std::fs::write(out.join("events.jsonl"), exported).unwrap();
+}
+
+#[test]
+fn store_fixture_v1_session12_loads() {
+    use ezber_core::event::{EventModelFitChosen, EventModelFitKeptReason, EventModelFitRequest};
+    use ezber_core::model_source::ModelRefitDue;
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    copy_dir(&fixture12_dir().join("data"), &data);
+    let store = store_open_mode(&data, StoreOpenMode::Existing).expect("the fixture loads");
+    let events = store.events().unwrap();
+    /// A fit's request and rule of choice, or a kept refit's request and reason.
+    #[derive(Debug, PartialEq)]
+    enum Fit {
+        Adopted(Option<EventModelFitRequest>, Option<EventModelFitChosen>),
+        Kept(
+            Option<EventModelFitRequest>,
+            Option<EventModelFitKeptReason>,
+        ),
+    }
+    let fits: Vec<Fit> = events
+        .iter()
+        .filter_map(|event| match event.body().unwrap() {
+            EventBody::ModelFit(fit) => {
+                assert!(fit.extra.is_empty());
+                assert_eq!(fit.source, EventModelSource::Fit);
+                Some(Fit::Adopted(fit.request, fit.chosen))
+            }
+            EventBody::ModelFitKept(kept) => {
+                assert!(kept.extra.is_empty());
+                Some(Fit::Kept(kept.request, kept.kept_reason))
+            }
+            _ => None,
+        })
+        .collect();
+    use EventModelFitChosen::{FirstKind, Loss};
+    use EventModelFitKeptReason::{AutomaticKindGuard, Margin};
+    use EventModelFitRequest::{Asked, Automatic};
+    assert_eq!(
+        fits,
+        [
+            Fit::Adopted(Some(Automatic), Some(FirstKind)),
+            Fit::Kept(Some(Automatic), Some(AutomaticKindGuard)),
+            Fit::Adopted(Some(Asked), Some(Loss)),
+            Fit::Kept(Some(Automatic), Some(Margin)),
+        ]
+    );
+    let mut exported = Vec::new();
+    event_export_jsonl(&events, &mut exported).unwrap();
+    let expected = std::fs::read_to_string(fixture12_dir().join("events.jsonl")).unwrap();
+    assert_eq!(String::from_utf8(exported).unwrap(), expected);
+    let mut session = Session::new(store, MediaBase::new(SESSION_MEDIA_BASE).unwrap());
+    let status = session.status().unwrap();
+    assert!(status.events_unreadable.is_empty() && status.settings_unusable.is_empty());
+    assert_eq!(status.settings.refit_after_reviews, 2);
+    // The last attempt kept the model after both reviews: nothing it has not seen, and the model in use has not seen the two.
+    assert_eq!(status.refit.reviews_since, 0);
+    assert_eq!(status.refit.due, ModelRefitDue::NotDue);
+    assert_eq!(status.model.unwrap().reviews_after_cutoff, 2);
+    assert_eq!(session.live_verify().unwrap(), Vec::<String>::new());
+    session.review_next().unwrap();
+    drop(session);
+    // Every review's record worked out again from the log before it.
+    let rebuilt = support::records_rebuilt_check(&data, &events, None, &mut Default::default());
+    assert_eq!(rebuilt.len(), 2);
+}
+
+/// Wrote the twelfth fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p ezber-core --test store_fixture_session -- --ignored store_fixture_v1_session12_write`). Kept as a record of how it was made (see the module documentation).
+#[test]
+#[ignore]
+fn store_fixture_v1_session12_write() {
+    use ezber_core::model_source::ModelFitRequest;
+    use ezber_core::session::SessionFitStored;
+    let out = PathBuf::from(
+        std::env::var("EZBER_FIXTURE_OUT").expect("set EZBER_FIXTURE_OUT to an empty directory"),
+    );
+    assert!(
+        dir_names(&out).is_empty(),
+        "EZBER_FIXTURE_OUT must be empty or absent"
+    );
+    let scene = SessionScene::with_fixture(&support::AnkiFixture::trainable());
+    let mut session = scene.session_bare();
+    session.anki_import(&scene.scene.collection).unwrap();
+    session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
+    let threads = std::num::NonZeroUsize::new(2).unwrap();
+    let seeds = [1, 2];
+    let stored = |session: &mut Session, run| match session.model_fit_store(run).unwrap() {
+        SessionFitStored::Written(fitted) => fitted.adopted,
+        SessionFitStored::OutOfDate(why) => panic!("out of date: {why:?}"),
+    };
+    let fit = |session: &mut Session, request| {
+        let job = session.model_fit_job(&seeds, request).unwrap();
+        stored(session, job.run(threads).unwrap())
+    };
+    // The first fit: seed 1 trained, seed 2 standing in with the research frozen file's parameters, whose recall keeps falling.
+    let frozen: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../research/frozen/owner-2026-11-10.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let falling: Vec<f32> =
+        serde_json::from_value(frozen["conditions"]["C4"]["parameters"].clone()).unwrap();
+    let job = session
+        .model_fit_job(&seeds, ModelFitRequest::Automatic)
+        .unwrap();
+    let run = job
+        .run_with(threads, |items, seed| match seed {
+            1 => ezber_core::model::model_fit(items, 1),
+            _ => Ok(ezber_core::model::ModelFit {
+                parameters: falling.clone(),
+                fallback: ezber_core::model::ModelFallback::None,
+            }),
+        })
+        .unwrap();
+    assert!(stored(&mut session, run), "adopted by kind");
+    assert!(
+        !fit(&mut session, ModelFitRequest::Automatic),
+        "kept by the kind guard"
+    );
+    assert!(
+        fit(&mut session, ModelFitRequest::Asked),
+        "adopted when asked"
+    );
+    session
+        .settings_set(&ezber_core::settings::SettingsChange {
+            refit_after_reviews: Some(2),
+            ..Default::default()
+        })
+        .unwrap();
+    for grade in [Grade::Good, Grade::Again] {
+        let SessionNext::Presented(_) = session.review_next().unwrap() else {
+            panic!("a card is up")
+        };
+        session.review_shown(1).unwrap();
+        session
+            .review_reveal(EventRevealButton::Show, 2, Vec::new())
+            .unwrap();
+        session
+            .review_grade(grade, false, 3, 4, Vec::new())
+            .unwrap();
+        scene.clock.advance(86_400_000);
+    }
+    assert!(
+        !fit(&mut session, ModelFitRequest::Automatic),
+        "kept by the margin"
+    );
+    let store = session.into_store();
+    let mut exported = Vec::new();
+    event_export_jsonl(&store.events().unwrap(), &mut exported).unwrap();
+    drop(store);
+    let paths = StorePaths::new(&scene.scene.data);
+    let data_out = out.join("data");
+    std::fs::create_dir_all(&data_out).unwrap();
+    std::fs::copy(&paths.log, data_out.join("ezber.db")).unwrap();
     for dir in ["snapshots", "media-manifests"] {
         copy_dir(&scene.scene.data.join(dir), &data_out.join(dir));
     }

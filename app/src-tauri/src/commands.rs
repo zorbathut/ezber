@@ -658,6 +658,7 @@ fn status_of(
             efficiency_good: status.settings.efficiency_good,
             efficiency_fair: status.settings.efficiency_fair,
             efficiency_low: status.settings.efficiency_low,
+            refit_after_reviews: status.settings.refit_after_reviews,
             scheduler_event_id: status.settings.scheduler_event_id,
             indicator_event_id: status.settings.indicator_event_id,
         },
@@ -800,6 +801,7 @@ pub fn settings_set(
         efficiency_good: request.efficiency_good,
         efficiency_fair: request.efficiency_fair,
         efficiency_low: request.efficiency_low,
+        refit_after_reviews: request.refit_after_reviews,
     })?;
     Ok(written(&mut locked, outcome))
 }

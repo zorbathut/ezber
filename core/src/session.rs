@@ -17,6 +17,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroUsize;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::anki_index::IndexMedia;
 use crate::anki_read::{ANKI_CARD_KIND_NEW, AnkiCard};
@@ -39,13 +41,13 @@ use crate::event::{
     EVENT_CANDIDATES_TIER_MAX, EVENT_NEW_NEXT_MAX, EventAssignmentArm, EventAssignmentExperiment,
     EventCardContent, EventEfficiencyReference, EventFocusLapse, EventImport, EventIndicatorLevel,
     EventIndicatorMinimum, EventIndicatorReference, EventLearningConfirm, EventModelFit,
-    EventModelFitKept, EventPayload, EventResponseMode, EventRevealButton, EventReview,
-    EventReviewAbandoned, EventReviewCorrection, EventSchedulerAnomaly, EventSchedulerAnomalyKind,
-    EventSchedulerAssignment, EventSchedulerCandidate, EventSchedulerDueOrder,
-    EventSchedulerEfficiency, EventSchedulerExcluded, EventSchedulerIndicator,
-    EventSchedulerIntakeStudy, EventSchedulerNewCard, EventSchedulerOfferedCounts,
-    EventSchedulerPick, EventSchedulerReason, EventSchedulerRecord, card_id_anki,
-    card_id_anki_parse,
+    EventModelFitKept, EventModelSource, EventPayload, EventResponseMode, EventRevealButton,
+    EventReview, EventReviewAbandoned, EventReviewCorrection, EventSchedulerAnomaly,
+    EventSchedulerAnomalyKind, EventSchedulerAssignment, EventSchedulerCandidate,
+    EventSchedulerDueOrder, EventSchedulerEfficiency, EventSchedulerExcluded,
+    EventSchedulerIndicator, EventSchedulerIntakeStudy, EventSchedulerNewCard,
+    EventSchedulerOfferedCounts, EventSchedulerPick, EventSchedulerReason, EventSchedulerRecord,
+    card_id_anki, card_id_anki_parse,
 };
 use crate::event_ledger::{EventLedger, LedgerEntry, LedgerUnreadable};
 use crate::history::{Grade, HistoryInForce, HistoryInstance, HistoryLearning};
@@ -56,11 +58,15 @@ use crate::indicator::{
     IndicatorSettings, indicator_crossing, indicator_read, indicator_reference,
 };
 use crate::media::MediaResolver;
-use crate::model::{MODEL_DAY_MS, Model, ModelCrossing, ModelFitBest, ModelState, model_fit};
+use crate::model::{
+    MODEL_DAY_MS, MODEL_FIT_SEEDS_MAX, Model, ModelCrossing, ModelError, ModelFit, ModelFitBest,
+    ModelItems, ModelState, model_fit,
+};
 use crate::model_fingerprint::{ModelChange, ModelFingerprint, model_change, model_fingerprint};
 use crate::model_source::{
-    ModelFitEvent, ModelFitIncumbent, ModelInUse, model_default_event, model_fit_decide,
-    model_fit_incumbent, model_fit_items, model_frozen_event, reviews_after,
+    ModelFitDecided, ModelFitEvent, ModelFitIncumbent, ModelFitRequest, ModelInUse, ModelRefitDue,
+    ModelRefitInput, ModelRefitSince, import_rows_changed, model_default_event, model_fit_decide,
+    model_fit_incumbent, model_fit_items, model_frozen_event, model_refit_due, reviews_after,
 };
 use crate::scheduler::{
     SCHEDULER_AHEAD_RECALL_MAX, SCHEDULER_CONFIRM_ARM_PROBABILITY, SCHEDULER_LAPSE_RETURN_MS,
@@ -1392,6 +1398,8 @@ pub struct SessionStatus {
     pub events_unreadable: Vec<LedgerUnreadable>,
     /// Where the efficiency table for the model and settings in use stands; None with no model in use.
     pub efficiency: Option<SessionEfficiency>,
+    /// Where the model stands against the rule for fitting it automatically.
+    pub refit: SessionModelRefit,
 }
 
 /// The efficiency table for the model and settings in use: what it is keyed by, and where it stands.
@@ -1429,6 +1437,167 @@ pub enum SessionEfficiencyStored {
     Kept,
     /// Not kept: it was built for a model or settings no longer in use.
     OutOfDate,
+}
+
+/// What a fit takes (`Session::model_fit_job`): the histories, the model in use to weigh it against, and what its fingerprints are worked out over, all owned, so that `run` needs neither the session nor its lock.
+pub struct SessionFitJob {
+    pub request: ModelFitRequest,
+    seeds: Vec<u64>,
+    runs: Vec<HistoryInstance>,
+    items: ModelItems,
+    in_use: Option<ModelInUse>,
+    /// The latest import when the job was taken.
+    import_seq: Option<i64>,
+    /// The fingerprints' threshold, cards (the eligible cards' open runs) and moment: as when the job was taken.
+    threshold: f32,
+    current: Vec<HistoryInstance>,
+    now_ms: i64,
+    cards_excluded: Vec<CardProblem>,
+    seeds_done: Arc<AtomicUsize>,
+}
+
+impl SessionFitJob {
+    pub fn seeds(&self) -> &[u64] {
+        &self.seeds
+    }
+
+    /// How many seeds' fits have ended so far, counted as `run` goes: for showing progress from another thread.
+    pub fn seeds_done(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.seeds_done)
+    }
+
+    /// Fits every seed on up to `threads` threads and decides: 40 seeds on the owner's history took 1.4 seconds on 8 threads in a release build (2026-11-14).
+    pub fn run(&self, threads: NonZeroUsize) -> Result<SessionFitRun, Error> {
+        self.run_with(threads, model_fit)
+    }
+
+    /// `run` with `fit` in place of the library's training, as a test seam: a real fit takes seconds even on a small history.
+    #[doc(hidden)]
+    pub fn run_with(
+        &self,
+        threads: NonZeroUsize,
+        fit: impl Fn(&ModelItems, u64) -> Result<ModelFit, ModelError> + Sync,
+    ) -> Result<SessionFitRun, Error> {
+        let incumbent = self
+            .in_use
+            .as_ref()
+            .map(|in_use| model_fit_incumbent(&self.items, in_use));
+        let counted = |items: &ModelItems, seed: u64| {
+            let fitted = fit(items, seed);
+            self.seeds_done.fetch_add(1, Ordering::Relaxed);
+            fitted
+        };
+        let decided = model_fit_decide(
+            &self.runs,
+            &self.items,
+            &self.seeds,
+            threads,
+            incumbent,
+            self.request,
+            counted,
+        )?;
+        let fingerprint_fit =
+            model_fingerprint(&decided.model, self.threshold, &self.current, self.now_ms).map_err(
+                |error| Error::Internal(format!("the chosen fit has no fingerprint: {error}")),
+            )?;
+        let fingerprint_in_use = self.in_use.as_ref().map(|in_use| {
+            model_fingerprint(&in_use.model, self.threshold, &self.current, self.now_ms)
+                .map_err(|error| error.to_string())
+        });
+        let change = fingerprint_in_use
+            .as_ref()
+            .and_then(|before| before.as_ref().ok())
+            .map(|before| model_change(before, &fingerprint_fit));
+        Ok(SessionFitRun {
+            in_use_event_id: self
+                .in_use
+                .as_ref()
+                .map(|in_use| in_use.entry.event_id.clone()),
+            import_seq: self.import_seq,
+            decided,
+            fingerprint_fit,
+            fingerprint_in_use,
+            change,
+            cards_excluded: self.cards_excluded.clone(),
+        })
+    }
+}
+
+/// A fit made from a `SessionFitJob`, for `Session::model_fit_store`.
+#[derive(Clone, Debug)]
+pub struct SessionFitRun {
+    in_use_event_id: Option<String>,
+    import_seq: Option<i64>,
+    decided: ModelFitDecided,
+    fingerprint_fit: ModelFingerprint,
+    fingerprint_in_use: Option<Result<ModelFingerprint, String>>,
+    change: Option<ModelChange>,
+    cards_excluded: Vec<CardProblem>,
+}
+
+/// Why a fit was not stored: what changed since its job was taken. Reviews, corrections and handovers since do not make a job out of date: the fit and the model in use were weighed on the same histories, which is what the choice needs, and the event's data cutoff marks what the fit saw, so the reviews after it count toward the next refit (`model_source::model_refit_due`). A change of model makes the weighing moot, and an import can change thousands of Anki's rows at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionFitOutOfDate {
+    /// Another model became the model in use (or the model in use was replaced by one loaded or fitted elsewhere).
+    ModelChanged,
+    /// An import changed rows of Anki's review log.
+    HistoryImported,
+}
+
+/// What became of a fit given to `Session::model_fit_store`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SessionFitStored {
+    /// Recorded: the model in use replaced (`adopted`) or kept.
+    Written(Box<SessionFitted>),
+    /// Not recorded: the job was out of date.
+    OutOfDate(SessionFitOutOfDate),
+}
+
+/// Where the model stands against the rule for fitting it automatically.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionModelRefit {
+    /// The last fit attempt, or the model's load if there was none since; None when the log has neither.
+    pub since: Option<ModelRefitSince>,
+    pub reviews_since: u64,
+    pub rows_changed_since: u64,
+    pub refit_after_reviews: u64,
+    pub due: ModelRefitDue,
+}
+
+/// The refit rule over `ledger` and the cards' history inputs.
+fn model_refit_of(ledger: &EventLedger, inputs: &BTreeMap<i64, CardInputs>) -> SessionModelRefit {
+    let since = ModelRefitSince::latest(ledger);
+    let (instances, _) = fit_instances(inputs);
+    let (_, items) = model_fit_items(&instances);
+    let reviews_since = reviews_after(
+        inputs,
+        since.as_ref().and_then(|since| since.data_cutoff_ms),
+    );
+    let rows_changed_since = ledger
+        .imports
+        .iter()
+        .filter(|import| since.as_ref().is_none_or(|since| import.seq > since.seq))
+        .map(|import| import_rows_changed(&import.payload))
+        .sum();
+    let refit_after_reviews = Settings::current(ledger).refit_after_reviews;
+    let due = model_refit_due(
+        &ModelRefitInput {
+            model: ModelInUse::latest(ledger)
+                .is_some_and(|in_use| in_use.entry.payload.source != EventModelSource::Default)
+                || since.as_ref().is_some_and(|since| since.fit),
+            enough: items.fit_enough(),
+            reviews_since,
+            rows_changed_since,
+        },
+        refit_after_reviews,
+    );
+    SessionModelRefit {
+        since,
+        reviews_since,
+        rows_changed_since,
+        refit_after_reviews,
+        due,
+    }
 }
 
 pub struct Session {
@@ -1705,50 +1874,95 @@ impl Session {
         self.append_rebuilding(&event)
     }
 
-    /// Fits the model to every usable card history (Anki's and Ezber's) with each of `seeds`, on up to `threads` threads, and makes the best fit the model in use unless the model in use does as well on the same reviews (see `model_source::model_fit_decide`); that outcome is recorded too. Refused, writing nothing, when every seed falls back to the library's defaults (`ErrorUser::FitFallback`).
+    /// Fits the model to every usable card history (Anki's and Ezber's) with each of `seeds`, on up to `threads` threads, and makes the best fit the model in use unless the model in use does as well on the same reviews (see `model_source::model_fit_decide`); that outcome is recorded too. Refused, writing nothing, when every seed falls back to the library's defaults (`ErrorUser::FitFallback`). A fit asked for: `model_fit_job`, `SessionFitJob::run` and `model_fit_store` in one call.
     pub fn model_fit(
         &mut self,
         seeds: &[u64],
         threads: NonZeroUsize,
     ) -> Result<SessionFitted, Error> {
+        let job = self.model_fit_job(seeds, ModelFitRequest::Asked)?;
+        let run = job.run(threads)?;
+        match self.model_fit_store(run)? {
+            SessionFitStored::Written(fitted) => Ok(*fitted),
+            SessionFitStored::OutOfDate(why) => Err(Error::Internal(format!(
+                "a fit made under the session's lock was out of date: {why:?}"
+            ))),
+        }
+    }
+
+    /// What a fit of every usable card history with each of `seeds` takes, for `SessionFitJob::run` on any thread without the session; `model_fit_store` then records the outcome. Refused, before anything is fitted, for seeds `model::model_fit_best` refuses.
+    pub fn model_fit_job(
+        &mut self,
+        seeds: &[u64],
+        request: ModelFitRequest,
+    ) -> Result<SessionFitJob, Error> {
+        if seeds.is_empty() || seeds.len() as u64 > MODEL_FIT_SEEDS_MAX {
+            return Err(ErrorUser::FitSeeds {
+                detail: format!(
+                    "{} seeds; a fit tries 1 to {MODEL_FIT_SEEDS_MAX}",
+                    seeds.len()
+                ),
+            }
+            .into());
+        }
         let now_ms = self.store.now().time_ms;
         let collected = collection_inputs(&mut self.store)?;
         let (instances, cards_excluded) = fit_instances(&collected.inputs.cards);
         let (runs, items) = model_fit_items(&instances);
-        let in_use = ModelInUse::latest(&collected.ledger);
-        let incumbent = in_use
-            .as_ref()
-            .map(|in_use| model_fit_incumbent(&items, in_use));
-        let decided = model_fit_decide(&runs, &items, seeds, threads, incumbent, model_fit)?;
-        let threshold = Settings::current(&collected.ledger).recall_threshold;
         let eligibility = cards_eligibility(self.store.index()?, &collected.ledger)?;
-        let current = eligible_current(&eligibility, &collected.inputs.cards);
-        let fingerprint_fit = model_fingerprint(&decided.model, threshold, &current, now_ms)
-            .map_err(|error| {
-                Error::Internal(format!("the chosen fit has no fingerprint: {error}"))
-            })?;
-        let fingerprint_in_use = in_use.as_ref().map(|in_use| {
-            model_fingerprint(&in_use.model, threshold, &current, now_ms)
-                .map_err(|error| error.to_string())
-        });
-        let change = fingerprint_in_use
-            .as_ref()
-            .and_then(|before| before.as_ref().ok())
-            .map(|before| model_change(before, &fingerprint_fit));
-        let (written, adopted) = match &decided.event {
+        Ok(SessionFitJob {
+            request,
+            seeds: seeds.to_vec(),
+            runs,
+            items,
+            in_use: ModelInUse::latest(&collected.ledger),
+            import_seq: collected.ledger.import_latest().map(|import| import.seq),
+            threshold: Settings::current(&collected.ledger).recall_threshold,
+            current: eligible_current(&eligibility, &collected.inputs.cards),
+            now_ms,
+            cards_excluded,
+            seeds_done: Arc::new(AtomicUsize::new(0)),
+        })
+    }
+
+    /// Records the outcome of a fit made on another thread, unless the job it was made from is out of date (`SessionFitOutOfDate`), which writes nothing: the event `model_fit` would have written for the same job, the new model's `model-fit` or the `model-fit-kept` keeping the model in use.
+    pub fn model_fit_store(&mut self, run: SessionFitRun) -> Result<SessionFitStored, Error> {
+        let ledger = self.store.ledger()?;
+        let in_use = ModelInUse::latest(&ledger).map(|in_use| in_use.entry.event_id);
+        if in_use != run.in_use_event_id {
+            // An expected race: the model in use changed while the fit ran, so the fit was weighed against a model no longer in use.
+            return Ok(SessionFitStored::OutOfDate(
+                SessionFitOutOfDate::ModelChanged,
+            ));
+        }
+        if ledger.imports.iter().any(|import| {
+            Some(import.seq) > run.import_seq && import_rows_changed(&import.payload) > 0
+        }) {
+            // An expected race: an import changed Anki's history while the fit ran, so it was fitted, and the model in use scored, on a history that is no longer the store's.
+            return Ok(SessionFitStored::OutOfDate(
+                SessionFitOutOfDate::HistoryImported,
+            ));
+        }
+        let (written, adopted) = match &run.decided.event {
             ModelFitEvent::Adopted(event) => (self.append_rebuilding(event)?, true),
             ModelFitEvent::Kept(event) => (self.append_rebuilding(event)?, false),
         };
-        Ok(SessionFitted {
+        Ok(SessionFitStored::Written(Box::new(SessionFitted {
             written,
             adopted,
-            best: decided.best,
-            incumbent: decided.incumbent,
-            fingerprint_fit,
-            fingerprint_in_use,
-            change,
-            cards_excluded,
-        })
+            best: run.decided.best,
+            incumbent: run.decided.incumbent,
+            fingerprint_fit: run.fingerprint_fit,
+            fingerprint_in_use: run.fingerprint_in_use,
+            change: run.change,
+            cards_excluded: run.cards_excluded,
+        })))
+    }
+
+    /// Where the model stands against the rule for fitting it automatically (`model_source::model_refit_due`), with what the rule read.
+    pub fn model_refit(&mut self) -> Result<SessionModelRefit, Error> {
+        let collected = collection_inputs(&mut self.store)?;
+        Ok(model_refit_of(&collected.ledger, &collected.inputs.cards))
     }
 
     /// Makes the library's default FSRS-7 parameters the model in use, for a collection with too little data to fit.
@@ -2041,6 +2255,7 @@ impl Session {
                 .sum(),
             events_unknown: ledger.unknown,
             events_unreadable: ledger.unreadable.clone(),
+            refit: model_refit_of(ledger, &collected.inputs.cards),
             conflicts: collected.conflicts,
             efficiency,
         })

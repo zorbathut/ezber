@@ -72,6 +72,11 @@ const SETTINGS_GROUPS: readonly { readonly group: SettingsGroup; readonly headin
     heading: "Efficiency cut-offs (the model's estimate, relative to a review at the threshold)",
     note: "Once the model's estimate is ready, they tell the three levels below a good time apart.",
   },
+  {
+    group: "model",
+    heading: "Model",
+    note: "The app refits by itself once the last fit attempt has not seen this many reviews, or imports changed this many rows of Anki's history; a refit that ends during a sitting is put in use when Home is next shown. At 0 it still makes a first fit while there is none, or only the library's defaults.",
+  },
 ];
 
 function settingsSave(): void {

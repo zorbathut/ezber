@@ -122,7 +122,8 @@ fn settings_json() -> Value {
     json!({
         "recall_threshold": 0.9, "reshow_gap_ms": 30000, "learning_confirm": "10m",
         "amount_min_minutes": 2.5, "amount_max_minutes": 30.0, "urgent_reference_multiple": 1.5,
-        "daily_target_minutes": 20.0, "efficiency_good": 0.9, "efficiency_fair": 0.7, "efficiency_low": 0.4
+        "daily_target_minutes": 20.0, "efficiency_good": 0.9, "efficiency_fair": 0.7, "efficiency_low": 0.4,
+        "refit_after_reviews": 500
     })
 }
 
@@ -662,6 +663,10 @@ fn every_field_of_the_first_version_is_required_unless_absence_means_something()
         "efficiency_fair",
         "efficiency_low",
         "learning_confirm",
+        "refit_after_reviews",
+        "request",
+        "kept_reason",
+        "chosen",
     ];
     for (kind, json) in every_kind() {
         for field in json.as_object().unwrap().keys() {
@@ -994,7 +999,7 @@ fn settings_numbers_read_back_as_the_same_f32() {
     assert_eq!(settings.recall_threshold, 0.9f32);
     assert_eq!(
         event_payload_write(&settings).unwrap(),
-        r#"{"recall_threshold":0.9,"reshow_gap_ms":30000,"learning_confirm":"10m","amount_min_minutes":2.5,"amount_max_minutes":30.0,"urgent_reference_multiple":1.5,"daily_target_minutes":20.0,"efficiency_good":0.9,"efficiency_fair":0.7,"efficiency_low":0.4}"#
+        r#"{"recall_threshold":0.9,"reshow_gap_ms":30000,"learning_confirm":"10m","amount_min_minutes":2.5,"amount_max_minutes":30.0,"urgent_reference_multiple":1.5,"daily_target_minutes":20.0,"efficiency_good":0.9,"efficiency_fair":0.7,"efficiency_low":0.4,"refit_after_reviews":500}"#
     );
     // Typed numbers are checked by type only: a gap no version would write still loads.
     assert!(
@@ -1084,6 +1089,7 @@ fn events_written_before_the_reasons_marks_and_new_settings_load_with_them_absen
         "efficiency_good",
         "efficiency_fair",
         "efficiency_low",
+        "refit_after_reviews",
     ] {
         let mut partial = settings_json();
         partial.as_object_mut().unwrap().remove(field);
@@ -2587,4 +2593,142 @@ fn a_record_s_decimals_read_back_exactly() {
         );
         assert_eq!(ezber_core::event::event_payload_write(&read).unwrap(), text);
     }
+}
+
+#[test]
+fn who_asked_for_a_fit_and_why_a_refit_kept_the_model_round_trip_absent_known_and_unknown() {
+    use ezber_core::event::{EventModelFitKept, EventModelFitKeptReason, EventModelFitRequest};
+    // Absent: an event written before the fields existed loads, and our writer accepts it.
+    let kept = model_fit_kept_json();
+    let fitted = model_fit_fitted_json();
+    assert!(written_ok(EventModelFitKept::KIND, &kept));
+    assert!(written_ok(EventModelFit::KIND, &fitted));
+    let EventBody::ModelFitKept(parsed) =
+        EventBody::parse(EventModelFitKept::KIND, &kept.to_string()).unwrap()
+    else {
+        panic!("a kept refit")
+    };
+    assert_eq!((parsed.request, parsed.kept_reason), (None, None));
+    // Each word this version knows, written back unchanged.
+    for request in EventModelFitRequest::WORDS {
+        let mut with = fitted.clone();
+        with["request"] = json!(request);
+        assert!(written_ok(EventModelFit::KIND, &with), "{request}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&rewrite(EventModelFit::KIND, &with.to_string()))
+                .unwrap(),
+            with
+        );
+    }
+    let mut margin = kept.clone();
+    margin["request"] = json!("asked");
+    margin["kept_reason"] = json!("margin");
+    assert!(written_ok(EventModelFitKept::KIND, &margin));
+    // A word a later version wrote loads and is kept as written, and our writer refuses it.
+    let mut later = kept.clone();
+    later["request"] = json!("scheduled");
+    later["kept_reason"] = json!("owner-veto");
+    assert_eq!(
+        serde_json::from_str::<Value>(&rewrite(EventModelFitKept::KIND, &later.to_string()))
+            .unwrap(),
+        later
+    );
+    let EventBody::ModelFitKept(parsed) =
+        EventBody::parse(EventModelFitKept::KIND, &later.to_string()).unwrap()
+    else {
+        panic!("a kept refit")
+    };
+    assert_eq!(
+        parsed.request,
+        Some(EventModelFitRequest::Other("scheduled".to_string()))
+    );
+    assert_eq!(
+        parsed.kept_reason,
+        Some(EventModelFitKeptReason::Other("owner-veto".to_string()))
+    );
+    for (field, word) in [("request", "scheduled"), ("kept_reason", "owner-veto")] {
+        let mut one = kept.clone();
+        one[field] = json!(word);
+        writer_refuses(EventModelFitKept::KIND, one);
+    }
+    let mut fit_later = fitted.clone();
+    fit_later["request"] = json!("scheduled");
+    writer_refuses(EventModelFit::KIND, fit_later);
+    // Only a fit states who asked for it.
+    let mut frozen = model_fit_json();
+    frozen["request"] = json!("asked");
+    writer_refuses(EventModelFit::KIND, frozen);
+}
+
+#[test]
+fn a_refit_kept_by_the_kind_guard_is_automatic_and_kept_a_levelling_off_fit_from_a_falling_model() {
+    use ezber_core::event::EventModelFitKept;
+    // A best fit of the levelling-off kind beating a model in use whose recall keeps falling by the margin for another kind.
+    let mut guarded = model_fit_kept_json();
+    guarded["incumbent_kind"] = json!("recall-keeps-falling");
+    guarded["best_kind"] = json!("recall-levels-off");
+    guarded["incumbent_loss"] = json!(0.53);
+    guarded["best_loss"] = json!(0.52);
+    guarded["request"] = json!("automatic");
+    guarded["kept_reason"] = json!("automatic-kind-guard");
+    assert!(written_ok(EventModelFitKept::KIND, &guarded));
+    // Kept by the margin, the same event is refused: the fit beat it.
+    let mut margin = guarded.clone();
+    margin["kept_reason"] = json!("margin");
+    writer_refuses(EventModelFitKept::KIND, margin.clone());
+    margin.as_object_mut().unwrap().remove("kept_reason");
+    writer_refuses(EventModelFitKept::KIND, margin);
+    for (field, value) in [
+        ("request", json!("asked")),
+        ("incumbent_kind", json!("recall-levels-off")),
+        ("best_kind", json!("recall-keeps-falling")),
+        // Not better by the margin: kept by the margin, not the guard.
+        ("best_loss", json!(0.529)),
+    ] {
+        let mut wrong = guarded.clone();
+        wrong[field] = value;
+        writer_refuses(EventModelFitKept::KIND, wrong);
+    }
+    let mut no_request = guarded.clone();
+    no_request.as_object_mut().unwrap().remove("request");
+    writer_refuses(EventModelFitKept::KIND, no_request);
+}
+
+#[test]
+fn a_fit_chosen_by_kind_is_an_automatic_one_whose_recall_keeps_falling() {
+    let fitted = model_fit_fitted_json();
+    let mut by_loss = fitted.clone();
+    by_loss["chosen"] = json!("loss");
+    assert!(written_ok(EventModelFit::KIND, &by_loss));
+    let mut by_kind = fitted.clone();
+    by_kind["chosen"] = json!("first-kind");
+    by_kind["request"] = json!("automatic");
+    assert!(written_ok(EventModelFit::KIND, &by_kind));
+    assert_eq!(
+        serde_json::from_str::<Value>(&rewrite(EventModelFit::KIND, &by_kind.to_string())).unwrap(),
+        by_kind
+    );
+    // Asked for, absent who asked, or of the levelling-off kind: refused.
+    for (field, value) in [
+        ("request", json!("asked")),
+        ("kind", json!("recall-levels-off")),
+    ] {
+        let mut wrong = by_kind.clone();
+        wrong[field] = value;
+        writer_refuses(EventModelFit::KIND, wrong);
+    }
+    let mut unasked = by_kind.clone();
+    unasked.as_object_mut().unwrap().remove("request");
+    writer_refuses(EventModelFit::KIND, unasked);
+    // A word a later version wrote loads as written, and our writer refuses it; only a fit states how it was chosen.
+    let mut later = fitted.clone();
+    later["chosen"] = json!("owner-pick");
+    assert_eq!(
+        serde_json::from_str::<Value>(&rewrite(EventModelFit::KIND, &later.to_string())).unwrap(),
+        later
+    );
+    writer_refuses(EventModelFit::KIND, later);
+    let mut frozen = model_fit_json();
+    frozen["chosen"] = json!("loss");
+    writer_refuses(EventModelFit::KIND, frozen);
 }
