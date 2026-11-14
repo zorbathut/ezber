@@ -12,6 +12,8 @@
 //
 // Script `autofit`: the app's first fit by itself, on a scratch copy of a store with that history imported and no model (the same scene, imported and handed over, no model loaded). Home saying the model is being fitted for the first time (on the scene's small history the fit may land before Home's first reading, and the script says so); Home once it has landed, with a model and the outcome; a failed first fit fails the script at once, as the app does not try it again by itself. That an automatic fit lands only at Home's reading, never in a sitting, is not shown here: only a reading of the status can tell, and that reading is what stores it; `app/src-tauri/tests/model_fit.rs` checks it. It is the one script under which the app fits by itself (`fits_automatic_on` in `app/src-tauri/src/lib.rs`).
 //
+// Script `home`: Home as the store has it, and nothing else: the script waits for Home, snapshots it, logs its level and the cards left unfinished, and closes the window. Opening the app may still write to the store (a backup at close, say), so run it on a scratch copy all the same.
+//
 // The scene: the collection `selfdrive_scene_write` writes (`app/src-tauri/tests/selfdrive_scene.rs`), its Turkish deck handed over and a model loaded. Where the script needs the next question at once, after a guessed card, a card never shown must be on offer, since a failed card comes back only after its re-show gap and a lapse later still; the script checks that before it relies on it.
 
 import type { AppModel } from "./app-model.svelte";
@@ -48,7 +50,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 export type SelfdriveScript = {
-  readonly name: "stage4" | "indicator" | "efficiency" | "frame" | "fit" | "autofit";
+  readonly name: "stage4" | "indicator" | "efficiency" | "frame" | "fit" | "autofit" | "home";
   readonly threshold: string | undefined;
   readonly handover: string | undefined;
   readonly hold: boolean;
@@ -63,7 +65,7 @@ const FRAME_CARDS_DEFAULT = 10;
 
 export function selfdriveScriptParse(text: string): SelfdriveScript {
   const [name, ...options] = text.split(":");
-  if (name !== "stage4" && name !== "indicator" && name !== "efficiency" && name !== "frame" && name !== "fit" && name !== "autofit") {
+  if (name !== "stage4" && name !== "indicator" && name !== "efficiency" && name !== "frame" && name !== "fit" && name !== "autofit" && name !== "home") {
     throw new Error(`unknown self-drive script ${name}`);
   }
   const values = new Map<string, string>();
@@ -701,6 +703,12 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     log(`script ${scriptText}`);
     await waitFor("the home screen", homeReady);
     await snap("home");
+    if (script.name === "home") {
+      log(`home: ${level()}; left unfinished: ${unfinished() === "none" ? "none" : unfinishedText()}`);
+      log(`done; closing the window with ${describe()}`);
+      await deps.run("selfdrive_close", { failed: false });
+      return;
+    }
     if (script.name === "frame") {
       await frameRun(script.cards);
       log(`done; closing the window with ${describe()}`);
