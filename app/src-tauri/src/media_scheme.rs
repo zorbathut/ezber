@@ -1,6 +1,6 @@
 //! The `ezbermedia:` URI scheme: serves the latest import's media files by name to the card frame (images, fonts) and to the page (sounds, which it fetches and plays itself).
 //!
-//! A request is answered only for a URL the renderer could have produced under the media base (`MediaBase::name_from_url` refuses anything else, so a path like `..%2Fezber.db` never reaches the filesystem) whose name the latest import holds a file for; everything else is a 404. Every response allows any origin: the page (`tauri://localhost`) fetches sounds, and nothing served is secret from the app's own pages.
+//! A request is answered only for a URL the renderer could have produced under the media base for stored content, `<base><sha256>/<name>` (`MediaBase::media_from_url` refuses anything else, so a path like `..%2Fezber.db` never reaches the filesystem), whose name the latest import holds that very content for; everything else is a 404. The content goes by its SHA-256 and the name only gives the media type, so a webview that keeps what it fetched under a URL never shows a name's old file after an import changed it: the new file has another URL. Every response allows any origin: the page (`tauri://localhost`) fetches sounds, and nothing served is secret from the app's own pages.
 
 use ezber_core::media::MediaResolver;
 use ezber_core::template::MediaBase;
@@ -27,13 +27,14 @@ pub fn media_respond(
         return media_status(StatusCode::METHOD_NOT_ALLOWED);
     }
     let url = request.uri().to_string();
-    let Ok(name) = base.name_from_url(&url) else {
+    let Ok(media) = base.media_from_url(&url) else {
         return media_status(StatusCode::NOT_FOUND);
     };
-    let Some(path) = resolver.resolve(&name) else {
+    let Some(path) = resolver.resolve_version(&media) else {
         return media_status(StatusCode::NOT_FOUND);
     };
-    match std::fs::read(path) {
+    let name = media.name;
+    match std::fs::read(&path) {
         Ok(bytes) => Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, media_content_type(&name))

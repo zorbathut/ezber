@@ -11,7 +11,6 @@ use ezber_core::media::{
     media_manifest_path, media_manifest_read,
 };
 use ezber_core::store::{StoreOpenMode, StorePaths};
-use ezber_core::template::MediaBase;
 use support::{
     AnkiFixture, FIXTURE_CARD_FILTERED, Scene, dir_names, dir_state, error_user, sha256_hex,
     store_open, store_open_mode,
@@ -191,14 +190,12 @@ fn media_folder_that_is_a_file_is_refused() {
 }
 
 #[test]
-fn media_lookup_by_name_and_by_url() {
+fn media_lookup_by_name() {
     let scene = scene_media();
     let mut store = store_open(&scene.data);
     store.anki_import(&scene.collection).unwrap();
-    let base = MediaBase::new("ezbermedia://localhost/").unwrap();
-    let name = base.name_from_url(&base.url("house.jpg")).unwrap();
     let path = store
-        .media_path(&name)
+        .media_path("house.jpg")
         .unwrap()
         .expect("house.jpg is stored");
     assert_eq!(std::fs::read(path).unwrap(), HOUSE);

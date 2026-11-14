@@ -43,7 +43,6 @@ use ezber_core::session::{
 };
 use ezber_core::settings::SettingsChange;
 use ezber_core::store::anki_import_prepare;
-use ezber_core::template::MediaBase;
 
 use crate::app_state::{AppSession, AppState};
 use crate::dto::{
@@ -66,7 +65,11 @@ pub fn app_info(state: &AppState) -> Result<AppInfo, ErrorReport> {
     Ok(state.info().clone())
 }
 
-fn sounds(base: &MediaBase, names: &[String]) -> Vec<MediaSound> {
+/// The sounds' URLs, naming the content the media handler serves now (its resolver's), as the documents' media URLs do.
+fn sounds(state: &AppState, names: &[String]) -> Vec<MediaSound> {
+    let base = state
+        .media_base()
+        .with_versions(state.media_resolver().versions());
     names
         .iter()
         .map(|name| MediaSound {
@@ -880,7 +883,7 @@ fn review_present(state: &AppState, ask: SchedulerAsk) -> Result<ReviewNext, Err
                 card: ReviewCard {
                     card_id: presented.card_id.clone(),
                     question_document: presented.question_document.clone(),
-                    question_sounds: sounds(state.media_base(), &presented.question_sounds),
+                    question_sounds: sounds(state, &presented.question_sounds),
                     pick,
                     reason,
                     predicted_recall: scheduler.predicted_recall,
@@ -933,7 +936,7 @@ pub fn review_reveal(
     )?;
     Ok(ReviewAnswer {
         answer_document: answer.answer_document,
-        answer_sounds: sounds(state.media_base(), &answer.answer_sounds),
+        answer_sounds: sounds(state, &answer.answer_sounds),
     })
 }
 
@@ -992,9 +995,9 @@ pub fn review_previous(state: &AppState) -> Result<ReviewPrevious, ErrorReport> 
             previous: ReviewPreviousCard {
                 card_id: previous.card_id.clone(),
                 question_document: previous.question_document.clone(),
-                question_sounds: sounds(state.media_base(), &previous.question_sounds),
+                question_sounds: sounds(state, &previous.question_sounds),
                 answer_document: previous.answer_document.clone(),
-                answer_sounds: sounds(state.media_base(), &previous.answer_sounds),
+                answer_sounds: sounds(state, &previous.answer_sounds),
                 review_event_id: previous.review_event_id.clone(),
                 reveal_button: match &previous.reveal_button {
                     EventRevealButton::Show => RevealButton::Show,

@@ -1449,7 +1449,7 @@ pub struct Session {
 }
 
 impl Session {
-    /// A session over `store`, rendering media references under `media_base`.
+    /// A session over `store`, rendering media references under `media_base`, with the content of the latest import's media.
     pub fn new(store: Store, media_base: MediaBase) -> Session {
         Session {
             store,
@@ -2071,6 +2071,9 @@ impl Session {
         }
         let now_ms = self.store.now().time_ms;
         let minimum = self.review_minimum;
+        // Media URLs name the latest import's content, so a file a later import changes gets another URL.
+        let versions = self.media_resolver()?.versions();
+        let media_base = self.media_base.with_versions(versions);
         let live = self.live()?;
         let (decision, indicator) = live.decide_with_indicator(now_ms, ask, minimum)?;
         let excluded = live.excluded();
@@ -2100,7 +2103,7 @@ impl Session {
             Some(note) => index.notetype(note.mid)?,
             None => None,
         };
-        let rendered = anki_card_render(&card, note.as_ref(), notetype.as_ref(), &self.media_base)
+        let rendered = anki_card_render(&card, note.as_ref(), notetype.as_ref(), &media_base)
             .map_err(|reason| {
                 Error::Internal(format!("eligible card {card_id} does not render: {reason}"))
             })?;

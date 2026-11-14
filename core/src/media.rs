@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 
 use crate::error::io_error;
 use crate::store::{StorePaths, dir_sync, file_persist, file_persist_unsynced, file_temp};
+use crate::template::{MediaUrl, MediaVersions};
 use crate::{Error, ErrorUser};
 
 /// The manifest format this program writes and the newest it reads. Format 1 listed only the referenced files that existed; format 2 lists every file, which names were referenced, and what was skipped.
@@ -125,7 +126,12 @@ pub fn media_dir_of(collection: &Path) -> PathBuf {
 }
 
 pub fn media_blob_path(paths: &StorePaths, sha256: &str) -> PathBuf {
-    paths.media.join(sha256)
+    media_blob_in(&paths.media, sha256)
+}
+
+/// Where a stored file of content `sha256` lives in the media folder `media_dir`.
+fn media_blob_in(media_dir: &Path, sha256: &str) -> PathBuf {
+    media_dir.join(sha256)
 }
 
 pub fn media_manifest_path(paths: &StorePaths, sha256: &str) -> PathBuf {
@@ -348,31 +354,38 @@ pub fn media_manifest_read(paths: &StorePaths, sha256: &str) -> Result<MediaMani
 /// Which stored file each media name of the latest import stands for: immutable and cheap to clone, for a media handler on another thread (such as a custom URI scheme) to use without the session. A snapshot: after an import, get a new one.
 #[derive(Clone, Debug, Default)]
 pub struct MediaResolver {
-    blobs: std::sync::Arc<std::collections::BTreeMap<String, PathBuf>>,
+    versions: MediaVersions,
+    media_dir: PathBuf,
 }
 
 impl MediaResolver {
     pub(crate) fn new(paths: &StorePaths, entries: Vec<MediaManifestEntry>) -> MediaResolver {
         MediaResolver {
-            blobs: std::sync::Arc::new(
+            versions: MediaVersions::new(
                 entries
                     .into_iter()
-                    .map(|entry| {
-                        let path = media_blob_path(paths, &entry.sha256);
-                        (entry.name, path)
-                    })
+                    .map(|entry| (entry.name, entry.sha256))
                     .collect(),
             ),
+            media_dir: paths.media.clone(),
         }
     }
 
-    /// The stored file of a media name; None for a name the latest import holds no file for.
-    pub fn resolve(&self, name: &str) -> Option<&Path> {
-        self.blobs.get(name).map(PathBuf::as_path)
+    /// The stored content of each name, for media URLs that name it (`MediaBase::with_versions`).
+    pub fn versions(&self) -> MediaVersions {
+        self.versions.clone()
     }
 
-    /// The stored file of a media URL as rendering produced it under `base`; None for any other URL.
-    pub fn resolve_url(&self, base: &crate::template::MediaBase, url: &str) -> Option<&Path> {
-        self.resolve(&base.name_from_url(url).ok()?)
+    /// The stored file of a media name; None for a name the latest import holds no file for.
+    pub fn resolve(&self, name: &str) -> Option<PathBuf> {
+        self.versions
+            .get(name)
+            .map(|sha256| media_blob_in(&self.media_dir, sha256))
+    }
+
+    /// The stored file a media URL names (`MediaBase::media_from_url`): only when the latest import holds that very content for that name, so a URL from before an import that changed the name's file finds nothing rather than the new file.
+    pub fn resolve_version(&self, media: &MediaUrl) -> Option<PathBuf> {
+        (self.versions.get(&media.name) == Some(media.sha256.as_str()))
+            .then(|| media_blob_in(&self.media_dir, &media.sha256))
     }
 }

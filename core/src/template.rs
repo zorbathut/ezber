@@ -9,7 +9,7 @@
 //! Every pass over card text is linear in its length.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::ops::Range;
 
@@ -47,10 +47,33 @@ pub struct CardSource<'a> {
 
 /// The URL prefix local media names are rewritten under, such as `ezbermedia://localhost/`: a scheme, then printable ASCII needing no escaping in an HTML attribute or an unquoted CSS `url()`, ending in `/`.
 ///
-/// The contract between rendering and the app's media handler: a media name is a non-empty string other than `.` and `..`, without `/` or `\`, in NFC. Its URL is the base followed by the name's UTF-8 bytes with every byte other than an ASCII letter, digit, `-`, `.`, `_` or `~` written as `%XX` (uppercase hex), so the name is one opaque path segment. `name_from_url` inverts `url` exactly and refuses any URL `url` could not have produced, so the handler can serve whatever it accepts without further checks.
+/// The contract between rendering and the app's media handler: a media name is a non-empty string other than `.` and `..`, without `/` or `\`, in NFC, and is encoded as its UTF-8 bytes with every byte other than an ASCII letter, digit, `-`, `.`, `_` or `~` written as `%XX` (uppercase hex), so the name is one opaque path segment. A name the base knows the stored content of (`with_versions`) has the URL `<base><sha256>/<encoded name>`: the URL names that content for good, so whatever a webview keeps under it stays right, and a name given other content by a later import gets another URL. A name without stored content has `<base><encoded name>`, which no handler serves. `media_from_url` inverts the first form exactly and refuses any other URL, so the handler can serve whatever it accepts without further checks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MediaBase {
     base: String,
+    versions: MediaVersions,
+}
+
+/// The stored content of each media name, as the lowercase hex SHA-256 of the file: what a media URL names besides the name (see `MediaBase`). Cheap to clone.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MediaVersions(std::sync::Arc<BTreeMap<String, String>>);
+
+impl MediaVersions {
+    pub fn new(versions: BTreeMap<String, String>) -> MediaVersions {
+        MediaVersions(std::sync::Arc::new(versions))
+    }
+
+    /// The stored content of `name`, if any.
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.0.get(name).map(String::as_str)
+    }
+}
+
+/// What a media URL names: a stored content and the name it was referenced by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaUrl {
+    pub sha256: String,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -77,6 +100,7 @@ impl MediaBase {
         if usable {
             Ok(MediaBase {
                 base: base.to_string(),
+                versions: MediaVersions::default(),
             })
         } else {
             Err(MediaBaseInvalid {
@@ -85,26 +109,42 @@ impl MediaBase {
         }
     }
 
-    /// The URL of a media name; see the type's documentation for the encoding.
-    pub fn url(&self, name: &str) -> String {
-        format!(
-            "{}{}",
-            self.base,
-            utf8_percent_encode(name, MEDIA_NAME_RESERVED)
-        )
+    /// This base, knowing the stored content of the names in `versions`.
+    pub fn with_versions(&self, versions: MediaVersions) -> MediaBase {
+        MediaBase {
+            base: self.base.clone(),
+            versions,
+        }
     }
 
-    /// The media name a URL from `url` stands for.
-    pub fn name_from_url(&self, url: &str) -> Result<String, MediaUrlInvalid> {
+    /// The URL of a media name; see the type's documentation for the forms.
+    pub fn url(&self, name: &str) -> String {
+        let encoded = utf8_percent_encode(name, MEDIA_NAME_RESERVED);
+        match self.versions.get(name) {
+            Some(sha256) => format!("{}{sha256}/{encoded}", self.base),
+            None => format!("{}{encoded}", self.base),
+        }
+    }
+
+    /// The stored content and name a URL with a content stands for; refuses any URL of another form, the form of a name without stored content included.
+    pub fn media_from_url(&self, url: &str) -> Result<MediaUrl, MediaUrlInvalid> {
         let invalid = || MediaUrlInvalid {
             url: url.to_string(),
         };
-        let encoded = url.strip_prefix(&self.base).ok_or_else(invalid)?;
+        let rest = url.strip_prefix(&self.base).ok_or_else(invalid)?;
+        let (sha256, encoded) = rest.split_once('/').ok_or_else(invalid)?;
+        if !sha256_hex_valid(sha256) {
+            return Err(invalid());
+        }
         let name = percent_decode_str(encoded)
             .decode_utf8()
             .map_err(|_| invalid())?;
-        if media_name_valid(&name) && is_nfc(&name) && self.url(&name) == url {
-            Ok(name.into_owned())
+        let exact = utf8_percent_encode(&name, MEDIA_NAME_RESERVED).to_string() == encoded;
+        if media_name_valid(&name) && is_nfc(&name) && exact {
+            Ok(MediaUrl {
+                sha256: sha256.to_string(),
+                name: name.into_owned(),
+            })
         } else {
             Err(invalid())
         }
@@ -121,6 +161,14 @@ const MEDIA_NAME_RESERVED: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'.')
     .remove(b'_')
     .remove(b'~');
+
+/// A SHA-256 as the store writes it: 64 lowercase hex digits.
+fn sha256_hex_valid(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
 
 fn media_name_valid(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\'])

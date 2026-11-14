@@ -1078,24 +1078,21 @@ fn the_media_resolver_is_shared_across_threads_and_follows_imports() {
     scene.scene.media_put("house.jpg", b"one");
     let mut session = scene.session();
     let resolver = session.media_resolver().unwrap();
-    let base = ezber_core::template::MediaBase::new(SESSION_MEDIA_BASE).unwrap();
+    let base = ezber_core::template::MediaBase::new(SESSION_MEDIA_BASE)
+        .unwrap()
+        .with_versions(resolver.versions());
     let on_another_thread = {
         let resolver = resolver.clone();
-        std::thread::spawn(move || resolver.resolve("house.jpg").map(|path| path.to_path_buf()))
+        std::thread::spawn(move || resolver.resolve("house.jpg"))
     };
     let path = on_another_thread
         .join()
         .unwrap()
         .expect("house.jpg is stored");
     assert_eq!(std::fs::read(&path).unwrap(), b"one");
-    assert_eq!(
-        resolver.resolve_url(&base, &base.url("house.jpg")),
-        Some(path.as_path())
-    );
-    assert_eq!(
-        resolver.resolve_url(&base, "https://example.com/house.jpg"),
-        None
-    );
+    let url = base.url("house.jpg");
+    let media = base.media_from_url(&url).unwrap();
+    assert_eq!(resolver.resolve_version(&media), Some(path.clone()));
     assert_eq!(resolver.resolve("gone.png"), None);
     scene.scene.media_put("house.jpg", b"two");
     session.anki_import(&scene.scene.collection).unwrap();
@@ -1105,9 +1102,46 @@ fn the_media_resolver_is_shared_across_threads_and_follows_imports() {
         b"two"
     );
     assert_eq!(
+        after.resolve_version(&media),
+        None,
+        "a URL from before the import names the old content, which the import no longer holds for the name"
+    );
+    let url_after = base.with_versions(after.versions()).url("house.jpg");
+    assert_ne!(url_after, url, "the changed file has another URL");
+    assert_eq!(
+        after.resolve_version(&base.media_from_url(&url_after).unwrap()),
+        after.resolve("house.jpg")
+    );
+    assert_eq!(
         resolver.resolve("house.jpg"),
-        Some(path.as_path()),
+        Some(path),
         "a resolver is a snapshot"
+    );
+}
+
+#[test]
+fn a_card_names_its_images_by_the_content_the_latest_import_holds() {
+    let mut fixture = support::AnkiFixture::review_deck();
+    for note in &mut fixture.notes {
+        note.fields[0] = format!(r#"{}<img src="house.jpg">"#, note.fields[0]);
+    }
+    let scene = SessionScene::with_fixture(&fixture);
+    scene.scene.media_put("house.jpg", b"one");
+    let mut session = scene.session();
+    let sha = session
+        .media_resolver()
+        .unwrap()
+        .versions()
+        .get("house.jpg")
+        .unwrap()
+        .to_string();
+    let card = presented(session.review_next().unwrap());
+    assert!(
+        card.question_document.contains(&format!(
+            r#"<img src="{SESSION_MEDIA_BASE}{sha}/house.jpg">"#
+        )),
+        "{}",
+        card.question_document
     );
 }
 

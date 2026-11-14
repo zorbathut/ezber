@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 use ezber_core::anki_read::AnkiCollection;
 use ezber_core::anki_render::anki_card_render;
 use ezber_core::template::{
-    CardPart, CardRendered, CardSide, CardSource, Feature, Field, MediaBase, NotetypeKind,
-    TemplateProblem, Unsupported, UnsupportedReason, card_render, html_attribute_allowed,
-    html_element_allowed,
+    CardPart, CardRendered, CardSide, CardSource, Feature, Field, MediaBase, MediaUrl,
+    MediaVersions, NotetypeKind, TemplateProblem, Unsupported, UnsupportedReason, card_render,
+    html_attribute_allowed, html_element_allowed,
 };
 use html5gum::{DefaultEmitter, Token, Tokenizer};
 
@@ -1222,46 +1222,131 @@ fn media_base_must_be_a_scheme_url_ending_in_a_slash_without_markup_characters()
     }
 }
 
+/// A SHA-256 as the store writes it, standing for some content.
+const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+const URL_NAMES: [&str; 7] = [
+    "a b.png",
+    "x#y?z%.png",
+    "日本.png",
+    "it's.png",
+    "Tom&Jerry.png",
+    "~-_.png",
+    "\u{e9}.png",
+];
+
+/// The base knowing the content of every name of `URL_NAMES` as `SHA`.
+fn base_versioned() -> MediaBase {
+    base().with_versions(MediaVersions::new(
+        URL_NAMES
+            .iter()
+            .map(|name| (name.to_string(), SHA.to_string()))
+            .collect(),
+    ))
+}
+
 #[test]
-fn media_urls_round_trip_to_names() {
-    let base = base();
-    for name in [
-        "a b.png",
-        "x#y?z%.png",
-        "日本.png",
-        "it's.png",
-        "Tom&Jerry.png",
-        "~-_.png",
-        "\u{e9}.png",
-    ] {
+fn media_urls_name_the_content_and_round_trip() {
+    let base = base_versioned();
+    for name in URL_NAMES {
         let url = base.url(name);
-        assert!(url.starts_with(BASE), "{url}");
+        let encoded = url
+            .strip_prefix(&format!("{BASE}{SHA}/"))
+            .unwrap_or_else(|| panic!("{url} names the content first"));
         assert!(
-            url[BASE.len()..]
+            encoded
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-._~%".contains(&b)),
             "{url}"
         );
-        assert_eq!(base.name_from_url(&url).unwrap(), name, "{url}");
+        assert_eq!(
+            base.media_from_url(&url).unwrap(),
+            MediaUrl {
+                sha256: SHA.to_string(),
+                name: name.to_string()
+            },
+            "{url}"
+        );
     }
 }
 
 #[test]
+fn a_name_without_stored_content_has_a_url_no_handler_serves() {
+    let base = base_versioned();
+    let url = base.url("missing.png");
+    assert_eq!(url, format!("{BASE}missing.png"));
+    assert!(base.media_from_url(&url).is_err());
+    assert_eq!(
+        base.media_from_url(&base.url("a b.png")).unwrap().name,
+        "a b.png"
+    );
+    assert_eq!(
+        MediaBase::new(BASE).unwrap().url("a b.png"),
+        format!("{BASE}a%20b.png"),
+        "a base given no content knows none"
+    );
+}
+
+#[test]
 fn media_urls_we_could_not_have_produced_are_refused() {
-    let base = base();
+    let base = base_versioned();
+    let upper = SHA.to_ascii_uppercase();
+    let short = &SHA[1..];
     for url in [
-        "ezbermedia://localhost/",
-        "ezbermedia://localhost/a%2Fb.png",
-        "ezbermedia://localhost/a%2fb.png",
-        "ezbermedia://localhost/a b.png",
-        "ezbermedia://localhost/a%41.png",
-        "ezbermedia://localhost/%2E%2E",
-        "ezbermedia://localhost/e%CC%81.png",
-        "ezbermedia://localhost/%FF.png",
-        "other://localhost/a.png",
+        BASE.to_string(),
+        format!("{BASE}a.png"),
+        format!("{BASE}{SHA}"),
+        format!("{BASE}{SHA}/"),
+        format!("{BASE}{SHA}/a%2Fb.png"),
+        format!("{BASE}{SHA}/a%2fb.png"),
+        format!("{BASE}{SHA}/a b.png"),
+        format!("{BASE}{SHA}/a%41.png"),
+        format!("{BASE}{SHA}/%2E%2E"),
+        format!("{BASE}{SHA}/.."),
+        format!("{BASE}{SHA}/../a.png"),
+        format!("{BASE}{SHA}/sub/a.png"),
+        format!("{BASE}{SHA}/e%CC%81.png"),
+        format!("{BASE}{SHA}/%FF.png"),
+        format!("{BASE}{upper}/a.png"),
+        format!("{BASE}{short}/a.png"),
+        format!("{BASE}{SHA}0/a.png"),
+        format!("{BASE}..%2F{SHA}/a.png"),
+        format!("{BASE}{}/a.png", "g".repeat(64)),
+        format!("other://localhost/{SHA}/a.png"),
     ] {
-        assert!(base.name_from_url(url).is_err(), "{url}");
+        assert!(base.media_from_url(&url).is_err(), "{url}");
     }
+}
+
+#[test]
+fn rendering_names_each_image_by_its_stored_content() {
+    let source = |fields: &[Field<'static>]| -> CardRendered {
+        card_render(
+            &CardSource {
+                kind: NotetypeKind::Standard,
+                fields,
+                format_question: "{{Front}}",
+                format_answer: "{{FrontSide}}",
+                css: ".card { background: url(\"a b.png\") }",
+                ordinal: 0,
+            },
+            &base_versioned(),
+        )
+        .unwrap()
+    };
+    let card = source(&[Field {
+        name: "Front",
+        value: r#"<img src="a b.png"><img src="missing.png">"#,
+    }]);
+    assert_eq!(
+        card.question().html(),
+        format!(r#"<img src="{BASE}{SHA}/a%20b.png"><img src="{BASE}missing.png">"#)
+    );
+    assert!(
+        card.frame_document(CardSide::Question)
+            .contains(&format!("url({BASE}{SHA}/a%20b.png)")),
+        "CSS references name the content too"
+    );
 }
 
 // The frame document
@@ -1589,8 +1674,13 @@ fn template_renders_every_card_of_a_real_collection() {
                             *attributes.entry(format!("{element}.{name}")).or_default() += 1;
                             if element == "img" && name == "src" {
                                 notes_with_images.insert(note.id);
-                                if value.starts_with(BASE) {
-                                    image_names.insert(base.name_from_url(&value).unwrap());
+                                if let Some(encoded) = value.strip_prefix(BASE) {
+                                    image_names.insert(
+                                        percent_encoding::percent_decode_str(encoded)
+                                            .decode_utf8()
+                                            .unwrap()
+                                            .into_owned(),
+                                    );
                                 }
                             }
                         }

@@ -690,12 +690,13 @@ fn import_runs_again_after_a_failed_one_and_refreshes_the_media_the_scheme_serve
     let state = state_open(&scene, false, BACKUP_EVERY_WRITES);
     let base = ezber_core::template::MediaBase::new(MEDIA_BASE_URL).unwrap();
     let get = |state: &AppState| {
+        let resolver = state.media_resolver();
         let request = Request::builder()
             .method(Method::GET)
-            .uri(format!("{MEDIA_BASE_URL}house.jpg"))
+            .uri(base.with_versions(resolver.versions()).url("house.jpg"))
             .body(Vec::new())
             .unwrap();
-        media_respond(&state.media_resolver(), &base, &request)
+        media_respond(&resolver, &base, &request)
     };
     assert_eq!(
         get(&state).status(),
@@ -744,14 +745,25 @@ fn sounds_come_with_the_urls_the_media_scheme_serves() {
     note.fields[0] = "kitap[sound:ki tap.mp3]".to_string();
     note.fields[1] = "book[sound:book.ogg]".to_string();
     let scene = SessionScene::with_fixture(&fixture);
+    scene.scene.media_put("ki tap.mp3", b"mp3 bytes");
     let state = state_ready(&scene);
     let card = card(commands::review_next(&state).unwrap());
     assert_eq!(card.question_sounds.len(), 1);
     assert_eq!(card.question_sounds[0].name, "ki tap.mp3");
-    assert_eq!(
-        card.question_sounds[0].url,
-        format!("{MEDIA_BASE_URL}ki%20tap.mp3")
+    let url = &card.question_sounds[0].url;
+    assert!(
+        url.starts_with(MEDIA_BASE_URL) && url.ends_with("/ki%20tap.mp3"),
+        "{url}"
     );
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(url.as_str())
+        .body(Vec::new())
+        .unwrap();
+    let base = ezber_core::template::MediaBase::new(MEDIA_BASE_URL).unwrap();
+    let response = media_respond(&state.media_resolver(), &base, &request);
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.body().as_slice(), b"mp3 bytes");
     commands::review_shown(&state, ReviewShownRequest { shown_ms: 1 }).unwrap();
     let answer = commands::review_reveal(
         &state,
