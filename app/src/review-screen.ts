@@ -7,7 +7,7 @@
 // - A guess mark: on the answer of "Show answer", `g` (or its button) toggles "that was a guess", which the grade then carries; nothing is sent until the grade. A stuck press is never a guess, so it is not offered there. The undo view of a review with a grade in force toggles the mark the same way: a grade chosen then carries the mark if it was changed, "Change only the mark" writes a correction of the mark alone, and "Leave it as it is" writes nothing, whatever was toggled.
 // - On a new card's first showing (the scheduler picked a new card) the stuck button reads "New to me": the same stuck press, worded for a card never seen.
 // - A step the core refuses because it is in another state (a `transition` error: the front end out of step) goes to the failed state, whose Retry and Back take down whatever is up first; any other refusal leaves the screen as it was, so the same press can be tried again.
-// - Every time sent is the moment of the DOM event (a key or click's `timeStamp`; the frame's load, one animation frame later), not when the handler ran.
+// - Every time sent is the moment of the DOM event (a key or click's `timeStamp`; for a card side, the animation frame at which its loaded document went on screen, as `card-frame-swap.ts` describes), not when the handler ran.
 // - After each review the scheduler's own pick is asked for, and whatever the core puts up comes up, due or not yet due, whatever the level: the screen never stops to ask. The level shows compactly in the header and changes there quietly as the reading does. A card not yet due shows its efficiency in the header when the model has estimated one, marked as the estimate.
 
 import { focusLapsesCreate } from "./focus-lapses";
@@ -437,7 +437,7 @@ export type ReviewController = {
   key(event: ReviewKeyEvent): Promise<void>;
   /** A button pressed at `timeMs`. */
   act(action: ReviewAction, timeMs: number): Promise<void>;
-  /** The card frame finished loading document `generation` (images included) and has been painted, at `timeMs`. */
+  /** The card frame's document `generation` has loaded (images included) and went on screen at the animation frame at `timeMs`. */
   frameLoaded(generation: number, timeMs: number): Promise<void>;
   /** The window became away (unfocused or hidden) or came back, at `timeMs`. */
   focusChanged(away: boolean, timeMs: number): void;
