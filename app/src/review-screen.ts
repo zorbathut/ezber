@@ -2,7 +2,8 @@
 //
 // Decisions this encodes:
 // - "New card" is offered on a question that is up (and on the nothing-due screen) when another new card exists; on a question it first abandons the card up, which the log records as a `review-abandoned` with its shown time.
-// - "Undo" is offered after a review this screen wrote, while the next card is up (its question shown or its answer loaded) or nothing is due, until the next review is written. It leaves the card up as it is, shows the previous card's answer with what was recorded for it, and writes a chosen grade as a `review-correction` (a stuck press can be graded; the grade then replaces it for scheduling). Correcting or leaving it returns to the same card in the same phase. While the undo view covers a card, that time is a focus lapse of the card, so its think time stays honest.
+// - "Undo" is offered after a review this screen wrote, while the next card is up (its question shown or its answer loaded) or nothing is due, until the next review is written. It leaves the card up as it is, shows the previous card's answer with what was recorded for it, and writes a chosen grade as a `review-correction` (a stuck press can be graded; the grade then replaces it for scheduling). Correcting or leaving it returns to the same card in the same phase, keeping the times its side was first shown, since the user had seen it then. While the undo view covers a card (from the undo view's going on screen until the card's going on screen again) that time is a focus lapse of the card, so its think time stays honest.
+// - A side counts as up for the user only once its frame has reported it on screen (`frameLoaded`): until then the state offers only Back, and in the undo view leaving it, so no key or button acts on a side the user cannot see, such as a card returned to from the undo view while the undo view is still what is on screen. A key pressed meanwhile is dropped, not kept for later.
 // - A guess mark: on the answer of "Show answer", `g` (or its button) toggles "that was a guess", which the grade then carries; nothing is sent until the grade. A stuck press is never a guess, so it is not offered there. The undo view of a review with a grade in force toggles the mark the same way: a grade chosen then carries the mark if it was changed, "Change only the mark" writes a correction of the mark alone, and "Leave it as it is" writes nothing, whatever was toggled.
 // - On a new card's first showing (the scheduler picked a new card) the stuck button reads "New to me": the same stuck press, worded for a card never seen.
 // - A step the core refuses because it is in another state (a `transition` error: the front end out of step) goes to the failed state, whose Retry and Back take down whatever is up first; any other refusal leaves the screen as it was, so the same press can be tried again.
@@ -32,7 +33,15 @@ export const GRADES: readonly Grade[] = [1, 2, 3, 4];
 /** A document for the card frame; `generation` tells its load event from a previous document's. */
 export type ReviewFrame = { readonly document: string; readonly generation: number };
 
-export type ReviewStateQuestion = { readonly kind: "question"; readonly card: ReviewCard; readonly frame: ReviewFrame; readonly shown: boolean };
+export type ReviewStateQuestion = {
+  readonly kind: "question";
+  readonly card: ReviewCard;
+  readonly frame: ReviewFrame;
+  /** Whether the core has the question's shown time: once, at its first showing. */
+  readonly shown: boolean;
+  /** Whether the frame has reported this state's document on screen; see `reviewStateLive`. */
+  readonly onScreen: boolean;
+};
 
 export type ReviewStateAnswer = {
   readonly kind: "answer";
@@ -44,6 +53,8 @@ export type ReviewStateAnswer = {
   readonly answerShownMs: number | undefined;
   /** Whether the grade to come is marked as a guess. */
   readonly guessed: boolean;
+  /** Whether the frame has reported this state's document on screen; see `reviewStateLive`. */
+  readonly onScreen: boolean;
 };
 
 /** Nothing due: `nextAtMs` is when anything comes, a learner or lapse return included, which the screen wakes for; `learners` how many cards in their first day wait and when the first comes; `intake` whether the day's target holds new cards back. */
@@ -67,7 +78,8 @@ export type ReviewState =
       readonly kind: "undo";
       readonly previous: ReviewPreviousCard;
       readonly frame: ReviewFrame;
-      readonly loaded: boolean;
+      /** Whether the frame has reported the previous card's answer on screen; see `reviewStateLive`. */
+      readonly onScreen: boolean;
       /** The guess mark as the view now has it: the recorded one until toggled. */
       readonly guessed: boolean;
       /** Where the screen returns to: the card up (still up in the core) or the nothing-due screen. */
@@ -149,6 +161,25 @@ export function reviewStateIndicator(state: ReviewState): Indicator | undefined 
   }
 }
 
+/** Whether `state` is live: its side, if it has one, is on screen and the core has its shown time, so that its actions are offered. A side not yet live offers only Back (and in the undo view, leaving it). */
+export function reviewStateLive(state: ReviewState): boolean {
+  switch (state.kind) {
+    case "question":
+      return state.onScreen && state.shown;
+    case "answer":
+      return state.onScreen && state.answerShownMs !== undefined;
+    case "undo":
+      return state.onScreen;
+    case "loading":
+      return false;
+    case "failed":
+    case "nothing":
+      return true;
+    default:
+      return unreachable(state);
+  }
+}
+
 /** The actions `state` allows, in the order the buttons show them. */
 export function reviewActions(state: ReviewState, undoAvailable: boolean): readonly ReviewAction[] {
   const replay: readonly ReviewAction[] = reviewSounds(state).length > 0 ? [{ kind: "replay" }] : [];
@@ -162,7 +193,7 @@ export function reviewActions(state: ReviewState, undoAvailable: boolean): reado
     case "nothing":
       return [...(state.newAvailable > 0 ? [{ kind: "new" } as const] : []), ...undo, back];
     case "question":
-      if (!state.shown) {
+      if (!reviewStateLive(state)) {
         return [back];
       }
       return [
@@ -174,7 +205,7 @@ export function reviewActions(state: ReviewState, undoAvailable: boolean): reado
         back,
       ];
     case "answer":
-      if (state.answerShownMs === undefined) {
+      if (!reviewStateLive(state)) {
         return [back];
       }
       return [
@@ -186,7 +217,7 @@ export function reviewActions(state: ReviewState, undoAvailable: boolean): reado
         back,
       ];
     case "undo": {
-      if (!state.loaded) {
+      if (!reviewStateLive(state)) {
         return [{ kind: "undo-leave" }, back];
       }
       // A stuck press no correction has graded cannot be a guess.
@@ -503,7 +534,7 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
       });
       return;
     }
-    stateSet({ kind: "question", card: next.card, frame: frame(next.card.question_document), shown: false });
+    stateSet({ kind: "question", card: next.card, frame: frame(next.card.question_document), shown: false, onScreen: false });
   }
 
   type Ask = "next" | "new";
@@ -575,16 +606,15 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
     deps.onLeave();
   }
 
-  /** Back from the undo view to what it covered, at `timeMs`, re-rendering the card's frame. */
-  function undoReturn(at: Extract<ReviewState, { kind: "undo" }>, timeMs: number): void {
+  /** Back from the undo view to what it covered, re-rendering the card's frame; the card is live again, and no longer covered, once that frame is on screen. */
+  function undoReturn(at: Extract<ReviewState, { kind: "undo" }>): void {
     deps.sounds.stop();
     const resume = at.resume;
     if (resume.kind === "nothing") {
       stateSet(resume);
       return;
     }
-    lapses.coveredSet(false, timeMs);
-    stateSet({ ...resume, frame: frame(resume.frame.document) });
+    stateSet({ ...resume, frame: frame(resume.frame.document), onScreen: false });
   }
 
   async function perform(action: ReviewAction, timeMs: number): Promise<void> {
@@ -607,6 +637,7 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
             sounds: answer.answer_sounds,
             answerShownMs: undefined,
             guessed: false,
+            onScreen: false,
           });
         });
         return;
@@ -667,10 +698,7 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
           return;
         }
         deps.sounds.stop();
-        if (at.kind === "question" || at.kind === "answer") {
-          lapses.coveredSet(true, timeMs);
-        }
-        stateSet({ kind: "undo", previous, frame: frame(previous.answer_document), loaded: false, guessed: previous.guessed, resume: at });
+        stateSet({ kind: "undo", previous, frame: frame(previous.answer_document), onScreen: false, guessed: previous.guessed, resume: at });
         return;
       }
       case "correct": {
@@ -683,7 +711,7 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
           warningsReport(await deps.run("review_correct", { review_event_id: at.previous.review_event_id, grade: action.grade, ...mark }));
         });
         if (done) {
-          undoReturn(at, timeMs);
+          undoReturn(at);
         }
         return;
       }
@@ -695,13 +723,13 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
           warningsReport(await deps.run("review_correct", { review_event_id: at.previous.review_event_id, guessed: at.guessed }));
         });
         if (done) {
-          undoReturn(at, timeMs);
+          undoReturn(at);
         }
         return;
       }
       case "undo-leave":
         if (at.kind === "undo") {
-          undoReturn(at, timeMs);
+          undoReturn(at);
         }
         return;
       case "replay":
@@ -753,31 +781,43 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
       // The load of a document no longer on screen: expected after a quick change, and dropped.
       return;
     }
+    if (at.onScreen) {
+      // The frame reports each document once; a second report would be a bug in it, and changes nothing.
+      return;
+    }
     switch (at.kind) {
       case "question":
-        // A question returned to after undo was reported shown already.
-        if (!at.shown) {
-          await stepRun(async () => {
-            await attempt({ kind: "failed" }, async () => {
-              await deps.run("review_shown", { shown_ms: timeMs });
-              lapses.start(timeMs);
-              stateSet({ ...at, shown: true });
-              deps.sounds.play(at.card.question_sounds);
-            });
-          });
+        if (at.shown) {
+          // Back from the undo view: the question keeps its shown time, and the undo view stops covering it now.
+          lapses.coveredSet(false, timeMs);
+          stateSet({ ...at, onScreen: true });
+          return;
         }
+        await stepRun(async () => {
+          await attempt({ kind: "failed" }, async () => {
+            await deps.run("review_shown", { shown_ms: timeMs });
+            lapses.start(timeMs);
+            stateSet({ ...at, shown: true, onScreen: true });
+            deps.sounds.play(at.card.question_sounds);
+          });
+        });
         return;
       case "answer":
-        if (at.answerShownMs === undefined) {
-          stateSet({ ...at, answerShownMs: timeMs });
-          deps.sounds.play(at.sounds);
+        if (at.answerShownMs !== undefined) {
+          // Back from the undo view, likewise.
+          lapses.coveredSet(false, timeMs);
+          stateSet({ ...at, onScreen: true });
+          return;
         }
+        stateSet({ ...at, answerShownMs: timeMs, onScreen: true });
+        deps.sounds.play(at.sounds);
         return;
       case "undo":
-        if (!at.loaded) {
-          stateSet({ ...at, loaded: true });
-          deps.sounds.play(at.previous.answer_sounds);
+        if (at.resume.kind !== "nothing") {
+          lapses.coveredSet(true, timeMs);
         }
+        stateSet({ ...at, onScreen: true });
+        deps.sounds.play(at.previous.answer_sounds);
         return;
       default:
         unreachable(at);

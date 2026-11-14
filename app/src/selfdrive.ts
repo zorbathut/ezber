@@ -10,7 +10,7 @@
 
 import type { AppModel } from "./app-model.svelte";
 import type { CommandRun } from "./ipc";
-import type { ReviewState } from "./review-screen";
+import { type ReviewState, reviewStateLive } from "./review-screen";
 
 export type SelfdriveDeps = {
   app: AppModel;
@@ -159,15 +159,15 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
   const idle = () => app.model.review?.busy === false;
   const questionShown = () => {
     const at = review();
-    return idle() && at?.kind === "question" && at.shown;
+    return idle() && at?.kind === "question" && reviewStateLive(at);
   };
   const answerLoaded = (button: "show" | "stuck") => () => {
     const at = review();
-    return idle() && at?.kind === "answer" && at.button === button && at.answerShownMs !== undefined;
+    return idle() && at?.kind === "answer" && at.button === button && reviewStateLive(at);
   };
   const undoLoaded = () => {
     const at = review();
-    return idle() && at?.kind === "undo" && at.loaded;
+    return idle() && at?.kind === "undo" && reviewStateLive(at);
   };
   const homeReady = () => app.model.screen === "home" && app.model.status !== undefined && !app.model.statusLoading && !app.model.homeBusy;
   const cardId = () => {
