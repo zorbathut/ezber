@@ -1261,20 +1261,54 @@ fn record_rebuilt(
     let decision = outlook.decision;
     let survey = &decision.survey;
     same!(record.decided_ms, survey.now_ms, "the moment");
-    // The record's confirmation delay and assignment are the picked card's, as the rebuilt store works them out.
+    // The record's confirmation delay and assignment are the picked card's, as the rebuilt store works them out: under the setting in force at the decision, the delay it fixes, or, randomised, the arm of the card's first assignment in the log, from a review or an abandonment, or else its own draw on this device.
     let (arm, draw) = {
-        let device_id = again.store().device_id().to_string();
-        let draw = ezber_core::scheduler::scheduler_confirm_draw(&device_id, &review.card_id);
-        (
-            ezber_core::scheduler::SchedulerConfirmArm::of_draw(draw),
-            draw,
-        )
+        use ezber_core::event::{EventAssignmentExperiment, EventBody, EventLearningConfirm};
+        use ezber_core::scheduler::{SchedulerConfirmArm, scheduler_confirm_draw};
+        let ledger = again.store().ledger().unwrap();
+        match ezber_core::settings::Settings::current(&ledger).learning_confirm {
+            EventLearningConfirm::Fixed1m => (SchedulerConfirmArm::Minute1, None),
+            EventLearningConfirm::Fixed10m => (SchedulerConfirmArm::Minutes10, None),
+            EventLearningConfirm::Randomised => {
+                let first = again.store().events().unwrap().iter().find_map(|event| {
+                    let scheduler = match event.body() {
+                        Ok(EventBody::Review(before)) if before.card_id == review.card_id => {
+                            before.scheduler
+                        }
+                        Ok(EventBody::ReviewAbandoned(before))
+                            if before.card_id == review.card_id =>
+                        {
+                            before.scheduler
+                        }
+                        _ => return None,
+                    };
+                    let assignment = scheduler.assignment?;
+                    (assignment.experiment == Some(EventAssignmentExperiment::LearningConfirmDelay))
+                        .then_some(assignment.draw)
+                        .flatten()
+                });
+                let draw = first.unwrap_or_else(|| {
+                    scheduler_confirm_draw(again.store().device_id(), &review.card_id)
+                });
+                (SchedulerConfirmArm::of_draw(draw), Some(draw))
+            }
+            other => {
+                return Err(format!(
+                    "seq {seq}: a confirmation setting this check does not know: {other:?}"
+                ));
+            }
+        }
     };
     if let Some(confirm_ms) = record.learning_confirm_ms {
         same!(confirm_ms, arm.delay_ms(), "the confirmation delay");
-    }
-    if let Some(assignment) = &record.assignment {
-        same!(assignment.draw, Some(draw), "the assignment's draw");
+        same!(
+            record
+                .assignment
+                .as_ref()
+                .and_then(|assignment| assignment.draw),
+            draw,
+            "the assignment's draw"
+        );
     }
     let SchedulerChoice::Card(pick) = &decision.choice else {
         return Err(format!("seq {seq}: no pick is made again"));

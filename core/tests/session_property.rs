@@ -472,7 +472,7 @@ fn live_state_always_equals_a_fresh_build_from_the_log() {
             AnkiFixture::review_deck(),
             None,
             &mut Default::default(),
-            false,
+            true,
         );
         total.reviews_guessed += reached.reviews_guessed;
         total.lapse_returns += reached.lapse_returns;
@@ -551,7 +551,7 @@ fn live_state_with_a_reference_rate_always_equals_a_fresh_build_from_the_log() {
             AnkiFixture::review_deck_wide(40),
             None,
             &mut Default::default(),
-            false,
+            true,
         );
         known += reached.reference_known;
         changed += reached.reference_changed;
