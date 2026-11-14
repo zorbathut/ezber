@@ -1,6 +1,6 @@
 // Test data: a status as the core sends it, with the fields a test cares about overridden.
 
-import type { Status, StatusSettings } from "../generated/ipc";
+import type { Status, StatusModelFit, StatusSettings } from "../generated/ipc";
 import { indicatorFixture } from "./indicator";
 
 /** The owner's settings. */
@@ -17,6 +17,19 @@ export function settingsFixture(): StatusSettings {
     efficiency_fair: 0.7,
     efficiency_low: 0.4,
     refit_after_reviews: 500,
+  };
+}
+
+/** Fitting with nothing under way: the last fit attempt a day ago, 120 reviews since, not due. */
+export function modelFitFixture(overrides: Partial<StatusModelFit> = {}): StatusModelFit {
+  return {
+    run: { kind: "idle" },
+    since: { event_id: "e-fit", time_ms: -86_400_000, fit: true },
+    reviews_since: 120,
+    rows_changed_since: 0,
+    refit_after_reviews: 500,
+    due: { kind: "not-due" },
+    ...overrides,
   };
 }
 
@@ -40,6 +53,7 @@ export function statusFixture(overrides: Partial<Status> = {}): Status {
     events_unknown: 0,
     events_unreadable: [],
     efficiency_build: { kind: "idle" },
+    model_fit: modelFitFixture(),
     outlook: {
       kind: "nothing",
       now_ms: 0,

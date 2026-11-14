@@ -282,6 +282,9 @@ pub struct StatusModel {
     /// For a frozen file made after its snapshot had been analysed: the file's reason, so that it is not taken for a pre-registered check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_after_analysis: Option<String>,
+    /// For a fit: whether the app started it by itself, and whether, as an automatic first fit, it was chosen as the lowest loss of the kind whose recall keeps falling rather than the lowest of all (`ezber_core::model_source::model_fit_choose`).
+    pub automatic: bool,
+    pub chosen_by_kind: bool,
     /// What the model says about fixed histories and the eligible cards; absent, with `fingerprint_problem` saying why, if it gives a fixed history no memory state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<StatusModelFingerprint>,
@@ -370,6 +373,9 @@ pub struct StatusModelKept {
     pub margin_same_kind: f64,
     pub margin_other_kind: f64,
     pub training_targets: u64,
+    /// Whether the app started the refit by itself, and whether it kept the model in use only because an automatic refit never switches from the kind whose recall keeps falling to the one that levels off (`ezber_core::model_source::model_fit_choose`).
+    pub automatic: bool,
+    pub kind_guard: bool,
     /// The best fit compared with the model in use (from the model in use to it); absent, with `comparison_problem` saying why, if it cannot be.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comparison: Option<StatusModelComparison>,
@@ -811,6 +817,96 @@ pub struct Status {
     pub outlook: StatusOutlook,
     /// Where the app's building of the efficiency table stands.
     pub efficiency_build: EfficiencyBuild,
+    /// Where fitting the model stands: the app's fit under way or last ended, and the rule for fitting by itself.
+    pub model_fit: StatusModelFit,
+}
+
+/// Fitting the model: what the app's fitting is doing, and where the model stands against the rule for fitting it automatically (`ezber_core::model_source::model_refit_due`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct StatusModelFit {
+    pub run: ModelFitRun,
+    /// The last fit attempt, an attempt that kept the model in use included, or the model's load if there was none since; absent when the log has neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<ModelFitSince>,
+    /// Reviews it has not seen, and rows of Anki's history imports changed since.
+    pub reviews_since: u64,
+    pub rows_changed_since: u64,
+    pub refit_after_reviews: u64,
+    pub due: ModelFitDue,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelFitSince {
+    pub event_id: String,
+    pub time_ms: i64,
+    /// A fit attempt, not a frozen file or the defaults loaded.
+    pub fit: bool,
+}
+
+/// Whether the app fits the model by itself now, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[schemars(deny_unknown_fields)]
+pub enum ModelFitDue {
+    /// No fitted model is in use (none, or the library's defaults with no fit attempt since), and the history is enough to fit.
+    First,
+    /// The reviews the last attempt has not seen reached the setting.
+    Reviews,
+    /// Imports since the last attempt changed that many rows of Anki's history.
+    Imported,
+    NotDue,
+    /// The setting is 0.
+    Off,
+    /// A fit would not train; `detail` says why, in words.
+    TooLittle {
+        detail: String,
+    },
+}
+
+/// Who asked for a fit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ModelFitRunRequest {
+    Asked,
+    Automatic,
+}
+
+/// What a recorded fit did: made a new fit the model in use, or kept it, because no fit was better by the margin, or because an automatic refit does not switch to the kind whose recall levels off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ModelFitOutcome {
+    Adopted,
+    KeptMargin,
+    KeptKindGuard,
+}
+
+/// The app's fitting of the model (`model_fit_run`), since it started: in memory only, so after a restart it is idle whatever the last fit did (the log's own record of it is in `StatusModel`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[schemars(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub enum ModelFitRun {
+    Idle,
+    /// A fit is under way, or an automatic fit's run waits to be stored at this reading; once its job is taken, how many of its seeds are done.
+    Running {
+        request: ModelFitRunRequest,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seeds_done: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seeds_total: Option<u64>,
+    },
+    /// The last fit failed; `message` says why. After an automatic one the app does not fit by itself again until the attempt the refit rule counts from changes or as many more reviews as the setting accrue (`model_fit_run::ModelFitLatch`), or the app restarts; the button fits at any time.
+    Failed {
+        message: String,
+    },
+    /// The last fit was recorded at `time_ms`.
+    Done {
+        outcome: ModelFitOutcome,
+        time_ms: i64,
+    },
 }
 
 /// The app's building of the efficiency table for the model and settings in use, which it starts by itself whenever the table is missing, stale or unreadable (`efficiency_build`).

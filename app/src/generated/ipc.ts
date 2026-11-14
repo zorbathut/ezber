@@ -220,6 +220,32 @@ export type MediaSound = { name: string, url: string, };
 export type ModelDue = { "kind": "already-below" } | { "kind": "after", elapsed_ms: number, } | { "kind": "not-within", horizon_ms: number, };
 
 /**
+ * Whether the app fits the model by itself now, and why.
+ */
+export type ModelFitDue = { "kind": "first" } | { "kind": "reviews" } | { "kind": "imported" } | { "kind": "not-due" } | { "kind": "off" } | { "kind": "too-little", detail: string, };
+
+/**
+ * What a recorded fit did: made a new fit the model in use, or kept it, because no fit was better by the margin, or because an automatic refit does not switch to the kind whose recall levels off.
+ */
+export type ModelFitOutcome = "adopted" | "kept-margin" | "kept-kind-guard";
+
+/**
+ * The app's fitting of the model (`model_fit_run`), since it started: in memory only, so after a restart it is idle whatever the last fit did (the log's own record of it is in `StatusModel`).
+ */
+export type ModelFitRun = { "kind": "idle" } | { "kind": "running", request: ModelFitRunRequest, seeds_done?: number, seeds_total?: number, } | { "kind": "failed", message: string, } | { "kind": "done", outcome: ModelFitOutcome, time_ms: number, };
+
+/**
+ * Who asked for a fit.
+ */
+export type ModelFitRunRequest = "asked" | "automatic";
+
+export type ModelFitSince = { event_id: string, time_ms: number, 
+/**
+ * A fit attempt, not a frozen file or the defaults loaded.
+ */
+fit: boolean, };
+
+/**
  * Which of the two kinds of fit a model is, named for what it predicts (see `ezber_core::model_fingerprint::ModelFitKind`). `other` carries a word a later version wrote in the log; a kind this version works out is never `other`.
  */
 export type ModelKind = "recall-keeps-falling" | "recall-levels-off" | { "other": string };
@@ -429,7 +455,11 @@ cards_unreferenced: Array<CardProblem>, notices: Array<CardNotice>, events_unkno
 /**
  * Where the app's building of the efficiency table stands.
  */
-efficiency_build: EfficiencyBuild, };
+efficiency_build: EfficiencyBuild, 
+/**
+ * Where fitting the model stands: the app's fit under way or last ended, and the rule for fitting by itself.
+ */
+model_fit: StatusModelFit, };
 
 export type StatusCardLeft = { card_id: string, deck_id: number, 
 /**
@@ -486,6 +516,10 @@ seed_count?: number, loss?: number, training_targets?: number,
  */
 added_after_analysis?: string, 
 /**
+ * For a fit: whether the app started it by itself, and whether, as an automatic first fit, it was chosen as the lowest loss of the kind whose recall keeps falling rather than the lowest of all (`ezber_core::model_source::model_fit_choose`).
+ */
+automatic: boolean, chosen_by_kind: boolean, 
+/**
  * What the model says about fixed histories and the eligible cards; absent, with `fingerprint_problem` saying why, if it gives a fixed history no memory state.
  */
 fingerprint?: StatusModelFingerprint, fingerprint_problem?: string, 
@@ -529,9 +563,26 @@ lapse_due: ModelDue, lapse_threshold: number,
 reviews_per_day: number, workload_days: number, workload_cards: number, workload_cards_unusable: number, workload_cards_capped: number, };
 
 /**
+ * Fitting the model: what the app's fitting is doing, and where the model stands against the rule for fitting it automatically (`ezber_core::model_source::model_refit_due`).
+ */
+export type StatusModelFit = { run: ModelFitRun, 
+/**
+ * The last fit attempt, an attempt that kept the model in use included, or the model's load if there was none since; absent when the log has neither.
+ */
+since?: ModelFitSince, 
+/**
+ * Reviews it has not seen, and rows of Anki's history imports changed since.
+ */
+reviews_since: number, rows_changed_since: number, refit_after_reviews: number, due: ModelFitDue, };
+
+/**
  * A refit that kept the model in use: no fit beat it, on the same reviews, by the margin for their kinds.
  */
 export type StatusModelKept = { event_id: string, time_ms: number, seed_count: number, best_seed: number, best_loss: number, best_kind: ModelKind, incumbent_loss: number, incumbent_kind: ModelKind, margin_same_kind: number, margin_other_kind: number, training_targets: number, 
+/**
+ * Whether the app started the refit by itself, and whether it kept the model in use only because an automatic refit never switches from the kind whose recall keeps falling to the one that levels off (`ezber_core::model_source::model_fit_choose`).
+ */
+automatic: boolean, kind_guard: boolean, 
 /**
  * The best fit compared with the model in use (from the model in use to it); absent, with `comparison_problem` saying why, if it cannot be.
  */
@@ -582,6 +633,7 @@ export type Commands = {
   review_next: { request: null; response: ReviewNext };
   review_new: { request: null; response: ReviewNext };
   review_previous: { request: null; response: ReviewPrevious };
+  model_fit_start: { request: null; response: ModelFitRun };
   import_run: { request: ImportRunRequest; response: ImportRun };
   deck_handover: { request: DeckHandoverRequest; response: EventWritten };
   settings_set: { request: SettingsSetRequest; response: EventWritten };
@@ -603,6 +655,7 @@ export const COMMAND_NAMES: readonly CommandName[] = [
   "review_next",
   "review_new",
   "review_previous",
+  "model_fit_start",
   "import_run",
   "deck_handover",
   "settings_set",

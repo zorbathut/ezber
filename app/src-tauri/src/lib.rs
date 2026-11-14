@@ -8,6 +8,7 @@ pub mod efficiency_build;
 pub mod generate;
 pub mod ipc;
 pub mod media_scheme;
+pub mod model_fit_run;
 #[cfg(debug_assertions)]
 pub mod selfdrive;
 
@@ -21,6 +22,7 @@ use crate::data_dir::{DataDirEnv, data_dir_current};
 use crate::dto::ErrorReport;
 use crate::efficiency_build::efficiency_runner_default;
 use crate::media_scheme::{MEDIA_SCHEME, media_respond};
+use crate::model_fit_run::model_fit_runner_default;
 
 struct ClockSystem;
 
@@ -77,6 +79,9 @@ fn app_open(selfdrive: Option<&str>) -> Result<AppState, ErrorReport> {
         BACKUP_EVERY_WRITES,
         collection_path_default(&env, selfdrive.is_some()),
         efficiency_builds_on(selfdrive).then(efficiency_runner_default),
+        model_fit_runner_default(),
+        // Not while self-driving: a fit would land at a moment that depends on the machine. A fit asked for with the button runs under any script.
+        selfdrive.is_none(),
     )?;
     state.info_mut().selfdrive = selfdrive.map(str::to_string);
     Ok(state)
@@ -151,8 +156,13 @@ pub fn run() {
     }));
     #[cfg(not(debug_assertions))]
     let startup = AppStartup::new(app_open(None));
-    if let Err(error) = startup.get() {
-        eprintln!("ezber: cannot start: {}", error.message);
+    match startup.get() {
+        Err(error) => eprintln!("ezber: cannot start: {}", error.message),
+        // Off the window's thread: reading whether a fit is due reads the whole log.
+        Ok(state) => {
+            let state = std::sync::Arc::clone(state);
+            std::thread::spawn(move || state.model_fit_kick_automatic());
+        }
     }
     let builder = tauri::Builder::default()
         .manage(startup)

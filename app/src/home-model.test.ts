@@ -212,7 +212,15 @@ const FINGERPRINT: StatusModelFingerprint = {
   workload_cards_capped: 0,
 };
 
-const MODEL: StatusModel = { event_id: "m", time_ms: 0, source: "fit", reviews_after_cutoff: 0, fingerprint: FINGERPRINT };
+const MODEL: StatusModel = {
+  event_id: "m",
+  time_ms: 0,
+  source: "fit",
+  reviews_after_cutoff: 0,
+  automatic: false,
+  chosen_by_kind: false,
+  fingerprint: FINGERPRINT,
+};
 
 const COMPARISON: StatusModelComparison = {
   fingerprint: { ...FINGERPRINT, kind: "recall-levels-off", recall_after_two_passes: 0.8, reviews_per_day: 40 },

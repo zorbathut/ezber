@@ -15,7 +15,8 @@ use ezber_core::efficiency::{
     EfficiencyReferenceNone, EfficiencyUnsupported,
 };
 use ezber_core::event::{
-    EventFocusLapse, EventImport, EventLearningConfirm, EventModelKind, EventModelSource,
+    EventFocusLapse, EventImport, EventLearningConfirm, EventModelFitChosen,
+    EventModelFitKeptReason, EventModelFitRequest, EventModelKind, EventModelSource,
     EventRevealButton, EventSchedulerReason, card_id_anki,
 };
 use ezber_core::event_ledger::LedgerEntry;
@@ -33,13 +34,14 @@ use ezber_core::model_fingerprint::{
     MODEL_FINGERPRINT_LAPSE_THRESHOLD, MODEL_FINGERPRINT_RECALL_AFTER_MS,
     MODEL_FINGERPRINT_TWO_PASSES_GAP_MS, MODEL_WORKLOAD_DAYS, ModelFingerprint, ModelFitKind,
 };
+use ezber_core::model_source::ModelRefitDue;
 use ezber_core::scheduler::{
     SchedulerAnomalyKind, SchedulerAsk, SchedulerChoice, SchedulerIntakeState, SchedulerLearners,
     SchedulerReason,
 };
 use ezber_core::session::{
-    Session, SessionModelComparison, SessionModelStatus, SessionNext, SessionOutlook,
-    SessionStatus, SessionWritten,
+    Session, SessionModelComparison, SessionModelRefit, SessionModelStatus, SessionNext,
+    SessionOutlook, SessionStatus, SessionWritten,
 };
 use ezber_core::settings::SettingsChange;
 use ezber_core::store::anki_import_prepare;
@@ -51,14 +53,15 @@ use crate::dto::{
     ImportRun, ImportRunRequest, ImportSnapshot, ImportSummary, Indicator, IndicatorAnswerSeconds,
     IndicatorBand, IndicatorDeck, IndicatorEfficiency as DtoEfficiency, IndicatorFinishing,
     IndicatorLevel, IndicatorMinimum, IndicatorReference, IndicatorReturning, LearningConfirm,
-    MediaSkipKind, MediaSkipped, MediaSound, ModelDue, ModelKind, ModelSource, OutlookIntake,
-    OutlookLearners, ReferenceOver, ReferenceUnknownWhy, RevealButton, ReviewAbandonRequest,
-    ReviewAbandoned, ReviewAnswer, ReviewCard, ReviewContinueRequest, ReviewCorrectRequest,
-    ReviewGradeRequest, ReviewNext, ReviewPick, ReviewPrevious, ReviewPreviousCard, ReviewReason,
-    ReviewRevealRequest, ReviewShownRequest, SchedulerAnomaly, SchedulerAnomalyKind as AnomalyKind,
-    SettingsSetRequest, Status, StatusCardLeft, StatusDeck, StatusMedia, StatusModel,
-    StatusModelComparison, StatusModelFingerprint, StatusModelKept, StatusModelReplaced,
-    StatusOutlook, StatusSettings, StatusUnsupported,
+    MediaSkipKind, MediaSkipped, MediaSound, ModelDue, ModelFitDue, ModelFitRun, ModelFitSince,
+    ModelKind, ModelSource, OutlookIntake, OutlookLearners, ReferenceOver, ReferenceUnknownWhy,
+    RevealButton, ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer, ReviewCard,
+    ReviewContinueRequest, ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPick,
+    ReviewPrevious, ReviewPreviousCard, ReviewReason, ReviewRevealRequest, ReviewShownRequest,
+    SchedulerAnomaly, SchedulerAnomalyKind as AnomalyKind, SettingsSetRequest, Status,
+    StatusCardLeft, StatusDeck, StatusMedia, StatusModel, StatusModelComparison,
+    StatusModelFingerprint, StatusModelFit, StatusModelKept, StatusModelReplaced, StatusOutlook,
+    StatusSettings, StatusUnsupported,
 };
 
 pub fn app_info(state: &AppState) -> Result<AppInfo, ErrorReport> {
@@ -536,6 +539,8 @@ fn status_model(model: SessionModelStatus) -> StatusModel {
         loss: payload.loss,
         training_targets: payload.training_targets,
         added_after_analysis: payload.frozen_added_after_analysis,
+        automatic: fit_automatic(payload.request.as_ref()),
+        chosen_by_kind: payload.chosen == Some(EventModelFitChosen::FirstKind),
         fingerprint,
         fingerprint_problem,
         kept: model.kept.map(|kept| {
@@ -553,6 +558,9 @@ fn status_model(model: SessionModelStatus) -> StatusModel {
                 margin_same_kind: payload.margin_same_kind,
                 margin_other_kind: payload.margin_other_kind,
                 training_targets: payload.training_targets,
+                automatic: fit_automatic(payload.request.as_ref()),
+                kind_guard: payload.kept_reason
+                    == Some(EventModelFitKeptReason::AutomaticKindGuard),
                 comparison,
                 comparison_problem,
             }
@@ -570,10 +578,41 @@ fn status_model(model: SessionModelStatus) -> StatusModel {
     }
 }
 
+/// Whether the app started a fit by itself: absent, the event was written before the field existed, when every fit was asked for.
+fn fit_automatic(request: Option<&EventModelFitRequest>) -> bool {
+    request == Some(&EventModelFitRequest::Automatic)
+}
+
+/// Where fitting stands: the app's fit, and the refit rule as the status read it.
+fn status_model_fit(refit: SessionModelRefit, run: ModelFitRun) -> StatusModelFit {
+    StatusModelFit {
+        run,
+        since: refit.since.map(|since| ModelFitSince {
+            event_id: since.event_id,
+            time_ms: since.time_ms,
+            fit: since.fit,
+        }),
+        reviews_since: refit.reviews_since,
+        rows_changed_since: refit.rows_changed_since,
+        refit_after_reviews: refit.refit_after_reviews,
+        due: match refit.due {
+            ModelRefitDue::First => ModelFitDue::First,
+            ModelRefitDue::Reviews => ModelFitDue::Reviews,
+            ModelRefitDue::Imported => ModelFitDue::Imported,
+            ModelRefitDue::NotDue => ModelFitDue::NotDue,
+            ModelRefitDue::Off => ModelFitDue::Off,
+            ModelRefitDue::TooLittle(why) => ModelFitDue::TooLittle {
+                detail: why.to_string(),
+            },
+        },
+    }
+}
+
 fn status_of(
     status: SessionStatus,
     outlook_now: Result<(SessionOutlook, u64), Error>,
     efficiency_build: EfficiencyBuild,
+    model_fit_run: ModelFitRun,
 ) -> Result<Status, ErrorReport> {
     let mut unsupported: BTreeMap<String, u64> = BTreeMap::new();
     for (_, reason) in &status.unsupported {
@@ -710,6 +749,7 @@ fn status_of(
             .collect(),
         outlook: outlook(outlook_now),
         efficiency_build,
+        model_fit: status_model_fit(status.refit, model_fit_run),
     })
 }
 
@@ -737,14 +777,24 @@ pub fn guarded<T>(
 
 /// Reads the status even after a panic poisoned the session's lock: reading changes nothing, and the home screen is where the user learns to restart. The indicator is Home's: read to decide whether to start, against the setting's minimum.
 pub fn status(state: &AppState) -> Result<Status, ErrorReport> {
-    let efficiency_build = state.efficiency_kick();
+    // An automatic fit that ended lands here, at Home's reading, never in the middle of a sitting; then the reading checks the refit rule, which may start one.
+    state.model_fit_finished_store();
     let mut locked = state.lock_recovered();
     let status = locked.session.status()?;
     let outlook = locked
         .session
         .peek(SchedulerAsk::Next, CoreMinimum::Setting)
         .and_then(|outlook| Ok((outlook, new_available(&mut locked.session)?)));
-    status_of(status, outlook, efficiency_build)
+    drop(locked);
+    state.model_fit_kick(&status.refit);
+    let efficiency_build = state.efficiency_kick();
+    let model_fit_run = state.model_fit_run_dto();
+    status_of(status, outlook, efficiency_build, model_fit_run)
+}
+
+/// Starts fitting the model on a worker thread, as asked for (`AppState::model_fit_start`); returns where the fitting stands. Home follows it by reading the status.
+pub fn model_fit_start(state: &AppState) -> Result<ModelFitRun, ErrorReport> {
+    state.model_fit_start()
 }
 
 /// Imports the collection at the path given: the slow preparation without the session lock (so reviewing can go on meanwhile), then a short commit under it, then a fresh media snapshot for the scheme. One import at a time.
@@ -758,6 +808,9 @@ pub fn import_run(state: &AppState, request: ImportRunRequest) -> Result<ImportR
         Ok(resolver) => state.media_resolver_set(resolver),
         Err(error) => warnings.push(format!("the import was recorded, but its media cannot be served until the app restarts: {error}")),
     }
+    drop(locked);
+    // An import can make a fit due (a first one, or Anki's history changed enough); it lands at Home's next reading.
+    state.model_fit_kick_automatic();
     let entry = LedgerEntry {
         seq: imported.event.seq,
         event_id: imported.event.event_id.clone(),
@@ -1056,4 +1109,16 @@ pub fn close(state: &AppState) -> Vec<String> {
         )),
     }
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fit_with_no_request_on_record_reads_as_asked_for() {
+        assert!(!fit_automatic(None));
+        assert!(!fit_automatic(Some(&EventModelFitRequest::Asked)));
+        assert!(fit_automatic(Some(&EventModelFitRequest::Automatic)));
+    }
 }

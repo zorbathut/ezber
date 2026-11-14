@@ -12,12 +12,20 @@ use ezber_core::session::Session;
 use ezber_core::store::{Store, StoreBackup, StoreOpenMode, StorePaths};
 use ezber_core::template::MediaBase;
 
-use crate::dto::{AppInfo, EfficiencyBuild, ErrorKind, ErrorReport};
+use ezber_core::model::{MODEL_FIT_SEEDS_DEFAULT, model_fit_seeds};
+use ezber_core::model_source::ModelFitRequest;
+use ezber_core::session::SessionModelRefit;
+
+use crate::dto::{AppInfo, EfficiencyBuild, ErrorKind, ErrorReport, ModelFitRun};
 use crate::efficiency_build::{
     EfficiencyBuildState, EfficiencyKick, EfficiencyRunner, efficiency_build_dto,
     efficiency_build_run, efficiency_job_or_none, efficiency_kick_plan,
 };
 use crate::media_scheme::MEDIA_BASE_URL;
+use crate::model_fit_run::{
+    ModelFitControl, ModelFitRule, ModelFitRunner, ModelFitRunning, ModelFitWorked, model_fit_loop,
+    model_fit_run_caught, model_fit_stored_summary,
+};
 
 /// How many events the app appends between backups of the log, beside the backups at start and at close. **[guess]**: about one study session's worth.
 pub const BACKUP_EVERY_WRITES: u32 = 50;
@@ -56,18 +64,96 @@ impl AppSession {
 }
 
 pub struct AppState {
-    /// Shared with the thread that builds the efficiency table.
+    /// Shared with the threads that build the efficiency table and fit the model.
     session: Arc<Mutex<AppSession>>,
-    efficiency: Arc<Mutex<EfficiencyBuildState>>,
-    /// What builds the efficiency table when the app builds it by itself (`AppState::efficiency_kick`); None for no builds, as in tests of other things and in the self-drive scripts that do not look at the estimate, so that no build lands while they run.
-    efficiency_runner: Option<EfficiencyRunner>,
-    /// The thread of the build started last, for `efficiency_build_join`.
-    efficiency_worker: Mutex<Option<JoinHandle<()>>>,
+    efficiency: EfficiencyStarter,
+    /// Shared with the thread that fits the model (`model_fit_run`).
+    fit: Arc<Mutex<ModelFitControl>>,
+    fit_runner: ModelFitRunner,
+    /// Whether the app fits by itself when a fit is due (`model_fit_kick`): always, but while self-driving a script other than `autofit`.
+    fit_automatic: bool,
+    /// The thread of the fit started last, for `model_fit_join`.
+    fit_worker: Mutex<Option<JoinHandle<()>>>,
     media: RwLock<MediaResolver>,
     media_base: MediaBase,
     paths: StorePaths,
     import_running: AtomicBool,
     info: AppInfo,
+}
+
+/// What starts a build of the efficiency table (`AppState::efficiency_kick`), shared with the thread that fits the model, which starts one when it stores a fit that made a new model the model in use.
+#[derive(Clone)]
+struct EfficiencyStarter {
+    session: Arc<Mutex<AppSession>>,
+    state: Arc<Mutex<EfficiencyBuildState>>,
+    /// What builds the table when the app builds it by itself; None for no builds, as in tests of other things and in the self-drive scripts that do not look at the estimate, so that no build lands while they run.
+    runner: Option<EfficiencyRunner>,
+    /// The thread of the build started last, for `AppState::efficiency_build_join`.
+    worker: Arc<Mutex<Option<JoinHandle<()>>>>,
+    /// Held by a table build or a fit while it computes, so that the two never run at once.
+    background: Arc<Mutex<()>>,
+    fit: Arc<Mutex<ModelFitControl>>,
+}
+
+impl EfficiencyStarter {
+    /// `AppState::efficiency_kick`.
+    fn kick(&self) -> EfficiencyBuild {
+        let Some(runner) = &self.runner else {
+            return EfficiencyBuild::Idle;
+        };
+        // While a fit runs or waits to be stored, no table is built: it may be for a model about to be replaced. The fit that stores a new model starts the build for it.
+        if self
+            .fit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .busy()
+        {
+            return EfficiencyBuild::Idle;
+        }
+        // Held from reading where the table stands until the build has started: a build that lands in between cannot leave a reading taken before it to start another.
+        let mut build = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let read = match self.session.lock() {
+            Ok(mut locked) => locked.session.efficiency_status(),
+            Err(_) => return EfficiencyBuild::Idle,
+        };
+        let key_digest = match efficiency_kick_plan(read, &build) {
+            EfficiencyKick::Start { key_digest } => key_digest,
+            EfficiencyKick::Report(report) => return report,
+        };
+        *build = EfficiencyBuildState::Running {
+            key_digest: key_digest.clone(),
+        };
+        let session = Arc::clone(&self.session);
+        let state = Arc::clone(&self.state);
+        let runner = Arc::clone(runner);
+        let background = Arc::clone(&self.background);
+        let thread_key_digest = key_digest.clone();
+        let spawned = std::thread::Builder::new()
+            .name("efficiency-build".to_string())
+            .spawn(move || {
+                let _computing = background.lock().unwrap_or_else(PoisonError::into_inner);
+                let lock = || session.lock().map_err(|_| poisoned());
+                let ended = efficiency_build_run(
+                    thread_key_digest,
+                    || efficiency_job_or_none(lock()?.session.efficiency_job()),
+                    &runner,
+                    |table| Ok(lock()?.session.efficiency_store(table)?),
+                );
+                *state.lock().unwrap_or_else(PoisonError::into_inner) = ended;
+            });
+        match spawned {
+            Ok(worker) => {
+                *self.worker.lock().unwrap_or_else(PoisonError::into_inner) = Some(worker);
+            }
+            Err(error) => {
+                eprintln!("ezber: the efficiency build could not be started: {error}");
+                *build = EfficiencyBuildState::Failed {
+                    key_digest: key_digest.clone(),
+                };
+            }
+        }
+        efficiency_build_dto(&build, &key_digest)
+    }
 }
 
 /// A command panicked while holding the session, so what the session holds in memory may be half-changed (the log itself is safe: an event is appended whole or not at all). Anything but reading the status and the work at close is refused until a restart.
@@ -80,7 +166,8 @@ fn poisoned() -> ErrorReport {
 }
 
 impl AppState {
-    /// Opens (creating it if the directory is missing or empty) the store in `data_dir` and a session over it. `scripted` marks every review the session writes as driven by a script; `collection_path_default` is what the import field suggests before anything has been imported; `efficiency_runner` builds the efficiency table, None for no builds.
+    /// Opens (creating it if the directory is missing or empty) the store in `data_dir` and a session over it. `scripted` marks every review the session writes as driven by a script; `collection_path_default` is what the import field suggests before anything has been imported; `efficiency_runner` builds the efficiency table, None for no builds; `fit_runner` fits the model, by itself when `fit_automatic`.
+    #[allow(clippy::too_many_arguments)]
     pub fn open(
         data_dir: &Path,
         clock: Box<dyn Clock>,
@@ -89,6 +176,8 @@ impl AppState {
         backup_every_writes: u32,
         collection_path_default: Option<String>,
         efficiency_runner: Option<EfficiencyRunner>,
+        fit_runner: ModelFitRunner,
+        fit_automatic: bool,
     ) -> Result<AppState, ErrorReport> {
         let store = Store::open(
             data_dir,
@@ -115,15 +204,26 @@ impl AppState {
             selfdrive: None,
             warnings,
         };
+        let session = Arc::new(Mutex::new(AppSession {
+            session,
+            writes_since_backup: 0,
+            backup_every_writes,
+        }));
+        let fit = Arc::new(Mutex::new(ModelFitControl::default()));
         Ok(AppState {
-            efficiency: Arc::new(Mutex::new(EfficiencyBuildState::Idle)),
-            efficiency_runner,
-            efficiency_worker: Mutex::new(None),
-            session: Arc::new(Mutex::new(AppSession {
-                session,
-                writes_since_backup: 0,
-                backup_every_writes,
-            })),
+            efficiency: EfficiencyStarter {
+                session: Arc::clone(&session),
+                state: Arc::new(Mutex::new(EfficiencyBuildState::Idle)),
+                runner: efficiency_runner,
+                worker: Arc::new(Mutex::new(None)),
+                background: Arc::new(Mutex::new(())),
+                fit: Arc::clone(&fit),
+            },
+            fit,
+            fit_runner,
+            fit_automatic,
+            fit_worker: Mutex::new(None),
+            session,
             media: RwLock::new(media),
             media_base,
             paths,
@@ -166,63 +266,15 @@ impl AppState {
 
     /// Starts building the efficiency table on a worker thread when the table for the model and settings in use is missing, stale or unreadable and no build is running (`efficiency_build`); returns where the building stands, for Home. After a panic the session cannot be trusted, so nothing is started (Home says to restart).
     pub fn efficiency_kick(&self) -> EfficiencyBuild {
-        let Some(runner) = &self.efficiency_runner else {
-            return EfficiencyBuild::Idle;
-        };
-        // Held from reading where the table stands until the build has started: a build that lands in between cannot leave a reading taken before it to start another.
-        let mut build = self
-            .efficiency
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let read = match self.session.lock() {
-            Ok(mut locked) => locked.session.efficiency_status(),
-            Err(_) => return EfficiencyBuild::Idle,
-        };
-        let key_digest = match efficiency_kick_plan(read, &build) {
-            EfficiencyKick::Start { key_digest } => key_digest,
-            EfficiencyKick::Report(report) => return report,
-        };
-        *build = EfficiencyBuildState::Running {
-            key_digest: key_digest.clone(),
-        };
-        let session = Arc::clone(&self.session);
-        let state = Arc::clone(&self.efficiency);
-        let runner = Arc::clone(runner);
-        let thread_key_digest = key_digest.clone();
-        let spawned = std::thread::Builder::new()
-            .name("efficiency-build".to_string())
-            .spawn(move || {
-                let lock = || session.lock().map_err(|_| poisoned());
-                let ended = efficiency_build_run(
-                    thread_key_digest,
-                    || efficiency_job_or_none(lock()?.session.efficiency_job()),
-                    &runner,
-                    |table| Ok(lock()?.session.efficiency_store(table)?),
-                );
-                *state.lock().unwrap_or_else(PoisonError::into_inner) = ended;
-            });
-        match spawned {
-            Ok(worker) => {
-                *self
-                    .efficiency_worker
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = Some(worker);
-            }
-            Err(error) => {
-                eprintln!("ezber: the efficiency build could not be started: {error}");
-                *build = EfficiencyBuildState::Failed {
-                    key_digest: key_digest.clone(),
-                };
-            }
-        }
-        efficiency_build_dto(&build, &key_digest)
+        self.efficiency.kick()
     }
 
     /// Waits for the build started last, if any, to end: a test seam, so that a test sees a build end without polling.
     #[doc(hidden)]
     pub fn efficiency_build_join(&self) {
         let worker = self
-            .efficiency_worker
+            .efficiency
+            .worker
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
@@ -230,6 +282,156 @@ impl AppState {
             worker
                 .join()
                 .expect("a build's thread catches every panic of the build");
+        }
+    }
+
+    fn fit_control(&self) -> MutexGuard<'_, ModelFitControl> {
+        self.fit.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Where the app's fitting stands, for Home.
+    pub fn model_fit_run_dto(&self) -> ModelFitRun {
+        self.fit_control().state.dto()
+    }
+
+    /// Starts a fit asked for, on a worker thread (`model_fit_run`), unless one is running or waits to be stored: a second press is an expected race (the button is disabled while a fit runs) and changes nothing. Returns where the fitting stands.
+    pub fn model_fit_start(&self) -> Result<ModelFitRun, ErrorReport> {
+        // After a panic the session cannot be trusted, and nothing may be recorded.
+        drop(self.lock()?);
+        let mut control = self.fit_control();
+        if !control.busy() {
+            self.model_fit_spawn(&mut control, ModelFitRequest::Asked, None);
+        }
+        Ok(control.state.dto())
+    }
+
+    /// Starts an automatic fit when the app fits by itself, the refit rule as read in `refit` says one is due, and nothing holds it back (`ModelFitControl::automatic_wanted`). Home's reading of the status calls it with the rule it read; `model_fit_kick_automatic` reads the rule first.
+    pub fn model_fit_kick(&self, refit: &SessionModelRefit) {
+        // After a panic the session cannot be trusted, and nothing may be recorded.
+        if !self.fit_automatic || self.session.is_poisoned() {
+            return;
+        }
+        let rule = ModelFitRule::of(refit);
+        let mut control = self.fit_control();
+        if control.automatic_wanted(&rule) {
+            eprintln!("ezber: fitting the model by itself: {:?}", refit.due);
+            self.model_fit_spawn(&mut control, ModelFitRequest::Automatic, Some(&rule));
+        }
+    }
+
+    /// `model_fit_kick` after reading the rule, which reads the whole log under the session's lock, so it is called off the window's thread: at start-up and after an import.
+    pub fn model_fit_kick_automatic(&self) {
+        if !self.fit_automatic {
+            return;
+        }
+        let refit = match self.lock() {
+            Ok(mut locked) => locked.session.model_refit(),
+            Err(_) => return,
+        };
+        match refit {
+            Ok(refit) => self.model_fit_kick(&refit),
+            // Anything the rule cannot read is a bug, shown when Home reads the status.
+            Err(error) => eprintln!("ezber: reading whether a fit is due failed: {error}"),
+        }
+    }
+
+    /// Stores the run of an automatic fit that ended since the last reading, if any (`model_fit_run`, "When a fit lands"): called by Home's reading of the status before it reads, so that the reading shows the model it made. Storing a fit that made a new model the model in use starts the table's build for it.
+    pub fn model_fit_finished_store(&self) {
+        let mut control = self.fit_control();
+        let Some(run) = control.finished_take() else {
+            return;
+        };
+        let outcome = self
+            .lock()
+            .and_then(|mut locked| model_fit_stored_summary(locked.session.model_fit_store(*run)));
+        let adopted = control.finished_stored(outcome);
+        drop(control);
+        if adopted {
+            self.efficiency.kick();
+        }
+    }
+
+    /// Spawns the fit's worker, `control` marked as running before anything reads it again. The session's lock and the fit's are never held together but with the fit's taken first (`model_fit_finished_store`).
+    fn model_fit_spawn(
+        &self,
+        control: &mut ModelFitControl,
+        request: ModelFitRequest,
+        rule: Option<&ModelFitRule>,
+    ) {
+        control.started(request, rule);
+        let session = Arc::clone(&self.session);
+        let fit = Arc::clone(&self.fit);
+        let runner = Arc::clone(&self.fit_runner);
+        let efficiency = self.efficiency.clone();
+        let spawned = std::thread::Builder::new()
+            .name("model-fit".to_string())
+            .spawn(move || {
+                let worked = model_fit_run_caught(|| {
+                    let _computing = efficiency
+                        .background
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    let lock = || session.lock().map_err(|_| poisoned());
+                    let seeds = model_fit_seeds(MODEL_FIT_SEEDS_DEFAULT)
+                        .map_err(|error| ErrorReport::internal(error.to_string()))?;
+                    let take = || {
+                        let job = lock()?.session.model_fit_job(&seeds, request)?;
+                        fit.lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .job_taken(ModelFitRunning {
+                                seeds_total: job.seeds().len(),
+                                seeds_done: job.seeds_done(),
+                            });
+                        Ok(job)
+                    };
+                    match request {
+                        ModelFitRequest::Asked => model_fit_loop(
+                            take,
+                            |job| runner(job),
+                            |run| model_fit_stored_summary(lock()?.session.model_fit_store(run)),
+                        )
+                        .map(ModelFitWorked::Stored),
+                        ModelFitRequest::Automatic => {
+                            let job = take()?;
+                            Ok(ModelFitWorked::Finished(Box::new(runner(&job)?)))
+                        }
+                    }
+                });
+                let adopted = fit
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .ended(worked);
+                if adopted {
+                    efficiency.kick();
+                }
+            });
+        match spawned {
+            Ok(worker) => {
+                *self
+                    .fit_worker
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(worker);
+            }
+            Err(error) => {
+                control.ended(Err(ErrorReport::internal(format!(
+                    "the fit could not be started: {error}"
+                ))));
+            }
+        }
+    }
+
+    /// Waits for the fit started last, if any, to end: a test seam, so that a test sees a fit end without polling.
+    #[doc(hidden)]
+    pub fn model_fit_join(&self) {
+        let worker = self
+            .fit_worker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(worker) = worker {
+            worker
+                .join()
+                .expect("a fit's thread catches every panic of the fit");
         }
     }
 

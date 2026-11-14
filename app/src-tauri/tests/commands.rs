@@ -28,8 +28,19 @@ fn state_open(scene: &SessionScene, scripted: bool, backup_every_writes: u32) ->
         backup_every_writes,
         None,
         None,
+        fit_runner_unused(),
+        false,
     )
     .expect("the app state opens")
+}
+
+/// A fit runner for tests that start no fit.
+fn fit_runner_unused() -> ezber_app::model_fit_run::ModelFitRunner {
+    std::sync::Arc::new(
+        |_| -> Result<ezber_core::session::SessionFitRun, ErrorReport> {
+            panic!("this test starts no fit")
+        },
+    )
 }
 
 fn import(state: &AppState, scene: &SessionScene) {
@@ -1692,6 +1703,8 @@ fn state_building(scene: &SessionScene, runner: EfficiencyRunner) -> AppState {
         BACKUP_EVERY_WRITES,
         None,
         Some(runner),
+        fit_runner_unused(),
+        false,
     )
     .unwrap();
     import(&state, scene);

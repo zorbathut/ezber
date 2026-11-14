@@ -22,8 +22,9 @@ signal-hook = "0.3.18"
 tauri = { version = "2.12.5", features = [] }
 ts-rs = "12.0.1"
 
-# For the debug-only self-drive mode's snapshots of the webview; pinned to the versions wry links.
+# For the debug-only self-drive mode's snapshots of the webview; pinned to the versions wry links. libc lowers the priority of the threads that fit the model.
 [target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2.191"
 cairo-rs = { version = "0.18.5", features = ["png"] }
 webkit2gtk = { version = "=2.0.2", features = ["v2_40"] }
 

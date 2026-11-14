@@ -266,6 +266,114 @@
       "title": "ImportRun",
       "type": "object"
     },
+    "model_fit_start": {
+      "$defs": {
+        "ModelFitOutcome": {
+          "description": "What a recorded fit did: made a new fit the model in use, or kept it, because no fit was better by the margin, or because an automatic refit does not switch to the kind whose recall levels off.",
+          "enum": [
+            "adopted",
+            "kept-margin",
+            "kept-kind-guard"
+          ],
+          "type": "string"
+        },
+        "ModelFitRunRequest": {
+          "description": "Who asked for a fit.",
+          "enum": [
+            "asked",
+            "automatic"
+          ],
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "The app's fitting of the model (`model_fit_run`), since it started: in memory only, so after a restart it is idle whatever the last fit did (the log's own record of it is in `StatusModel`).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "idle",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A fit is under way, or an automatic fit's run waits to be stored at this reading; once its job is taken, how many of its seeds are done.",
+          "properties": {
+            "kind": {
+              "const": "running",
+              "type": "string"
+            },
+            "request": {
+              "$ref": "#/$defs/ModelFitRunRequest"
+            },
+            "seeds_done": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "seeds_total": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "request"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The last fit failed; `message` says why. After an automatic one the app does not fit by itself again until the attempt the refit rule counts from changes or as many more reviews as the setting accrue (`model_fit_run::ModelFitLatch`), or the app restarts; the button fits at any time.",
+          "properties": {
+            "kind": {
+              "const": "failed",
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The last fit was recorded at `time_ms`.",
+          "properties": {
+            "kind": {
+              "const": "done",
+              "type": "string"
+            },
+            "outcome": {
+              "$ref": "#/$defs/ModelFitOutcome"
+            },
+            "time_ms": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "outcome",
+            "time_ms"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "ModelFitRun"
+    },
     "review_abandon": {
       "$defs": {
         "EventWritten": {
@@ -3347,6 +3455,224 @@
             }
           ]
         },
+        "ModelFitDue": {
+          "description": "Whether the app fits the model by itself now, and why.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "No fitted model is in use (none, or the library's defaults with no fit attempt since), and the history is enough to fit.",
+              "properties": {
+                "kind": {
+                  "const": "first",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "The reviews the last attempt has not seen reached the setting.",
+              "properties": {
+                "kind": {
+                  "const": "reviews",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Imports since the last attempt changed that many rows of Anki's history.",
+              "properties": {
+                "kind": {
+                  "const": "imported",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "not-due",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "The setting is 0.",
+              "properties": {
+                "kind": {
+                  "const": "off",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "A fit would not train; `detail` says why, in words.",
+              "properties": {
+                "detail": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "too-little",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "detail"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "ModelFitOutcome": {
+          "description": "What a recorded fit did: made a new fit the model in use, or kept it, because no fit was better by the margin, or because an automatic refit does not switch to the kind whose recall levels off.",
+          "enum": [
+            "adopted",
+            "kept-margin",
+            "kept-kind-guard"
+          ],
+          "type": "string"
+        },
+        "ModelFitRun": {
+          "description": "The app's fitting of the model (`model_fit_run`), since it started: in memory only, so after a restart it is idle whatever the last fit did (the log's own record of it is in `StatusModel`).",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "idle",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "A fit is under way, or an automatic fit's run waits to be stored at this reading; once its job is taken, how many of its seeds are done.",
+              "properties": {
+                "kind": {
+                  "const": "running",
+                  "type": "string"
+                },
+                "request": {
+                  "$ref": "#/$defs/ModelFitRunRequest"
+                },
+                "seeds_done": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "seeds_total": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "kind",
+                "request"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "The last fit failed; `message` says why. After an automatic one the app does not fit by itself again until the attempt the refit rule counts from changes or as many more reviews as the setting accrue (`model_fit_run::ModelFitLatch`), or the app restarts; the button fits at any time.",
+              "properties": {
+                "kind": {
+                  "const": "failed",
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "message"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "The last fit was recorded at `time_ms`.",
+              "properties": {
+                "kind": {
+                  "const": "done",
+                  "type": "string"
+                },
+                "outcome": {
+                  "$ref": "#/$defs/ModelFitOutcome"
+                },
+                "time_ms": {
+                  "format": "int64",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "kind",
+                "outcome",
+                "time_ms"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "ModelFitRunRequest": {
+          "description": "Who asked for a fit.",
+          "enum": [
+            "asked",
+            "automatic"
+          ],
+          "type": "string"
+        },
+        "ModelFitSince": {
+          "additionalProperties": false,
+          "properties": {
+            "event_id": {
+              "type": "string"
+            },
+            "fit": {
+              "description": "A fit attempt, not a frozen file or the defaults loaded.",
+              "type": "boolean"
+            },
+            "time_ms": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "event_id",
+            "time_ms",
+            "fit"
+          ],
+          "type": "object"
+        },
         "ModelKind": {
           "description": "Which of the two kinds of fit a model is, named for what it predicts (see `ezber_core::model_fingerprint::ModelFitKind`). `other` carries a word a later version wrote in the log; a kind this version works out is never `other`.",
           "oneOf": [
@@ -3723,6 +4049,13 @@
               "description": "For a frozen file made after its snapshot had been analysed: the file's reason, so that it is not taken for a pre-registered check.",
               "type": "string"
             },
+            "automatic": {
+              "description": "For a fit: whether the app started it by itself, and whether, as an automatic first fit, it was chosen as the lowest loss of the kind whose recall keeps falling rather than the lowest of all (`ezber_core::model_source::model_fit_choose`).",
+              "type": "boolean"
+            },
+            "chosen_by_kind": {
+              "type": "boolean"
+            },
             "data_cutoff_ms": {
               "format": "int64",
               "type": "integer"
@@ -3790,7 +4123,9 @@
             "event_id",
             "time_ms",
             "source",
-            "reviews_after_cutoff"
+            "reviews_after_cutoff",
+            "automatic",
+            "chosen_by_kind"
           ],
           "type": "object"
         },
@@ -3898,10 +4233,54 @@
           ],
           "type": "object"
         },
+        "StatusModelFit": {
+          "additionalProperties": false,
+          "description": "Fitting the model: what the app's fitting is doing, and where the model stands against the rule for fitting it automatically (`ezber_core::model_source::model_refit_due`).",
+          "properties": {
+            "due": {
+              "$ref": "#/$defs/ModelFitDue"
+            },
+            "refit_after_reviews": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "reviews_since": {
+              "description": "Reviews it has not seen, and rows of Anki's history imports changed since.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rows_changed_since": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "run": {
+              "$ref": "#/$defs/ModelFitRun"
+            },
+            "since": {
+              "$ref": "#/$defs/ModelFitSince",
+              "description": "The last fit attempt, an attempt that kept the model in use included, or the model's load if there was none since; absent when the log has neither."
+            }
+          },
+          "required": [
+            "run",
+            "reviews_since",
+            "rows_changed_since",
+            "refit_after_reviews",
+            "due"
+          ],
+          "type": "object"
+        },
         "StatusModelKept": {
           "additionalProperties": false,
           "description": "A refit that kept the model in use: no fit beat it, on the same reviews, by the margin for their kinds.",
           "properties": {
+            "automatic": {
+              "description": "Whether the app started the refit by itself, and whether it kept the model in use only because an automatic refit never switches from the kind whose recall keeps falling to the one that levels off (`ezber_core::model_source::model_fit_choose`).",
+              "type": "boolean"
+            },
             "best_kind": {
               "$ref": "#/$defs/ModelKind"
             },
@@ -3930,6 +4309,9 @@
             "incumbent_loss": {
               "format": "double",
               "type": "number"
+            },
+            "kind_guard": {
+              "type": "boolean"
             },
             "margin_other_kind": {
               "format": "double",
@@ -3965,7 +4347,9 @@
             "incumbent_kind",
             "margin_same_kind",
             "margin_other_kind",
-            "training_targets"
+            "training_targets",
+            "automatic",
+            "kind_guard"
           ],
           "type": "object"
         },
@@ -4320,6 +4704,10 @@
         "model": {
           "$ref": "#/$defs/StatusModel"
         },
+        "model_fit": {
+          "$ref": "#/$defs/StatusModelFit",
+          "description": "Where fitting the model stands: the app's fit under way or last ended, and the rule for fitting by itself."
+        },
         "models_unusable": {
           "items": {
             "$ref": "#/$defs/EventSkipped"
@@ -4380,7 +4768,8 @@
         "events_unknown",
         "events_unreadable",
         "outlook",
-        "efficiency_build"
+        "efficiency_build",
+        "model_fit"
       ],
       "title": "Status",
       "type": "object"

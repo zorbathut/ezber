@@ -49,6 +49,7 @@ const STATUS: Status = {
     efficiency_low: 0.4,
     refit_after_reviews: 500,
   },
+  model_fit: { run: { kind: "idle" }, reviews_since: 0, rows_changed_since: 0, refit_after_reviews: 500, due: { kind: "too-little", detail: "none" } },
   settings_unusable: [],
   reviews: 0,
   reviews_scripted: 0,
@@ -68,6 +69,31 @@ describe("the IPC boundary", () => {
         await expect(run(name as CommandName, null as never), `${name} returning ${JSON.stringify(malformed)}`).rejects.toBeInstanceOf(ErrorBoundary);
       }
     }
+  });
+
+  it("checks the fitting's state: each kind with its fields, and nothing else", async () => {
+    const runs = [
+      { kind: "idle" },
+      { kind: "running", request: "automatic" },
+      { kind: "running", request: "asked", seeds_done: 3, seeds_total: 40 },
+      { kind: "failed", message: "m" },
+      { kind: "done", outcome: "kept-kind-guard", time_ms: 1 },
+    ];
+    for (const run of runs) {
+      const value = { ...STATUS, model_fit: { ...STATUS.model_fit, run } };
+      await expect(ipcCreate(invokeReturning(value))("status", null), JSON.stringify(run)).resolves.toEqual(value);
+    }
+    for (const run of [{ kind: "running" }, { kind: "done", outcome: "kept", time_ms: 1 }, { kind: "failed" }, { kind: "idle", message: "m" }]) {
+      const value = { ...STATUS, model_fit: { ...STATUS.model_fit, run } };
+      await expect(ipcCreate(invokeReturning(value))("status", null), JSON.stringify(run)).rejects.toBeInstanceOf(ErrorBoundary);
+    }
+    await expect(
+      ipcCreate(invokeReturning({ ...STATUS, model_fit: { ...STATUS.model_fit, due: { kind: "too-little" } } }))("status", null),
+    ).rejects.toBeInstanceOf(ErrorBoundary);
+    await expect(ipcCreate(invokeReturning({ kind: "running", request: "asked" }))("model_fit_start", null)).resolves.toEqual({
+      kind: "running",
+      request: "asked",
+    });
   });
 
   it("passes a well-formed response through, typed", async () => {
