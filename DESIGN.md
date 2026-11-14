@@ -511,6 +511,16 @@ The owner suspected the model trusts new cards too much. Checked on the history:
   - Decision: the app keeps the library's trainer and best-of-40 selection. What would identify the long range is unchanged: non-guessable mature cards deliberately left about four months.
 - This program's own log will not repeat the inflation from guessing where a guess is marked, since a marked guess counts as not recalled.
 
+### Fitting from the app, and the card frame (2026-11-14)
+
+- **The model is fitted from Home or by the app itself.** A 40-seed fit takes about 1.4 seconds on the owner's history **[measured]**, runs on background threads at low priority, and never blocks reviewing. A fit asked for by button is applied when it finishes. An automatic fit is checked for at start-up, after an import and whenever Home refreshes, and its result is applied only while Home is showing, never during a sitting; the efficiency table for an adopted fit is started in the same step.
+- **When an automatic fit is due.** With no fitted model in use (none, or the library's defaults): as soon as the history can train one. Otherwise when reviews, or Anki rows changed by an import, have grown by the setting's number since the last attempt (500 **[guess]**; 0 turns automatic refits off, not the first fit). An attempt that kept the fit in use counts. After a failure, automatic fits hold back until the history has moved on.
+- **Kind.** A first automatic fit takes the lowest loss among fits of the kind whose recall keeps falling when any seed trained to it; an automatic refit never replaces such a fit with one that levels off. Both rest on the 2026-11-13 study. A fit asked for by button or command line still takes the lowest loss, with the larger margin for a change of kind. There is no rule for leaving a levels-off fit automatically.
+- **With no model, nothing is scheduled**; Home says the first fit is running.
+- **The card frame is built once per document and swapped only when the next is painted**; header and footer have fixed heights. The owner saw a flicker on every key in real use: the frame was being rebuilt on every state update, each rebuild began blank, and grading removed the frame while loading. A side's keys and buttons are accepted only once that side has been reported on screen, so a key cannot act on a card not yet visible (found in review: a quick second key after leaving the undo view graded the card underneath).
+- **Media in a card is addressed by its content hash**, so a file a later import changes is never shown stale.
+- **Not verified on a real display:** that large pictures decode before the swap, and focus with real keys. The release build is made with `npx tauri build --no-bundle` in `app/` and keeps its data in `~/.local/share/ezber`.
+
 ### Left to build
 
 - **The chart page** still shows measurements from before the build.
