@@ -1,7 +1,7 @@
 // The app's state for the views: which screen is up, the home screen's data, the review screen's controller, and the notices shown to the user. Glue between the commands and the views; the logic worth testing lives in `review-screen.ts`, `home-model.ts` and `ipc.ts`.
 
 import type { AppInfo, DeckHandoverRequest, ImportRun, SettingsSetRequest, Status } from "./generated/ipc";
-import { homeBuildWakeAtMs, homeWakeAtMs, latestOnly } from "./home-model";
+import { homeBuildWakeAtMs, homeFitWakeAtMs, homeWakeAtMs, latestOnly } from "./home-model";
 import { type CommandRun, ErrorCommand, errorText } from "./ipc";
 import { type ReviewController, type ReviewView, reviewControllerCreate, timerDue } from "./review-screen";
 import type { SoundPlayer } from "./sound-player";
@@ -104,6 +104,7 @@ export function appModelCreate(deps: AppDeps) {
       const wakeAtMs = Math.min(
         homeWakeAtMs(outlook) ?? Number.POSITIVE_INFINITY,
         homeBuildWakeAtMs(status, deps.now()) ?? Number.POSITIVE_INFINITY,
+        homeFitWakeAtMs(status, deps.now()) ?? Number.POSITIVE_INFINITY,
         deps.now() + HOME_REFRESH_MS,
       );
       if (model.screen === "home") {
@@ -183,6 +184,16 @@ export function appModelCreate(deps: AppDeps) {
 
     deckHandover(request: DeckHandoverRequest): Promise<void> {
       return homeRun(() => writeThenRefresh(async () => (await deps.run("deck_handover", request)).warnings));
+    },
+
+    /** Starts fitting the model on the app's worker; Home follows it by reading the status. */
+    modelFitStart(): Promise<void> {
+      return homeRun(() =>
+        writeThenRefresh(async () => {
+          await deps.run("model_fit_start", null);
+          return [];
+        }),
+      );
     },
 
     settingsSave(request: SettingsSetRequest): Promise<void> {

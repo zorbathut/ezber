@@ -15,6 +15,7 @@ import {
   figureBeside,
   HOME_BUILD_POLL_MS,
   homeBuildWakeAtMs,
+  homeFitWakeAtMs,
   homeNewCardOffered,
   homeNotices,
   homeWakeAtMs,
@@ -39,7 +40,11 @@ import {
   modelChoiceText,
   modelDueText,
   modelFingerprintLines,
+  modelFitLines,
+  modelFitOffered,
+  modelFitRunText,
   modelKindText,
+  modelNoneText,
   modelSourceText,
   SETTINGS_FIELDS,
   type SettingsKey,
@@ -49,7 +54,7 @@ import {
   timeLocalText,
 } from "./home-model";
 import { efficiencyReadyFixture, indicatorFixture, indicatorReviewingFixture } from "./test-support/indicator";
-import { settingsFixture, statusFixture } from "./test-support/status";
+import { modelFitFixture, settingsFixture, statusFixture } from "./test-support/status";
 
 const SETTINGS: StatusSettings = settingsFixture();
 
@@ -257,7 +262,9 @@ describe("the model's description", () => {
     const chosen = modelChoiceText({ ...MODEL, seed: 30, seed_count: 40, loss: 0.524332, training_targets: 49825 });
     const unknown = modelChoiceText(MODEL);
     const defaults = modelChoiceText({ ...MODEL, source: "default" });
-    expect(new Set([chosen, unknown, defaults]).size).toBe(3);
+    const automatic = modelChoiceText({ ...MODEL, seed: 30, seed_count: 40, loss: 0.524332, training_targets: 49825, automatic: true });
+    const byKind = modelChoiceText({ ...MODEL, seed: 30, seed_count: 40, loss: 0.524332, training_targets: 49825, automatic: true, chosen_by_kind: true });
+    expect(new Set([chosen, unknown, defaults, automatic, byKind]).size).toBe(5);
     expect(chosen).toContain("40");
     expect(chosen).toContain("0.524332");
   });
@@ -566,6 +573,78 @@ describe("what Home says of the efficiency of work not yet due", () => {
     expect(ready(3, 3, 0), "no new card to ask for").toBe(false);
     expect(homeNewCardOffered({ ...nothing, new_available: 2, indicator: indicatorFixture({ on_offer_cards: 0, not_due_cards: 0 }) })).toBe(true);
     expect(homeNewCardOffered({ ...nothing, new_available: 0 })).toBe(false);
+  });
+});
+
+describe("fitting the model", () => {
+  const running = modelFitFixture({ run: { kind: "running", request: "asked", seeds_done: 7, seeds_total: 40 } });
+  const starting = modelFitFixture({ run: { kind: "running", request: "automatic" } });
+  const failed = modelFitFixture({ run: { kind: "failed", message: "test-failure" } });
+  const done = (outcome: "adopted" | "kept-margin" | "kept-kind-guard") => modelFitFixture({ run: { kind: "done", outcome, time_ms: 0 } });
+  const tooLittle = modelFitFixture({ due: { kind: "too-little", detail: "test-detail" }, since: undefined });
+
+  it("says nothing of a fit when none has run, and something different for each state of one", () => {
+    expect(modelFitRunText(modelFitFixture(), 0)).toBeUndefined();
+    const texts = [running, starting, failed, done("adopted"), done("kept-margin"), done("kept-kind-guard")].map((fit) => modelFitRunText(fit, 0));
+    for (const text of texts) {
+      expect(text?.length ?? 0).toBeGreaterThan(0);
+    }
+    expect(new Set(texts).size).toBe(texts.length);
+    expect(modelFitRunText(running, 0)).toContain("7");
+    expect(modelFitRunText(running, 0)).toContain("40");
+    expect(modelFitRunText(failed, 0)).toContain("test-failure");
+  });
+
+  it("offers the button except while a fit runs or when one could not train", () => {
+    expect(modelFitOffered(modelFitFixture())).toBe(true);
+    expect(modelFitOffered(done("adopted"))).toBe(true);
+    expect(modelFitOffered(failed)).toBe(true);
+    expect(modelFitOffered(running)).toBe(false);
+    expect(modelFitOffered(starting)).toBe(false);
+    expect(modelFitOffered(tooLittle)).toBe(false);
+  });
+
+  it("says when the model was last fitted and how many reviews ago, and reads each due state differently", () => {
+    const fitted = { ...MODEL, event_id: "e-fit" };
+    const dues = (["first", "reviews", "imported", "not-due", "off"] as const).map((kind) =>
+      modelFitLines(modelFitFixture({ due: { kind } }), fitted, 0).join(" "),
+    );
+    dues.push(modelFitLines(tooLittle, undefined, 0).join(" "));
+    expect(new Set(dues).size).toBe(dues.length);
+    expect(modelFitLines(modelFitFixture(), fitted, 0)[0]).toContain("120");
+    expect(modelFitLines(tooLittle, undefined, 0).join(" ")).toContain("test-detail");
+    // Loaded, a fit, or an attempt that kept a model of another time: three readings.
+    const loaded = modelFitLines(modelFitFixture({ since: { event_id: "m", time_ms: 0, fit: false } }), MODEL, 0)[0];
+    const last = modelFitLines(modelFitFixture(), fitted, 0)[0];
+    const kept = modelFitLines(modelFitFixture(), { ...MODEL, event_id: "e-older" }, 0)[0];
+    expect(new Set([loaded, last, kept]).size).toBe(3);
+    // Due with a loaded model, or after a fit attempt: told apart; after a failure, the due line changes too.
+    const dueLoaded = modelFitLines(modelFitFixture({ due: { kind: "reviews" }, since: { event_id: "m", time_ms: 0, fit: false } }), MODEL, 0)[1];
+    const dueFitted = modelFitLines(modelFitFixture({ due: { kind: "reviews" } }), fitted, 0)[1];
+    expect(dueLoaded).not.toBe(dueFitted);
+    expect(modelFitLines(modelFitFixture({ due: { kind: "first" }, run: failed.run }), undefined, 0).join(" ")).not.toBe(
+      modelFitLines(modelFitFixture({ due: { kind: "first" } }), undefined, 0).join(" "),
+    );
+    expect(modelFitLines(modelFitFixture({ rows_changed_since: 3 }), fitted, 0).length).toBe(modelFitLines(modelFitFixture(), fitted, 0).length + 1);
+  });
+
+  it("with no model, says it is being fitted only while it is, and otherwise why not", () => {
+    const first = modelFitFixture({ due: { kind: "first" }, since: undefined });
+    expect(modelNoneText({ ...first, run: running.run })).toBe(modelNoneText({ ...first, run: starting.run }));
+    const others = [
+      modelNoneText(first),
+      modelNoneText({ ...first, run: running.run }),
+      modelNoneText({ ...first, run: failed.run }),
+      modelNoneText(tooLittle),
+    ];
+    expect(new Set(others).size).toBe(others.length);
+    expect(modelNoneText(tooLittle)).toContain("test-detail");
+  });
+
+  it("reads the status again soon only while a fit runs", () => {
+    expect(homeFitWakeAtMs(statusFixture({ model_fit: running }), 1_000)).toBe(1_000 + HOME_BUILD_POLL_MS);
+    expect(homeFitWakeAtMs(statusFixture({ model_fit: done("adopted") }), 1_000)).toBeUndefined();
+    expect(homeFitWakeAtMs(statusFixture(), 1_000)).toBeUndefined();
   });
 });
 

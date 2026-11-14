@@ -15,6 +15,10 @@ import {
   modelChoiceText,
   modelComparisonText,
   modelFingerprintLines,
+  modelFitLines,
+  modelFitOffered,
+  modelFitRunText,
+  modelNoneText,
   modelSourceText,
   SETTINGS_FIELDS,
   type SettingsGroup,
@@ -59,6 +63,7 @@ $effect(() => {
 });
 
 const notices = $derived(status === undefined ? [] : homeNotices(status));
+const fitRunText = $derived(status === undefined ? undefined : modelFitRunText(status.model_fit, nowMs));
 
 const SETTINGS_GROUPS: readonly { readonly group: SettingsGroup; readonly heading: string | undefined; readonly note: string | undefined }[] = [
   { group: "scheduler", heading: undefined, note: undefined },
@@ -279,9 +284,11 @@ function count(value: number | undefined): string {
         {/if}
         {#if status.model.kept !== undefined}
           <p data-model-kept>
-            A refit {timeLocalText(status.model.kept.time_ms, nowMs)} kept this model: the best of {status.model.kept.seed_count} seeds (seed {status.model.kept.best_seed}) scored
-            {lossAgainstText(status.model.kept.best_loss, status.model.kept.incumbent_loss)} on the same {status.model.kept.training_targets} reviews, not lower by more than
-            {status.model.kept.margin_same_kind} for a fit of the same kind or {status.model.kept.margin_other_kind} for the other.
+            {status.model.kept.automatic ? "An automatic refit" : "A refit"} {timeLocalText(status.model.kept.time_ms, nowMs)} kept this model: the best of {status.model.kept.seed_count} seeds (seed {status.model.kept.best_seed}) scored
+            {lossAgainstText(status.model.kept.best_loss, status.model.kept.incumbent_loss)} on the same {status.model.kept.training_targets} reviews,
+            {status.model.kept.kind_guard
+              ? "better by the margin, but of the kind whose long-range recall levels off, which an automatic refit never switches to."
+              : `not lower by more than ${status.model.kept.margin_same_kind} for a fit of the same kind or ${status.model.kept.margin_other_kind} for the other.`}
             {modelComparisonText("Its best fit", status.model.kept.comparison, status.model.kept.comparison_problem)}
           </p>
         {/if}
@@ -295,11 +302,22 @@ function count(value: number | undefined): string {
           <p data-model-fingerprint="none">No fingerprint: {status.model.fingerprint_problem}</p>
         {/if}
       {:else}
-        <p data-model="none">
-          No memory model is in use, so nothing can be scheduled. This version sets one up with the command-line tool: <code>ezber-cli fit --data-dir {dataDirQuoted}</code> (<code>--seeds</code> sets how many seeds it tries),
-          or <code>ezber-cli model-load --data-dir {dataDirQuoted} --frozen &lt;frozen file&gt;</code>, or <code>ezber-cli model-default --data-dir {dataDirQuoted}</code> for a collection too small to fit (close the app first).
-        </p>
+        <p data-model="none">{modelNoneText(status.model_fit)}</p>
+        {#if status.model_fit.due.kind === "too-little"}
+          <p class="muted">
+            With the command-line tool (close the app first): <code>ezber-cli model-default --data-dir {dataDirQuoted}</code> puts the library's default parameters in use for a collection too small to fit, so that reviewing can start; they are no fit of your reviews, and the app fits the model by itself as soon as the history is enough. Or
+            <code>ezber-cli model-load --data-dir {dataDirQuoted} --frozen &lt;frozen file&gt;</code> loads a frozen file.
+          </p>
+        {/if}
       {/if}
+      <ul class="numbers" data-model-fit-lines>
+        {#each modelFitLines(status.model_fit, status.model, nowMs) as line, index (index)}
+          <li>{line}</li>
+        {/each}
+      </ul>
+      {#if fitRunText !== undefined}<p data-model-fit={status.model_fit.run.kind === "done" ? status.model_fit.run.outcome : status.model_fit.run.kind}>{fitRunText}</p>{/if}
+      <button type="button" data-action="model-fit" disabled={busy || !modelFitOffered(status.model_fit)} onclick={() => run(app.modelFitStart())}>Fit the model</button>
+      <span class="muted">Tries 40 seeds on every review; reviewing works meanwhile.</span>
     </section>
 
     <section>

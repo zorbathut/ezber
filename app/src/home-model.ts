@@ -19,6 +19,7 @@ import type {
   StatusModel,
   StatusModelComparison,
   StatusModelFingerprint,
+  StatusModelFit,
   StatusOutlook,
   StatusSettings,
 } from "./generated/ipc";
@@ -379,6 +380,114 @@ function referenceOverText(over: ReferenceOver): string {
     : `the model's own grid of cards, as your collection has only ${over.collection_cards} (fewer than ${over.collection_min})`;
 }
 
+/** What Home says of the fit under way or last ended, if anything: progress while it runs, the outcome in words when it ended, and why it failed. */
+export function modelFitRunText(fit: StatusModelFit, nowMs: number): string | undefined {
+  const run = fit.run;
+  switch (run.kind) {
+    case "idle":
+      return undefined;
+    case "running": {
+      const who = run.request === "automatic" ? " (by itself)" : "";
+      return run.seeds_total === undefined ? `Fitting${who}…` : `Fitting${who}… ${run.seeds_done ?? 0} of ${run.seeds_total}`;
+    }
+    case "failed":
+      return `Fitting the model failed: ${run.message}`;
+    case "done": {
+      const when = timeLocalText(run.time_ms, nowMs);
+      switch (run.outcome) {
+        case "adopted":
+          return `Adopted a new fit at ${when}.`;
+        case "kept-margin":
+          return `Kept the fit in use at ${when}: the new one was not better by enough.`;
+        case "kept-kind-guard":
+          return `Kept the fit in use at ${when}: the new one was better, but it is of the kind whose long-range recall levels off, which a refit the app starts by itself never switches to (that kind did worse on held-out reviews). Fitting with the button applies only the usual margin.`;
+        default:
+          return unreachable(run.outcome);
+      }
+    }
+    default:
+      return unreachable(run);
+  }
+}
+
+/** When the model in use (`model`) was fitted or loaded, or the last attempt that kept it, and how many reviews ago; and whether the app will fit it by itself. */
+export function modelFitLines(fit: StatusModelFit, model: StatusModel | undefined, nowMs: number): string[] {
+  const since = fit.since;
+  const reviews = `${fit.reviews_since} ${fit.reviews_since === 1 ? "review" : "reviews"}`;
+  const modelWhen = model === undefined ? undefined : timeLocalText(model.time_ms, nowMs);
+  let first: string;
+  if (since === undefined) {
+    first = `Never fitted; ${reviews} to fit.`;
+  } else if (!since.fit) {
+    first = `Loaded ${timeLocalText(since.time_ms, nowMs)} and not fitted since; ${reviews} after its data.`;
+  } else if (model !== undefined && since.event_id !== model.event_id) {
+    first = `The last fit attempt, ${timeLocalText(since.time_ms, nowMs)}, ${reviews} ago, kept the model from ${modelWhen}.`;
+  } else {
+    first = `Last fitted ${timeLocalText(since.time_ms, nowMs)}, ${reviews} ago.`;
+  }
+  const lines = [first];
+  if (fit.rows_changed_since > 0) {
+    lines.push(`Imports since then changed ${fit.rows_changed_since} rows of Anki's review history.`);
+  }
+  const unseen = since?.fit === false ? "the model loaded has not seen" : "the last fit attempt has not seen";
+  const due = fit.due;
+  const failed = fit.run.kind === "failed";
+  const byItself = failed
+    ? "The last fit failed (why is below); press Fit the model to try again."
+    : "The app fits by itself; one that ends during a sitting is put in use when Home is next shown.";
+  switch (due.kind) {
+    case "first":
+      lines.push(`There is no fitted model yet, and the history is enough to fit one. ${byItself}`);
+      break;
+    case "reviews":
+      lines.push(`A refit is due: ${unseen} ${fit.refit_after_reviews} or more reviews. ${byItself}`);
+      break;
+    case "imported":
+      lines.push(`A refit is due: imports changed ${fit.refit_after_reviews} or more rows of Anki's history. ${byItself}`);
+      break;
+    case "not-due":
+      lines.push(`The app refits by itself at ${fit.refit_after_reviews} new reviews or changed rows.`);
+      break;
+    case "off":
+      lines.push("The app does not refit by itself (the setting is 0).");
+      break;
+    case "too-little":
+      lines.push(`No fit is possible yet: ${due.detail}.`);
+      break;
+    default:
+      return unreachable(due);
+  }
+  return lines;
+}
+
+/** Whether Home offers fitting: not while a fit runs, nor when a fit could not train. */
+export function modelFitOffered(fit: StatusModelFit): boolean {
+  return fit.run.kind !== "running" && fit.due.kind !== "too-little";
+}
+
+/** What Home says with no model in use: that it is being fitted, or why not, and what works meanwhile (nothing is scheduled without a model). */
+export function modelNoneText(fit: StatusModelFit): string {
+  const meanwhile = "Ezber schedules nothing without a model, so reviewing waits for it; importing, handing decks over and the settings work meanwhile.";
+  if (fit.run.kind === "running") {
+    return `The model is being fitted for the first time. ${meanwhile}`;
+  }
+  if (fit.run.kind === "failed") {
+    return `The first fit of the model failed (why is below); press Fit the model to try again. ${meanwhile}`;
+  }
+  if (fit.due.kind === "first") {
+    return `No memory model is in use; a first fit is due: press Fit the model. ${meanwhile}`;
+  }
+  if (fit.due.kind === "too-little") {
+    return `No memory model is in use, and there is too little history to fit one: ${fit.due.detail}. ${meanwhile}`;
+  }
+  return `No memory model is in use. ${meanwhile}`;
+}
+
+/** When Home reads the status again for a fit under way: soon, to show its progress and see it land. */
+export function homeFitWakeAtMs(status: Status, nowMs: number): number | undefined {
+  return status.model_fit.run.kind === "running" ? nowMs + HOME_BUILD_POLL_MS : undefined;
+}
+
 /** What Home says of the efficiency of work not yet due, and of the building of its estimate: the minutes at each cut-off and the cards left out, or why there is no estimate. */
 export function indicatorEfficiencyLines(efficiency: IndicatorEfficiency, build: EfficiencyBuild, minimum: number): string[] {
   const untold = "so the three levels below a good time are not told apart.";
@@ -628,7 +737,12 @@ export function modelChoiceText(model: StatusModel): string {
     return `Seed ${model.seed ?? "none"}; how many seeds were tried, and the fit's loss, are not recorded.`;
   }
   const over = model.training_targets === undefined ? "" : ` over ${model.training_targets} reviews`;
-  return `Chosen from ${model.seed_count} seeds tried (seed ${model.seed ?? "?"}): log loss ${model.loss.toFixed(6)}${over}.`;
+  const by = model.chosen_by_kind
+    ? " by the app's first fit by itself, as the lowest loss of the kind whose long-range recall keeps falling rather than the lowest of all"
+    : model.automatic
+      ? " by a fit the app started by itself"
+      : "";
+  return `Chosen from ${model.seed_count} seeds tried${by} (seed ${model.seed ?? "?"}): log loss ${model.loss.toFixed(6)}${over}.`;
 }
 
 /** What the model says about fixed histories and the collection, ending with what the history cannot confirm. */
