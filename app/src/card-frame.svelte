@@ -60,7 +60,7 @@ $effect(() => {
 });
 </script>
 
-<div class="host" bind:this={host}></div>
+<div class="host" data-card-host bind:this={host}></div>
 
 <style>
   .host {

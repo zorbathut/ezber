@@ -12,7 +12,8 @@ use crate::dto::{
     AppInfo, DeckHandoverRequest, ErrorReport, EventWritten, ImportRun, ImportRunRequest,
     ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer, ReviewContinueRequest,
     ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPrevious, ReviewRevealRequest,
-    ReviewShownRequest, SelfdriveSnapshotRequest, SettingsSetRequest, Status,
+    ReviewShownRequest, SelfdriveCloseRequest, SelfdriveSnapshotRequest, SettingsSetRequest,
+    Status,
 };
 use crate::generate::CommandSpec;
 
@@ -93,6 +94,6 @@ commands! {
     }
     debug {
         selfdrive_snapshot: SelfdriveSnapshotRequest => ();
-        selfdrive_close: () => ();
+        selfdrive_close: SelfdriveCloseRequest => ();
     }
 }

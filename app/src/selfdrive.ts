@@ -6,6 +6,8 @@
 //
 // Script `indicator`: the usefulness indicator's states read from the memory-saving work alone, on a scratch copy of a store with a model and cards due: the scene `selfdrive_scene_indicator_write` writes (many cards long overdue), or a copy of the owner's store such as `stage9/fresh`. What it reads is set through the settings form, not found in the data: the efficiency cut-offs out of reach of any card, so that no card not yet due counts whether or not a table is in the index (below a good time, Home then reads stop with a table and below good without one, and the script takes either); the urgent cut-off far under every due card's rate, Home at work now; far over it, Home at a good time. Then a minimum or maximum just past the memory-saving work, Home with the figure kept to its side of it; the minimum just under the work, Home at a good time; start, show the answer, Good, and the next card, the header at a good time (read while reviewing, against no minimum); back, Home below a good time (read to start, against the minimum); then, if a new card can be asked for (the scene has some; the owner's store may have none, and the script says so and ends), ask for one, fail it, and the next card, the header at a good time while due cards are on offer; back, Home finishing the new card in learning. Each settings change is written to the store, so run it on a scratch copy.
 //
+// Script `frame[:cards=<n>]`: whether the card frame ever goes blank or moves, on a scratch copy of a store with cards due, such as `stage9/fresh` (whose cards include large pictures; the log says which documents had images). Start; for each of up to `n` cards (default 10): an unhandled key, show the answer, mark it a guess and unmark it, Good; after the first card, undo, toggle the mark there, and leave it. Every animation frame from the first card's question on is sampled: whether the frame on show (the topmost at the box's centre, as the browser's hit testing finds it) has loaded its document, whether a frame kept out of reach is painted over it, and the sizes of the frame's box, the header and the footer. Each step logs how many frames were put in, the most at once, the samples without a loaded frame on show, and the sizes seen; it fails the script if any sample had no loaded frame on show, if the sizes changed while the same frame stayed on show (they may change when the next document goes on show, its header with it), or if frames were put in where the document did not change (more than one where it did, or more than two at once). Each review is written to the store, so run it on a scratch copy.
+//
 // The scene: the collection `selfdrive_scene_write` writes (`app/src-tauri/tests/selfdrive_scene.rs`), its Turkish deck handed over and a model loaded. Where the script needs the next question at once, after a guessed card, a card never shown must be on offer, since a failed card comes back only after its re-show gap and a lapse later still; the script checks that before it relies on it.
 
 import type { AppModel } from "./app-model.svelte";
@@ -39,18 +41,22 @@ function sleep(ms: number): Promise<void> {
 }
 
 export type SelfdriveScript = {
-  readonly name: "stage4" | "indicator" | "efficiency";
+  readonly name: "stage4" | "indicator" | "efficiency" | "frame";
   readonly threshold: string | undefined;
   readonly handover: string | undefined;
   readonly hold: boolean;
   readonly learn: boolean;
   /** The collection to import, an absolute path; nothing is imported without it. */
   readonly import: string | undefined;
+  /** How many cards the `frame` script reviews at most. */
+  readonly cards: number;
 };
+
+const FRAME_CARDS_DEFAULT = 10;
 
 export function selfdriveScriptParse(text: string): SelfdriveScript {
   const [name, ...options] = text.split(":");
-  if (name !== "stage4" && name !== "indicator" && name !== "efficiency") {
+  if (name !== "stage4" && name !== "indicator" && name !== "efficiency" && name !== "frame") {
     throw new Error(`unknown self-drive script ${name}`);
   }
   const values = new Map<string, string>();
@@ -60,7 +66,7 @@ export function selfdriveScriptParse(text: string): SelfdriveScript {
       throw new Error(`self-drive option ${option} is not name=value`);
     }
     const key = option.slice(0, equals);
-    if (key !== "threshold" && key !== "handover" && key !== "hold" && key !== "learn" && key !== "import") {
+    if (key !== "threshold" && key !== "handover" && key !== "hold" && key !== "learn" && key !== "import" && key !== "cards") {
       throw new Error(`unknown self-drive option ${key}`);
     }
     values.set(key, option.slice(equals + 1));
@@ -69,6 +75,11 @@ export function selfdriveScriptParse(text: string): SelfdriveScript {
   if (importPath !== undefined && !importPath.startsWith("/")) {
     throw new Error(`self-drive option import=${importPath}: give the collection's absolute path`);
   }
+  const cardsText = values.get("cards");
+  const cards = cardsText === undefined ? FRAME_CARDS_DEFAULT : Number(cardsText);
+  if (!Number.isInteger(cards) || cards < 1) {
+    throw new Error(`self-drive option cards=${cardsText}: give a whole number of cards, at least 1`);
+  }
   return {
     name,
     threshold: values.get("threshold"),
@@ -76,8 +87,143 @@ export function selfdriveScriptParse(text: string): SelfdriveScript {
     hold: values.get("hold") === "yes",
     learn: values.get("learn") === "yes",
     import: importPath,
+    cards,
   };
 }
+
+/** What the `frame` script saw of the card frame during one step. */
+type FrameStep = {
+  readonly name: string;
+  /** Whether the step changes the document on show, so that frames may be put in. */
+  readonly changes: boolean;
+  inserted: number;
+  mostAtOnce: number;
+  samples: number;
+  /** Samples in which no frame on show had loaded its document. */
+  blank: number;
+  /** Each distinct size of the frame's box, the header and the footer seen, as `box w×h, header h, footer h`. */
+  readonly layouts: Set<string>;
+  /** Times the layout changed between two samples with the same frame on show: the card on screen moved or was resized. */
+  moves: number;
+  /** The most frames hit testing found at the box's centre at once. */
+  hitMost: number;
+  /** Samples in which the frame painted last was not the one hit testing found on top: a frame out of reach covering the one on show. */
+  coveredBy: number;
+};
+
+/** The `frame` script's sampler: watches every iframe put into the page (its load seen from outside, independent of the card frame's own bookkeeping) and samples the review screen at each animation frame. */
+function frameWatchCreate() {
+  const loaded = new WeakSet<HTMLIFrameElement>();
+  let step: FrameStep | undefined;
+  let running = true;
+  let previous: { readonly frame: HTMLIFrameElement | undefined; readonly layout: string } | undefined;
+  const observer = new MutationObserver((records) => {
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (node instanceof HTMLIFrameElement) {
+          node.addEventListener("load", () => loaded.add(node), { once: true });
+          if (step !== undefined) {
+            step.inserted += 1;
+          }
+        }
+      }
+    }
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+  const height = (selector: string) => document.querySelector(selector)?.getBoundingClientRect().height.toFixed(1) ?? "none";
+  const sample = () => {
+    if (!running) {
+      return;
+    }
+    if (step !== undefined) {
+      const host = document.querySelector("[data-card-host]");
+      const frames = host === null ? [] : [...host.querySelectorAll("iframe")];
+      step.samples += 1;
+      step.mostAtOnce = Math.max(step.mostAtOnce, frames.length);
+      // The frame on show is the topmost at the box's centre as the browser's own hit testing finds it, not as the card frame marks it; it must have loaded, and must not be one kept out of reach (an inert frame on top would be one still loading).
+      const box = host?.getBoundingClientRect();
+      const hit =
+        box === undefined
+          ? []
+          : document.elementsFromPoint(box.left + box.width / 2, box.top + box.height / 2).filter((element) => element instanceof HTMLIFrameElement);
+      step.hitMost = Math.max(step.hitMost, hit.length);
+      const top = hit[0];
+      const onShow = top !== undefined && loaded.has(top) && !top.inert ? top : undefined;
+      if (onShow === undefined) {
+        step.blank += 1;
+      }
+      // Hit testing passes over inert frames, so a frame still loading put on top by mistake would not be found above; the frames share one box and stack by z-index, then by order, so the one painted last is found that way too, and must be the one hit.
+      // `auto` stacks at level 0.
+      const level = (frame: HTMLIFrameElement) => Number.parseInt(getComputedStyle(frame).zIndex, 10) || 0;
+      const paintedLast = frames.reduce<HTMLIFrameElement | undefined>(
+        (last, frame) => (last === undefined || level(frame) >= level(last) ? frame : last),
+        undefined,
+      );
+      if (paintedLast !== undefined && paintedLast !== top) {
+        step.coveredBy += 1;
+      }
+      const layout = `box ${box === undefined ? "none" : `${box.width.toFixed(1)}×${box.height.toFixed(1)}`}, header ${height("main.review > header")}, footer ${height("main.review > footer")}`;
+      step.layouts.add(layout);
+      if (previous !== undefined && previous.frame === onShow && previous.layout !== layout) {
+        step.moves += 1;
+      }
+      previous = { frame: onShow, layout };
+    }
+    requestAnimationFrame(sample);
+  };
+  requestAnimationFrame(sample);
+  const steps: FrameStep[] = [];
+  return {
+    /** Starts sampling into a new step. */
+    begin(name: string, changes: boolean): void {
+      step = { name, changes, inserted: 0, mostAtOnce: 0, samples: 0, blank: 0, layouts: new Set(), moves: 0, hitMost: 0, coveredBy: 0 };
+      steps.push(step);
+    },
+    stop(): readonly FrameStep[] {
+      running = false;
+      step = undefined;
+      observer.disconnect();
+      return steps;
+    },
+  };
+}
+
+/** What is wrong with a step of the `frame` script, if anything. */
+function frameStepProblems(step: FrameStep): readonly string[] {
+  const problems: string[] = [];
+  if (step.samples === 0) {
+    problems.push("no animation frame was sampled");
+  }
+  if (step.blank > 0) {
+    problems.push(`${step.blank} of ${step.samples} samples had no loaded frame on show`);
+  }
+  if (step.coveredBy > 0) {
+    problems.push(`in ${step.coveredBy} samples a frame out of reach was painted over the one on show`);
+  }
+  if (step.moves > 0) {
+    problems.push(`the layout changed ${step.moves} times under the same frame on show`);
+  }
+  if (!step.changes && step.inserted > 0) {
+    problems.push(`${step.inserted} frames were put in although the document did not change`);
+  }
+  if (step.changes && step.inserted > 1) {
+    problems.push(`${step.inserted} frames were put in for one document`);
+  }
+  if (step.mostAtOnce > 2) {
+    problems.push(`${step.mostAtOnce} frames were in the host at once`);
+  }
+  return problems;
+}
+
+/** Resolves after `count` animation frames. */
+async function framesWait(count: number): Promise<void> {
+  for (let i = 0; i < count; i += 1) {
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+  }
+}
+
+/** How many animation frames each step of the `frame` script goes on sampling after what it waits for, to catch what follows it. */
+const FRAME_SETTLE_FRAMES = 20;
 
 export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Promise<void> {
   const { app } = deps;
@@ -364,21 +510,124 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     await snap("home-finishing");
   }
 
+  /** The number of images a document refers to. */
+  const imageCount = (html: string) => html.match(/<img\b/gi)?.length ?? 0;
+
+  async function frameRun(cards: number): Promise<void> {
+    await waitFor("the home screen", homeReady);
+    // Watching from before the first frame is put in, so that its load is seen.
+    const watch = frameWatchCreate();
+    await click("start");
+    await waitFor("a question on screen", questionShown);
+    const nothing = () => idle() && review()?.kind === "nothing";
+    /** Runs one step: `act`, then waits for `done` and a little longer, sampling all the while. */
+    const step = async (name: string, changes: boolean, act: () => Promise<void> | void, done: () => boolean): Promise<void> => {
+      watch.begin(name, changes);
+      await act();
+      await waitFor(name, done);
+      await framesWait(FRAME_SETTLE_FRAMES);
+    };
+    let imageShot = false;
+    // A step that fails still has its samples reported, before its error.
+    let stepError: unknown;
+    try {
+      for (let index = 1; index <= cards; index += 1) {
+        const at = review();
+        if (at?.kind !== "question") {
+          throw new Error(`expected a question, not ${at?.kind}`);
+        }
+        log(`card ${index}: ${at.card.card_id}, question with ${imageCount(at.frame.document)} images`);
+        await step(
+          `card ${index}: an unhandled key`,
+          false,
+          () => key("x"),
+          () => true,
+        );
+        await step(`card ${index}: show answer`, true, () => key(" "), answerLoaded("show"));
+        const answer = review();
+        const images = answer?.kind === "answer" ? imageCount(answer.frame.document) : 0;
+        log(`card ${index}: answer with ${images} images`);
+        if (index === 1 || (images > 0 && !imageShot)) {
+          imageShot ||= images > 0;
+          await snap(`frame-answer-${index}`);
+        }
+        await step(`card ${index}: mark a guess`, false, () => key("g"), guessMarked);
+        await step(
+          `card ${index}: unmark it`,
+          false,
+          () => key("g"),
+          () => idle() && !guessMarked(),
+        );
+        const graded = frameGeneration();
+        await step(
+          `card ${index}: Good`,
+          true,
+          () => key("3"),
+          () => (questionShown() && frameGeneration() > graded) || nothing(),
+        );
+        if (nothing()) {
+          log("nothing more is due");
+          break;
+        }
+        if (index === 1) {
+          await step("undo", true, () => key("u"), undoLoaded);
+          await snap("frame-undo");
+          await step(
+            "undo: toggle the mark",
+            false,
+            () => key("g"),
+            () => idle() && guessMarked(),
+          );
+          await snap("frame-undo-toggled");
+          await step("undo: leave it", true, () => click("undo-leave"), questionShown);
+        }
+      }
+    } catch (error) {
+      stepError = error;
+    }
+    const steps = watch.stop();
+    let failed = 0;
+    for (const done of steps) {
+      const problems = frameStepProblems(done);
+      failed += problems.length > 0 ? 1 : 0;
+      log(
+        `frame ${done.name}: ${done.inserted} put in, at most ${done.mostAtOnce} at once (${done.hitMost} under the centre), ${done.blank}/${done.samples} samples blank, layout ${[...done.layouts].join(" / ")}${problems.length > 0 ? `; PROBLEM: ${problems.join("; ")}` : ""}`,
+      );
+    }
+    if (stepError !== undefined) {
+      throw stepError;
+    }
+    if (failed > 0) {
+      throw new Error(`${failed} of ${steps.length} steps showed the frame blank, moved or rebuilt; see the lines above`);
+    }
+    log(`frame: all ${steps.length} steps kept a loaded frame on show, in place`);
+    await click("back");
+    await waitFor("the home screen again", homeReady);
+  }
+
+  // The app exits with a failure status when the script failed, so that whoever ran it can tell without reading the log.
+  let failed = false;
   try {
     const script = selfdriveScriptParse(scriptText);
     log(`script ${scriptText}`);
     await waitFor("the home screen", homeReady);
     await snap("home");
+    if (script.name === "frame") {
+      await frameRun(script.cards);
+      log(`done; closing the window with ${describe()}`);
+      await deps.run("selfdrive_close", { failed: false });
+      return;
+    }
     if (script.name === "efficiency") {
       await efficiencyRun();
       log(`done; closing the window with ${describe()}`);
-      await deps.run("selfdrive_close", null);
+      await deps.run("selfdrive_close", { failed: false });
       return;
     }
     if (script.name === "indicator") {
       await indicatorRun();
       log(`done; closing the window with ${describe()}`);
-      await deps.run("selfdrive_close", null);
+      await deps.run("selfdrive_close", { failed: false });
       return;
     }
 
@@ -539,8 +788,9 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     }
     log(`done; closing the window with ${describe()}`);
   } catch (error) {
+    failed = true;
     console.error(`[selfdrive] failed: ${error instanceof Error ? error.message : String(error)}`);
     await snap("failure").catch((snapError) => console.error("[selfdrive] the failure snapshot failed too", snapError));
   }
-  await deps.run("selfdrive_close", null);
+  await deps.run("selfdrive_close", { failed });
 }

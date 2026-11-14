@@ -397,6 +397,12 @@ export type SchedulerAnomaly = { card_id: string, kind: SchedulerAnomalyKind, ti
  */
 export type SchedulerAnomalyKind = "review-after-now" | "shown-after-now";
 
+export type SelfdriveCloseRequest = { 
+/**
+ * Whether the script failed; the app then exits with status 1.
+ */
+failed: boolean, };
+
 export type SelfdriveSnapshotRequest = { 
 /**
  * The PNG's file name stem: letters, digits, `-` and `_`.
@@ -582,7 +588,7 @@ export type Commands = {
   review_abandon: { request: ReviewAbandonRequest; response: ReviewAbandoned };
   review_correct: { request: ReviewCorrectRequest; response: EventWritten };
   selfdrive_snapshot: { request: SelfdriveSnapshotRequest; response: null };
-  selfdrive_close: { request: null; response: null };
+  selfdrive_close: { request: SelfdriveCloseRequest; response: null };
 };
 
 export type CommandName = keyof Commands;

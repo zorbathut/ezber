@@ -161,17 +161,26 @@ pub fn run() {
     #[cfg(debug_assertions)]
     let builder = builder
         .manage(selfdrive::SelfdriveState(selfdrive.ok().flatten()))
+        .manage(selfdrive::SelfdriveOutcome::default())
         .setup(selfdrive::selfdrive_setup);
     let app = builder
         .build(tauri::generate_context!())
         .expect("the window system or the webview failed to start");
     signals_watch(app.handle().clone());
     app.run(|app, event| {
-        if let RunEvent::Exit = event
-            && let Ok(state) = app.state::<AppStartup>().get()
-        {
-            for line in commands::close(state) {
-                eprintln!("ezber: {line}");
+        if let RunEvent::Exit = event {
+            if let Ok(state) = app.state::<AppStartup>().get() {
+                for line in commands::close(state) {
+                    eprintln!("ezber: {line}");
+                }
+            }
+            #[cfg(debug_assertions)]
+            {
+                let status = selfdrive::selfdrive_exit_status(app);
+                if status != 0 {
+                    eprintln!("ezber: selfdrive: the script failed");
+                    std::process::exit(status);
+                }
             }
         }
     });

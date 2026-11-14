@@ -1082,3 +1082,10 @@ pub struct SelfdriveSnapshotRequest {
     /// The PNG's file name stem: letters, digits, `-` and `_`.
     pub name: String,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SelfdriveCloseRequest {
+    /// Whether the script failed; the app then exits with status 1.
+    pub failed: bool,
+}
