@@ -34,8 +34,8 @@ use crate::deck_handover::{
 };
 use crate::efficiency::{
     EfficiencyError, EfficiencyKey, EfficiencyNotReady, EfficiencyRecipe, EfficiencyReference,
-    EfficiencyReferenceNone, EfficiencyStatus, EfficiencyTable, efficiency_guessable,
-    efficiency_of, efficiency_recipe, efficiency_reference, efficiency_table_build,
+    EfficiencyReferenceNone, EfficiencyStatus, EfficiencyTable, efficiency_of, efficiency_recipe,
+    efficiency_reference, efficiency_table_build,
 };
 use crate::event::{
     EVENT_CANDIDATES_TIER_MAX, EVENT_NEW_NEXT_MAX, EventAssignmentArm, EventAssignmentExperiment,
@@ -50,6 +50,7 @@ use crate::event::{
     card_id_anki, card_id_anki_parse,
 };
 use crate::event_ledger::{EventLedger, LedgerEntry, LedgerUnreadable};
+use crate::guessable::guessable_kind;
 use crate::history::{Grade, HistoryInForce, HistoryInstance, HistoryLearning};
 use crate::indicator::{
     INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_COLLECTION_MIN, Indicator, IndicatorCrossing,
@@ -147,7 +148,7 @@ struct LiveMemory {
     learning: Option<HistoryLearning>,
     /// When its open learning run began: when it was introduced, or introduced again after a reset.
     first_review_ms: i64,
-    /// Its open run is of the guessable kind (`efficiency::efficiency_guessable`).
+    /// Its open run is of the guessable kind (`guessable::guessable_kind`).
     guessable: bool,
 }
 
@@ -380,7 +381,7 @@ fn memory_of(
         failure_seq: history.failure_since_lapse().map(|failure| failure.seq),
         learning: history.learning(),
         first_review_ms: instance.reviews()[0].time_ms,
-        guessable: efficiency_guessable(instance),
+        guessable: guessable_kind(instance),
     }))
 }
 

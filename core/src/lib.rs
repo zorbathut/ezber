@@ -14,6 +14,7 @@ pub mod env;
 pub mod error;
 pub mod event;
 pub mod event_ledger;
+pub mod guessable;
 pub mod history;
 pub mod indicator;
 pub mod media;
