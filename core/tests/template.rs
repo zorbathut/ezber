@@ -2117,3 +2117,56 @@ fn block_tags_and_line_breaks_part_the_words_of_an_answer_and_inline_tags_do_not
         Some("one two".to_string())
     );
 }
+
+/// The answer key of each of these backs, frozen: the key is part of the meaning of the record word `first-sight-common-answer` (`event::EventSchedulerGuessable`), and shares `html_strip`, `sounds_extract` and Unicode's tables with the renderer. A failure here means records written under that word would stop being worked out again as they were decided: the change needs a new word (and the old key kept for the old one), not a new line in this table.
+const ANSWER_KEYS_FROZEN: &[(&str, Option<&str>)] = &[
+    ("Paris", Some("paris")),
+    ("  PARIS \n", Some("paris")),
+    (
+        "<b>Paris</b>&nbsp;&amp;\n <i>LYON</i>",
+        Some("paris & lyon"),
+    ),
+    ("&#80;aris", Some("paris")),
+    ("&lt;b&gt;", Some("<b>")),
+    ("&apos;s", Some("&apos;s")),
+    ("&unknown; x", Some("&unknown; x")),
+    ("pa<b></b>ris", Some("paris")),
+    ("one<br>two", Some("one two")),
+    ("<div>one</div><div>two</div>", Some("one two")),
+    ("one<BR/>two", Some("one two")),
+    ("<ul><li>a</li><li>b</li></ul>", Some("a b")),
+    ("a<span>b</span>", Some("ab")),
+    ("a <!-- note --> b", Some("a b")),
+    ("<style>x{}</style>yes", Some("yes")),
+    ("house [sound:ev.mp3]", Some("house")),
+    ("[sound:ev.mp3]", None),
+    ("<img src=\"house.jpg\">", None),
+    ("", None),
+    ("<br><div></div>", None),
+    ("Çay", Some("çay")),
+    ("C\u{327}ay", Some("çay")),
+    ("İstanbul", Some("i\u{307}stanbul")),
+    ("ISTANBUL", Some("istanbul")),
+    ("Straße", Some("straße")),
+    ("ΣΟΦΟΣ", Some("σοφος")),
+    ("a\u{a0}b", Some("a b")),
+    ("a\u{3000}b", Some("a b")),
+];
+
+#[test]
+fn the_answer_key_is_frozen() {
+    for (back, key) in ANSWER_KEYS_FROZEN {
+        assert_eq!(answer_key_basic(back).as_deref(), *key, "{back:?}");
+    }
+    // Several fields: in the answer template's order, parted by U+001F.
+    assert_eq!(
+        answer_key(
+            NotetypeKind::Standard,
+            &[("Front", "x"), ("Back", "B"), ("Extra", "E")],
+            "{{Front}}",
+            "{{FrontSide}}<hr id=answer>{{Extra}}{{Back}}",
+        )
+        .as_deref(),
+        Some("e\u{1f}b")
+    );
+}
