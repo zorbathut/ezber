@@ -1387,6 +1387,53 @@ fn frame_document_wraps_a_side_like_ankis_reviewer() {
     );
 }
 
+/// The base wry serves the media scheme under on Android (`http://<scheme>.localhost/`).
+const BASE_HTTP: &str = "http://ezbermedia.localhost/";
+
+fn render_front_under(value: &str, base: &str) -> Result<CardRendered, Unsupported> {
+    card_render(
+        &CardSource {
+            kind: NotetypeKind::Standard,
+            fields: &[Field {
+                name: "Front",
+                value,
+            }],
+            format_question: "{{Front}}",
+            format_answer: "",
+            css: "",
+            ordinal: 0,
+        },
+        &MediaBase::new(base).unwrap(),
+    )
+}
+
+#[test]
+fn frame_document_allows_media_from_an_http_base_s_origin_not_from_all_of_http() {
+    let card = render_front_under(r#"<img src="a.png">"#, BASE_HTTP).unwrap();
+    assert_eq!(
+        card.question().html(),
+        r#"<img src="http://ezbermedia.localhost/a.png">"#
+    );
+    assert!(card.frame_document(CardSide::Question).contains(
+        r#"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src http://ezbermedia.localhost data:; font-src http://ezbermedia.localhost data:; media-src 'none'; object-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">"#
+    ));
+    // A card's own URL on that origin is remote, as any http URL is: only the renderer's rewriting points there.
+    let url = "http://ezbermedia.localhost/b.png";
+    assert_eq!(
+        render_front_under(&format!(r#"<img src="{url}">"#), BASE_HTTP).unwrap_err(),
+        feature(CardPart::Question, Feature::MediaRemote { url: url.into() })
+    );
+}
+
+#[test]
+fn an_http_media_base_names_its_host() {
+    assert!(MediaBase::new(BASE_HTTP).is_ok());
+    assert!(MediaBase::new("https://media.example/x/").is_ok());
+    for bad in ["http:/x/", "http:///", "https:x/", "HTTP:///"] {
+        assert!(MediaBase::new(bad).is_err(), "{bad:?}");
+    }
+}
+
 // Linear time on hostile input
 
 const HOSTILE_BYTES: usize = 1 << 20;

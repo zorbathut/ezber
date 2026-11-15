@@ -45,7 +45,7 @@ pub struct CardSource<'a> {
 
 // Media URLs
 
-/// The URL prefix local media names are rewritten under, such as `ezbermedia://localhost/`: a scheme, then printable ASCII needing no escaping in an HTML attribute or an unquoted CSS `url()`, ending in `/`.
+/// The URL prefix local media names are rewritten under, such as `ezbermedia://localhost/`: a scheme, then printable ASCII needing no escaping in an HTML attribute or an unquoted CSS `url()`, ending in `/`. An `http` or `https` base, such as `http://ezbermedia.localhost/`, names its host, which is what the card frame's CSP then allows.
 ///
 /// The contract between rendering and the app's media handler: a media name is a non-empty string other than `.` and `..`, without `/` or `\`, in NFC, and is encoded as its UTF-8 bytes with every byte other than an ASCII letter, digit, `-`, `.`, `_` or `~` written as `%XX` (uppercase hex), so the name is one opaque path segment. A name the base knows the stored content of (`with_versions`) has the URL `<base><sha256>/<encoded name>`: the URL names that content for good, so whatever a webview keeps under it stays right, and a name given other content by a later import gets another URL. A name without stored content has `<base><encoded name>`, which no handler serves. `media_from_url` inverts the first form exactly and refuses any other URL, so the handler can serve whatever it accepts without further checks.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,7 +78,7 @@ pub struct MediaUrl {
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "media base {base:?} must be a scheme URL ending in `/`, of printable ASCII without quotes, backslashes, parentheses or any of < > & = `"
+    "media base {base:?} must be a scheme URL ending in `/` (an http or https one naming its host), of printable ASCII without quotes, backslashes, parentheses or any of < > & = `"
 )]
 pub struct MediaBaseInvalid {
     pub base: String,
@@ -94,6 +94,7 @@ impl MediaBase {
     pub fn new(base: &str) -> Result<MediaBase, MediaBaseInvalid> {
         let usable = url_scheme(base).is_some()
             && base.ends_with('/')
+            && (!url_scheme_http(base) || url_origin(base).is_some())
             && base
                 .chars()
                 .all(|c| c.is_ascii_graphic() && !"\"'`<>&=\\()".contains(c));
@@ -150,9 +151,33 @@ impl MediaBase {
         }
     }
 
-    fn scheme(&self) -> &str {
-        url_scheme(&self.base).expect("checked in MediaBase::new")
+    /// The CSP source that allows this base's URLs and as little else as the form allows: an http(s) base's origin (`http://ezbermedia.localhost`, the form wry gives a custom scheme on Android), never all of `http:`; any other base's whole scheme (`ezbermedia:`).
+    fn csp_source(&self) -> String {
+        if url_scheme_http(&self.base) {
+            url_origin(&self.base)
+                .expect("checked in MediaBase::new")
+                .to_string()
+        } else {
+            format!(
+                "{}:",
+                url_scheme(&self.base).expect("checked in MediaBase::new")
+            )
+        }
     }
+}
+
+fn url_scheme_http(url: &str) -> bool {
+    url_scheme(url).is_some_and(|scheme| {
+        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+    })
+}
+
+/// `scheme://host` of a URL of that form with a non-empty host, up to the path.
+fn url_origin(url: &str) -> Option<&str> {
+    let scheme = url_scheme(url)?;
+    let rest = url[scheme.len()..].strip_prefix("://")?;
+    let host = rest.split('/').next()?;
+    (!host.is_empty()).then(|| &url[..scheme.len() + 3 + host.len()])
 }
 
 /// Everything but RFC 3986 unreserved characters.
@@ -257,11 +282,11 @@ impl CardRendered {
     ///
     /// The wrapper is Anki's reviewer's (`qt/aqt/reviewer.py:339`, `qt/aqt/theme.py:189-193`): the side inside `<div id="qa" dir="auto">`, in a body of class `card card<ordinal+1>`, styled by the reviewer's own rules and then the note type CSS. Anki's platform, night-mode and preference classes are not included.
     ///
-    /// The document carries its own Content-Security-Policy, ahead of anything the card wrote: images only from the media base's scheme or `data:`, fonts likewise (a `data:` font fetches nothing), styles inline, and nothing else at all — no scripts, connections, frames, objects, audio or video, `<base>` or form targets. The card's markup is limited by the allowlists to inert elements whose only loads are the rewritten media references, links are neutralised to `#…`, and the note type CSS cannot leave its `<style>` element, so nothing in the card can make the frame fetch or navigate to anything outside the media base. Not guaranteed: that the markup is well-formed (an early `</div>` changes only styling).
+    /// The document carries its own Content-Security-Policy, ahead of anything the card wrote: images only from the media base (`MediaBase::csp_source`) or `data:`, fonts likewise (a `data:` font fetches nothing), styles inline, and nothing else at all — no scripts, connections, frames, objects, audio or video, `<base>` or form targets. The card's markup is limited by the allowlists to inert elements whose only loads are the rewritten media references, links are neutralised to `#…`, and the note type CSS cannot leave its `<style>` element, so nothing in the card can make the frame fetch or navigate to anything outside the media base. Not guaranteed: that the markup is well-formed (an early `</div>` changes only styling).
     pub fn frame_document(&self, side: CardSide) -> String {
-        let scheme = self.base.scheme();
+        let source = self.base.csp_source();
         format!(
-            "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src {scheme}: data:; font-src {scheme}: data:; media-src 'none'; object-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\">\n<style>{REVIEWER_CSS}</style>\n<style>{}</style>\n</head>\n<body class=\"card card{}\">\n<div id=\"qa\" dir=\"auto\">{}</div>\n</body>\n</html>\n",
+            "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src {source} data:; font-src {source} data:; media-src 'none'; object-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\">\n<style>{REVIEWER_CSS}</style>\n<style>{}</style>\n</head>\n<body class=\"card card{}\">\n<div id=\"qa\" dir=\"auto\">{}</div>\n</body>\n</html>\n",
             self.css,
             u32::from(self.ordinal) + 1,
             self.side(side).html
