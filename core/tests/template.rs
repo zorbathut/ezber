@@ -2027,3 +2027,52 @@ fn an_answer_template_that_cannot_be_read_gives_no_answer() {
         Some("b".to_string())
     );
 }
+
+#[test]
+fn a_typed_answer_box_on_the_question_does_not_show_its_field_but_a_hint_does() {
+    let key = |question: &str, answer: &str| {
+        answer_key(
+            NotetypeKind::Standard,
+            &[("Front", "kitap"), ("Back", "Book")],
+            question,
+            answer,
+        )
+    };
+    // `{{type:Back}}` on the question is the box the answer is typed into, so the answer is the back.
+    assert_eq!(
+        key(
+            "{{Front}}<br>{{type:Back}}",
+            "{{FrontSide}}<hr id=answer>{{type:Back}}"
+        ),
+        Some("book".to_string())
+    );
+    assert_eq!(
+        key(
+            "{{Front}} {{type:nc:Back}}",
+            "{{Front}}<hr id=answer>{{Back}}"
+        ),
+        Some("book".to_string())
+    );
+    // A hint is on the question, behind a click: the field is shown there.
+    assert_eq!(
+        key(
+            "{{Front}} {{hint:Back}}",
+            "{{FrontSide}}<hr id=answer>{{Back}}"
+        ),
+        None
+    );
+}
+
+#[test]
+fn front_side_on_the_answer_is_the_question_even_beside_a_field_of_that_name() {
+    // Anki gives `{{FrontSide}}` the question whatever the note's fields are called.
+    assert_eq!(
+        answer_key(
+            NotetypeKind::Standard,
+            &[("Front", "kitap"), ("FrontSide", "ön"), ("Back", "book")],
+            "{{Front}}",
+            "{{FrontSide}}<hr id=answer>{{Back}}",
+        ),
+        Some("book".to_string())
+    );
+}

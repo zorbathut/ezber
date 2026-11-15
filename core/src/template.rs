@@ -470,15 +470,23 @@ pub fn card_render(
 
 // The answer a card is compared by
 
-/// A card's answer as the cards of a deck are compared by (`guessable::GuessableShare`), without rendering: the values of the note fields its answer template puts in (`{{Field}}`, with or without filters, in any branch of a conditional) and its question template does not, in the order they first appear in the answer template, each with its sounds, HTML tags and comments removed and entities decoded as the `text:` filter does, whitespace collapsed, lowercased and NFC-normalised; the values left non-empty, joined by U+001F. `{{FrontSide}}` adds nothing, being the question; a field the answer only tests in a conditional, and a name that is no field of the note (a special field, a misspelling), are passed over. None for a cloze note type, a template that does not parse, and an answer that comes to nothing (no such field, or nothing but pictures, sounds and markup).
+/// A card's answer as the cards of a deck are compared by (`guessable::GuessableShare`), without rendering: the values of the note fields its answer template puts in (`{{Field}}`, with or without filters, in any branch of a conditional) and its question template does not (where `{{type:Field}}` is the box the answer is typed into, which shows no field, while `{{hint:Field}}` shows it), in the order they first appear in the answer template, each with its sounds, HTML tags and comments removed and entities decoded as the `text:` filter does, whitespace collapsed, lowercased and NFC-normalised; the values left non-empty, joined by U+001F. `{{FrontSide}}` adds nothing, being the question; a field the answer only tests in a conditional, and a name that is no field of the note (a special field, a misspelling), are passed over. None for a cloze note type, a template that does not parse, and an answer that comes to nothing (no such field, or nothing but pictures, sounds and markup).
 pub fn card_answer_key(source: &CardSource) -> Option<String> {
     if source.kind == NotetypeKind::Cloze {
         return None;
     }
     let mut question = Vec::new();
-    replacement_keys(&template_parse(source.format_question).ok()?, &mut question);
+    replacement_keys(
+        &template_parse(source.format_question).ok()?,
+        false,
+        &mut question,
+    );
     let mut answer = Vec::new();
-    replacement_keys(&template_parse(source.format_answer).ok()?, &mut answer);
+    replacement_keys(
+        &template_parse(source.format_answer).ok()?,
+        true,
+        &mut answer,
+    );
     // Sets and a map, so that the work is linear in the templates and the fields however many there are. Of two fields of one name, the first.
     let mut taken: HashSet<&str> = question.into_iter().collect();
     let mut fields: HashMap<&str, &str> = HashMap::new();
@@ -508,13 +516,17 @@ pub fn card_answer_key(source: &CardSource) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("\u{1f}"))
 }
 
-/// The field names of every replacement in `nodes`, conditionals' children included, in order.
-fn replacement_keys<'a>(nodes: &[Node<'a>], out: &mut Vec<&'a str>) {
+/// The field names of every replacement in `nodes` that shows its field, conditionals' children included, in order. On the question (`typed` false) a `type:` filter shows no field but the box its answer is typed into; on the answer it shows the field, compared with what was typed.
+fn replacement_keys<'a>(nodes: &[Node<'a>], typed: bool, out: &mut Vec<&'a str>) {
     for node in nodes {
         match node {
             Node::Text(_) => {}
-            Node::Replacement { key, .. } => out.push(key),
-            Node::Conditional { children, .. } => replacement_keys(children, out),
+            Node::Replacement { key, filters } => {
+                if typed || !filters.contains(&"type") {
+                    out.push(key);
+                }
+            }
+            Node::Conditional { children, .. } => replacement_keys(children, typed, out),
         }
     }
 }
