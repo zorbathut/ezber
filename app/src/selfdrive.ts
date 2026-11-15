@@ -12,7 +12,7 @@
 //
 // Script `autofit`: the app's first fit by itself, on a scratch copy of a store with that history imported and no model (the same scene, imported and handed over, no model loaded). Home saying the model is being fitted for the first time (on the scene's small history the fit may land before Home's first reading, and the script says so); Home once it has landed, with a model and the outcome; a failed first fit fails the script at once, as the app does not try it again by itself. That an automatic fit lands only at Home's reading, never in a sitting, is not shown here: only a reading of the status can tell, and that reading is what stores it; `app/src-tauri/tests/model_fit.rs` checks it. It is the one script under which the app fits by itself (`fits_automatic_on` in `app/src-tauri/src/lib.rs`).
 //
-// Script `home`: Home as the store has it, and nothing else: the script waits for Home, snapshots it, logs its level and the cards left unfinished, and closes the window. Opening the app may still write to the store (a backup at close, say), so run it on a scratch copy all the same.
+// Script `home`: Home as the store has it, and nothing else: the script waits for Home, snapshots it, logs its level, why it is that level, and the cards left unfinished, and closes the window. Opening the app may still write to the store (a backup at close, say), so run it on a scratch copy all the same.
 //
 // The scene: the collection `selfdrive_scene_write` writes (`app/src-tauri/tests/selfdrive_scene.rs`), its Turkish deck handed over and a model loaded. Where the script needs the next question at once, after a guessed card, a card never shown must be on offer, since a failed card comes back only after its re-show gap and a lapse later still; the script checks that before it relies on it.
 
@@ -354,6 +354,8 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
   /** The level the review screen's header shows. */
   const compactLevel = () => document.querySelector("[data-indicator-compact]")?.getAttribute("data-indicator-compact") ?? "none";
   /** How many cards Home, or the review screen's header, says are left unfinished; `none` when it says nothing of them. */
+  const reason = () => document.querySelector("[data-indicator-reason]")?.getAttribute("data-indicator-reason") ?? "none";
+  const reasonText = () => document.querySelector("[data-indicator-reason]")?.textContent?.trim() ?? "(no reason)";
   const unfinished = () => document.querySelector("[data-indicator-unfinished]")?.getAttribute("data-indicator-unfinished") ?? "none";
   const unfinishedText = () => document.querySelector("[data-indicator-unfinished]")?.textContent?.trim() ?? "(no line of cards left unfinished)";
 
@@ -704,7 +706,7 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     await waitFor("the home screen", homeReady);
     await snap("home");
     if (script.name === "home") {
-      log(`home: ${level()}; left unfinished: ${unfinished() === "none" ? "none" : unfinishedText()}`);
+      log(`home: ${level()}; why (${reason()}): ${reasonText()}; left unfinished: ${unfinished() === "none" ? "none" : unfinishedText()}`);
       log(`done; closing the window with ${describe()}`);
       await deps.run("selfdrive_close", { failed: false });
       return;
