@@ -2076,3 +2076,44 @@ fn front_side_on_the_answer_is_the_question_even_beside_a_field_of_that_name() {
         Some("book".to_string())
     );
 }
+
+#[test]
+fn block_tags_and_line_breaks_part_the_words_of_an_answer_and_inline_tags_do_not() {
+    for back in [
+        "one<br>two",
+        "one<BR/>two",
+        "<div>one</div><div>two</div>",
+        "one<p>two</p>",
+        "<ul><li>one</li><li>two</li></ul>",
+        "one<hr>two",
+        "one\ntwo",
+        "<table><tr><td>one</td><td>two</td></tr></table>",
+        "one<h2>two</h2>",
+    ] {
+        assert_eq!(
+            answer_key_basic(back),
+            Some("one two".to_string()),
+            "{back:?}"
+        );
+    }
+    for back in [
+        "o<b>ne</b>two",
+        "one<span>two</span>",
+        "o<i></i>netwo",
+        "one<brx>two",
+    ] {
+        assert_ne!(
+            answer_key_basic(back),
+            Some("one two".to_string()),
+            "{back:?}"
+        );
+    }
+    assert_eq!(
+        answer_key_basic("o<b>ne</b>two"),
+        Some("onetwo".to_string())
+    );
+    assert_eq!(
+        answer_key_basic("one<pre>two</pre>"),
+        Some("one two".to_string())
+    );
+}

@@ -470,7 +470,7 @@ pub fn card_render(
 
 // The answer a card is compared by
 
-/// A card's answer as the cards of a deck are compared by (`guessable::GuessableShare`), without rendering: the values of the note fields its answer template puts in (`{{Field}}`, with or without filters, in any branch of a conditional) and its question template does not (where `{{type:Field}}` is the box the answer is typed into, which shows no field, while `{{hint:Field}}` shows it), in the order they first appear in the answer template, each with its sounds, HTML tags and comments removed and entities decoded as the `text:` filter does, whitespace collapsed, lowercased and NFC-normalised; the values left non-empty, joined by U+001F. `{{FrontSide}}` adds nothing, being the question; a field the answer only tests in a conditional, and a name that is no field of the note (a special field, a misspelling), are passed over. None for a cloze note type, a template that does not parse, and an answer that comes to nothing (no such field, or nothing but pictures, sounds and markup).
+/// A card's answer as the cards of a deck are compared by (`guessable::GuessableShare`), without rendering: the values of the note fields its answer template puts in (`{{Field}}`, with or without filters, in any branch of a conditional) and its question template does not (where `{{type:Field}}` is the box the answer is typed into, which shows no field, while `{{hint:Field}}` shows it), in the order they first appear in the answer template, each with its sounds removed, a space before each tag of an element laid out as a block (`block_tags_spaced`), HTML tags and comments removed and entities decoded as the `text:` filter does, whitespace collapsed, lowercased and NFC-normalised; the values left non-empty, joined by U+001F. `{{FrontSide}}` adds nothing, being the question; a field the answer only tests in a conditional, and a name that is no field of the note (a special field, a misspelling), are passed over. None for a cloze note type, a template that does not parse, and an answer that comes to nothing (no such field, or nothing but pictures, sounds and markup).
 pub fn card_answer_key(source: &CardSource) -> Option<String> {
     if source.kind == NotetypeKind::Cloze {
         return None;
@@ -502,7 +502,7 @@ pub fn card_answer_key(source: &CardSource) -> Option<String> {
             continue;
         };
         let (without_sounds, _, _) = sounds_extract(value);
-        let text: String = html_strip(&without_sounds)
+        let text: String = html_strip(&block_tags_spaced(&without_sounds))
             .split_whitespace()
             .collect::<Vec<&str>>()
             .join(" ")
@@ -514,6 +514,68 @@ pub fn card_answer_key(source: &CardSource) -> Option<String> {
         }
     }
     (!parts.is_empty()).then(|| parts.join("\u{1f}"))
+}
+
+/// Elements a browser lays out apart from the text around them, and the line break: in an answer, words their tags stand between are different words (`one<br>two` is two), while inline tags (`<b>`, `<span>`) part none.
+const ANSWER_BLOCK_ELEMENTS: [&str; 33] = [
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "br",
+    "dd",
+    "details",
+    "div",
+    "dl",
+    "dt",
+    "figcaption",
+    "figure",
+    "footer",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "hr",
+    "li",
+    "nav",
+    "ol",
+    "p",
+    "pre",
+    "section",
+    "summary",
+    "table",
+    "td",
+    "th",
+    "tr",
+    "ul",
+];
+
+/// `html` with a space before each open or close tag of `ANSWER_BLOCK_ELEMENTS` (by name, case-insensitively), for `html_strip` to take the tag and leave the space. Only the answer key does this: rendering's `text:` filter follows Anki's, which leaves no space.
+fn block_tags_spaced(html: &str) -> Cow<'_, str> {
+    let mut out = String::new();
+    let mut copied = 0;
+    for (at, _) in html.match_indices('<') {
+        let rest = &html[at + 1..];
+        let rest = rest.strip_prefix('/').unwrap_or(rest);
+        let name_len = rest.bytes().take_while(u8::is_ascii_alphanumeric).count();
+        let name = &rest[..name_len];
+        if ANSWER_BLOCK_ELEMENTS
+            .iter()
+            .any(|element| element.eq_ignore_ascii_case(name))
+        {
+            out.push_str(&html[copied..at]);
+            out.push(' ');
+            copied = at;
+        }
+    }
+    if copied == 0 && out.is_empty() {
+        return Cow::Borrowed(html);
+    }
+    out.push_str(&html[copied..]);
+    Cow::Owned(out)
 }
 
 /// The field names of every replacement in `nodes` that shows its field, conditionals' children included, in order. On the question (`typed` false) a `type:` filter shows no field but the box its answer is typed into; on the answer it shows the field, compared with what was typed.
