@@ -82,8 +82,52 @@ mod android {
         unsafe { __android_log_write(priority, c"ezber".as_ptr(), text.as_ptr()) };
     }
 
-    /// Points stdout and stderr at a pipe whose reader thread writes each line to logcat. Any step that fails is reported to logcat itself, and leaves the descriptors as they were.
-    pub fn logcat_stdio_redirect() {
+    /// stdout and stderr sent to logcat, until `finish`.
+    pub struct LogcatStdio {
+        ended: std::sync::mpsc::Receiver<()>,
+    }
+
+    impl LogcatStdio {
+        /// Points stdout and stderr at `/dev/null` and waits, at most `wait`, for the reader to log what was written before and end: the process is about to end without running exit handlers, which would not wait for it.
+        pub fn finish(self, wait: std::time::Duration) {
+            use std::io::Write;
+            if let Err(error) = std::io::stdout().flush() {
+                logcat_write(
+                    ANDROID_LOG_ERROR,
+                    &format!("ezber: flushing stdout failed: {error}"),
+                );
+            }
+            let null = c"/dev/null";
+            // SAFETY: opening a path and `dup2` onto the process's own standard descriptors.
+            unsafe {
+                let fd = libc::open(null.as_ptr(), libc::O_WRONLY);
+                if fd < 0
+                    || libc::dup2(fd, libc::STDOUT_FILENO) < 0
+                    || libc::dup2(fd, libc::STDERR_FILENO) < 0
+                {
+                    logcat_write(
+                        ANDROID_LOG_ERROR,
+                        &format!(
+                            "ezber: stdout and stderr cannot be closed at exit: {}",
+                            std::io::Error::last_os_error()
+                        ),
+                    );
+                }
+                if fd >= 0 {
+                    libc::close(fd);
+                }
+            }
+            if self.ended.recv_timeout(wait).is_err() {
+                logcat_write(
+                    ANDROID_LOG_ERROR,
+                    "ezber: the log's reader had not ended at exit; the last lines may be missing",
+                );
+            }
+        }
+    }
+
+    /// Points stdout and stderr at a pipe whose reader thread writes each line to logcat. Any step that fails is reported to logcat itself, and leaves the descriptors as they were; None then.
+    pub fn logcat_stdio_redirect() -> Option<LogcatStdio> {
         let mut fds = [0 as c_int; 2];
         // SAFETY: `pipe` writes two descriptors into the array it is given.
         if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
@@ -94,9 +138,10 @@ mod android {
                     std::io::Error::last_os_error()
                 ),
             );
-            return;
+            return None;
         }
         let [read_fd, write_fd] = fds;
+        let (ended_send, ended) = std::sync::mpsc::channel();
         // SAFETY: the read end is this file's alone from here on.
         let mut read = unsafe { std::fs::File::from_raw_fd(read_fd) };
         // The reader starts before anything writes to the pipe, so the pipe is never written without one.
@@ -107,9 +152,13 @@ mod android {
                 let mut buffer = [0u8; 4096];
                 loop {
                     match read.read(&mut buffer) {
-                        // Every write end is closed: nothing can block on the pipe any more.
+                        // Every write end is closed (`LogcatStdio::finish`): nothing can block on the pipe any more.
                         Ok(0) => {
-                            logcat_write(ANDROID_LOG_ERROR, "ezber: stdout and stderr were closed");
+                            if !lines.pending.is_empty() {
+                                lines.push(b"\n", |line| logcat_write(ANDROID_LOG_INFO, line));
+                            }
+                            // The receiver may be gone if `finish` gave up waiting; nothing is left to tell then.
+                            let _ = ended_send.send(());
                             return;
                         }
                         Ok(count) => lines.push(&buffer[..count], |line| {
@@ -137,7 +186,7 @@ mod android {
             );
             // SAFETY: closing the write end this function made; the read end was dropped with the closure.
             unsafe { libc::close(write_fd) };
-            return;
+            return None;
         }
         for (target, name) in [
             (libc::STDOUT_FILENO, "stdout"),
@@ -156,6 +205,7 @@ mod android {
         }
         // SAFETY: the copies on 1 and 2 keep the pipe open.
         unsafe { libc::close(write_fd) };
+        Some(LogcatStdio { ended })
     }
 }
 

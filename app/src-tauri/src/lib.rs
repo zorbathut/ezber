@@ -232,7 +232,7 @@ pub fn run() {
 #[cfg(target_os = "android")]
 #[tauri::mobile_entry_point]
 pub fn run_android() {
-    logcat::logcat_stdio_redirect();
+    let logcat = logcat::logcat_stdio_redirect();
     // The offset the clock gives every event; without it the phone's local times cannot be checked.
     eprintln!(
         "ezber: starting, version {}, build {}, the clock's UTC offset {} minutes",
@@ -262,8 +262,8 @@ pub fn run_android() {
         })
         .build(tauri::generate_context!())
         .expect("the webview failed to start");
-    // Tauri exits the process when the activity is destroyed (Back on Home, or the system reclaiming it while away), which takes a card left up down as closing the desktop's window does. A process the system kills outright records nothing more.
-    app.run(|app, event| {
+    // Tauri ends the event loop when the activity is destroyed (Back on Home, or the system reclaiming it while away), which takes a card left up down as closing the desktop's window does. A process the system kills outright records nothing more.
+    let code = app.run_return(|app, event| {
         if let RunEvent::Exit = event
             && let Ok(state) = app.state::<AppStartup>().get()
         {
@@ -272,6 +272,12 @@ pub fn run_android() {
             }
         }
     });
+    if let Some(logcat) = logcat {
+        logcat.finish(std::time::Duration::from_secs(1));
+    }
+    // Not `std::process::exit` (what `App::run` does): it runs the C++ static destructors of Android's own libraries while their threads still run, and the renderer's threads then abort on a destroyed mutex. Everything of ours is written and closed by now.
+    // SAFETY: ends the process at once; nothing here is left half done.
+    unsafe { libc::_exit(code) }
 }
 
 #[cfg(test)]
