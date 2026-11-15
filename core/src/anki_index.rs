@@ -29,7 +29,7 @@ use crate::media::{
 use crate::store::{StorePaths, file_persist, file_temp, sqlite_busy_timeout_set};
 
 /// Bump whenever the index's tables or what is derived into them change; an index built by another version is rebuilt.
-pub const INDEX_VERSION: i64 = 6;
+pub const INDEX_VERSION: i64 = 7;
 
 const INDEX_SCHEMA: &str = "
 CREATE TABLE index_meta (key TEXT PRIMARY KEY NOT NULL, value ANY NOT NULL) STRICT;
@@ -56,7 +56,7 @@ CREATE TABLE notetype_template (ntid INTEGER NOT NULL, ord INTEGER NOT NULL, nam
 CREATE TABLE card_unsupported (card_id INTEGER PRIMARY KEY, reason TEXT NOT NULL) STRICT;
 CREATE TABLE card_deck_first_seen (card_id INTEGER NOT NULL, deck_id INTEGER NOT NULL, position INTEGER NOT NULL, suspended INTEGER NOT NULL, PRIMARY KEY (card_id, deck_id)) STRICT;
 -- Of the latest import's cards with an answer, how it stands in the card's home deck (`guessable::GuessableShare`).
-CREATE TABLE card_answer_share (card_id INTEGER PRIMARY KEY, answer_cards INTEGER NOT NULL, deck_cards INTEGER NOT NULL, deck_answered INTEGER NOT NULL) STRICT;
+CREATE TABLE card_answer_share (card_id INTEGER PRIMARY KEY, answer_cards INTEGER NOT NULL, deck_answered INTEGER NOT NULL) STRICT;
 CREATE TABLE media (name TEXT PRIMARY KEY NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL) STRICT;
 CREATE TABLE media_missing (name TEXT PRIMARY KEY NOT NULL) STRICT;
 CREATE TABLE media_skipped (name TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL) STRICT;
@@ -574,12 +574,11 @@ impl AnkiIndex {
         transaction.execute_batch(
             "DELETE FROM card_unsupported; DELETE FROM card_answer_share; DELETE FROM media; DELETE FROM media_missing; DELETE FROM media_skipped;",
         )?;
-        let mut insert = transaction.prepare("INSERT INTO card_answer_share (card_id, answer_cards, deck_cards, deck_answered) VALUES (?1, ?2, ?3, ?4)")?;
+        let mut insert = transaction.prepare("INSERT INTO card_answer_share (card_id, answer_cards, deck_answered) VALUES (?1, ?2, ?3)")?;
         for (card_id, share) in anki_answer_shares(content) {
             insert.execute(params![
                 card_id,
                 share.answer_cards as i64,
-                share.deck_cards as i64,
                 share.deck_answered as i64
             ])?;
         }
@@ -666,16 +665,15 @@ impl AnkiIndex {
 
     /// How the answer of each card of the latest snapshot that has one stands in its home deck, by card id.
     pub fn card_answer_shares(&self) -> Result<BTreeMap<i64, GuessableShare>, Error> {
-        let mut statement = self.connection.prepare(
-            "SELECT card_id, answer_cards, deck_cards, deck_answered FROM card_answer_share",
-        )?;
+        let mut statement = self
+            .connection
+            .prepare("SELECT card_id, answer_cards, deck_answered FROM card_answer_share")?;
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 GuessableShare {
                     answer_cards: row.get::<_, i64>(1)? as u64,
-                    deck_cards: row.get::<_, i64>(2)? as u64,
-                    deck_answered: row.get::<_, i64>(3)? as u64,
+                    deck_answered: row.get::<_, i64>(2)? as u64,
                 },
             ))
         })?;

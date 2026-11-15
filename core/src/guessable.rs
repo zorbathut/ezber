@@ -9,27 +9,26 @@ pub struct GuessableFraction {
     pub of: u64,
 }
 
-/// **[guess]** An answer is common in its deck when at least this share of the deck's cards have it. On the owner's collection the deck that is guessed has four answers, the commonest on 63% of its 324 cards and the next on 19%: any cut between the two flags the same cards there.
+/// **[guess]** An answer is common in its deck when at least this share of the deck's cards with an answer have it: cards with none (cloze cards, pictures) can be no guess, and do not dilute the share of those that can. On the owner's collection the deck that is guessed has four answers, the commonest on 63% of its 324 cards and the next on 19%: any cut between the two flags the same cards there.
 pub const GUESSABLE_ANSWER_SHARE_MIN: GuessableFraction = GuessableFraction { cards: 1, of: 3 };
 
 /// **[guess]** A deck with fewer cards with an answer than this has no common answer: in a handful of cards one answer on a third of them is chance, not something to guess from.
 pub const GUESSABLE_DECK_CARDS_MIN: u64 = 10;
 
-/// How a card's answer (`template::card_answer_key`) stands in its home deck, not counting the deck's subdecks, as the import in force has them: how many of the deck's cards have the same answer (the card included), how many cards the deck has, and how many of those have an answer.
+/// How a card's answer (`template::card_answer_key`) stands in its home deck, not counting the deck's subdecks, as the import in force has them: how many of the deck's cards have the same answer (the card included), and how many of its cards have an answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GuessableShare {
     pub answer_cards: u64,
-    pub deck_cards: u64,
     pub deck_answered: u64,
 }
 
 impl GuessableShare {
-    /// Whether the answer is common in the deck: on at least `GUESSABLE_ANSWER_SHARE_MIN` of all its cards, in a deck with at least `GUESSABLE_DECK_CARDS_MIN` cards with an answer.
+    /// Whether the answer is common in the deck: on at least `GUESSABLE_ANSWER_SHARE_MIN` of its cards with an answer, in a deck with at least `GUESSABLE_DECK_CARDS_MIN` of them.
     pub fn common(&self) -> bool {
         let share = GUESSABLE_ANSWER_SHARE_MIN;
         self.deck_answered >= GUESSABLE_DECK_CARDS_MIN
             && u128::from(self.answer_cards) * u128::from(share.of)
-                >= u128::from(self.deck_cards) * u128::from(share.cards)
+                >= u128::from(self.deck_answered) * u128::from(share.cards)
     }
 }
 

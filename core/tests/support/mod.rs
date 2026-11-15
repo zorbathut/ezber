@@ -1008,7 +1008,7 @@ impl AnkiFixture {
     }
 }
 
-/// Of the wide deck's 40 learned cards in `guessable_alike_fixture`, the first this many answer alike: with the deck's five other cards, 20 of 45, a common answer.
+/// Of the wide deck's 40 learned cards in `guessable_alike_fixture`, the first this many answer alike: with the deck's four other cards with an answer, 20 of 44, a common answer.
 pub const GUESSABLE_ALIKE: i64 = 20;
 
 /// The wide deck of 40 learned cards, the first `GUESSABLE_ALIKE` answering alike ("Evet") and the rest each its own answer. Every learned card was passed on first sight in Anki and never failed, so its answer alone says whether it is of the guessable kind.

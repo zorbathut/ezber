@@ -2172,7 +2172,7 @@ fn efficiency_text(out: &mut String, indicator: &Indicator) {
             let share = GUESSABLE_ANSWER_SHARE_MIN;
             out_line!(
                 out,
-                "    left out, as they could be answered by guessing (their answer is on {} in {} or more of their deck's cards, in a deck of {} or more with an answer; passed on first sight, never failed on a later day): {} minutes ({}) at {} or better, the model's estimate",
+                "    left out, as they could be answered by guessing (their answer is on {} in {} or more of their deck's cards with an answer, in a deck of {} or more such cards; passed on first sight, never failed on a later day): {} minutes ({}) at {} or better, the model's estimate",
                 share.cards,
                 share.of,
                 GUESSABLE_DECK_CARDS_MIN,

@@ -118,7 +118,7 @@ pub fn anki_cards_render(content: &AnkiContent) -> AnkiCardsRendered {
     AnkiCardsRendered { unsupported, media }
 }
 
-/// How the answer of each card of a collection that has one (`template::card_answer_key`) stands in its home deck (`guessable::GuessableShare`), by card id. Every card of the deck counts, whatever its history, its suspension or whether it can be rendered; a card whose note or note type is missing has no answer.
+/// How the answer of each card of a collection that has one (`template::card_answer_key`) stands in its home deck (`guessable::GuessableShare`), by card id. Every card of the deck with an answer counts, whatever its history, its suspension or whether it can be rendered; a card whose note or note type is missing has no answer.
 pub fn anki_answer_shares(content: &AnkiContent) -> BTreeMap<i64, GuessableShare> {
     let notes: HashMap<i64, &AnkiNote> = content.notes.iter().map(|note| (note.id, note)).collect();
     let notetypes: HashMap<i64, &AnkiNotetype> = content
@@ -126,30 +126,28 @@ pub fn anki_answer_shares(content: &AnkiContent) -> BTreeMap<i64, GuessableShare
         .iter()
         .map(|notetype| (notetype.id, notetype))
         .collect();
-    // Each deck's cards, those with an answer, and how many have each answer.
-    let mut decks: HashMap<i64, (u64, u64, HashMap<String, u64>)> = HashMap::new();
+    // Each deck's cards with an answer, and how many have each answer.
+    let mut decks: HashMap<i64, (u64, HashMap<String, u64>)> = HashMap::new();
     let mut answers = Vec::new();
     for card in &content.cards {
         let note = notes.get(&card.nid).copied();
         let notetype = note.and_then(|note| notetypes.get(&note.mid).copied());
-        let deck = decks.entry(card.deck_home()).or_default();
-        deck.0 += 1;
         // A card that cannot be made into a source has no answer to compare, as one whose answer comes to nothing.
         if let Ok(Some(answer)) = anki_card_source(card, note, notetype, card_answer_key) {
-            deck.1 += 1;
-            *deck.2.entry(answer.clone()).or_default() += 1;
+            let deck = decks.entry(card.deck_home()).or_default();
+            deck.0 += 1;
+            *deck.1.entry(answer.clone()).or_default() += 1;
             answers.push((card.id, card.deck_home(), answer));
         }
     }
     answers
         .into_iter()
         .map(|(card_id, deck_id, answer)| {
-            let (deck_cards, deck_answered, counts) = &decks[&deck_id];
+            let (deck_answered, counts) = &decks[&deck_id];
             (
                 card_id,
                 GuessableShare {
                     answer_cards: counts[&answer],
-                    deck_cards: *deck_cards,
                     deck_answered: *deck_answered,
                 },
             )

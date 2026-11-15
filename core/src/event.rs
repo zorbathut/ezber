@@ -900,7 +900,7 @@ event_vocabulary!(
     EventSchedulerGuessable {
         /// Passed at its first showing with no failure on a later day in its open run: the rule of records written before this field existed, which leave it out.
         FirstSight = "first-sight",
-        /// As `first-sight`, and its answer common in its home deck: on at least a third of the deck's cards, in a deck of at least ten cards with an answer, the answer being the text of the fields the answer template shows and the question template does not (`template::card_answer_key`). The share, the deck size and the definition of the answer are part of the word's meaning: a change to any of them needs a new word, so that records of this one are still worked out again by it.
+        /// As `first-sight`, and its answer common in its home deck: on at least a third of the deck's cards with an answer, in a deck of at least ten of them, the answer being the text of the fields the answer template shows and the question template does not (`template::card_answer_key`). The share, the deck size and the definition of the answer are part of the word's meaning: a change to any of them needs a new word, so that records of this one are still worked out again by it.
         FirstSightCommonAnswer = "first-sight-common-answer",
     }
 );

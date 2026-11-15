@@ -67,10 +67,9 @@ fn a_card_passed_on_first_sight_and_never_failed_on_a_later_day_is_of_the_guessa
     ])));
 }
 
-fn share(answer_cards: u64, deck_cards: u64, deck_answered: u64) -> GuessableShare {
+fn share(answer_cards: u64, deck_answered: u64) -> GuessableShare {
     GuessableShare {
         answer_cards,
-        deck_cards,
         deck_answered,
     }
 }
@@ -86,19 +85,16 @@ fn an_answer_is_common_from_a_third_of_its_deck_in_a_deck_of_ten_cards_with_an_a
     );
     assert_eq!(GUESSABLE_DECK_CARDS_MIN, 10);
     // Exactly a third, and just under.
-    assert!(share(4, 12, 12).common());
-    assert!(!share(3, 12, 12).common());
-    assert!(share(10, 30, 30).common());
-    assert!(!share(9, 28, 28).common());
-    assert!(share(1_000_000_000, 3_000_000_000, 3_000_000_000).common());
-    assert!(!share(999_999_999, 3_000_000_000, 3_000_000_000).common());
-    // The share is of every card of the deck, those with no answer included.
-    assert!(share(4, 12, 10).common());
-    assert!(!share(4, 13, 10).common());
-    // A deck of fewer than ten cards with an answer has no common answer, however many cards it has.
-    assert!(!share(9, 9, 9).common());
-    assert!(!share(9, 20, 9).common());
-    assert!(share(10, 10, 10).common());
+    assert!(share(4, 12).common());
+    assert!(!share(3, 12).common());
+    assert!(share(10, 30).common());
+    assert!(!share(9, 28).common());
+    assert!(share(1_000_000_000, 3_000_000_000).common());
+    assert!(!share(999_999_999, 3_000_000_000).common());
+    // A deck of fewer than ten cards with an answer has no common answer.
+    assert!(!share(9, 9).common());
+    assert!(!share(3, 9).common());
+    assert!(share(10, 10).common());
 }
 
 #[test]
@@ -106,8 +102,8 @@ fn a_card_is_of_the_guessable_kind_when_both_its_history_and_its_answer_say_so()
     let day = MODEL_DAY_MS;
     let passed = run(&[(0, Grade::Good), (3 * day, Grade::Good)]);
     let failed = run(&[(0, Grade::Good), (3 * day, Grade::Again)]);
-    let common = share(8, 12, 12);
-    let rare = share(1, 12, 12);
+    let common = share(8, 12);
+    let rare = share(1, 12);
     let rule = GuessableRule::FirstSightCommonAnswer;
     assert!(guessable_kind(&passed, Some(&common), rule));
     assert!(!guessable_kind(&passed, Some(&rare), rule));
@@ -166,23 +162,19 @@ fn shares_of(fixture: &AnkiFixture) -> BTreeMap<i64, GuessableShare> {
 #[test]
 fn the_index_counts_each_card_s_answer_among_its_home_deck_s_cards() {
     let shares = shares_of(&share_fixture(8));
-    // The Turkish deck: book, water, bread, apple, the cloze card and eight cards answered yes; thirteen cards, twelve with an answer.
-    let yes = share(8, 13, 12);
+    // The Turkish deck: book, water, bread, apple, the cloze card and eight cards answered yes; twelve with an answer.
+    let yes = share(8, 12);
     for index in 0..8 {
         assert_eq!(shares[&(SHARE_CARD_FIRST + index)], yes, "{index}");
     }
-    assert_eq!(shares[&REVIEW_CARD_LEARNED], share(1, 13, 12));
-    assert_eq!(shares[&REVIEW_CARD_NEW_EARLY], share(1, 13, 12));
-    // No answer, no share: the cloze card, which counts in its home deck all the same, and the Default deck's picture.
+    assert_eq!(shares[&REVIEW_CARD_LEARNED], share(1, 12));
+    assert_eq!(shares[&REVIEW_CARD_NEW_EARLY], share(1, 12));
+    // No answer, no share, and no count in the share of others: the cloze card and the Default deck's picture.
     assert!(!shares.contains_key(&FIXTURE_CARD_FILTERED));
     assert!(!shares.contains_key(&1_710_000_000_002));
     // The subdeck is a deck of its own, not pooled with the deck above it.
     for index in 8..11 {
-        assert_eq!(
-            shares[&(SHARE_CARD_FIRST + index)],
-            share(3, 3, 3),
-            "{index}"
-        );
+        assert_eq!(shares[&(SHARE_CARD_FIRST + index)], share(3, 3), "{index}");
     }
     assert!(yes.common() && !shares[&REVIEW_CARD_LEARNED].common());
     assert_eq!(shares.len(), 4 + 8 + 3);
@@ -199,8 +191,8 @@ fn a_card_moved_to_another_deck_is_counted_there() {
         .unwrap()
         .did = FIXTURE_DECK_DEFAULT;
     let shares = shares_of(&fixture);
-    assert_eq!(shares[&moved], share(1, 2, 1));
-    assert_eq!(shares[&(SHARE_CARD_FIRST + 1)], share(7, 12, 11));
+    assert_eq!(shares[&moved], share(1, 1));
+    assert_eq!(shares[&(SHARE_CARD_FIRST + 1)], share(7, 11));
     // A card in a filtered deck counts in its home deck.
     let mut fixture = share_fixture(8);
     let card = fixture
@@ -210,7 +202,7 @@ fn a_card_moved_to_another_deck_is_counted_there() {
         .unwrap();
     card.odid = card.did;
     card.did = FIXTURE_DECK_FILTERED;
-    assert_eq!(shares_of(&fixture)[&moved], share(8, 13, 12));
+    assert_eq!(shares_of(&fixture)[&moved], share(8, 12));
 }
 
 #[test]
@@ -218,10 +210,40 @@ fn a_deck_at_and_under_ten_cards_with_an_answer() {
     // Book, water, bread, apple and five yes: nine with an answer.
     let shares = shares_of(&share_fixture(5));
     let yes = shares[&SHARE_CARD_FIRST];
-    assert_eq!(yes, share(5, 10, 9));
+    assert_eq!(yes, share(5, 9));
     assert!(!yes.common());
     let shares = shares_of(&share_fixture(6));
     let yes = shares[&SHARE_CARD_FIRST];
-    assert_eq!(yes, share(6, 11, 10));
+    assert_eq!(yes, share(6, 10));
     assert!(yes.common());
+}
+
+#[test]
+fn cards_with_no_answer_do_not_dilute_the_share_of_those_with_one() {
+    // The Turkish deck with 300 cloze cards beside its 30 with an answer, 26 of them yes: the yes cards' answer is common there.
+    let mut fixture = share_fixture(26);
+    for index in 0..300 {
+        let note = 1_742_000_000_000 + index;
+        fixture.notes.push(ezber_core::anki_read::AnkiNote {
+            id: note,
+            guid: format!("cloze{index}"),
+            mid: support::FIXTURE_NOTETYPE_CLOZE,
+            mod_secs: 1_705_000_100,
+            usn: 4,
+            tags: String::new(),
+            fields: vec![format!("{{{{c1::şehir {index}}}}}"), String::new()],
+            csum: 0,
+            flags: 0,
+            data: String::new(),
+        });
+        fixture.cards.push(card_turkish(
+            1_743_000_000_000 + index,
+            note,
+            Some(1_000 + index),
+        ));
+    }
+    let shares = shares_of(&fixture);
+    assert_eq!(shares[&SHARE_CARD_FIRST], share(26, 30));
+    assert!(shares[&SHARE_CARD_FIRST].common());
+    assert!(!shares.contains_key(&1_743_000_000_000));
 }
