@@ -100,3 +100,25 @@ td {
 code {
   font-size: 0.9em;
 }
+
+/* Touch screens (the Android app): no key hints, and room for a finger. The page's container is kept clear of the system bars natively (`MainActivity`); the safe-area padding covers a WebView that reports them to the page instead. */
+@media (pointer: coarse) {
+  #app {
+    box-sizing: border-box;
+    padding: env(safe-area-inset-top, 0) env(safe-area-inset-right, 0) env(safe-area-inset-bottom, 0) env(safe-area-inset-left, 0);
+  }
+  kbd {
+    display: none;
+  }
+  button {
+    min-height: 2.75rem;
+  }
+}
+
+/* A narrow window: long paths and commands wrap rather than widen the page. */
+@media (max-width: 600px) {
+  code,
+  td {
+    overflow-wrap: anywhere;
+  }
+}

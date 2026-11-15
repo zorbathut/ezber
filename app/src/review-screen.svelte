@@ -206,6 +206,42 @@ function frameLoaded(generation: number, timeMs: number): void {
       background-position: 140% 0;
     }
   }
+  /* Touch screens: the header's text is smaller, the card's line beside Back and the indicator's on two lines of its own below, the header keeping the height of four lines; the buttons fill the width as large targets, in up to two rows from the bottom, the footer keeping the height of two whatever it holds. */
+  @media (pointer: coarse) {
+    header {
+      height: calc(4 * 1.3em + 0.3em + 1em + 1px);
+      font-size: 0.9em;
+      line-height: 1.3;
+      flex-wrap: wrap;
+      align-content: center;
+      row-gap: 0.3em;
+    }
+    header > span {
+      flex: 1 1 0;
+      overflow-wrap: anywhere;
+    }
+    .indicator {
+      flex: 1 0 100%;
+      margin-left: 0;
+      text-align: left;
+    }
+    footer {
+      height: calc(2 * 3rem + 0.5rem + 1em + 1px);
+      padding: 0.5em;
+      overflow: hidden;
+      align-items: flex-end;
+    }
+    .row {
+      width: 100%;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+    .row button {
+      flex: 1 1 4.5rem;
+      min-height: 3rem;
+      white-space: normal;
+    }
+  }
   .message {
     flex: 1;
     display: flex;
