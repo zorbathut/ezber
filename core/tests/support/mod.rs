@@ -1249,7 +1249,10 @@ fn record_rebuilt(
     let guessable = ezber_core::session::session_record_guessable_rule(record)
         .map_err(|why| format!("seq {seq}: {why}"))?;
     again.guessable_rule_set(guessable);
-    let status = again.efficiency_status().unwrap();
+    // An earlier cut can leave the log without what the decision needed (a model, an import): a mismatch at that cut, not a failure of the check.
+    let status = again
+        .efficiency_status()
+        .map_err(|error| format!("seq {seq}: {error}"))?;
     let check = session_record_efficiency(record, &status).unwrap();
     match &check {
         SessionRecordEfficiency::NotEstimated => {
@@ -1293,7 +1296,7 @@ fn record_rebuilt(
     };
     let outlook = again
         .peek(ask, ezber_core::indicator::IndicatorMinimum::Setting)
-        .unwrap();
+        .map_err(|error| format!("seq {seq}: {error}"))?;
     let decision = outlook.decision;
     let survey = &decision.survey;
     same!(record.decided_ms, survey.now_ms, "the moment");
@@ -1373,9 +1376,9 @@ fn record_rebuilt(
     clock.set(record.decided_ms);
     let indicator = again
         .peek(SchedulerAsk::Next, minimum)
-        .unwrap()
+        .map_err(|error| format!("seq {seq}: {error}"))?
         .indicator
-        .unwrap();
+        .ok_or_else(|| format!("seq {seq}: no indicator"))?;
     let rebuilt = ezber_core::session::indicator_record_again(record, &indicator, pick).unwrap();
     same!(record.indicator, Some(rebuilt), "the indicator");
     match record

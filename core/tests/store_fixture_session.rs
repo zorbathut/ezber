@@ -1386,7 +1386,6 @@ fn store_fixture_v1_session7_loads() {
         );
         session.study_counted_set(session_record_study_counted(record).unwrap());
         session.guessable_rule_set(session_record_guessable_rule(record).unwrap());
-        session.guessable_rule_set(session_record_guessable_rule(record).unwrap());
         let ask = if record.user_override {
             SchedulerAsk::New
         } else {
