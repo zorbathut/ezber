@@ -1,4 +1,4 @@
-//! The Ezber desktop app: a Tauri shell over the core. See `ipc` for the commands, `commands` for what they do, and `app/src` for the front end.
+//! The Ezber app: a Tauri shell over the core, on the desktop (`run`) and on Android (`run_android`). See `ipc` for the commands, `commands` for what they do, and `app/src` for the front end.
 
 pub mod app_state;
 pub mod commands;
@@ -7,6 +7,8 @@ pub mod dto;
 pub mod efficiency_build;
 pub mod generate;
 pub mod ipc;
+#[cfg(any(target_os = "android", test))]
+mod logcat;
 pub mod media_scheme;
 pub mod model_fit_run;
 #[cfg(selfdrive)]
@@ -18,6 +20,7 @@ use ezber_core::env::{Clock, Moment, Random};
 use tauri::{Manager, RunEvent};
 
 use crate::app_state::{AppStartup, AppState, BACKUP_EVERY_WRITES};
+#[cfg(not(target_os = "android"))]
 use crate::data_dir::{DataDirEnv, data_dir_current};
 use crate::dto::ErrorReport;
 use crate::efficiency_build::efficiency_runner_default;
@@ -47,6 +50,7 @@ impl Random for RandomSystem {
 }
 
 /// Where Anki keeps its collection in the Flatpak install's first profile, which the import field suggests until something has been imported. None while self-driving: a script imports only a collection it names, never the real one by default.
+#[cfg(not(target_os = "android"))]
 fn collection_path_default(env: &DataDirEnv, selfdriving: bool) -> Option<String> {
     if selfdriving {
         return None;
@@ -73,6 +77,7 @@ fn fits_automatic_on(selfdrive: Option<&str>) -> bool {
     selfdrive.is_none_or(|script| script.split(':').next() == Some("autofit"))
 }
 
+#[cfg(not(target_os = "android"))]
 fn app_open(selfdrive: Option<&str>) -> Result<AppState, ErrorReport> {
     let env = DataDirEnv::current();
     let dir = data_dir_current(&env)?;
@@ -136,6 +141,7 @@ fn media_handler(
 }
 
 /// On SIGTERM, SIGHUP or SIGINT (a logout, a terminal closing, Ctrl-C), does what closing the window does on the Rust side, the card up taken down (without the focus lapses only the page knows) and the log backed up, then exits; the exit runs `commands::close` again, which then has nothing left to do. A panic on the main thread ends the process without either: what was recorded before it is safe, a card up at that moment is not recorded at all.
+#[cfg(not(target_os = "android"))]
 fn signals_watch(app: tauri::AppHandle) {
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
     let mut signals = match signal_hook::iterator::Signals::new([SIGTERM, SIGHUP, SIGINT]) {
@@ -172,6 +178,7 @@ fn startup_kick(startup: &AppStartup) {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 pub fn run() {
     #[cfg(selfdrive)]
     let selfdrive = selfdrive::selfdrive_from_env();
@@ -218,10 +225,59 @@ pub fn run() {
     });
 }
 
+/// The Android app: the store lives in the app's private data directory, which Tauri knows only once the app is built, so it is opened in `setup`. A debug build is an app of its own there (the `.debug` application id), with a store of its own, which stands in for the desktop's `EZBER_DATA_DIR` guard. There is no import suggestion, no signal watch and no self-drive.
+///
+/// Android starts this once per process, however often the activity is recreated.
+#[cfg(target_os = "android")]
+#[tauri::mobile_entry_point]
+pub fn run_android() {
+    logcat::logcat_stdio_redirect();
+    // The offset the clock gives every event; without it the phone's local times cannot be checked.
+    eprintln!(
+        "ezber: starting, version {}, build {}, the clock's UTC offset {} minutes",
+        env!("CARGO_PKG_VERSION"),
+        option_env!("EZBER_BUILD_ID").unwrap_or("unnamed"),
+        ClockSystem.now().utc_offset_minutes
+    );
+    let app = tauri::Builder::default()
+        .register_asynchronous_uri_scheme_protocol(MEDIA_SCHEME, media_handler)
+        .invoke_handler(ipc::command_handler())
+        .setup(|app| {
+            let dir = app
+                .path()
+                .app_data_dir()
+                .map_err(|error| {
+                    ErrorReport::internal(format!("the app's data directory is unknown: {error}"))
+                })
+                // The app data directory is the app's whole private directory (`/data/user/0/<id>`, the WebView's own files among others), so the store takes a directory of its own in it.
+                .map(|dir| dir.join("ezber"));
+            if let Ok(dir) = &dir {
+                eprintln!("ezber: the store is in {}", dir.display());
+            }
+            let startup = AppStartup::new(dir.and_then(|dir| app_open_in(&dir, None, None)));
+            startup_kick(&startup);
+            app.manage(startup);
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("the webview failed to start");
+    // Tauri exits the process when the activity is destroyed (Back on Home, or the system reclaiming it while away), which takes a card left up down as closing the desktop's window does. A process the system kills outright records nothing more.
+    app.run(|app, event| {
+        if let RunEvent::Exit = event
+            && let Ok(state) = app.state::<AppStartup>().get()
+        {
+            for line in commands::close(state) {
+                eprintln!("ezber: {line}");
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn a_self_driving_app_suggests_no_collection_to_import() {
         let env = DataDirEnv {
