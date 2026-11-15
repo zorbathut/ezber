@@ -1453,6 +1453,39 @@ fn hostile_inputs_render_in_linear_time() {
     });
 }
 
+/// The answer a card is compared by is worked out for every card at every import and rebuild, so it too must be linear: in the templates' replacements (all different, on both sides), in the note's fields, and in a field's markup.
+#[test]
+fn hostile_inputs_give_an_answer_key_in_linear_time() {
+    let names: Vec<String> = (0..HOSTILE_BYTES / 12)
+        .map(|index| format!("f{index}"))
+        .collect();
+    let fields: Vec<Field> = names
+        .iter()
+        .map(|name| Field { name, value: "x" })
+        .collect();
+    let template: String = names.iter().map(|name| format!("{{{{{name}}}}}")).collect();
+    let half: String = names[..names.len() / 2]
+        .iter()
+        .map(|name| format!("{{{{{name}}}}}"))
+        .collect();
+    time("answer key, many replacements", || {
+        let _ = card_answer_key(&CardSource {
+            kind: NotetypeKind::Standard,
+            fields: &fields,
+            format_question: &half,
+            format_answer: &template,
+            css: "",
+            ordinal: 0,
+        });
+    });
+    for unit in ["<div>", "<br>", "<b>", "<", "[sound:", "&", "<!--", " "] {
+        let value = hostile(unit);
+        time(&format!("answer key, field {unit:?}"), || {
+            let _ = answer_key_basic(&value);
+        });
+    }
+}
+
 // Properties over generated cards
 
 /// A small deterministic generator (an LCG) of field values from fragments that exercise markup, entities, sounds, CSS and media references.

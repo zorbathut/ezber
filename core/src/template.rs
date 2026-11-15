@@ -9,7 +9,7 @@
 //! Every pass over card text is linear in its length.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::ops::Range;
 
@@ -479,17 +479,21 @@ pub fn card_answer_key(source: &CardSource) -> Option<String> {
     replacement_keys(&template_parse(source.format_question).ok()?, &mut question);
     let mut answer = Vec::new();
     replacement_keys(&template_parse(source.format_answer).ok()?, &mut answer);
-    let mut taken: Vec<&str> = Vec::new();
+    // Sets and a map, so that the work is linear in the templates and the fields however many there are. Of two fields of one name, the first.
+    let mut taken: HashSet<&str> = question.into_iter().collect();
+    let mut fields: HashMap<&str, &str> = HashMap::new();
+    for field in source.fields {
+        fields.entry(field.name).or_insert(field.value);
+    }
     let mut parts = Vec::new();
     for key in answer {
-        if key == "FrontSide" || question.contains(&key) || taken.contains(&key) {
+        if key == "FrontSide" || !taken.insert(key) {
             continue;
         }
-        taken.push(key);
-        let Some(field) = source.fields.iter().find(|field| field.name == key) else {
+        let Some(value) = fields.get(key) else {
             continue;
         };
-        let (without_sounds, _, _) = sounds_extract(field.value);
+        let (without_sounds, _, _) = sounds_extract(value);
         let text: String = html_strip(&without_sounds)
             .split_whitespace()
             .collect::<Vec<&str>>()
