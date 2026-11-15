@@ -6,10 +6,11 @@ describe("eventTime", () => {
     expect(eventTime(1_000, 1_700_000_000_000, 1_250)).toBe(1_700_000_000_000 - 250);
   });
 
-  it("gives whole milliseconds for the sub-millisecond timeStamps Chromium's WebView gives", () => {
-    const time = eventTime(1_000.4567, 1_700_000_000_000, 1_250.0123);
-    expect(Number.isInteger(time)).toBe(true);
-    expect(time).toBe(1_700_000_000_000 - 250);
+  it("gives the nearest whole millisecond for the sub-millisecond timeStamps Chromium's WebView gives", () => {
+    // 250.4 ms ago is 0.6 ms past a whole millisecond: rounded up, where truncating would go down.
+    expect(eventTime(1_000, 1_700_000_000_000, 1_250.4)).toBe(1_700_000_000_000 - 250);
+    // 250.6 ms ago is 0.4 ms past one: rounded down, where taking the ceiling would go up.
+    expect(eventTime(1_000, 1_700_000_000_000, 1_250.6)).toBe(1_700_000_000_000 - 251);
   });
 
   it("is never later than now, for an event stamped after the monotonic clock was read", () => {

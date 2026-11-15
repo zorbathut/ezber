@@ -67,6 +67,10 @@ function scene(status: Status = statusFixture(), backKey = false) {
       statusNow = next;
     },
     nowMs: () => nowMs,
+    /** Answers `name` with `answer` from now on. */
+    answer<K extends CommandName>(name: K, answer: () => unknown): void {
+      answers[name] = answer;
+    },
     /** The back key's listener while one is registered. */
     backListener: () => backListener,
     /** Moves the clock on by `ms`, firing each timer that comes due on the way, in order. */
@@ -207,5 +211,28 @@ describe("the back key", () => {
     // Home leaves the key to the platform; another sitting listens again.
     await s.app.reviewStart(false);
     expect(s.backListener()).toBeDefined();
+  });
+
+  it("does nothing while Back is disabled, as while a step is running", async () => {
+    const s = scene(statusReady(), true);
+    await s.app.start();
+    s.answer("review_next", () => ({ ...nothingNow(), new_available: 1 }));
+    await s.app.reviewStart(false);
+    let arrive: (next: ReviewNext) => void = () => undefined;
+    s.answer("review_new", () => new Promise<ReviewNext>((resolve) => (arrive = resolve)));
+    const asking = s.app.reviewController()?.act({ kind: "new" }, s.nowMs());
+    await s.settle();
+    expect(s.app.model.review?.busy).toBe(true);
+    s.backListener()?.();
+    await s.settle();
+    expect(s.app.model.screen).toBe("review");
+    arrive(nothingNow());
+    await asking;
+    await s.settle();
+    // Dropped, not put off until the step ended.
+    expect(s.app.model.screen).toBe("review");
+    s.backListener()?.();
+    await s.settle();
+    expect(s.app.model.screen).toBe("home");
   });
 });
