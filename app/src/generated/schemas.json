@@ -672,6 +672,10 @@
               "minimum": 0,
               "type": "integer"
             },
+            "reason": {
+              "$ref": "#/$defs/IndicatorReason",
+              "description": "Why the level is what it is and not the one above."
+            },
             "reference": {
               "$ref": "#/$defs/IndicatorReference"
             },
@@ -701,6 +705,7 @@
           "required": [
             "now_ms",
             "level",
+            "reason",
             "on_offer_cards",
             "not_due_cards",
             "memory_saving_minutes",
@@ -956,6 +961,339 @@
             "zero"
           ],
           "type": "string"
+        },
+        "IndicatorReason": {
+          "description": "Why the level is what it is and not the one above (`ezber_core::indicator::IndicatorReason`), with the numbers the rule read; the core decides every case, and the front end only puts it in words. `minimum_minutes` is the minimum in force (0 while reviewing, as `minimum` says). `guessable` is the level counting the cards that could be answered by guessing would give, when higher.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "Urgent work of at least `urgent_minutes_min` (`urgent`), due work over the maximum (`over_maximum`), or both.",
+              "properties": {
+                "due_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "kind": {
+                  "const": "work-now",
+                  "type": "string"
+                },
+                "maximum_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "over_maximum": {
+                  "type": "boolean"
+                },
+                "urgent": {
+                  "type": "boolean"
+                },
+                "urgent_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "urgent_minutes_min": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "urgent",
+                "urgent_minutes",
+                "urgent_minutes_min",
+                "over_maximum",
+                "due_minutes",
+                "maximum_minutes"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Due and early work at the good cut-off reach the minimum (`due`), new cards that fit do (`new_minutes`), or both; and why not work now.",
+              "properties": {
+                "due": {
+                  "$ref": "#/$defs/IndicatorReasonSum"
+                },
+                "due_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "kind": {
+                  "const": "good-time",
+                  "type": "string"
+                },
+                "maximum_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "minimum": {
+                  "$ref": "#/$defs/IndicatorMinimum"
+                },
+                "minimum_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "new_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "urgent_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "urgent_minutes_min": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "minimum",
+                "minimum_minutes",
+                "urgent_minutes",
+                "urgent_minutes_min",
+                "due_minutes",
+                "maximum_minutes"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "`reached` at the fair cut-off reaches the minimum; `short` at the good one does not.",
+              "properties": {
+                "guessable": {
+                  "$ref": "#/$defs/IndicatorLevel"
+                },
+                "kind": {
+                  "const": "take-it-or-leave-it",
+                  "type": "string"
+                },
+                "minimum": {
+                  "$ref": "#/$defs/IndicatorMinimum"
+                },
+                "minimum_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "new": {
+                  "$ref": "#/$defs/IndicatorReasonNew"
+                },
+                "reached": {
+                  "$ref": "#/$defs/IndicatorReasonSum"
+                },
+                "short": {
+                  "$ref": "#/$defs/IndicatorReasonSum"
+                }
+              },
+              "required": [
+                "kind",
+                "minimum",
+                "minimum_minutes",
+                "reached",
+                "short",
+                "new"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "`reached` at the low cut-off reaches the minimum; `short` at the fair one does not.",
+              "properties": {
+                "guessable": {
+                  "$ref": "#/$defs/IndicatorLevel"
+                },
+                "kind": {
+                  "const": "time-to-burn",
+                  "type": "string"
+                },
+                "minimum": {
+                  "$ref": "#/$defs/IndicatorMinimum"
+                },
+                "minimum_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "new": {
+                  "$ref": "#/$defs/IndicatorReasonNew"
+                },
+                "reached": {
+                  "$ref": "#/$defs/IndicatorReasonSum"
+                },
+                "short": {
+                  "$ref": "#/$defs/IndicatorReasonSum"
+                }
+              },
+              "required": [
+                "kind",
+                "minimum",
+                "minimum_minutes",
+                "reached",
+                "short",
+                "new"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "`short` at the low cut-off does not reach the minimum.",
+              "properties": {
+                "guessable": {
+                  "$ref": "#/$defs/IndicatorLevel"
+                },
+                "kind": {
+                  "const": "stop",
+                  "type": "string"
+                },
+                "minimum": {
+                  "$ref": "#/$defs/IndicatorMinimum"
+                },
+                "minimum_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "new": {
+                  "$ref": "#/$defs/IndicatorReasonNew"
+                },
+                "short": {
+                  "$ref": "#/$defs/IndicatorReasonSum"
+                }
+              },
+              "required": [
+                "kind",
+                "minimum",
+                "minimum_minutes",
+                "short",
+                "new"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Due work alone (`short`) does not reach the minimum, and with no efficiency estimate the three levels below a good time are not told apart.",
+              "properties": {
+                "kind": {
+                  "const": "below-good",
+                  "type": "string"
+                },
+                "minimum": {
+                  "$ref": "#/$defs/IndicatorMinimum"
+                },
+                "minimum_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "new": {
+                  "$ref": "#/$defs/IndicatorReasonNew"
+                },
+                "short": {
+                  "$ref": "#/$defs/IndicatorReasonSum"
+                }
+              },
+              "required": [
+                "kind",
+                "minimum",
+                "minimum_minutes",
+                "short",
+                "new"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "IndicatorReasonNew": {
+          "description": "Why new cards do not make a good time, below one (`ezber_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the target used (new cards again at `admits_at_ms` if no more study comes; absent when not even then), or new cards fitting whose minutes fall short of the minimum.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "none-unseen",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "target-zero",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "admits_at_ms": {
+                  "format": "int64",
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "target-used",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "short",
+                  "type": "string"
+                },
+                "minutes": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "minutes"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "IndicatorReasonSum": {
+          "additionalProperties": false,
+          "description": "Due work and early work at a cut-off, against the minimum in force (`ezber_core::indicator::IndicatorReasonSum`): `total_minutes` is the sum the rule read, to be shown beside the minimum. With no efficiency estimate there is no early work.",
+          "properties": {
+            "cutoff": {
+              "format": "double",
+              "type": "number"
+            },
+            "due_minutes": {
+              "format": "double",
+              "type": "number"
+            },
+            "early_minutes": {
+              "format": "double",
+              "type": "number"
+            },
+            "total_minutes": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "due_minutes",
+            "cutoff",
+            "early_minutes",
+            "total_minutes"
+          ],
+          "type": "object"
         },
         "IndicatorReference": {
           "description": "The reference rate the urgent cut-off is a multiple of: the median over `cards` cards (or grid states, as `over` says), with the cut-off it gives (the rate at or above which a due card is urgent), or unknown and why.",
@@ -1580,6 +1918,10 @@
               "minimum": 0,
               "type": "integer"
             },
+            "reason": {
+              "$ref": "#/$defs/IndicatorReason",
+              "description": "Why the level is what it is and not the one above."
+            },
             "reference": {
               "$ref": "#/$defs/IndicatorReference"
             },
@@ -1609,6 +1951,7 @@
           "required": [
             "now_ms",
             "level",
+            "reason",
             "on_offer_cards",
             "not_due_cards",
             "memory_saving_minutes",
@@ -1864,6 +2207,339 @@
             "zero"
           ],
           "type": "string"
+        },
+        "IndicatorReason": {
+          "description": "Why the level is what it is and not the one above (`ezber_core::indicator::IndicatorReason`), with the numbers the rule read; the core decides every case, and the front end only puts it in words. `minimum_minutes` is the minimum in force (0 while reviewing, as `minimum` says). `guessable` is the level counting the cards that could be answered by guessing would give, when higher.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "Urgent work of at least `urgent_minutes_min` (`urgent`), due work over the maximum (`over_maximum`), or both.",
+              "properties": {
+                "due_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "kind": {
+                  "const": "work-now",
+                  "type": "string"
+                },
+                "maximum_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "over_maximum": {
+                  "type": "boolean"
+                },
+                "urgent": {
+                  "type": "boolean"
+                },
+                "urgent_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "urgent_minutes_min": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "urgent",
+                "urgent_minutes",
+                "urgent_minutes_min",
+                "over_maximum",
+                "due_minutes",
+                "maximum_minutes"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Due and early work at the good cut-off reach the minimum (`due`), new cards that fit do (`new_minutes`), or both; and why not work now.",
+              "properties": {
+                "due": {
+                  "$ref": "#/$defs/IndicatorReasonSum"
+                },
+                "due_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "kind": {
+                  "const": "good-time",
+                  "type": "string"
+                },
+                "maximum_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "minimum": {
+                  "$ref": "#/$defs/IndicatorMinimum"
+                },
+                "minimum_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "new_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "urgent_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "urgent_minutes_min": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "minimum",
+                "minimum_minutes",
+                "urgent_minutes",
+                "urgent_minutes_min",
+                "due_minutes",
+                "maximum_minutes"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "`reached` at the fair cut-off reaches the minimum; `short` at the good one does not.",
+              "properties": {
+                "guessable": {
+                  "$ref": "#/$defs/IndicatorLevel"
+                },
+                "kind": {
+                  "const": "take-it-or-leave-it",
+                  "type": "string"
+                },
+                "minimum": {
+                  "$ref": "#/$defs/IndicatorMinimum"
+                },
+                "minimum_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "new": {
+                  "$ref": "#/$defs/IndicatorReasonNew"
+                },
+                "reached": {
+                  "$ref": "#/$defs/IndicatorReasonSum"
+                },
+                "short": {
+                  "$ref": "#/$defs/IndicatorReasonSum"
+                }
+              },
+              "required": [
+                "kind",
+                "minimum",
+                "minimum_minutes",
+                "reached",
+                "short",
+                "new"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "`reached` at the low cut-off reaches the minimum; `short` at the fair one does not.",
+              "properties": {
+                "guessable": {
+                  "$ref": "#/$defs/IndicatorLevel"
+                },
+                "kind": {
+                  "const": "time-to-burn",
+                  "type": "string"
+                },
+                "minimum": {
+                  "$ref": "#/$defs/IndicatorMinimum"
+                },
+                "minimum_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "new": {
+                  "$ref": "#/$defs/IndicatorReasonNew"
+                },
+                "reached": {
+                  "$ref": "#/$defs/IndicatorReasonSum"
+                },
+                "short": {
+                  "$ref": "#/$defs/IndicatorReasonSum"
+                }
+              },
+              "required": [
+                "kind",
+                "minimum",
+                "minimum_minutes",
+                "reached",
+                "short",
+                "new"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "`short` at the low cut-off does not reach the minimum.",
+              "properties": {
+                "guessable": {
+                  "$ref": "#/$defs/IndicatorLevel"
+                },
+                "kind": {
+                  "const": "stop",
+                  "type": "string"
+                },
+                "minimum": {
+                  "$ref": "#/$defs/IndicatorMinimum"
+                },
+                "minimum_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "new": {
+                  "$ref": "#/$defs/IndicatorReasonNew"
+                },
+                "short": {
+                  "$ref": "#/$defs/IndicatorReasonSum"
+                }
+              },
+              "required": [
+                "kind",
+                "minimum",
+                "minimum_minutes",
+                "short",
+                "new"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Due work alone (`short`) does not reach the minimum, and with no efficiency estimate the three levels below a good time are not told apart.",
+              "properties": {
+                "kind": {
+                  "const": "below-good",
+                  "type": "string"
+                },
+                "minimum": {
+                  "$ref": "#/$defs/IndicatorMinimum"
+                },
+                "minimum_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "new": {
+                  "$ref": "#/$defs/IndicatorReasonNew"
+                },
+                "short": {
+                  "$ref": "#/$defs/IndicatorReasonSum"
+                }
+              },
+              "required": [
+                "kind",
+                "minimum",
+                "minimum_minutes",
+                "short",
+                "new"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "IndicatorReasonNew": {
+          "description": "Why new cards do not make a good time, below one (`ezber_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the target used (new cards again at `admits_at_ms` if no more study comes; absent when not even then), or new cards fitting whose minutes fall short of the minimum.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "none-unseen",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "target-zero",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "admits_at_ms": {
+                  "format": "int64",
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "target-used",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "short",
+                  "type": "string"
+                },
+                "minutes": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "minutes"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "IndicatorReasonSum": {
+          "additionalProperties": false,
+          "description": "Due work and early work at a cut-off, against the minimum in force (`ezber_core::indicator::IndicatorReasonSum`): `total_minutes` is the sum the rule read, to be shown beside the minimum. With no efficiency estimate there is no early work.",
+          "properties": {
+            "cutoff": {
+              "format": "double",
+              "type": "number"
+            },
+            "due_minutes": {
+              "format": "double",
+              "type": "number"
+            },
+            "early_minutes": {
+              "format": "double",
+              "type": "number"
+            },
+            "total_minutes": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "due_minutes",
+            "cutoff",
+            "early_minutes",
+            "total_minutes"
+          ],
+          "type": "object"
         },
         "IndicatorReference": {
           "description": "The reference rate the urgent cut-off is a multiple of: the median over `cards` cards (or grid states, as `over` says), with the cut-off it gives (the rate at or above which a due card is urgent), or unknown and why.",
@@ -2974,6 +3650,10 @@
               "minimum": 0,
               "type": "integer"
             },
+            "reason": {
+              "$ref": "#/$defs/IndicatorReason",
+              "description": "Why the level is what it is and not the one above."
+            },
             "reference": {
               "$ref": "#/$defs/IndicatorReference"
             },
@@ -3003,6 +3683,7 @@
           "required": [
             "now_ms",
             "level",
+            "reason",
             "on_offer_cards",
             "not_due_cards",
             "memory_saving_minutes",
@@ -3258,6 +3939,339 @@
             "zero"
           ],
           "type": "string"
+        },
+        "IndicatorReason": {
+          "description": "Why the level is what it is and not the one above (`ezber_core::indicator::IndicatorReason`), with the numbers the rule read; the core decides every case, and the front end only puts it in words. `minimum_minutes` is the minimum in force (0 while reviewing, as `minimum` says). `guessable` is the level counting the cards that could be answered by guessing would give, when higher.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "Urgent work of at least `urgent_minutes_min` (`urgent`), due work over the maximum (`over_maximum`), or both.",
+              "properties": {
+                "due_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "kind": {
+                  "const": "work-now",
+                  "type": "string"
+                },
+                "maximum_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "over_maximum": {
+                  "type": "boolean"
+                },
+                "urgent": {
+                  "type": "boolean"
+                },
+                "urgent_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "urgent_minutes_min": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "urgent",
+                "urgent_minutes",
+                "urgent_minutes_min",
+                "over_maximum",
+                "due_minutes",
+                "maximum_minutes"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Due and early work at the good cut-off reach the minimum (`due`), new cards that fit do (`new_minutes`), or both; and why not work now.",
+              "properties": {
+                "due": {
+                  "$ref": "#/$defs/IndicatorReasonSum"
+                },
+                "due_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "kind": {
+                  "const": "good-time",
+                  "type": "string"
+                },
+                "maximum_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "minimum": {
+                  "$ref": "#/$defs/IndicatorMinimum"
+                },
+                "minimum_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "new_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "urgent_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "urgent_minutes_min": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "minimum",
+                "minimum_minutes",
+                "urgent_minutes",
+                "urgent_minutes_min",
+                "due_minutes",
+                "maximum_minutes"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "`reached` at the fair cut-off reaches the minimum; `short` at the good one does not.",
+              "properties": {
+                "guessable": {
+                  "$ref": "#/$defs/IndicatorLevel"
+                },
+                "kind": {
+                  "const": "take-it-or-leave-it",
+                  "type": "string"
+                },
+                "minimum": {
+                  "$ref": "#/$defs/IndicatorMinimum"
+                },
+                "minimum_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "new": {
+                  "$ref": "#/$defs/IndicatorReasonNew"
+                },
+                "reached": {
+                  "$ref": "#/$defs/IndicatorReasonSum"
+                },
+                "short": {
+                  "$ref": "#/$defs/IndicatorReasonSum"
+                }
+              },
+              "required": [
+                "kind",
+                "minimum",
+                "minimum_minutes",
+                "reached",
+                "short",
+                "new"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "`reached` at the low cut-off reaches the minimum; `short` at the fair one does not.",
+              "properties": {
+                "guessable": {
+                  "$ref": "#/$defs/IndicatorLevel"
+                },
+                "kind": {
+                  "const": "time-to-burn",
+                  "type": "string"
+                },
+                "minimum": {
+                  "$ref": "#/$defs/IndicatorMinimum"
+                },
+                "minimum_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "new": {
+                  "$ref": "#/$defs/IndicatorReasonNew"
+                },
+                "reached": {
+                  "$ref": "#/$defs/IndicatorReasonSum"
+                },
+                "short": {
+                  "$ref": "#/$defs/IndicatorReasonSum"
+                }
+              },
+              "required": [
+                "kind",
+                "minimum",
+                "minimum_minutes",
+                "reached",
+                "short",
+                "new"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "`short` at the low cut-off does not reach the minimum.",
+              "properties": {
+                "guessable": {
+                  "$ref": "#/$defs/IndicatorLevel"
+                },
+                "kind": {
+                  "const": "stop",
+                  "type": "string"
+                },
+                "minimum": {
+                  "$ref": "#/$defs/IndicatorMinimum"
+                },
+                "minimum_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "new": {
+                  "$ref": "#/$defs/IndicatorReasonNew"
+                },
+                "short": {
+                  "$ref": "#/$defs/IndicatorReasonSum"
+                }
+              },
+              "required": [
+                "kind",
+                "minimum",
+                "minimum_minutes",
+                "short",
+                "new"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Due work alone (`short`) does not reach the minimum, and with no efficiency estimate the three levels below a good time are not told apart.",
+              "properties": {
+                "kind": {
+                  "const": "below-good",
+                  "type": "string"
+                },
+                "minimum": {
+                  "$ref": "#/$defs/IndicatorMinimum"
+                },
+                "minimum_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "new": {
+                  "$ref": "#/$defs/IndicatorReasonNew"
+                },
+                "short": {
+                  "$ref": "#/$defs/IndicatorReasonSum"
+                }
+              },
+              "required": [
+                "kind",
+                "minimum",
+                "minimum_minutes",
+                "short",
+                "new"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "IndicatorReasonNew": {
+          "description": "Why new cards do not make a good time, below one (`ezber_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the target used (new cards again at `admits_at_ms` if no more study comes; absent when not even then), or new cards fitting whose minutes fall short of the minimum.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "none-unseen",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "target-zero",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "admits_at_ms": {
+                  "format": "int64",
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "target-used",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "short",
+                  "type": "string"
+                },
+                "minutes": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "minutes"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "IndicatorReasonSum": {
+          "additionalProperties": false,
+          "description": "Due work and early work at a cut-off, against the minimum in force (`ezber_core::indicator::IndicatorReasonSum`): `total_minutes` is the sum the rule read, to be shown beside the minimum. With no efficiency estimate there is no early work.",
+          "properties": {
+            "cutoff": {
+              "format": "double",
+              "type": "number"
+            },
+            "due_minutes": {
+              "format": "double",
+              "type": "number"
+            },
+            "early_minutes": {
+              "format": "double",
+              "type": "number"
+            },
+            "total_minutes": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "due_minutes",
+            "cutoff",
+            "early_minutes",
+            "total_minutes"
+          ],
+          "type": "object"
         },
         "IndicatorReference": {
           "description": "The reference rate the urgent cut-off is a multiple of: the median over `cards` cards (or grid states, as `over` says), with the cut-off it gives (the rate at or above which a due card is urgent), or unknown and why.",

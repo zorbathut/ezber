@@ -3,6 +3,10 @@ import type {
   EfficiencyBuild,
   IndicatorEfficiency,
   IndicatorLevel,
+  IndicatorMinimum,
+  IndicatorReason,
+  IndicatorReasonNew,
+  IndicatorReasonSum,
   Status,
   StatusModel,
   StatusModelComparison,
@@ -31,6 +35,7 @@ import {
   indicatorLines,
   indicatorMinimumMinutes,
   indicatorOfferText,
+  indicatorReasonText,
   indicatorReturningText,
   indicatorUnfinishedText,
   intakeText,
@@ -685,5 +690,147 @@ describe("the refit setting", () => {
     expect(settingsParse({ ...texts, refit_after_reviews: "0" }, SETTINGS)).toEqual({ ok: true, request: { refit_after_reviews: 0 } });
     expect(settingsParse({ ...texts, refit_after_reviews: "250" }, SETTINGS)).toEqual({ ok: true, request: { refit_after_reviews: 250 } });
     expect(settingsParse({ ...texts, refit_after_reviews: "2.5" }, SETTINGS).ok).toBe(false);
+  });
+});
+
+describe("why the indicator's level is what it is", () => {
+  const nowMs = 1_800_000_000_000;
+  const sum = (due: number, cutoff: number, early: number): IndicatorReasonSum => ({
+    due_minutes: due,
+    cutoff,
+    early_minutes: early,
+    total_minutes: due + early,
+  });
+  const minimumMinutes = (minimum: IndicatorMinimum) => (minimum === "setting" ? 2 : 0);
+  const workNow = (urgent: boolean, over: boolean): IndicatorReason => ({
+    kind: "work-now",
+    urgent,
+    urgent_minutes: urgent ? 1.4 : 0,
+    urgent_minutes_min: 1,
+    over_maximum: over,
+    due_minutes: over ? 34 : 3,
+    maximum_minutes: 30,
+  });
+  const goodTime = (
+    minimum: IndicatorMinimum,
+    due: IndicatorReasonSum | undefined,
+    newMinutes: number | undefined,
+    urgent = 0,
+    dueMinutes = due?.due_minutes ?? 0,
+  ): IndicatorReason => ({
+    kind: "good-time",
+    minimum,
+    minimum_minutes: minimumMinutes(minimum),
+    ...(due === undefined ? {} : { due }),
+    ...(newMinutes === undefined ? {} : { new_minutes: newMinutes }),
+    urgent_minutes: urgent,
+    urgent_minutes_min: 1,
+    due_minutes: dueMinutes,
+    maximum_minutes: 30,
+  });
+  const used: IndicatorReasonNew = { kind: "target-used", admits_at_ms: nowMs + 3_600_000 };
+  const lower = (
+    kind: "take-it-or-leave-it" | "time-to-burn",
+    minimum: IndicatorMinimum,
+    reached: IndicatorReasonSum,
+    short: IndicatorReasonSum,
+    newCards: IndicatorReasonNew,
+    guessable?: IndicatorLevel,
+  ): IndicatorReason => ({
+    kind,
+    minimum,
+    minimum_minutes: minimumMinutes(minimum),
+    reached,
+    short,
+    new: newCards,
+    ...(guessable === undefined ? {} : { guessable }),
+  });
+  const stop = (minimum: IndicatorMinimum, short: IndicatorReasonSum, newCards: IndicatorReasonNew): IndicatorReason => ({
+    kind: "stop",
+    minimum,
+    minimum_minutes: minimumMinutes(minimum),
+    short,
+    new: newCards,
+  });
+  const belowGood = (minimum: IndicatorMinimum, short: IndicatorReasonSum, newCards: IndicatorReasonNew): IndicatorReason => ({
+    kind: "below-good",
+    minimum,
+    minimum_minutes: minimumMinutes(minimum),
+    short,
+    new: newCards,
+  });
+  const reasons: Record<string, IndicatorReason> = {
+    "work now, urgent": workNow(true, false),
+    "work now, over the maximum": workNow(false, true),
+    "work now, both": workNow(true, true),
+    "good, due": goodTime("setting", sum(2.4, 0.9, 0), undefined),
+    "good, due, some urgent": goodTime("setting", sum(2.4, 0.9, 0), undefined, 0.4),
+    "good, due and early": goodTime("setting", sum(0.5, 0.9, 1.8), undefined),
+    "good, early": goodTime("setting", sum(0, 0.9, 2.3), undefined),
+    "good, new": goodTime("setting", undefined, 2.5),
+    "good, new, some due": goodTime("setting", undefined, 2.5, 0, 0.5),
+    "good, both": goodTime("setting", sum(2.4, 0.9, 0), 2.5),
+    "good, reviewing": goodTime("zero", sum(0.1, 0.9, 0), undefined),
+    "take it or leave it": lower("take-it-or-leave-it", "setting", sum(0.2, 0.7, 2), sum(0.2, 0.9, 0), used),
+    "time to burn": lower("time-to-burn", "setting", sum(0.2, 0.4, 9.6), sum(0.2, 0.7, 0), used),
+    "time to burn, fair short": lower("time-to-burn", "setting", sum(0.2, 0.4, 9.6), sum(0.2, 0.7, 1), used),
+    "time to burn, no due": lower("time-to-burn", "setting", sum(0, 0.4, 9.6), sum(0, 0.7, 1), used),
+    "time to burn, guessable": lower("time-to-burn", "setting", sum(0.2, 0.4, 9.6), sum(0.2, 0.7, 0), used, "good-time"),
+    "time to burn, reviewing": lower("time-to-burn", "zero", sum(0, 0.4, 9.6), sum(0, 0.7, 0), { kind: "none-unseen" }),
+    stop: stop("setting", sum(0.5, 0.4, 0.7), { kind: "target-zero" }),
+    "stop, nothing": stop("setting", sum(0, 0.4, 0), { kind: "none-unseen" }),
+    "stop, reviewing": stop("zero", sum(0, 0.4, 0), { kind: "none-unseen" }),
+    "below good": belowGood("setting", sum(1.5, 0.9, 0), { kind: "short", minutes: 1.5 }),
+    "below good, no room": belowGood("setting", sum(1.5, 0.9, 0), { kind: "target-used" }),
+    "below good, reviewing": belowGood("zero", sum(0, 0.9, 0), { kind: "none-unseen" }),
+  };
+  const texts = Object.fromEntries(Object.entries(reasons).map(([what, reason]) => [what, indicatorReasonText(reason, nowMs)]));
+
+  it("reads differently for every case, in at most two sentences", () => {
+    const kinds = new Set(Object.values(reasons).map((reason) => reason.kind));
+    expect(kinds.size).toBe(6);
+    for (const [what, text] of Object.entries(texts)) {
+      expect(text, what).not.toBe("");
+      expect(text.endsWith("."), what).toBe(true);
+      expect(text.split(". ").length, what).toBeLessThanOrEqual(2);
+      for (const word of ["memory-saving", "band", "efficiency %"]) {
+        expect(text, what).not.toContain(word);
+      }
+    }
+    expect(new Set(Object.values(texts)).size).toBe(Object.keys(texts).length);
+  });
+
+  it("carries the figures, the cut-offs as shares of a normal review, the time new cards come again, and the level the guessable cards would give", () => {
+    expect(texts["time to burn"]).toContain("0.2 minutes");
+    expect(texts["time to burn"]).toContain("9.6 minutes");
+    expect(texts["time to burn"]).toContain("70% of a normal review");
+    expect(texts["time to burn"]).toContain(timeLocalText(nowMs + 3_600_000, nowMs));
+    expect(texts["time to burn, guessable"]).toContain(indicatorLevelText("good-time"));
+    expect(texts["work now, both"]).toContain("1.4 minutes");
+    expect(texts["work now, both"]).toContain("34.0 minutes");
+  });
+
+  it("names the due work where only new cards make a good time", () => {
+    expect(texts["good, new, some due"]).toContain("of the due work");
+  });
+
+  it("speaks of no minimum while reviewing", () => {
+    for (const what of ["good, reviewing", "time to burn, reviewing", "stop, reviewing", "below good, reviewing"]) {
+      expect(texts[what], what).not.toContain("minimum");
+    }
+    expect(texts["good, due"]).toContain("minimum");
+  });
+
+  it("never shows a figure short of a threshold as reaching it, nor work there as none", () => {
+    const short = indicatorReasonText(
+      stop("setting", { due_minutes: 1.2, cutoff: 0.4, early_minutes: 0.79, total_minutes: 1.99 }, { kind: "none-unseen" }),
+      nowMs,
+    );
+    expect(short).toContain("1.99 minutes");
+    expect(short).not.toContain("2.0 minutes");
+    const tiny = indicatorReasonText(belowGood("setting", sum(0.01, 0.9, 0), { kind: "none-unseen" }), nowMs);
+    expect(tiny).not.toContain("0.0 minutes");
+    const urgent = indicatorReasonText(goodTime("setting", sum(2.4, 0.9, 0), undefined, 0.97), nowMs);
+    expect(urgent).not.toContain("1.0 minute");
   });
 });

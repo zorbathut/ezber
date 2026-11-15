@@ -10,6 +10,7 @@ import {
   indicatorEstimating,
   indicatorHeadline,
   indicatorLines,
+  indicatorReasonText,
   indicatorUnfinishedText,
   intakeText,
   lossAgainstText,
@@ -126,6 +127,7 @@ function count(value: number | undefined): string {
       {@const indicator = outlook.indicator}
       {@const intake = intakeText(outlook.intake, outlook.new_available, nowMs)}
       <p class="level" data-indicator-level={indicator.level}><strong>{indicatorHeadline(indicator)}</strong></p>
+      <p class="reason" data-indicator-reason={indicator.reason.kind}>{indicatorReasonText(indicator.reason, nowMs)}</p>
       {#if indicator.unfinished !== undefined}
         <p class="unfinished" data-indicator-unfinished={indicator.unfinished.returns_cards + indicator.unfinished.first_day_cards}>{indicatorUnfinishedText(indicator)}</p>
       {/if}
@@ -413,6 +415,10 @@ function count(value: number | undefined): string {
   }
   .level {
     font-size: 1.15em;
+    margin-bottom: 0.3em;
+  }
+  .reason {
+    margin-top: 0;
     margin-bottom: 0.3em;
   }
   .unfinished {

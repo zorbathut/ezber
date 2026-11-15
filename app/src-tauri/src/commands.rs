@@ -25,8 +25,10 @@ use ezber_core::indicator::{
     INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_CARDS_MIN, INDICATOR_REFERENCE_COLLECTION_MIN,
     INDICATOR_URGENT_MINUTES_MIN, Indicator as CoreIndicator, IndicatorBand as CoreBand,
     IndicatorEfficiency, IndicatorLevel as CoreLevel, IndicatorMinimum as CoreMinimum,
-    IndicatorReference as CoreReference, IndicatorReferenceKind,
-    IndicatorReferenceUnknown as CoreReferenceUnknown, indicator_urgent_cutoff,
+    IndicatorReason as CoreReason, IndicatorReasonNew as CoreReasonNew,
+    IndicatorReasonSum as CoreReasonSum, IndicatorReference as CoreReference,
+    IndicatorReferenceKind, IndicatorReferenceUnknown as CoreReferenceUnknown,
+    indicator_urgent_cutoff,
 };
 use ezber_core::media::MediaSkipKind as CoreSkipKind;
 use ezber_core::model::ModelCrossing;
@@ -52,16 +54,16 @@ use crate::dto::{
     EfficiencyNotReadyWhy, ErrorReport, EventSkipped, EventUnreadable, EventWritten, FocusLapse,
     ImportRun, ImportRunRequest, ImportSnapshot, ImportSummary, Indicator, IndicatorAnswerSeconds,
     IndicatorBand, IndicatorDeck, IndicatorEfficiency as DtoEfficiency, IndicatorLevel,
-    IndicatorMinimum, IndicatorReference, IndicatorReturning, IndicatorUnfinished, LearningConfirm,
-    MediaSkipKind, MediaSkipped, MediaSound, ModelDue, ModelFitDue, ModelFitRun, ModelFitSince,
-    ModelKind, ModelSource, OutlookIntake, OutlookLearners, ReferenceOver, ReferenceUnknownWhy,
-    RevealButton, ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer, ReviewCard,
-    ReviewContinueRequest, ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPick,
-    ReviewPrevious, ReviewPreviousCard, ReviewReason, ReviewRevealRequest, ReviewShownRequest,
-    SchedulerAnomaly, SchedulerAnomalyKind as AnomalyKind, SettingsSetRequest, Status,
-    StatusCardLeft, StatusDeck, StatusMedia, StatusModel, StatusModelComparison,
-    StatusModelFingerprint, StatusModelFit, StatusModelKept, StatusModelReplaced, StatusOutlook,
-    StatusSettings, StatusUnsupported,
+    IndicatorMinimum, IndicatorReason, IndicatorReasonNew, IndicatorReasonSum, IndicatorReference,
+    IndicatorReturning, IndicatorUnfinished, LearningConfirm, MediaSkipKind, MediaSkipped,
+    MediaSound, ModelDue, ModelFitDue, ModelFitRun, ModelFitSince, ModelKind, ModelSource,
+    OutlookIntake, OutlookLearners, ReferenceOver, ReferenceUnknownWhy, RevealButton,
+    ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer, ReviewCard, ReviewContinueRequest,
+    ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPick, ReviewPrevious,
+    ReviewPreviousCard, ReviewReason, ReviewRevealRequest, ReviewShownRequest, SchedulerAnomaly,
+    SchedulerAnomalyKind as AnomalyKind, SettingsSetRequest, Status, StatusCardLeft, StatusDeck,
+    StatusMedia, StatusModel, StatusModelComparison, StatusModelFingerprint, StatusModelFit,
+    StatusModelKept, StatusModelReplaced, StatusOutlook, StatusSettings, StatusUnsupported,
 };
 
 pub fn app_info(state: &AppState) -> Result<AppInfo, ErrorReport> {
@@ -205,18 +207,137 @@ fn outlook_intake(intake: SchedulerIntakeState) -> OutlookIntake {
     }
 }
 
+fn indicator_level(level: CoreLevel) -> IndicatorLevel {
+    match level {
+        CoreLevel::WorkNow => IndicatorLevel::WorkNow,
+        CoreLevel::GoodTime => IndicatorLevel::GoodTime,
+        CoreLevel::TakeItOrLeaveIt => IndicatorLevel::TakeItOrLeaveIt,
+        CoreLevel::TimeToBurn => IndicatorLevel::TimeToBurn,
+        CoreLevel::Stop => IndicatorLevel::Stop,
+        CoreLevel::BelowGood => IndicatorLevel::BelowGood,
+    }
+}
+
+fn indicator_minimum(minimum: CoreMinimum) -> IndicatorMinimum {
+    match minimum {
+        CoreMinimum::Setting => IndicatorMinimum::Setting,
+        CoreMinimum::Zero => IndicatorMinimum::Zero,
+    }
+}
+
+fn indicator_reason(reason: &CoreReason) -> IndicatorReason {
+    let sum = |sum: CoreReasonSum| IndicatorReasonSum {
+        due_minutes: sum.due_minutes,
+        cutoff: sum.cutoff,
+        early_minutes: sum.early_minutes,
+        total_minutes: sum.total_minutes,
+    };
+    let new = |new: CoreReasonNew| match new {
+        CoreReasonNew::NoneUnseen => IndicatorReasonNew::NoneUnseen,
+        CoreReasonNew::TargetZero => IndicatorReasonNew::TargetZero,
+        CoreReasonNew::TargetUsed { admits_at_ms } => {
+            IndicatorReasonNew::TargetUsed { admits_at_ms }
+        }
+        CoreReasonNew::Short { minutes } => IndicatorReasonNew::Short { minutes },
+    };
+    match *reason {
+        CoreReason::WorkNow {
+            urgent,
+            urgent_minutes,
+            urgent_minutes_min,
+            over_maximum,
+            due_minutes,
+            maximum_minutes,
+        } => IndicatorReason::WorkNow {
+            urgent,
+            urgent_minutes,
+            urgent_minutes_min,
+            over_maximum,
+            due_minutes,
+            maximum_minutes,
+        },
+        CoreReason::GoodTime {
+            minimum,
+            minimum_minutes,
+            due,
+            new_minutes,
+            urgent_minutes,
+            urgent_minutes_min,
+            due_minutes,
+            maximum_minutes,
+        } => IndicatorReason::GoodTime {
+            minimum: indicator_minimum(minimum),
+            minimum_minutes,
+            due: due.map(sum),
+            new_minutes,
+            urgent_minutes,
+            urgent_minutes_min,
+            due_minutes,
+            maximum_minutes,
+        },
+        CoreReason::TakeItOrLeaveIt {
+            minimum,
+            minimum_minutes,
+            reached,
+            short,
+            new: reason_new,
+            guessable,
+        } => IndicatorReason::TakeItOrLeaveIt {
+            minimum: indicator_minimum(minimum),
+            minimum_minutes,
+            reached: sum(reached),
+            short: sum(short),
+            new: new(reason_new),
+            guessable: guessable.map(indicator_level),
+        },
+        CoreReason::TimeToBurn {
+            minimum,
+            minimum_minutes,
+            reached,
+            short,
+            new: reason_new,
+            guessable,
+        } => IndicatorReason::TimeToBurn {
+            minimum: indicator_minimum(minimum),
+            minimum_minutes,
+            reached: sum(reached),
+            short: sum(short),
+            new: new(reason_new),
+            guessable: guessable.map(indicator_level),
+        },
+        CoreReason::Stop {
+            minimum,
+            minimum_minutes,
+            short,
+            new: reason_new,
+            guessable,
+        } => IndicatorReason::Stop {
+            minimum: indicator_minimum(minimum),
+            minimum_minutes,
+            short: sum(short),
+            new: new(reason_new),
+            guessable: guessable.map(indicator_level),
+        },
+        CoreReason::BelowGood {
+            minimum,
+            minimum_minutes,
+            short,
+            new: reason_new,
+        } => IndicatorReason::BelowGood {
+            minimum: indicator_minimum(minimum),
+            minimum_minutes,
+            short: sum(short),
+            new: new(reason_new),
+        },
+    }
+}
+
 fn indicator_dto(indicator: &CoreIndicator) -> Result<Indicator, Error> {
     let amounts = &indicator.amounts;
     Ok(Indicator {
         now_ms: indicator.now_ms,
-        level: match indicator.level {
-            CoreLevel::WorkNow => IndicatorLevel::WorkNow,
-            CoreLevel::GoodTime => IndicatorLevel::GoodTime,
-            CoreLevel::TakeItOrLeaveIt => IndicatorLevel::TakeItOrLeaveIt,
-            CoreLevel::TimeToBurn => IndicatorLevel::TimeToBurn,
-            CoreLevel::Stop => IndicatorLevel::Stop,
-            CoreLevel::BelowGood => IndicatorLevel::BelowGood,
-        },
+        level: indicator_level(indicator.level),
+        reason: indicator_reason(&indicator.reason),
         unfinished: indicator.unfinished.map(|unfinished| IndicatorUnfinished {
             returns_cards: unfinished.returns_cards as u64,
             returns_minutes: unfinished.returns_minutes,
@@ -235,10 +356,7 @@ fn indicator_dto(indicator: &CoreIndicator) -> Result<Indicator, Error> {
         memory_saving_cards: indicator.memory_saving_cards as u64,
         amount_min_minutes: indicator.amount_min_minutes,
         amount_max_minutes: indicator.amount_max_minutes,
-        minimum: match indicator.minimum {
-            CoreMinimum::Setting => IndicatorMinimum::Setting,
-            CoreMinimum::Zero => IndicatorMinimum::Zero,
-        },
+        minimum: indicator_minimum(indicator.minimum),
         urgent_minutes: amounts.urgent_minutes,
         urgent_cards: indicator.urgent_cards as u64,
         urgent_minutes_min: INDICATOR_URGENT_MINUTES_MIN,

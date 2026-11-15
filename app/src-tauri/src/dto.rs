@@ -548,6 +548,99 @@ pub enum IndicatorMinimum {
     Zero,
 }
 
+/// Due work and early work at a cut-off, against the minimum in force (`ezber_core::indicator::IndicatorReasonSum`): `total_minutes` is the sum the rule read, to be shown beside the minimum. With no efficiency estimate there is no early work.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IndicatorReasonSum {
+    pub due_minutes: f64,
+    pub cutoff: f64,
+    pub early_minutes: f64,
+    pub total_minutes: f64,
+}
+
+/// Why new cards do not make a good time, below one (`ezber_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the target used (new cards again at `admits_at_ms` if no more study comes; absent when not even then), or new cards fitting whose minutes fall short of the minimum.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[schemars(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub enum IndicatorReasonNew {
+    NoneUnseen,
+    TargetZero,
+    TargetUsed {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        admits_at_ms: Option<i64>,
+    },
+    Short {
+        minutes: f64,
+    },
+}
+
+/// Why the level is what it is and not the one above (`ezber_core::indicator::IndicatorReason`), with the numbers the rule read; the core decides every case, and the front end only puts it in words. `minimum_minutes` is the minimum in force (0 while reviewing, as `minimum` says). `guessable` is the level counting the cards that could be answered by guessing would give, when higher.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[schemars(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub enum IndicatorReason {
+    /// Urgent work of at least `urgent_minutes_min` (`urgent`), due work over the maximum (`over_maximum`), or both.
+    WorkNow {
+        urgent: bool,
+        urgent_minutes: f64,
+        urgent_minutes_min: f64,
+        over_maximum: bool,
+        due_minutes: f64,
+        maximum_minutes: f64,
+    },
+    /// Due and early work at the good cut-off reach the minimum (`due`), new cards that fit do (`new_minutes`), or both; and why not work now.
+    GoodTime {
+        minimum: IndicatorMinimum,
+        minimum_minutes: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        due: Option<IndicatorReasonSum>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_minutes: Option<f64>,
+        urgent_minutes: f64,
+        urgent_minutes_min: f64,
+        due_minutes: f64,
+        maximum_minutes: f64,
+    },
+    /// `reached` at the fair cut-off reaches the minimum; `short` at the good one does not.
+    TakeItOrLeaveIt {
+        minimum: IndicatorMinimum,
+        minimum_minutes: f64,
+        reached: IndicatorReasonSum,
+        short: IndicatorReasonSum,
+        new: IndicatorReasonNew,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guessable: Option<IndicatorLevel>,
+    },
+    /// `reached` at the low cut-off reaches the minimum; `short` at the fair one does not.
+    TimeToBurn {
+        minimum: IndicatorMinimum,
+        minimum_minutes: f64,
+        reached: IndicatorReasonSum,
+        short: IndicatorReasonSum,
+        new: IndicatorReasonNew,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guessable: Option<IndicatorLevel>,
+    },
+    /// `short` at the low cut-off does not reach the minimum.
+    Stop {
+        minimum: IndicatorMinimum,
+        minimum_minutes: f64,
+        short: IndicatorReasonSum,
+        new: IndicatorReasonNew,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guessable: Option<IndicatorLevel>,
+    },
+    /// Due work alone (`short`) does not reach the minimum, and with no efficiency estimate the three levels below a good time are not told apart.
+    BelowGood {
+        minimum: IndicatorMinimum,
+        minimum_minutes: f64,
+        short: IndicatorReasonSum,
+        new: IndicatorReasonNew,
+    },
+}
+
 /// Cards left unfinished (`ezber_core::indicator::IndicatorUnfinished`), shown beside the level: lapse returns on offer, failed earlier and due back, and cards in their first day, each with its minutes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -702,6 +795,8 @@ pub struct IndicatorAnswerSeconds {
 pub struct Indicator {
     pub now_ms: i64,
     pub level: IndicatorLevel,
+    /// Why the level is what it is and not the one above.
+    pub reason: IndicatorReason,
     /// Shown beside the level, whatever it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unfinished: Option<IndicatorUnfinished>,

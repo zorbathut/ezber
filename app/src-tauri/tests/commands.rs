@@ -1446,10 +1446,14 @@ fn the_target_is_zero_or_at_least_a_first_day() {
     }
 }
 
-/// The indicator read while reviewing as Home's reading would be had it been read against no minimum: what a card put up at the same moment carries, when the two agree on the level.
-fn as_reviewing(home: &ezber_app::dto::Indicator) -> ezber_app::dto::Indicator {
+/// The indicator read while reviewing as Home's reading would be had it been read against no minimum, with `reason` the reason under no minimum: what a card put up at the same moment carries, when the two agree on the level.
+fn as_reviewing(
+    home: &ezber_app::dto::Indicator,
+    reason: ezber_app::dto::IndicatorReason,
+) -> ezber_app::dto::Indicator {
     ezber_app::dto::Indicator {
         minimum: ezber_app::dto::IndicatorMinimum::Zero,
+        reason,
         ..home.clone()
     }
 }
@@ -1487,9 +1491,13 @@ fn the_indicator_crosses_with_the_status_and_each_card_and_agrees_with_the_recor
         home.efficiency,
         ezber_app::dto::IndicatorEfficiency::NotReady { .. }
     ));
-    // Every card urgent: work now, to start and while reviewing alike.
+    // Every card urgent: work now, to start and while reviewing alike, for the same reason.
     let up = card(commands::review_next(&state).unwrap());
-    assert_eq!(up.indicator, as_reviewing(&home));
+    assert!(matches!(
+        home.reason,
+        ezber_app::dto::IndicatorReason::WorkNow { urgent: true, .. }
+    ));
+    assert_eq!(up.indicator, as_reviewing(&home, home.reason.clone()));
     grade_up(&state, 3);
     let recorded = review_of(events(&state).last().unwrap())
         .scheduler
@@ -1558,11 +1566,30 @@ fn below_a_good_time_the_scheduler_s_own_pick_puts_a_card_up_and_says_what_is_on
     assert_eq!((home.on_offer_cards, home.not_due_cards), (3, 0));
     // The card put up reads the same cards while reviewing: the due card and the new ones that fit are a good time, under the minimum though they are.
     let up = card(commands::review_next(&state).unwrap());
+    let ezber_app::dto::IndicatorReason::BelowGood {
+        short,
+        new: ezber_app::dto::IndicatorReasonNew::Short { minutes },
+        ..
+    } = &home.reason
+    else {
+        panic!("{:?}", home.reason)
+    };
+    assert_eq!(*minutes, home.new_fit_minutes);
+    let reviewing = ezber_app::dto::IndicatorReason::GoodTime {
+        minimum: ezber_app::dto::IndicatorMinimum::Zero,
+        minimum_minutes: 0.0,
+        due: Some(short.clone()),
+        new_minutes: Some(home.new_fit_minutes),
+        urgent_minutes: 0.0,
+        urgent_minutes_min: 1.0,
+        due_minutes: home.memory_saving_minutes,
+        maximum_minutes: home.amount_max_minutes,
+    };
     assert_eq!(
         up.indicator,
         ezber_app::dto::Indicator {
             level: IndicatorLevel::GoodTime,
-            ..as_reviewing(&home)
+            ..as_reviewing(&home, reviewing)
         }
     );
 }
@@ -1652,7 +1679,18 @@ fn a_card_not_yet_due_is_offered_when_nothing_else_is_and_crosses_with_its_reaso
         )
     );
     // Nothing but a card with no estimate: below a good time, to start and while reviewing alike.
-    assert_eq!(early.indicator, as_reviewing(&indicator));
+    let reviewing = match &indicator.reason {
+        ezber_app::dto::IndicatorReason::BelowGood { short, new, .. } => {
+            ezber_app::dto::IndicatorReason::BelowGood {
+                minimum: ezber_app::dto::IndicatorMinimum::Zero,
+                minimum_minutes: 0.0,
+                short: short.clone(),
+                new: new.clone(),
+            }
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(early.indicator, as_reviewing(&indicator, reviewing));
     grade_up(&state, 3);
     let review = review_of(events(&state).last().unwrap());
     assert_eq!(

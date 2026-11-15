@@ -5,6 +5,10 @@ import type {
   IndicatorBand,
   IndicatorEfficiency,
   IndicatorLevel,
+  IndicatorMinimum,
+  IndicatorReason,
+  IndicatorReasonNew,
+  IndicatorReasonSum,
   LearningConfirm,
   MediaSkipKind,
   ModelDue,
@@ -305,6 +309,120 @@ export function indicatorUnfinishedText(indicator: Indicator): string | undefine
           ? ` (${firstDayText})`
           : "";
   return `${cardsText(returns + firstDay)} left unfinished${kinds}, about ${minutesText(unfinished.returns_minutes + unfinished.first_day_minutes)}.`;
+}
+
+/** Minutes beside none and the limit they are read against, so that work there is never reads as none or across the limit. */
+function minutesBesideText(minutes: number, limit: number): string {
+  return minutesText(minutes, [0, limit]);
+}
+
+/** What an efficiency cut-off means, in plain words. */
+function worthText(cutoff: number): string {
+  return `worth at least ${(100 * cutoff).toFixed(0)}% of a normal review`;
+}
+
+/** The first part of the reason below a good time: the due work, and the early work at `short`'s cut-off when `estimated`, short of the minimum in force, or, while reviewing, none left. */
+function reasonShortText(short: IndicatorReasonSum, estimated: boolean, minimum: IndicatorMinimum, minimumMinutes: number): string {
+  const due = minutesBesideText(short.due_minutes, minimumMinutes);
+  const shortOf = `short of your ${minimumMinutes}-minute minimum`;
+  const worth = worthText(short.cutoff);
+  if (minimum === "zero") {
+    return estimated ? `No due work is left, nor any early review ${worth}` : "No due work is left";
+  }
+  if (!estimated) {
+    return short.due_minutes === 0 ? "No due work is waiting" : `Only ${due} of due work is waiting, ${shortOf}`;
+  }
+  if (short.due_minutes === 0 && short.early_minutes === 0) {
+    return `No due work is waiting, and no early review is ${worth}`;
+  }
+  if (short.early_minutes === 0) {
+    return `Only ${due} of due work is waiting, ${shortOf}, and early reviews ${worth} add nothing`;
+  }
+  if (short.due_minutes === 0) {
+    return `No due work is waiting, and early reviews ${worth} come to only ${minutesBesideText(short.early_minutes, minimumMinutes)}, ${shortOf}`;
+  }
+  return `Only ${due} of due work is waiting, and early reviews ${worth} bring it only to ${minutesBesideText(short.total_minutes, minimumMinutes)}, ${shortOf}`;
+}
+
+/** The second sentence of the reason below a good time: why new cards do not make one, and the level counting the guessable kind would give, when higher. */
+function reasonBelowText(newCards: IndicatorReasonNew, guessable: IndicatorLevel | undefined, minimumMinutes: number, nowMs: number): string {
+  let text: string;
+  switch (newCards.kind) {
+    case "none-unseen":
+      text = "No new cards: no unseen card is on offer";
+      break;
+    case "target-zero":
+      text = "No new cards: your daily target is 0";
+      break;
+    case "target-used":
+      text =
+        newCards.admits_at_ms === undefined
+          ? "No new cards: today's target leaves no room for one"
+          : `No new cards: today's target is used until ${timeLocalText(newCards.admits_at_ms, nowMs)}`;
+      break;
+    case "short":
+      text = `New cards that fit today's target come to only ${minutesBesideText(newCards.minutes, minimumMinutes)}`;
+      break;
+    default:
+      return unreachable(newCards);
+  }
+  return guessable === undefined ? `${text}.` : `${text}; counting cards that could be answered by guessing would make it "${indicatorLevelText(guessable)}".`;
+}
+
+/** Why the level is what it is, and what kept it from the next one up, in at most two sentences: the core decides every case, this only puts it in words. */
+export function indicatorReasonText(reason: IndicatorReason, nowMs: number): string {
+  switch (reason.kind) {
+    case "work-now": {
+      const urgent = `${minutesBesideText(reason.urgent_minutes, reason.urgent_minutes_min)} of due work is urgent`;
+      const due = minutesBesideText(reason.due_minutes, reason.maximum_minutes);
+      const over = `over your ${reason.maximum_minutes}-minute maximum`;
+      if (reason.urgent && reason.over_maximum) {
+        return `Because ${urgent} and ${due} is waiting, ${over}.`;
+      }
+      return reason.urgent ? `Because ${urgent}.` : `Because ${due} of due work is waiting, ${over}.`;
+    }
+    case "good-time": {
+      const verb = reason.minimum === "setting" ? "waiting" : "left";
+      const at = (minutes: number) => minutesBesideText(minutes, reason.minimum_minutes);
+      const sum = reason.due;
+      const dueDoor =
+        sum === undefined
+          ? undefined
+          : sum.early_minutes === 0
+            ? `${at(sum.due_minutes)} of due work is ${verb}`
+            : sum.due_minutes === 0
+              ? `${at(sum.early_minutes)} of early reviews ${worthText(sum.cutoff)} are ${verb}`
+              : `${at(sum.due_minutes)} of due work and ${at(sum.early_minutes)} of early reviews ${worthText(sum.cutoff)} are ${verb}, ${at(sum.total_minutes)} together`;
+      const newDoor = reason.new_minutes === undefined ? undefined : `new cards worth ${at(reason.new_minutes)} fit today's target`;
+      const enough = (each: string) => (reason.minimum === "setting" ? `, ${each}enough for your ${reason.minimum_minutes}-minute minimum` : "");
+      const doors = [dueDoor, newDoor].filter((door) => door !== undefined);
+      const because = `Because ${doors.join(", and ")}${enough(doors.length > 1 ? "each " : "")}.`;
+      if (reason.due_minutes === 0) {
+        return `${because} Not higher: there is no due work.`;
+      }
+      const urgent =
+        reason.urgent_minutes === 0
+          ? "none of the due work counts as urgent"
+          : `only ${minutesBesideText(reason.urgent_minutes, reason.urgent_minutes_min)} of the due work is urgent`;
+      return `${because} Not higher: ${urgent}, and it is not over your ${reason.maximum_minutes}-minute maximum.`;
+    }
+    case "take-it-or-leave-it":
+    case "time-to-burn": {
+      const early = minutesBesideText(reason.reached.early_minutes, reason.minimum_minutes);
+      const cutoff = `${(100 * reason.reached.cutoff).toFixed(0)}%`;
+      const comes =
+        reason.minimum === "setting"
+          ? `the level comes from ${early} of early reviews worth at least ${cutoff}`
+          : `${early} of early reviews worth at least ${cutoff} remain`;
+      return `${reasonShortText(reason.short, true, reason.minimum, reason.minimum_minutes)}; ${comes}. ${reasonBelowText(reason.new, reason.guessable, reason.minimum_minutes, nowMs)}`;
+    }
+    case "stop":
+      return `${reasonShortText(reason.short, true, reason.minimum, reason.minimum_minutes)}. ${reasonBelowText(reason.new, reason.guessable, reason.minimum_minutes, nowMs)}`;
+    case "below-good":
+      return `${reasonShortText(reason.short, false, reason.minimum, reason.minimum_minutes)}; how far below a good time needs the efficiency estimate. ${reasonBelowText(reason.new, undefined, reason.minimum_minutes, nowMs)}`;
+    default:
+      return unreachable(reason);
+  }
 }
 
 /** "N cards come back in M": the returning cards waiting, with how long until the first. */

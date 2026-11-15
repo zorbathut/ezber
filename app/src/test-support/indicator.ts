@@ -1,6 +1,6 @@
 // Test data: an indicator reading as the core sends it, with the fields a test cares about overridden.
 
-import type { Indicator, IndicatorEfficiency } from "../generated/ipc";
+import type { Indicator, IndicatorEfficiency, IndicatorMinimum, IndicatorReason } from "../generated/ipc";
 
 /** The efficiency estimated, the reference minute over the collection: 3.6 minutes of 60 cards at 90% or better, 5 at 70%, 13.8 at 40%, and 3.8 minutes of 67 guessable cards left out. */
 export function efficiencyReadyFixture(): Extract<IndicatorEfficiency, { kind: "ready" }> {
@@ -17,11 +17,26 @@ export function efficiencyReadyFixture(): Extract<IndicatorEfficiency, { kind: "
   };
 }
 
+/** Why `indicatorFixture` is a good time, under `minimum`: its 3 minutes of due work and 3.6 of early work at the good cut-off reach the minimum; none of it is urgent, and it is under the maximum. */
+export function reasonGoodTimeFixture(minimum: IndicatorMinimum): IndicatorReason {
+  return {
+    kind: "good-time",
+    minimum,
+    minimum_minutes: minimum === "setting" ? 2 : 0,
+    due: { due_minutes: 3, cutoff: 0.9, early_minutes: 3.6, total_minutes: 6.6 },
+    urgent_minutes: 0,
+    urgent_minutes_min: 1,
+    due_minutes: 3,
+    maximum_minutes: 30,
+  };
+}
+
 /** A good time to work, read as Home reads it (against the setting's minimum): 3 minutes of memory-saving work, none of it urgent, the reference known, the cards not yet due on offer after it (those the estimate counts and some more), the owner's own answer seconds. */
 export function indicatorFixture(overrides: Partial<Indicator> = {}): Indicator {
   return {
     now_ms: 1_800_000_000_000,
     level: "good-time",
+    reason: reasonGoodTimeFixture("setting"),
     on_offer_cards: 30,
     not_due_cards: 320,
     memory_saving_minutes: 3,
@@ -51,5 +66,5 @@ export function indicatorFixture(overrides: Partial<Indicator> = {}): Indicator 
 
 /** `indicatorFixture` read as a card put up carries it, while reviewing (against no minimum). */
 export function indicatorReviewingFixture(overrides: Partial<Indicator> = {}): Indicator {
-  return indicatorFixture({ minimum: "zero", ...overrides });
+  return indicatorFixture({ minimum: "zero", reason: reasonGoodTimeFixture("zero"), ...overrides });
 }
