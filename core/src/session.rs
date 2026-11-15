@@ -50,7 +50,7 @@ use crate::event::{
     EventSchedulerRecord, card_id_anki, card_id_anki_parse,
 };
 use crate::event_ledger::{EventLedger, LedgerEntry, LedgerUnreadable};
-use crate::guessable::{GuessableRule, GuessableShare, guessable_kind};
+use crate::guessable::{GuessableRule, GuessableShare, guessable_first_sight, guessable_kind};
 use crate::history::{Grade, HistoryInForce, HistoryInstance, HistoryLearning};
 use crate::indicator::{
     INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_COLLECTION_MIN, Indicator, IndicatorCrossing,
@@ -148,8 +148,8 @@ struct LiveMemory {
     learning: Option<HistoryLearning>,
     /// When its open learning run began: when it was introduced, or introduced again after a reset.
     first_review_ms: i64,
-    /// Its open run is of the guessable kind under the live rule, with its answer as the latest import has it (`guessable::guessable_kind`).
-    guessable: bool,
+    /// Its open run was passed on first sight and never failed on a later day (`guessable::guessable_first_sight`): the half of the guessable kind its history decides. Decisions add the half its answer does (`Live::scheduler_cards`).
+    first_sight: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -366,14 +366,11 @@ fn new_order(card: &AnkiCard) -> i64 {
     }
 }
 
-/// A card's memory under the threshold, and whether its open run is of the guessable kind under `rule` with its answer standing in its deck as `answer_share` says.
 fn memory_of(
     model: &Model,
     threshold: f32,
-    rule: GuessableRule,
     card_id: i64,
     inputs: &CardInputs,
-    answer_share: Option<&GuessableShare>,
 ) -> Result<Option<LiveMemory>, String> {
     let history = inputs.history(card_id).map_err(|problem| problem.reason)?;
     let Some(instance) = history.current() else {
@@ -388,7 +385,7 @@ fn memory_of(
         failure_seq: history.failure_since_lapse().map(|failure| failure.seq),
         learning: history.learning(),
         first_review_ms: instance.reviews()[0].time_ms,
-        guessable: guessable_kind(instance, answer_share, rule),
+        first_sight: guessable_first_sight(instance),
     }))
 }
 
@@ -396,22 +393,13 @@ fn memory_of(
 fn card_memory(
     model: &Model,
     settings: &Settings,
-    rule: GuessableRule,
     card_id: i64,
     inputs: &CardInputs,
-    answer_share: Option<&GuessableShare>,
 ) -> (
     Result<Option<LiveMemory>, String>,
     Result<Option<IndicatorCrossing>, String>,
 ) {
-    let memory = memory_of(
-        model,
-        settings.recall_threshold,
-        rule,
-        card_id,
-        inputs,
-        answer_share,
-    );
+    let memory = memory_of(model, settings.recall_threshold, card_id, inputs);
     let crossing = crossing_of(model, settings.reshow_gap_ms, &memory);
     (memory, crossing)
 }
@@ -492,14 +480,7 @@ impl Live {
             deck_names.insert(deck_id, name.clone());
             let inputs = collected.inputs.cards.remove(&card.id).unwrap_or_default();
             let answer_share = answer_shares.get(&card.id).copied();
-            let (memory, crossing) = card_memory(
-                &model.model,
-                &settings,
-                guessable_rule,
-                card.id,
-                &inputs,
-                answer_share.as_ref(),
-            );
+            let (memory, crossing) = card_memory(&model.model, &settings, card.id, &inputs);
             cards.insert(
                 card.id,
                 LiveCard {
@@ -800,7 +781,11 @@ impl Live {
                 Some(memory) => Some(SchedulerMemory {
                     state: memory.cached,
                     last_review_ms: memory.last_review_ms,
-                    guessable: memory.guessable,
+                    guessable: guessable_kind(
+                        memory.first_sight,
+                        card.answer_share.as_ref(),
+                        self.guessable_rule,
+                    ),
                     phase: match (memory.failure_seq, memory.learning) {
                         (Some(seq), _) => SchedulerPhase::LapseReturn {
                             showings_since: showings_since(&self.showings, seq, *card_id),
@@ -2167,7 +2152,6 @@ impl Session {
         let model = ModelInUse::required(&collected.ledger)?;
         let threshold = Settings::current(&collected.ledger).recall_threshold;
         let card = collected.inputs.cards.remove(&card_id).unwrap_or_default();
-        let answer_share = self.store.index()?.card_answer_shares()?.remove(&card_id);
         let mut prediction = SessionPrediction {
             card_id: card_id_anki(card_id),
             eligibility,
@@ -2194,14 +2178,7 @@ impl Session {
         prediction.reviews_guessed = card
             .reviews_guessed()
             .map_err(|error| Error::Internal(format!("card {card_id}'s reviews: {error}")))?;
-        match memory_of(
-            &model.model,
-            threshold,
-            self.guessable_rule,
-            card_id,
-            &card,
-            answer_share.as_ref(),
-        ) {
+        match memory_of(&model.model, threshold, card_id, &card) {
             Err(reason) => prediction.problem = Some(reason),
             Ok(None) => {}
             Ok(Some(memory)) => {
@@ -2234,7 +2211,6 @@ impl Session {
         let model = ModelInUse::latest(ledger);
         let settings = Settings::current(ledger);
         let eligibility = cards_eligibility(index, ledger)?;
-        let answer_shares = index.card_answer_shares()?;
         let current = eligible_current(&eligibility, &collected.inputs.cards);
         let fingerprint_of = |model: &Model| {
             model_fingerprint(model, settings.recall_threshold, &current, now_ms)
@@ -2294,14 +2270,8 @@ impl Session {
                 .unwrap_or_default();
             let reason = match &model {
                 Some(model) => {
-                    let (memory, crossing) = card_memory(
-                        &model.model,
-                        &settings,
-                        self.guessable_rule,
-                        *card_id,
-                        &inputs,
-                        answer_shares.get(card_id),
-                    );
+                    let (memory, crossing) =
+                        card_memory(&model.model, &settings, *card_id, &inputs);
                     if let Err(reason) = crossing {
                         cards_unreferenced.push(CardProblem {
                             card_id: *card_id,
@@ -2695,14 +2665,8 @@ impl Session {
                     "card {card_id}'s event was written but not understood: {reason}"
                 ));
             }
-            (card.memory, card.crossing) = card_memory(
-                &live.model.model,
-                &live.settings,
-                live.guessable_rule,
-                card_id,
-                &card.inputs,
-                card.answer_share.as_ref(),
-            );
+            (card.memory, card.crossing) =
+                card_memory(&live.model.model, &live.settings, card_id, &card.inputs);
             live.answer_times.card_update(card_id, &card.inputs);
         }
         live.reference_refresh();

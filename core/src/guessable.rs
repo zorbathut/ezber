@@ -41,13 +41,17 @@ pub enum GuessableRule {
     FirstSightCommonAnswer,
 }
 
-/// Whether a card whose open run is `instance` is of the guessable kind under `rule`, `share` being how its answer stands in its deck (None when it has no answer, which is never common). The one rule the scheduler's tiers, the indicator's bands and every count of the kind read.
+/// Whether a card whose open run is `instance` was passed at its first showing and has never failed on a later day: the half of the guessable kind its history decides.
+pub fn guessable_first_sight(instance: &HistoryInstance) -> bool {
+    !instance.first_exposure() && !instance.failure_later_day()
+}
+
+/// Whether a card is of the guessable kind under `rule`: `first_sight` its history's half (`guessable_first_sight`), `share` how its answer stands in its deck (None when it has no answer, which is never common). The one rule the scheduler's tiers, the indicator's bands and every count of the kind read.
 pub fn guessable_kind(
-    instance: &HistoryInstance,
+    first_sight: bool,
     share: Option<&GuessableShare>,
     rule: GuessableRule,
 ) -> bool {
-    let first_sight = !instance.first_exposure() && !instance.failure_later_day();
     match rule {
         GuessableRule::FirstSight => first_sight,
         GuessableRule::FirstSightCommonAnswer => {
