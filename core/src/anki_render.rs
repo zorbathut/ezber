@@ -32,6 +32,19 @@ pub fn anki_card_render(
     notetype: Option<&AnkiNotetype>,
     media_base: &MediaBase,
 ) -> Result<CardRendered, CardUnsupported> {
+    anki_card_source(card, note, notetype, |source| {
+        card_render(source, media_base)
+    })?
+    .map_err(CardUnsupported::Render)
+}
+
+/// Gives `with` the `CardSource` of `card` from its note and note type, as found (or not) in the same collection; why there is none, if not.
+fn anki_card_source<T>(
+    card: &AnkiCard,
+    note: Option<&AnkiNote>,
+    notetype: Option<&AnkiNotetype>,
+    with: impl FnOnce(&CardSource) -> T,
+) -> Result<T, CardUnsupported> {
     let note = note.ok_or(CardUnsupported::NoteMissing { note_id: card.nid })?;
     let notetype = notetype.ok_or(CardUnsupported::NotetypeMissing {
         notetype_id: note.mid,
@@ -70,7 +83,7 @@ pub fn anki_card_render(
         css: &notetype.css,
         ordinal,
     };
-    card_render(&source, media_base).map_err(CardUnsupported::Render)
+    Ok(with(&source))
 }
 
 /// What rendering every card of a collection found.
