@@ -9,7 +9,7 @@ pub mod generate;
 pub mod ipc;
 pub mod media_scheme;
 pub mod model_fit_run;
-#[cfg(debug_assertions)]
+#[cfg(selfdrive)]
 pub mod selfdrive;
 
 use std::path::Path;
@@ -148,9 +148,9 @@ fn signals_watch(app: tauri::AppHandle) {
 }
 
 pub fn run() {
-    #[cfg(debug_assertions)]
+    #[cfg(selfdrive)]
     let selfdrive = selfdrive::selfdrive_from_env();
-    #[cfg(debug_assertions)]
+    #[cfg(selfdrive)]
     let startup = AppStartup::new(selfdrive.clone().and_then(|selfdrive| {
         app_open(
             selfdrive
@@ -158,7 +158,7 @@ pub fn run() {
                 .map(|selfdrive| selfdrive.script.as_str()),
         )
     }));
-    #[cfg(not(debug_assertions))]
+    #[cfg(not(selfdrive))]
     let startup = AppStartup::new(app_open(None));
     match startup.get() {
         Err(error) => eprintln!("ezber: cannot start: {}", error.message),
@@ -172,7 +172,7 @@ pub fn run() {
         .manage(startup)
         .register_asynchronous_uri_scheme_protocol(MEDIA_SCHEME, media_handler)
         .invoke_handler(ipc::command_handler());
-    #[cfg(debug_assertions)]
+    #[cfg(selfdrive)]
     let builder = builder
         .manage(selfdrive::SelfdriveState(selfdrive.ok().flatten()))
         .manage(selfdrive::SelfdriveOutcome::default())
@@ -188,7 +188,7 @@ pub fn run() {
                     eprintln!("ezber: {line}");
                 }
             }
-            #[cfg(debug_assertions)]
+            #[cfg(selfdrive)]
             {
                 let status = selfdrive::selfdrive_exit_status(app);
                 if status != 0 {

@@ -61,11 +61,11 @@ macro_rules! commands {
 
         /// The handler Tauri dispatches commands to.
         pub fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
-            #[cfg(debug_assertions)]
+            #[cfg(selfdrive)]
             {
                 tauri::generate_handler![$($plain,)* $($name,)* $(crate::selfdrive::$debug,)*]
             }
-            #[cfg(not(debug_assertions))]
+            #[cfg(not(selfdrive))]
             {
                 tauri::generate_handler![$($plain,)* $($name,)*]
             }
