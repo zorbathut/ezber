@@ -1,6 +1,7 @@
 //! The Ezber app: a Tauri shell over the core, on the desktop (`run`) and on Android (`run_android`). See `ipc` for the commands, `commands` for what they do, and `app/src` for the front end.
 
 pub mod app_state;
+mod background;
 pub mod commands;
 pub mod data_dir;
 pub mod dto;

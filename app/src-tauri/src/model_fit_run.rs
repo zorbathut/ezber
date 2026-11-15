@@ -19,6 +19,7 @@ use ezber_core::model::{MODEL_FIT_THREADS_PER_FIT, model_fit_threads};
 use ezber_core::model_source::{ModelFitKeptReason, ModelFitRequest};
 use ezber_core::session::{SessionFitJob, SessionFitRun, SessionFitStored, SessionModelRefit};
 
+use crate::background::background_compute;
 use crate::commands::panic_text;
 use crate::dto::{ErrorReport, ModelFitOutcome, ModelFitRun, ModelFitRunRequest};
 
@@ -41,45 +42,15 @@ pub fn model_fit_threads_app(available: NonZeroUsize) -> NonZeroUsize {
         .min(model_fit_threads(available))
 }
 
-/// Trains for real, `model_fit_threads_app` fits at once, on a thread of its own at the lowest priority, which the threads the fits start inherit. Only the computation runs at low priority: the thread that calls this takes the session's lock, and a lock taken at low priority would keep the window waiting on a busy machine.
+/// Trains for real, `model_fit_threads_app` fits at once, at the lowest priority (`background::background_compute`).
 pub fn model_fit_runner_default() -> ModelFitRunner {
     Arc::new(|job| {
         let available = std::thread::available_parallelism()
             .map_err(|error| ErrorReport::internal(format!("counting processors: {error}")))?;
         let fits = model_fit_threads_app(available);
-        std::thread::scope(|scope| {
-            let computing = std::thread::Builder::new()
-                .name("model-fit-compute".to_string())
-                .spawn_scoped(scope, || {
-                    priority_lower();
-                    job.run(fits)
-                })
-                .map_err(|error| {
-                    ErrorReport::internal(format!("the fit's thread could not be started: {error}"))
-                })?;
-            match computing.join() {
-                Ok(run) => Ok(run?),
-                // Raised again on the worker, whose catch reports it as the fit's failure.
-                Err(panic) => std::panic::resume_unwind(panic),
-            }
-        })
+        // A panic is raised again on the worker, whose catch reports it as the fit's failure.
+        background_compute("model-fit-compute", || Ok(job.run(fits)?))
     })
-}
-
-/// Gives the calling thread the lowest priority (nice 19), which the threads it starts inherit, on Linux, where nice is per thread; elsewhere nothing, as the platform offers no equally simple way. A failure is logged and the fit goes on at normal priority.
-fn priority_lower() {
-    #[cfg(target_os = "linux")]
-    {
-        // SAFETY: plain system calls on the calling thread's own id, with no memory passed.
-        let result =
-            unsafe { libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, 19) };
-        if result != 0 {
-            eprintln!(
-                "ezber: the fit could not lower its priority, and runs at normal priority: {}",
-                std::io::Error::last_os_error()
-            );
-        }
-    }
 }
 
 /// What the refit rule said at a reading, as the app's fitting reads it.
