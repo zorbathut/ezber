@@ -55,7 +55,11 @@ function ipcValidators(): Plugin {
 export default defineConfig(({ command }) => ({
   plugins: [svelte(), ipcValidators()],
   // The self-drive is compiled into the dev server's page and into development app builds (`tauri build --debug` runs the build with TAURI_ENV_DEBUG=true), never into a release build's assets.
-  define: { __EZBER_SELFDRIVE__: JSON.stringify(command === "serve" || process.env.TAURI_ENV_DEBUG === "true") },
+  // The Android front end is built by `tauri android build`, which runs the build with TAURI_ENV_PLATFORM=android.
+  define: {
+    __EZBER_SELFDRIVE__: JSON.stringify(command === "serve" || process.env.TAURI_ENV_DEBUG === "true"),
+    __EZBER_ANDROID__: JSON.stringify(process.env.TAURI_ENV_PLATFORM === "android"),
+  },
   clearScreen: false,
   server: { port: 1420, strictPort: true },
   build: { target: "es2022" },

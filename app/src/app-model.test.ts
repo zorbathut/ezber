@@ -10,8 +10,8 @@ const START_MS = 1_800_000_000_000;
 
 type Call = { readonly name: CommandName; readonly request: unknown };
 
-/** The app on a fake core and a fake clock: the core answers `status` with whatever `statusSet` last gave, and timers fire only when the test moves the clock. */
-function scene(status: Status = statusFixture()) {
+/** The app on a fake core and a fake clock: the core answers `status` with whatever `statusSet` last gave, and timers fire only when the test moves the clock. With `backKey`, the platform has a back key, whose listener the scene holds while one is registered. */
+function scene(status: Status = statusFixture(), backKey = false) {
   const calls: Call[] = [];
   let statusNow = status;
   let nowMs = START_MS;
@@ -44,6 +44,18 @@ function scene(status: Status = statusFixture()) {
     away: () => false,
     eventTime: (timeStamp) => timeStamp,
   };
+  let backListener: (() => void) | undefined;
+  if (backKey) {
+    deps.backButtonListen = (onBack) => {
+      if (backListener !== undefined) {
+        throw new Error("the back key is listened to twice");
+      }
+      backListener = onBack;
+      return () => {
+        backListener = undefined;
+      };
+    };
+  }
   const app = appModelCreate(deps);
   /** Lets every pending promise settle. */
   const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -55,6 +67,8 @@ function scene(status: Status = statusFixture()) {
       statusNow = next;
     },
     nowMs: () => nowMs,
+    /** The back key's listener while one is registered. */
+    backListener: () => backListener,
     /** Moves the clock on by `ms`, firing each timer that comes due on the way, in order. */
     async advance(ms: number): Promise<void> {
       const targetMs = nowMs + ms;
@@ -174,5 +188,24 @@ describe("the indicator's readings", () => {
     expect(home?.minimum).toBe("setting");
     expect(home).not.toEqual(before);
     expect(home).not.toEqual(reviewing);
+  });
+});
+
+describe("the back key", () => {
+  it("is listened to only while the review screen is up, and goes back from it as the Back button does", async () => {
+    const s = scene(statusReady(), true);
+    await s.app.start();
+    expect(s.backListener()).toBeUndefined();
+    await s.app.reviewStart(false);
+    expect(s.app.model.screen).toBe("review");
+    const press = s.backListener();
+    expect(press).toBeDefined();
+    press?.();
+    await s.settle();
+    expect(s.app.model.screen).toBe("home");
+    expect(s.backListener()).toBeUndefined();
+    // Home leaves the key to the platform; another sitting listens again.
+    await s.app.reviewStart(false);
+    expect(s.backListener()).toBeDefined();
   });
 });

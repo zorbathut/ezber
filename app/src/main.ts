@@ -1,9 +1,11 @@
+import { onBackButtonPress } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { mount } from "svelte";
 import "./app.css";
 import { appModelCreate } from "./app-model.svelte";
 import AppShell from "./app-shell.svelte";
+import { backButtonListen } from "./back-button";
 import { eventTime } from "./event-time";
 import { ipcCreate } from "./ipc";
 import { soundDepsBrowser, soundPlayerCreate } from "./sound-player";
@@ -20,6 +22,15 @@ const app = appModelCreate({
     return () => clearTimeout(timer);
   },
   soundsCreate: (onError) => soundPlayerCreate(soundDepsBrowser(onError)),
+  // Only Android has a back key; elsewhere Tauri has no listener to register.
+  backButtonListen: __EZBER_ANDROID__
+    ? (onBack) =>
+        backButtonListen(
+          (handler) => onBackButtonPress(handler),
+          onBack,
+          (error) => console.error("[ezber] the back key", error),
+        )
+    : undefined,
 });
 
 // The page's CSP also governs the card frame (a srcdoc frame inherits it); a violation is a bug in the policy or in a card, and goes to the log.

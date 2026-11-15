@@ -3,7 +3,7 @@
 import type { AppInfo, DeckHandoverRequest, ImportRun, SettingsSetRequest, Status } from "./generated/ipc";
 import { homeBuildWakeAtMs, homeFitWakeAtMs, homeWakeAtMs, latestOnly } from "./home-model";
 import { type CommandRun, ErrorCommand, errorText } from "./ipc";
-import { type ReviewController, type ReviewView, reviewControllerCreate, timerDue } from "./review-screen";
+import { type ReviewController, type ReviewView, reviewControllerCreate, reviewDrawn, timerDue } from "./review-screen";
 import type { SoundPlayer } from "./sound-player";
 
 export type Notice = { readonly id: number; readonly level: "error" | "warning"; readonly text: string };
@@ -18,6 +18,8 @@ export type AppDeps = {
   away(): boolean;
   /** A DOM event's `timeStamp` as Unix ms. */
   eventTime(timeStamp: number): number;
+  /** The platform's back key, where it has one (Android): calls `onBack` at each press until the function returned is called, the key doing nothing else meanwhile. */
+  backButtonListen?(onBack: () => void): () => void;
 };
 
 type AppModelState = {
@@ -49,6 +51,8 @@ export function appModelCreate(deps: AppDeps) {
   let noticeNext = 1;
   let controller: ReviewController | undefined;
   let outlookTimerCancel: (() => void) | undefined;
+  /** Stops listening to the back key, while the review screen listens to it. */
+  let backKeyStop: (() => void) | undefined;
   const statusLatest = latestOnly();
   /** Set by the self-drive to stand for a window it cannot really unfocus; undefined otherwise. */
   let awaySimulated: boolean | undefined;
@@ -122,6 +126,24 @@ export function appModelCreate(deps: AppDeps) {
         model.statusLoading = false;
       }
     }
+  }
+
+  /** The back key on the review screen does what its Back button does; Home leaves the key to the platform. Called wherever the screen changes. */
+  function backKeyFollowScreen(): void {
+    if (model.screen === "review" && backKeyStop === undefined) {
+      backKeyStop = deps.backButtonListen?.(backKeyPressed);
+    } else if (model.screen !== "review" && backKeyStop !== undefined) {
+      backKeyStop();
+      backKeyStop = undefined;
+    }
+  }
+
+  function backKeyPressed(): void {
+    // A press while Back is disabled (a step running, a card loading) is dropped, as a tap on the disabled button would be.
+    if (model.review === undefined || !reviewDrawn(model.review).backEnabled) {
+      return;
+    }
+    controller?.act({ kind: "back" }, deps.now()).catch(errorShow);
   }
 
   /** Runs a home-screen command with the home buttons disabled; a second press meanwhile is an expected double click and is dropped. */
@@ -220,11 +242,13 @@ export function appModelCreate(deps: AppDeps) {
             controller = undefined;
             model.review = undefined;
             model.screen = "home";
+            backKeyFollowScreen();
             statusLoad().catch(errorShow);
           },
         });
         controller = created;
         model.screen = "review";
+        backKeyFollowScreen();
         await created.start({ newCard });
       });
     },
