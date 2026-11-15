@@ -353,9 +353,10 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
   const compact = () => document.querySelector("[data-indicator-compact]")?.textContent?.trim() ?? "(no compact line)";
   /** The level the review screen's header shows. */
   const compactLevel = () => document.querySelector("[data-indicator-compact]")?.getAttribute("data-indicator-compact") ?? "none";
-  /** How many cards Home, or the review screen's header, says are left unfinished; `none` when it says nothing of them. */
+  /** Which case of the rule Home says gave its level; `none` when it says nothing of it. */
   const reason = () => document.querySelector("[data-indicator-reason]")?.getAttribute("data-indicator-reason") ?? "none";
   const reasonText = () => document.querySelector("[data-indicator-reason]")?.textContent?.trim() ?? "(no reason)";
+  /** How many cards Home, or the review screen's header, says are left unfinished; `none` when it says nothing of them. */
   const unfinished = () => document.querySelector("[data-indicator-unfinished]")?.getAttribute("data-indicator-unfinished") ?? "none";
   const unfinishedText = () => document.querySelector("[data-indicator-unfinished]")?.textContent?.trim() ?? "(no line of cards left unfinished)";
 
