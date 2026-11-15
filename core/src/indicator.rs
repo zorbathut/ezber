@@ -8,7 +8,7 @@
 //!
 //! **Efficiency** (`IndicatorEfficiency`), the model's estimate (`efficiency`), as the scheduler's survey estimated it: for every card on offer not yet due whose efficiency the survey estimated (`scheduler::SchedulerOffer::Early` and `EarlyGuessable`, the latter of the guessable kind, `efficiency::efficiency_guessable`), its efficiency relative to a review at the threshold and its expected minutes. The survey's offers are the one source: a card not due is on offer exactly when it is out of its re-show gap with predicted recall below `scheduler::SCHEDULER_AHEAD_RECALL_MAX` (held cards, lapse returns and learners are never among them), and the survey estimates every such card when it is given an estimate; a card whose estimate cannot be taken has none and counts nowhere. Unknown ("estimating") until the table for the model and settings in use is ready, never known at a threshold the table does not support, and unknown while there is no reference minute. The reference minute is taken over the collection's cards with a memory, or, with fewer than `INDICATOR_REFERENCE_COLLECTION_MIN` of them, over the table's grid states when they give one (the kind is `IndicatorReferenceKind` again).
 //!
-//! **Early work** (`IndicatorEarly`): of the cards whose efficiency is estimated, those not of the guessable kind at or above each of the settings' three cut-offs (good, fair, low), in cards and expected minutes; the guessable kind at or above the lowest cut-off is counted apart, as left out. Cards of the guessable kind never count towards a level; the scheduler offers them after every card whose efficiency is estimated.
+//! **Early work** (`IndicatorEarly`): of the cards whose efficiency is estimated, those not of the guessable kind at or above each of the settings' three cut-offs (good, fair, low), in cards and expected minutes; the guessable kind at or above each is counted apart, as left out. Cards of the guessable kind never count towards a level; the scheduler offers them after every card whose efficiency is estimated.
 //!
 //! **Levels** (`indicator_level`), from the amounts in minutes: work now when at least `INDICATOR_URGENT_MINUTES_MIN` of due work is at or above the urgent cut-off, or memory-saving work exceeds the maximum; a good time when memory-saving work and early work at the good cut-off together, or the new cards the intake admits (`scheduler::SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES` each), reach the minimum in force. Below that, once efficiency is estimated: take it or leave it when memory-saving work and early work at the fair cut-off together reach it; time to burn when they do at the low cut-off; otherwise stop. Work reaches a minimum when it is more than none and at least the minimum. While efficiency is not estimated the three are not told apart (`IndicatorLevel::BelowGood`). The level is a reading only: what is on offer does not depend on it.
 //!
@@ -287,13 +287,16 @@ pub struct IndicatorBand {
     pub minutes: f64,
 }
 
-/// The early work a level is read off (see the module documentation): cards not of the guessable kind at each cut-off, and those of the guessable kind at the lowest, left out.
+/// The early work a level is read off (see the module documentation): cards not of the guessable kind at each cut-off, and those of the guessable kind at each, left out.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct IndicatorEarly {
     pub good: IndicatorBand,
     pub fair: IndicatorBand,
     pub low: IndicatorBand,
+    /// Of the guessable kind at the low cut-off.
     pub guessable: IndicatorBand,
+    pub guessable_good: IndicatorBand,
+    pub guessable_fair: IndicatorBand,
 }
 
 /// The amounts a level is read off, in minutes.
@@ -562,6 +565,8 @@ impl IndicatorEfficient {
             fair: self.band(settings.efficiency_fair, false),
             low: self.band(settings.efficiency_low, false),
             guessable: self.band(settings.efficiency_low, true),
+            guessable_good: self.band(settings.efficiency_good, true),
+            guessable_fair: self.band(settings.efficiency_fair, true),
         }
     }
 

@@ -1590,6 +1590,32 @@ fn the_efficiency_cards_are_exactly_the_early_and_guessable_offers() {
     assert_eq!(estimating.efficient(), None);
 }
 
+#[test]
+fn the_guessable_kind_is_counted_apart_at_each_cut_off() {
+    let survey = survey(
+        vec![
+            guessable("anki:1", 0.9, Some(0.95)),
+            guessable("anki:2", 0.9, Some(0.75)),
+            guessable("anki:3", 0.9, Some(0.5)),
+            guessable("anki:4", 0.9, Some(0.3)),
+            guessable("anki:5", 0.9, None),
+            early("anki:6", 0.9, 0.95),
+        ],
+        Vec::new(),
+    );
+    let early = read_efficiency(&survey, ready())
+        .unwrap()
+        .amounts
+        .early
+        .unwrap();
+    let minute = answer(3.0, 6.0).expected_minutes(f64::from(0.9_f32));
+    let counted = |band: IndicatorBand| (band.cutoff, band.cards, band.minutes);
+    assert_eq!(counted(early.guessable_good), (0.9, 1, minute));
+    assert_eq!(counted(early.guessable_fair), (0.7, 2, 2.0 * minute));
+    assert_eq!(counted(early.guessable), (0.4, 3, 3.0 * minute));
+    assert_eq!(counted(early.good), (0.9, 1, minute));
+}
+
 fn band(cutoff: f64, minutes: f64) -> IndicatorBand {
     IndicatorBand {
         cutoff,
@@ -1616,6 +1642,8 @@ fn level_early(
                 fair: band(0.7, fair),
                 low: band(0.4, low),
                 guessable: band(0.4, guessable),
+                guessable_good: band(0.9, guessable),
+                guessable_fair: band(0.7, guessable),
             }),
         },
         &settings(),
@@ -1885,6 +1913,8 @@ fn level_under(
                 fair: band(0.7, fair),
                 low: band(0.4, low),
                 guessable: band(0.4, 0.0),
+                guessable_good: band(0.9, 0.0),
+                guessable_fair: band(0.7, 0.0),
             }),
         },
         &settings(),
