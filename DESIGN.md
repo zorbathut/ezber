@@ -535,3 +535,15 @@ The owner suspected the model trusts new cards too much. Checked on the history:
 ### Questions waiting for the owner
 
 1. Whether a marked guess should stay as harsh as a lapse.
+
+## 17. Android: a debug build for trying it out (2026-11-15)
+
+The owner asked for an Android port reusing the UI and the logic, as a brief trial before a sync server is designed. What exists is a debuggable build installed over USB, with a copy of a desktop store pushed onto the phone. `CLAUDE.md` has the commands.
+
+- **What carried over unchanged:** the core (its tests pass on an x86_64 emulator; the arm64 build was tested only under the emulator's translation) and the whole front end. The shell has an Android entry point; the store lives in `ezber/` under the app's private directory.
+- **What Android needed:** a store lock by `flock` (the standard library's lock call is unsupported there; it is the same system call on Linux); event times rounded to whole milliseconds (Chromium's WebView reports fractions); the media address in the form Android serves it (`http://ezbermedia.localhost/`), with the card's and the page's content-security rules naming that one origin; standard output sent to the system log; the Back key leaving the review screen; a touch layout by media queries; a clean process exit.
+- **Same meaning as the desktop:** a card stays up while the app is in the background and the time away is a focus lapse. If Android ends the process the card that was up is abandoned at close, or not recorded if the process is killed outright; graded reviews are written at once and survive.
+- **Background work:** the efficiency build runs at low priority on both platforms, and on Android leaves two processors free. On a four-core emulator the app took about 6 minutes to build the table for a test store; a pushed store brings its table with it. Phone timings are not measured. **[measured, emulator only]**
+- **The copy is throwaway.** It keeps the desktop's device id, so its events must never be merged into the desktop's log; each carries an Android build id in `client.build`. The debug app is to be uninstalled before the sync project starts. Cloud backup and device-to-device transfer of the app's data are turned off.
+- **Not built, by decision:** sync, importing through a file picker, export from the phone, a new device id on copy-in, a signed release.
+- **Not tested:** a real phone, sound actually heard, dark mode.
