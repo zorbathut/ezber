@@ -76,13 +76,26 @@ fn fits_automatic_on(selfdrive: Option<&str>) -> bool {
 fn app_open(selfdrive: Option<&str>) -> Result<AppState, ErrorReport> {
     let env = DataDirEnv::current();
     let dir = data_dir_current(&env)?;
-    let mut state = AppState::open(
+    app_open_in(
         &dir,
+        collection_path_default(&env, selfdrive.is_some()),
+        selfdrive,
+    )
+}
+
+/// The app's state over the store in `dir`, with `collection_path` suggested in the import field.
+fn app_open_in(
+    dir: &Path,
+    collection_path: Option<String>,
+    selfdrive: Option<&str>,
+) -> Result<AppState, ErrorReport> {
+    let mut state = AppState::open(
+        dir,
         Box::new(ClockSystem),
         Box::new(RandomSystem),
         selfdrive.is_some(),
         BACKUP_EVERY_WRITES,
-        collection_path_default(&env, selfdrive.is_some()),
+        collection_path,
         efficiency_builds_on(selfdrive).then(efficiency_runner_default),
         model_fit_runner_default(),
         fits_automatic_on(selfdrive),
@@ -147,6 +160,18 @@ fn signals_watch(app: tauri::AppHandle) {
     });
 }
 
+/// Reports why the app could not start, or starts the fit its store may be due.
+fn startup_kick(startup: &AppStartup) {
+    match startup.get() {
+        Err(error) => eprintln!("ezber: cannot start: {}", error.message),
+        // Off the window's thread: reading whether a fit is due reads the whole log.
+        Ok(state) => {
+            let state = std::sync::Arc::clone(state);
+            std::thread::spawn(move || state.model_fit_kick_automatic());
+        }
+    }
+}
+
 pub fn run() {
     #[cfg(selfdrive)]
     let selfdrive = selfdrive::selfdrive_from_env();
@@ -160,14 +185,7 @@ pub fn run() {
     }));
     #[cfg(not(selfdrive))]
     let startup = AppStartup::new(app_open(None));
-    match startup.get() {
-        Err(error) => eprintln!("ezber: cannot start: {}", error.message),
-        // Off the window's thread: reading whether a fit is due reads the whole log.
-        Ok(state) => {
-            let state = std::sync::Arc::clone(state);
-            std::thread::spawn(move || state.model_fit_kick_automatic());
-        }
-    }
+    startup_kick(&startup);
     let builder = tauri::Builder::default()
         .manage(startup)
         .register_asynchronous_uri_scheme_protocol(MEDIA_SCHEME, media_handler)
