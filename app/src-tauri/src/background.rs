@@ -24,9 +24,9 @@ pub fn background_compute<T: Send>(
     })
 }
 
-/// Gives the calling thread the lowest priority (nice 19), which the threads it starts inherit, on Linux, where nice is per thread; elsewhere nothing, as the platform offers no equally simple way. A failure is logged and the work goes on at normal priority.
+/// Gives the calling thread the lowest priority (nice 19), which the threads it starts inherit, on Linux and Android, where nice is per thread; elsewhere nothing, as the platform offers no equally simple way. A failure is logged and the work goes on at normal priority.
 fn priority_lower(name: &str) {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         // SAFETY: plain system calls on the calling thread's own id, with no memory passed.
         let result =
@@ -38,6 +38,6 @@ fn priority_lower(name: &str) {
             );
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     let _ = name;
 }

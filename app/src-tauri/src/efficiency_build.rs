@@ -1,5 +1,6 @@
 //! The app builds the efficiency table for the model and settings in use by itself, so that the estimate is never left "estimating" for want of someone running a command: whenever Home reads the status and the table is missing, stale (after a fit or a change of threshold or re-show gap) or unreadable, a build starts on a worker thread (`AppState::efficiency_kick`), unless one is running. The session's lock is held only to take the job and to keep the table, never while it is built, so reviewing goes on meanwhile. A table that comes back built for a model or settings no longer in use is not kept, and the build starts again for those in use. A build that fails, or panics, is shown on Home as failed, with why in the app's log, and is not tried again for the model and settings it was building for until a build for others has ended or the app restarts; for any others a build starts as usual. No table can be built at a threshold the table does not support; Home says so.
 
+use std::num::NonZeroUsize;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
@@ -7,22 +8,32 @@ use ezber_core::efficiency::{EfficiencyNotReady, EfficiencyStatus, EfficiencyTab
 use ezber_core::session::{SessionEfficiency, SessionEfficiencyJob, SessionEfficiencyStored};
 use ezber_core::{Error, ErrorUser};
 
+use crate::background::background_compute;
 use crate::commands::panic_text;
 use crate::dto::{EfficiencyBuild, ErrorReport};
 
 /// How many times a build starts again because the model or settings changed while it ran, before it gives up.
 pub const EFFICIENCY_BUILD_ATTEMPTS_MAX: u32 = 8;
 
-/// Builds the table a job describes, on the worker thread. The app's (`efficiency_runner_default`) uses every processor; a test stands in its own, to fail, panic or wait for its signal.
+/// Builds the table a job describes, on the worker thread. The app's (`efficiency_runner_default`) builds for real at low priority; a test stands in its own, to fail, panic or wait for its signal.
 pub type EfficiencyRunner =
     Arc<dyn Fn(&SessionEfficiencyJob) -> Result<EfficiencyTable, ErrorReport> + Send + Sync>;
 
-/// Builds the table on as many threads as there are processors.
+/// How many processors a build leaves to the window and a review sitting. On Android two: a phone draws the window on the same few processors, and a build there takes minutes rather than seconds, longer than a low priority alone can be trusted to keep the window smooth. On the desktop none, as the low priority suffices there.
+pub const EFFICIENCY_PROCESSORS_SPARED: usize = if cfg!(target_os = "android") { 2 } else { 0 };
+
+/// How many threads a build runs on, on a machine with `available` processors: as many as leave `spared` free, and always one.
+pub fn efficiency_threads_app(available: NonZeroUsize, spared: usize) -> NonZeroUsize {
+    NonZeroUsize::new(available.get().saturating_sub(spared)).unwrap_or(NonZeroUsize::MIN)
+}
+
+/// Builds the table on `efficiency_threads_app` threads, at the lowest priority (`background::background_compute`).
 pub fn efficiency_runner_default() -> EfficiencyRunner {
     Arc::new(|job| {
-        let threads = std::thread::available_parallelism()
+        let available = std::thread::available_parallelism()
             .map_err(|error| ErrorReport::internal(format!("counting processors: {error}")))?;
-        Ok(job.run(threads)?)
+        let threads = efficiency_threads_app(available, EFFICIENCY_PROCESSORS_SPARED);
+        background_compute("efficiency-compute", || Ok(job.run(threads)?))
     })
 }
 
@@ -248,6 +259,28 @@ mod tests {
             assert_eq!(
                 efficiency_build_wanted(&status, "k", &failed("other")),
                 buildable
+            );
+        }
+    }
+
+    #[test]
+    fn a_build_leaves_the_processors_it_spares_and_runs_on_at_least_one() {
+        let threads = |available: usize, spared: usize| {
+            efficiency_threads_app(NonZeroUsize::new(available).unwrap(), spared).get()
+        };
+        for (available, spared, expected) in [
+            (8, 2, 6),
+            (4, 2, 2),
+            (3, 2, 1),
+            (2, 2, 1),
+            (1, 2, 1),
+            (8, 0, 8),
+            (1, 0, 1),
+        ] {
+            assert_eq!(
+                threads(available, spared),
+                expected,
+                "{available} processors, {spared} spared"
             );
         }
     }
