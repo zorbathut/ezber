@@ -96,7 +96,7 @@ fn scene_failed_and_returned(
     guessable
 }
 
-/// The wide deck with `extra_new` more new cards.
+/// The wide deck with `extra_new` more new cards, every card answering alike, so that a card's history alone says whether it is of the guessable kind.
 fn fixture_tiers(extra_new: i64) -> AnkiFixture {
     let mut fixture = AnkiFixture::review_deck_wide(40);
     for index in 0..extra_new {
@@ -112,7 +112,7 @@ fn fixture_tiers(extra_new: i64) -> AnkiFixture {
             Some(10 + index),
         ));
     }
-    fixture
+    fixture.answers_alike("evet")
 }
 
 /// Reviews, passing them, every card the scheduler puts up for as long as it puts up a returning one (lapse returns, learners, confirmations, follow-ups), advancing the clock to each one's time.

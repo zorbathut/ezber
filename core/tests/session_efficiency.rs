@@ -253,7 +253,9 @@ fn a_small_collection_takes_its_reference_rate_from_the_grid_and_the_log_says_so
 
 #[test]
 fn only_cards_not_due_out_of_their_gap_and_below_the_ahead_limit_are_estimated() {
-    let scene = SessionScene::with_fixture(&AnkiFixture::review_deck_wide(40));
+    // Every card answering alike, so that a card's history alone says whether it is of the guessable kind.
+    let scene =
+        SessionScene::with_fixture(&AnkiFixture::review_deck_wide(40).answers_alike("evet"));
     let mut session = session_small(&scene);
     scene.clock.step_set(0);
     session.efficiency_build(threads()).unwrap();

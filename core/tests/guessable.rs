@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 
 use ezber_core::anki_read::AnkiDeck;
 use ezber_core::guessable::{
-    GUESSABLE_ANSWER_SHARE_MIN, GUESSABLE_DECK_CARDS_MIN, GuessableShare, guessable_kind,
+    GUESSABLE_ANSWER_SHARE_MIN, GUESSABLE_DECK_CARDS_MIN, GuessableRule, GuessableShare,
+    guessable_kind,
 };
 use ezber_core::history::{Grade, HistoryInstance, HistoryReview};
 use ezber_core::model::MODEL_DAY_MS;
@@ -26,12 +27,14 @@ fn run(reviews: &[(i64, Grade)]) -> HistoryInstance {
     instance
 }
 
+/// The history condition alone: under the rule before answers were looked at, it is the whole rule.
 fn first_sight(instance: &HistoryInstance) -> bool {
-    guessable_kind(instance)
+    guessable_kind(instance, None, GuessableRule::FirstSight)
 }
 
 #[test]
-fn a_card_passed_on_first_sight_and_never_failed_on_a_later_day_is_of_the_guessable_kind() {
+fn a_card_passed_on_first_sight_and_never_failed_on_a_later_day_is_of_the_guessable_kind_under_the_rule_before()
+ {
     let day = MODEL_DAY_MS;
     assert!(first_sight(&run(&[(0, Grade::Good)])));
     assert!(first_sight(&run(&[
@@ -96,6 +99,30 @@ fn an_answer_is_common_from_a_third_of_its_deck_in_a_deck_of_ten_cards_with_an_a
     assert!(!share(9, 9, 9).common());
     assert!(!share(9, 20, 9).common());
     assert!(share(10, 10, 10).common());
+}
+
+#[test]
+fn a_card_is_of_the_guessable_kind_when_both_its_history_and_its_answer_say_so() {
+    let day = MODEL_DAY_MS;
+    let passed = run(&[(0, Grade::Good), (3 * day, Grade::Good)]);
+    let failed = run(&[(0, Grade::Good), (3 * day, Grade::Again)]);
+    let common = share(8, 12, 12);
+    let rare = share(1, 12, 12);
+    let rule = GuessableRule::FirstSightCommonAnswer;
+    assert!(guessable_kind(&passed, Some(&common), rule));
+    assert!(!guessable_kind(&passed, Some(&rare), rule));
+    assert!(
+        !guessable_kind(&passed, None, rule),
+        "a card with no answer"
+    );
+    assert!(!guessable_kind(&failed, Some(&common), rule));
+    assert!(!guessable_kind(&failed, Some(&rare), rule));
+    assert!(!guessable_kind(&failed, None, rule));
+    // The rule before reads the history alone.
+    for answer in [Some(&common), Some(&rare), None] {
+        assert!(guessable_kind(&passed, answer, GuessableRule::FirstSight));
+        assert!(!guessable_kind(&failed, answer, GuessableRule::FirstSight));
+    }
 }
 
 const SHARE_NOTE_FIRST: i64 = 1_740_000_000_000;

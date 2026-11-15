@@ -996,6 +996,37 @@ impl AnkiFixture {
     }
 }
 
+impl AnkiFixture {
+    /// The fixture with every basic note's back set to `back`, so that every card with an answer answers alike in its deck: of the guessable kind wherever its history makes it one, in a deck of enough cards.
+    pub fn answers_alike(mut self, back: &str) -> AnkiFixture {
+        for note in &mut self.notes {
+            if note.mid == FIXTURE_NOTETYPE_BASIC {
+                note.fields[1] = back.to_string();
+            }
+        }
+        self
+    }
+}
+
+/// Of the wide deck's 40 learned cards in `guessable_alike_fixture`, the first this many answer alike: with the deck's five other cards, 20 of 45, a common answer.
+pub const GUESSABLE_ALIKE: i64 = 20;
+
+/// The wide deck of 40 learned cards, the first `GUESSABLE_ALIKE` answering alike ("Evet") and the rest each its own answer. Every learned card was passed on first sight in Anki and never failed, so its answer alone says whether it is of the guessable kind.
+pub fn guessable_alike_fixture() -> AnkiFixture {
+    let mut fixture = AnkiFixture::review_deck_wide(40);
+    for note in &mut fixture.notes {
+        if (0..GUESSABLE_ALIKE).contains(&(note.id - 1_730_100_000_000)) {
+            note.fields[1] = "Evet".to_string();
+        }
+    }
+    fixture
+}
+
+/// The note of a card `review_deck_wide` added.
+pub fn wide_note_of(card_id: i64) -> i64 {
+    card_id - WIDE_CARD_FIRST + 1_730_100_000_000
+}
+
 /// A scene with the review deck, a store driven by a manual clock, and a frozen file holding FSRS-7's default parameters.
 pub struct SessionScene {
     pub scene: Scene,
@@ -1110,13 +1141,14 @@ pub struct RecordRebuilt {
     pub reason: ezber_core::event::EventSchedulerReason,
     pub user_override: bool,
     pub efficiency: ezber_core::session::SessionRecordEfficiency,
-    /// The rule it was worked out under.
+    /// The rules it was worked out under: of the study counted against the day's target, and of the guessable kind.
     pub counted: ezber_core::study::StudyCounted,
+    pub guessable: ezber_core::guessable::GuessableRule,
     /// The minimum its indicator was read against.
     pub minimum: ezber_core::indicator::IndicatorMinimum,
 }
 
-/// Works every review's decision in `events` (the log of the store at `data`) out again from the log before it, under the rule its record states for the study counted against the day's target, its indicator read against the minimum the record states, and checks that the record says what that gives: the pick, its place and recall, the counts, the first cards of each reason with their efficiencies, the confirmation delay and assignment, the indicator, and the efficiency estimate. The table, which lives in the index, is built again (with `recipe`, the one the session looked for) when the record names one, or taken from `tables` when one of its key was built before (and kept there when built here); a record that names none is worked out with no table. A record naming a table of another key than the one built here cannot have its efficiencies checked, and the check fails, since here the same code wrote it.
+/// Works every review's decision in `events` (the log of the store at `data`) out again from the log before it, under the rules its record states for the study counted against the day's target and for the guessable kind, its indicator read against the minimum the record states, and checks that the record says what that gives: the pick, its place and recall, the counts, the first cards of each reason with their efficiencies, the confirmation delay and assignment, the indicator, and the efficiency estimate. The table, which lives in the index, is built again (with `recipe`, the one the session looked for) when the record names one, or taken from `tables` when one of its key was built before (and kept there when built here); a record that names none is worked out with no table. A record naming a table of another key than the one built here cannot have its efficiencies checked, and the check fails, since here the same code wrote it.
 ///
 /// The log before a review is everything before it less what was appended while its card was up (`session` allows imports, handovers, settings and models then, and corrections), which the decision did not see. The log does not say when a card was put up, so each cut through the run of such events just before the review is tried, the latest first; the record must be worked out exactly at one of them.
 pub fn records_rebuilt_check(
@@ -1213,6 +1245,10 @@ fn record_rebuilt(
     let counted = ezber_core::session::session_record_study_counted(record)
         .map_err(|why| format!("seq {seq}: {why}"))?;
     again.study_counted_set(counted);
+    // And under the rule by which it took cards to be of the guessable kind; their answers are those of the import in force then, as the log before the cut holds no later one.
+    let guessable = ezber_core::session::session_record_guessable_rule(record)
+        .map_err(|why| format!("seq {seq}: {why}"))?;
+    again.guessable_rule_set(guessable);
     let status = again.efficiency_status().unwrap();
     let check = session_record_efficiency(record, &status).unwrap();
     match &check {
@@ -1413,6 +1449,7 @@ fn record_rebuilt(
         user_override: record.user_override,
         efficiency: check,
         counted,
+        guessable,
         minimum,
     })
 }

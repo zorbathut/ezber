@@ -3,8 +3,9 @@
 use ezber_core::event::{
     EventBody, EventDeckHandover, EventIndicatorLevel, EventIndicatorMinimum,
     EventIndicatorReference, EventModelFit, EventModelFitKept, EventPayload, EventRevealButton,
-    EventReview, EventReviewAbandoned, EventReviewCorrection, EventSchedulerReason, EventSettings,
-    card_id_anki, card_id_anki_parse, event_payload_parse, event_payload_write, event_write_check,
+    EventReview, EventReviewAbandoned, EventReviewCorrection, EventSchedulerGuessable,
+    EventSchedulerReason, EventSettings, card_id_anki, card_id_anki_parse, event_payload_parse,
+    event_payload_write, event_write_check,
 };
 use serde_json::{Value, json};
 
@@ -167,6 +168,7 @@ fn review_paced_json() -> Value {
         ("ahead_recall_max", json!(0.97)),
         ("due_order", json!("lowest-first")),
         ("intake_study", json!("except-early")),
+        ("guessable", json!("first-sight-common-answer")),
     ] {
         scheduler.insert(field.to_string(), value);
     }
@@ -1641,6 +1643,15 @@ fn a_paced_record_refuses_what_the_paced_scheduler_never_writes() {
         ("an intake study of a later version", |json| {
             json["scheduler"]["intake_study"] = json!("except-weekends")
         }),
+        ("no guessable rule", |json| {
+            json["scheduler"]
+                .as_object_mut()
+                .unwrap()
+                .remove("guessable");
+        }),
+        ("a guessable rule of a later version", |json| {
+            json["scheduler"]["guessable"] = json!("first-sight-same-note")
+        }),
         ("no lapse-return spacing", |json| {
             json["scheduler"]
                 .as_object_mut()
@@ -1856,6 +1867,7 @@ fn a_new_card_pick_records_the_assignment_its_first_showing_fixes() {
         ("ahead_recall_max", json!(0.97)),
         ("due_order", json!("lowest-first")),
         ("intake_study", json!("except-early")),
+        ("guessable", json!("first-sight-common-answer")),
     ] {
         scheduler.insert(field.to_string(), value);
     }
@@ -2050,6 +2062,62 @@ fn the_indicator_names_the_minimum_it_was_read_against_and_a_record_without_one_
     assert_eq!(
         parsed_minimum(&later),
         Some(EventIndicatorMinimum::Other("half".to_string()))
+    );
+    writer_refuses(EventReview::KIND, later);
+}
+
+#[test]
+fn a_paced_record_names_the_rule_of_the_guessable_kind_and_a_record_without_one_loads() {
+    assert_eq!(
+        EventSchedulerGuessable::WORDS,
+        ["first-sight", "first-sight-common-answer"]
+    );
+    let parsed_rule = |json: &Value| {
+        let EventBody::Review(parsed) =
+            EventBody::parse(EventReview::KIND, &json.to_string()).unwrap()
+        else {
+            panic!("a review")
+        };
+        parsed.scheduler.guessable
+    };
+    let round_trips = |json: &Value| {
+        assert_eq!(
+            serde_json::from_str::<Value>(&rewrite(EventReview::KIND, &json.to_string())).unwrap(),
+            *json
+        );
+    };
+    // Each word round trips, and the writer takes it.
+    for (word, rule) in [
+        ("first-sight", EventSchedulerGuessable::FirstSight),
+        (
+            "first-sight-common-answer",
+            EventSchedulerGuessable::FirstSightCommonAnswer,
+        ),
+    ] {
+        let mut review = review_paced_json();
+        review["scheduler"]["guessable"] = json!(word);
+        round_trips(&review);
+        assert_eq!(parsed_rule(&review), Some(rule));
+        assert!(written_ok(EventReview::KIND, &review), "{word}");
+    }
+    // Absent, as in records written before it existed: it loads, and is written back absent; this version's writer states it.
+    let mut absent = review_paced_json();
+    absent["scheduler"]
+        .as_object_mut()
+        .unwrap()
+        .remove("guessable");
+    round_trips(&absent);
+    assert_eq!(parsed_rule(&absent), None);
+    writer_refuses(EventReview::KIND, absent);
+    // A rule a later version wrote: it loads and is kept as written; the writer refuses it.
+    let mut later = review_paced_json();
+    later["scheduler"]["guessable"] = json!("first-sight-same-note");
+    round_trips(&later);
+    assert_eq!(
+        parsed_rule(&later),
+        Some(EventSchedulerGuessable::Other(
+            "first-sight-same-note".to_string()
+        ))
     );
     writer_refuses(EventReview::KIND, later);
 }

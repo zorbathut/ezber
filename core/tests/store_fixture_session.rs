@@ -26,7 +26,8 @@ use ezber_core::history::Grade;
 use ezber_core::indicator::IndicatorMinimum;
 use ezber_core::scheduler::SchedulerAsk;
 use ezber_core::session::{
-    Session, SessionNext, session_record_indicator_minimum, session_record_study_counted,
+    Session, SessionNext, session_record_guessable_rule, session_record_indicator_minimum,
+    session_record_study_counted,
 };
 use ezber_core::store::{StoreOpenMode, StorePaths};
 use ezber_core::store_event::event_export_jsonl;
@@ -1111,6 +1112,7 @@ fn store_fixture_v1_session6_loads() {
     );
     // Under the rule the record states for the study counted against the target.
     replay.study_counted_set(session_record_study_counted(&asked.scheduler).unwrap());
+    replay.guessable_rule_set(session_record_guessable_rule(&asked.scheduler).unwrap());
     let intake = replay
         .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
         .unwrap()
@@ -1382,6 +1384,8 @@ fn store_fixture_v1_session7_loads() {
             MediaBase::new(SESSION_MEDIA_BASE).unwrap(),
         );
         session.study_counted_set(session_record_study_counted(record).unwrap());
+        session.guessable_rule_set(session_record_guessable_rule(record).unwrap());
+        session.guessable_rule_set(session_record_guessable_rule(record).unwrap());
         let ask = if record.user_override {
             SchedulerAsk::New
         } else {
@@ -1633,6 +1637,7 @@ fn store_fixture_v1_session8_loads() {
         MediaBase::new(SESSION_MEDIA_BASE).unwrap(),
     );
     session.study_counted_set(session_record_study_counted(record).unwrap());
+    session.guessable_rule_set(session_record_guessable_rule(record).unwrap());
     session.efficiency_recipe_set(fixture8_recipe());
     session
         .efficiency_build(std::num::NonZeroUsize::new(2).unwrap())

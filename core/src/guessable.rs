@@ -33,7 +33,26 @@ impl GuessableShare {
     }
 }
 
-/// **[measured]** on the owner's data (stage 0): a card passed at its first showing that has never failed on a later day in its open run. All 12 such cards in his pool of 90%-efficient work answered with the deck's usual answer: they look efficient because they are guessed, not known, and an early review of one teaches nothing.
-pub fn guessable_kind(instance: &HistoryInstance) -> bool {
-    !instance.first_exposure() && !instance.failure_later_day()
+/// Which cards are of the guessable kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuessableRule {
+    /// **[measured]** on the owner's data (stage 0): a card passed at its first showing that has never failed on a later day in its open run. All 12 such cards in his pool of 90%-efficient work answered with the deck's usual answer: they look efficient because they are guessed, not known, and an early review of one teaches nothing. The rule until 2026-11-14, under which records that name none were decided.
+    FirstSight,
+    /// As `FirstSight`, and its answer common in its deck (`GuessableShare::common`). **[measured]** on the owner's store (2026-11-14): of the 157 cards `FirstSight` flagged, 142 answered with the commonest answer of a four-answer deck; the other 15 (6 in a deck where every answer is its own, 9 with a minority answer) are almost certainly known, and this rule releases them.
+    FirstSightCommonAnswer,
+}
+
+/// Whether a card whose open run is `instance` is of the guessable kind under `rule`, `share` being how its answer stands in its deck (None when it has no answer, which is never common). The one rule the scheduler's tiers, the indicator's bands and every count of the kind read.
+pub fn guessable_kind(
+    instance: &HistoryInstance,
+    share: Option<&GuessableShare>,
+    rule: GuessableRule,
+) -> bool {
+    let first_sight = !instance.first_exposure() && !instance.failure_later_day();
+    match rule {
+        GuessableRule::FirstSight => first_sight,
+        GuessableRule::FirstSightCommonAnswer => {
+            first_sight && share.is_some_and(GuessableShare::common)
+        }
+    }
 }

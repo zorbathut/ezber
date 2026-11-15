@@ -87,6 +87,9 @@ struct Reached {
     early: u64,
     guessable: u64,
     efficiency_stale: u64,
+    /// Decisions with cards of the guessable kind on offer, and imports that changed which answers are alike.
+    guessable_offered: u64,
+    answers_changed: u64,
     rebuilt: u64,
     /// Fits stored, of them adopted and landing while a card was up, and fits found out of date.
     fits: u64,
@@ -182,6 +185,15 @@ fn run(
     // Fits landing mid-sitting draw from a stream of their own, so the other steps are those every seed has always made.
     let mut fit_rng = Rng(seed.wrapping_mul(0x2545_f491_4f6c_dd1d) | 1);
     let mut fit_job: Option<ezber_core::session::SessionFitJob> = None;
+    // Answers edited in Anki before an import draw from a stream of their own too; whether every basic note now answers alike, and each one's answer before.
+    let mut answer_rng = Rng(seed.wrapping_mul(0x5851_f42d_4c95_7f2d) | 1);
+    let answers_own: Vec<(i64, String)> = fixture
+        .notes
+        .iter()
+        .filter(|note| note.mid == support::FIXTURE_NOTETYPE_BASIC)
+        .map(|note| (note.id, note.fields[1].clone()))
+        .collect();
+    let mut answers_alike = false;
     let mut reached = Reached::default();
     let mut reference_last = None;
     for step in 0..steps {
@@ -285,6 +297,20 @@ fn run(
                         }
                     }
                     _ => {}
+                }
+                // Now and then Anki's notes are edited too: every basic note's answer made the same, or each its own again, so that cards passed on first sight change kind where the deck is large enough.
+                if answer_rng.below(2) == 0 {
+                    answers_alike = !answers_alike;
+                    for note in &mut fixture.notes {
+                        if let Some((_, own)) = answers_own.iter().find(|(id, _)| *id == note.id) {
+                            note.fields[1] = if answers_alike {
+                                "evet".to_string()
+                            } else {
+                                own.clone()
+                            };
+                        }
+                    }
+                    reached.answers_changed += 1;
                 }
                 fixture.write(&scene.scene.collection);
                 session.anki_import(&scene.scene.collection).unwrap();
@@ -429,6 +455,9 @@ fn run(
             reached.followup_offered += survey
                 .offered_count(ezber_core::scheduler::SchedulerReason::LearningFollowup)
                 as u64;
+            reached.guessable_offered += u64::from(
+                survey.offered_count(ezber_core::scheduler::SchedulerReason::EarlyGuessable) > 0,
+            );
         }
     }
     // Then, past any hold, a few of the scheduler's own picks, so that cards held after their confirmation come back for their follow-ups.
@@ -661,6 +690,8 @@ fn live_state_with_the_efficiency_table_built_always_equals_a_fresh_build_from_t
         total.efficiency_cards += reached.efficiency_cards;
         total.early += reached.early;
         total.guessable += reached.guessable;
+        total.guessable_offered += reached.guessable_offered;
+        total.answers_changed += reached.answers_changed;
         total.efficiency_stale += reached.efficiency_stale;
         total.rebuilt += reached.rebuilt;
         total.early_left_out += reached.early_left_out;
@@ -669,11 +700,13 @@ fn live_state_with_the_efficiency_table_built_always_equals_a_fresh_build_from_t
         decisions += STEPS_TABLED as u64;
     }
     eprintln!(
-        "reached: {} decisions with efficiency estimated of {decisions}, {} cards estimated in them, {} early reviews, {} guessable, {} decisions with the table stale, {} tables built again, {} kept",
+        "reached: {} decisions with efficiency estimated of {decisions}, {} cards estimated in them, {} early reviews, {} guessable ({} decisions with one on offer, {} imports changing which answers are alike), {} decisions with the table stale, {} tables built again, {} kept",
         total.efficiency_ready,
         total.efficiency_cards,
         total.early,
         total.guessable,
+        total.guessable_offered,
+        total.answers_changed,
         total.efficiency_stale,
         total.rebuilt,
         tables.len()
@@ -689,6 +722,10 @@ fn live_state_with_the_efficiency_table_built_always_equals_a_fresh_build_from_t
         total.early
     );
     assert!(total.efficiency_stale > 0, "the table went stale");
+    assert!(
+        total.answers_changed > 0 && total.guessable_offered > 0,
+        "imports changed which answers are alike, and cards of the guessable kind came on offer"
+    );
     assert!(
         total.early_left_out > 0,
         "the steps left study of cards not yet due out of the intake: {}",

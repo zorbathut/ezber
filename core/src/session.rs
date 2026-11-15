@@ -1,6 +1,6 @@
 //! The review session: an in-memory state machine over a `Store` that picks cards with the scheduler, takes the front end's steps through a review, and appends the review events.
 //!
-//! **Live state.** Built on first use from the log and the index: the model in use, the settings, the store's device id (which a card's confirmation-delay draw is made from), for every eligible card (see `deck_handover`) its history inputs, its memory state with the threshold crossing for the current threshold (cached, so a decision only evaluates each card's recall now), the failure whose lapse return is pending if it has one, where it stands in its first day, when it was last shown and its new-card order, the study that can still count against the day's target (`study::StudyLog`), the efficiency table for the model and settings in use as the index holds it (`efficiency`; read when the live state is built, so building one drops the live state), and the log's showings (`card_history::CardShowing`) since the earliest pending failure, from which each pending return's count of other showings is worked out at each decision (none are kept while no return is pending; a correction that makes an earlier failure pending reads them from the log again). A card whose history cannot be used is left out of decisions and reported (in each decision's `cards_excluded` and in `status`); it never stops the others. A review, correction or abandonment this session appends updates just that card and, for a showing, the list of showings; anything else this session appends (an import, a handover, settings, a model) drops the live state, which is rebuilt from the log on next use. The live state is only ever a cache of the log: `live_verify` compares it with a fresh build.
+//! **Live state.** Built on first use from the log and the index: the model in use, the settings, the store's device id (which a card's confirmation-delay draw is made from), for every eligible card (see `deck_handover`) its history inputs, how its answer stands in its home deck in the latest import (`guessable::GuessableShare`), its memory state with the threshold crossing for the current threshold (cached, so a decision only evaluates each card's recall now), the failure whose lapse return is pending if it has one, where it stands in its first day, when it was last shown and its new-card order, the study that can still count against the day's target (`study::StudyLog`), the efficiency table for the model and settings in use as the index holds it (`efficiency`; read when the live state is built, so building one drops the live state), and the log's showings (`card_history::CardShowing`) since the earliest pending failure, from which each pending return's count of other showings is worked out at each decision (none are kept while no return is pending; a correction that makes an earlier failure pending reads them from the log again). A card whose history cannot be used is left out of decisions and reported (in each decision's `cards_excluded` and in `status`); it never stops the others. A review, correction or abandonment this session appends updates just that card and, for a showing, the list of showings; anything else this session appends (an import, a handover, settings, a model) drops the live state, which is rebuilt from the log on next use. The live state is only ever a cache of the log: `live_verify` compares it with a fresh build.
 //!
 //! **Steps.** `review_next` or `review_new` puts a card up (its question); then `review_shown` (the question frame has loaded), `review_reveal` (which gives the answer) and either `review_grade`, or, after a stuck press, `review_continue`. `review_abandon` takes a card down. A step out of order is `Error::SessionTransition`, and nothing is written for it. Each step that can carry focus lapses carries those since the previous step; nothing a step is given is dropped (a step that would have to drop something is refused).
 //!
@@ -45,12 +45,12 @@ use crate::event::{
     EventReview, EventReviewAbandoned, EventReviewCorrection, EventSchedulerAnomaly,
     EventSchedulerAnomalyKind, EventSchedulerAssignment, EventSchedulerCandidate,
     EventSchedulerDueOrder, EventSchedulerEfficiency, EventSchedulerExcluded,
-    EventSchedulerIndicator, EventSchedulerIntakeStudy, EventSchedulerNewCard,
-    EventSchedulerOfferedCounts, EventSchedulerPick, EventSchedulerReason, EventSchedulerRecord,
-    card_id_anki, card_id_anki_parse,
+    EventSchedulerGuessable, EventSchedulerIndicator, EventSchedulerIntakeStudy,
+    EventSchedulerNewCard, EventSchedulerOfferedCounts, EventSchedulerPick, EventSchedulerReason,
+    EventSchedulerRecord, card_id_anki, card_id_anki_parse,
 };
 use crate::event_ledger::{EventLedger, LedgerEntry, LedgerUnreadable};
-use crate::guessable::guessable_kind;
+use crate::guessable::{GuessableRule, GuessableShare, guessable_kind};
 use crate::history::{Grade, HistoryInForce, HistoryInstance, HistoryLearning};
 use crate::indicator::{
     INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_COLLECTION_MIN, Indicator, IndicatorCrossing,
@@ -148,7 +148,7 @@ struct LiveMemory {
     learning: Option<HistoryLearning>,
     /// When its open learning run began: when it was introduced, or introduced again after a reset.
     first_review_ms: i64,
-    /// Its open run is of the guessable kind (`guessable::guessable_kind`).
+    /// Its open run is of the guessable kind under the live rule, with its answer as the latest import has it (`guessable::guessable_kind`).
     guessable: bool,
 }
 
@@ -160,6 +160,8 @@ struct LiveCard {
     new_order: i64,
     /// Its home deck.
     deck_id: i64,
+    /// How its answer stands in its home deck in the latest import; None when it has no answer (`anki_index::AnkiIndex::card_answer_shares`).
+    answer_share: Option<GuessableShare>,
     /// What a review would be worth when it next comes due (`indicator::indicator_crossing`), for a card past its first day that comes due within the model's horizon: the reference rate is taken over these. Worked out with its memory, so that a decision never works it out. When it cannot be worked out, why: the card is still scheduled, only left out of the reference (`SessionStatus::cards_unreferenced`).
     crossing: Result<Option<IndicatorCrossing>, String>,
 }
@@ -179,6 +181,8 @@ struct Live {
     study: StudyLog,
     /// Which study counts against the day's target: the session's (`Session::study_counted_set`).
     study_counted: StudyCounted,
+    /// Which cards are of the guessable kind: the session's (`Session::guessable_rule_set`).
+    guessable_rule: GuessableRule,
     /// Each card's first assignment to the confirmation-delay experiment in the log, its arm and draw (`card_assignments`).
     assignments: BTreeMap<i64, (SchedulerConfirmArm, f64)>,
     /// The owner's answer times, the expected answer seconds they give, and the indicator's reference rate under them over the cards' `crossing`s: worked out again after each change to a card or to the answer times, never at a decision (`Live::reference_refresh`).
@@ -362,11 +366,14 @@ fn new_order(card: &AnkiCard) -> i64 {
     }
 }
 
+/// A card's memory under the threshold, and whether its open run is of the guessable kind under `rule` with its answer standing in its deck as `answer_share` says.
 fn memory_of(
     model: &Model,
     threshold: f32,
+    rule: GuessableRule,
     card_id: i64,
     inputs: &CardInputs,
+    answer_share: Option<&GuessableShare>,
 ) -> Result<Option<LiveMemory>, String> {
     let history = inputs.history(card_id).map_err(|problem| problem.reason)?;
     let Some(instance) = history.current() else {
@@ -381,7 +388,7 @@ fn memory_of(
         failure_seq: history.failure_since_lapse().map(|failure| failure.seq),
         learning: history.learning(),
         first_review_ms: instance.reviews()[0].time_ms,
-        guessable: guessable_kind(instance),
+        guessable: guessable_kind(instance, answer_share, rule),
     }))
 }
 
@@ -389,13 +396,22 @@ fn memory_of(
 fn card_memory(
     model: &Model,
     settings: &Settings,
+    rule: GuessableRule,
     card_id: i64,
     inputs: &CardInputs,
+    answer_share: Option<&GuessableShare>,
 ) -> (
     Result<Option<LiveMemory>, String>,
     Result<Option<IndicatorCrossing>, String>,
 ) {
-    let memory = memory_of(model, settings.recall_threshold, card_id, inputs);
+    let memory = memory_of(
+        model,
+        settings.recall_threshold,
+        rule,
+        card_id,
+        inputs,
+        answer_share,
+    );
     let crossing = crossing_of(model, settings.reshow_gap_ms, &memory);
     (memory, crossing)
 }
@@ -437,6 +453,7 @@ impl Live {
         store: &mut Store,
         recipe: &EfficiencyRecipe,
         study_counted: StudyCounted,
+        guessable_rule: GuessableRule,
     ) -> Result<Live, Error> {
         if store.index()?.import_latest()?.is_none() {
             return Err(ErrorUser::ImportNone.into());
@@ -446,6 +463,7 @@ impl Live {
         let settings = Settings::current(&collected.ledger);
         let scheduler = settings.scheduler();
         let eligibility = cards_eligibility(store.index()?, &collected.ledger)?;
+        let answer_shares = store.index()?.card_answer_shares()?;
         let decks: BTreeMap<i64, String> = store
             .index()?
             .decks()?
@@ -473,7 +491,15 @@ impl Live {
             })?;
             deck_names.insert(deck_id, name.clone());
             let inputs = collected.inputs.cards.remove(&card.id).unwrap_or_default();
-            let (memory, crossing) = card_memory(&model.model, &settings, card.id, &inputs);
+            let answer_share = answer_shares.get(&card.id).copied();
+            let (memory, crossing) = card_memory(
+                &model.model,
+                &settings,
+                guessable_rule,
+                card.id,
+                &inputs,
+                answer_share.as_ref(),
+            );
             cards.insert(
                 card.id,
                 LiveCard {
@@ -481,6 +507,7 @@ impl Live {
                     memory,
                     new_order: new_order(card),
                     deck_id,
+                    answer_share,
                     crossing,
                 },
             );
@@ -497,6 +524,7 @@ impl Live {
             showings: Vec::new(),
             study: StudyLog::from_ledger(&collected.ledger),
             study_counted,
+            guessable_rule,
             assignments: card_assignments(&collected.ledger),
             model,
             settings,
@@ -960,6 +988,12 @@ impl Live {
                 StudyCounted::All => EventSchedulerIntakeStudy::All,
                 StudyCounted::ExceptEarly => EventSchedulerIntakeStudy::ExceptEarly,
             }),
+            guessable: Some(match self.guessable_rule {
+                GuessableRule::FirstSight => EventSchedulerGuessable::FirstSight,
+                GuessableRule::FirstSightCommonAnswer => {
+                    EventSchedulerGuessable::FirstSightCommonAnswer
+                }
+            }),
             new_available,
             new_next,
             anomalies: survey.anomalies.iter().map(anomaly_record).collect(),
@@ -1133,6 +1167,21 @@ pub fn session_record_study_counted(record: &EventSchedulerRecord) -> Result<Stu
         Some(EventSchedulerIntakeStudy::ExceptEarly) => Ok(StudyCounted::ExceptEarly),
         Some(EventSchedulerIntakeStudy::Other(word)) => Err(format!(
             "the record's intake counted study by the rule {word:?}, which this version does not know"
+        )),
+    }
+}
+
+/// By which rule a record's decision took cards to be of the guessable kind (`EventSchedulerRecord::guessable`), so that it can be worked out again under the same rule: passed on first sight alone for `first-sight` and for a record that states none, as before the field existed; why not, for a rule this version does not know.
+pub fn session_record_guessable_rule(
+    record: &EventSchedulerRecord,
+) -> Result<GuessableRule, String> {
+    match &record.guessable {
+        None | Some(EventSchedulerGuessable::FirstSight) => Ok(GuessableRule::FirstSight),
+        Some(EventSchedulerGuessable::FirstSightCommonAnswer) => {
+            Ok(GuessableRule::FirstSightCommonAnswer)
+        }
+        Some(EventSchedulerGuessable::Other(word)) => Err(format!(
+            "the record took cards to be of the guessable kind by the rule {word:?}, which this version does not know"
         )),
     }
 }
@@ -1641,6 +1690,8 @@ pub struct Session {
     efficiency_recipe: EfficiencyRecipe,
     /// Which study counts against the day's target: `StudyCounted::ExceptEarly` but where a decision is worked out again under the rule its record states.
     study_counted: StudyCounted,
+    /// Which cards are of the guessable kind: `GuessableRule::FirstSightCommonAnswer` but where a decision is worked out again under the rule its record states.
+    guessable_rule: GuessableRule,
     /// The minimum the reading a review step presents and records is read against: `IndicatorMinimum::Zero`, as while reviewing, but where records of the rule before are written (`Session::review_minimum_set`).
     review_minimum: IndicatorMinimum,
     live: Option<Live>,
@@ -1659,6 +1710,7 @@ impl Session {
             media_base,
             efficiency_recipe: efficiency_recipe(),
             study_counted: StudyCounted::ExceptEarly,
+            guessable_rule: GuessableRule::FirstSightCommonAnswer,
             review_minimum: IndicatorMinimum::Zero,
             live: None,
             media_resolver: None,
@@ -1714,6 +1766,13 @@ impl Session {
         self.live = None;
     }
 
+    /// Makes the session's decisions take cards to be of the guessable kind by `rule` instead of the rule in force, so that a verifier works out a record's decision again under the rule the record states (`session_record_guessable_rule`). Reviews written meanwhile record the rule they were decided by.
+    #[doc(hidden)]
+    pub fn guessable_rule_set(&mut self, rule: GuessableRule) {
+        self.guessable_rule = rule;
+        self.live = None;
+    }
+
     /// Makes the readings review steps present and record from now on read against `minimum` in place of none, as under the rule before readings while reviewing had no minimum (`IndicatorMinimum::Setting`), so that records of that rule can be written and checked to be worked out again under it. Reviews written meanwhile record the minimum they were read against.
     #[doc(hidden)]
     pub fn review_minimum_set(&mut self, minimum: IndicatorMinimum) {
@@ -1732,6 +1791,7 @@ impl Session {
                 &mut self.store,
                 &self.efficiency_recipe,
                 self.study_counted,
+                self.guessable_rule,
             )?);
         }
         self.live
@@ -1745,7 +1805,12 @@ impl Session {
         let Some(live) = &self.live else {
             return Ok(Vec::new());
         };
-        let fresh = Live::build(&mut self.store, &self.efficiency_recipe, self.study_counted)?;
+        let fresh = Live::build(
+            &mut self.store,
+            &self.efficiency_recipe,
+            self.study_counted,
+            self.guessable_rule,
+        )?;
         let mut differences = Vec::new();
         if live.model.entry.event_id != fresh.model.entry.event_id {
             differences.push("model in use".to_string());
@@ -2102,6 +2167,7 @@ impl Session {
         let model = ModelInUse::required(&collected.ledger)?;
         let threshold = Settings::current(&collected.ledger).recall_threshold;
         let card = collected.inputs.cards.remove(&card_id).unwrap_or_default();
+        let answer_share = self.store.index()?.card_answer_shares()?.remove(&card_id);
         let mut prediction = SessionPrediction {
             card_id: card_id_anki(card_id),
             eligibility,
@@ -2128,7 +2194,14 @@ impl Session {
         prediction.reviews_guessed = card
             .reviews_guessed()
             .map_err(|error| Error::Internal(format!("card {card_id}'s reviews: {error}")))?;
-        match memory_of(&model.model, threshold, card_id, &card) {
+        match memory_of(
+            &model.model,
+            threshold,
+            self.guessable_rule,
+            card_id,
+            &card,
+            answer_share.as_ref(),
+        ) {
             Err(reason) => prediction.problem = Some(reason),
             Ok(None) => {}
             Ok(Some(memory)) => {
@@ -2161,6 +2234,7 @@ impl Session {
         let model = ModelInUse::latest(ledger);
         let settings = Settings::current(ledger);
         let eligibility = cards_eligibility(index, ledger)?;
+        let answer_shares = index.card_answer_shares()?;
         let current = eligible_current(&eligibility, &collected.inputs.cards);
         let fingerprint_of = |model: &Model| {
             model_fingerprint(model, settings.recall_threshold, &current, now_ms)
@@ -2220,8 +2294,14 @@ impl Session {
                 .unwrap_or_default();
             let reason = match &model {
                 Some(model) => {
-                    let (memory, crossing) =
-                        card_memory(&model.model, &settings, *card_id, &inputs);
+                    let (memory, crossing) = card_memory(
+                        &model.model,
+                        &settings,
+                        self.guessable_rule,
+                        *card_id,
+                        &inputs,
+                        answer_shares.get(card_id),
+                    );
                     if let Err(reason) = crossing {
                         cards_unreferenced.push(CardProblem {
                             card_id: *card_id,
@@ -2615,8 +2695,14 @@ impl Session {
                     "card {card_id}'s event was written but not understood: {reason}"
                 ));
             }
-            (card.memory, card.crossing) =
-                card_memory(&live.model.model, &live.settings, card_id, &card.inputs);
+            (card.memory, card.crossing) = card_memory(
+                &live.model.model,
+                &live.settings,
+                live.guessable_rule,
+                card_id,
+                &card.inputs,
+                card.answer_share.as_ref(),
+            );
             live.answer_times.card_update(card_id, &card.inputs);
         }
         live.reference_refresh();
@@ -2926,6 +3012,7 @@ mod tests {
             showings: Vec::new(),
             study: StudyLog::default(),
             study_counted: StudyCounted::ExceptEarly,
+            guessable_rule: GuessableRule::FirstSightCommonAnswer,
             assignments: BTreeMap::new(),
             answer_times: AnswerTimes::default(),
             answer: AnswerTimes::default().seconds(),
