@@ -306,6 +306,8 @@ pub struct IndicatorEarly {
 pub struct IndicatorAmounts {
     pub memory_saving_minutes: f64,
     pub urgent_minutes: f64,
+    /// Whether urgency could be judged (the reference rate is known); while it cannot, `urgent_minutes` is 0.
+    pub urgent_judged: bool,
     pub new_fit_minutes: f64,
     /// None while efficiency is not estimated.
     pub early: Option<IndicatorEarly>,
@@ -388,10 +390,25 @@ pub enum IndicatorReasonNew {
     TargetUsed {
         admits_at_ms: Option<i64>,
     },
-    /// New cards fit, but their `minutes` do not reach the minimum in force.
+    /// The intake admits new cards, but those that fit (`minutes`, perhaps none) do not reach the minimum in force.
     Short {
         minutes: f64,
     },
+}
+
+/// Early work of the guessable kind left out at the cut-off a reason below a good time says fell short (`minutes`), and the level counting the guessable kind would give, when higher (`raise`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IndicatorReasonGuessable {
+    pub minutes: f64,
+    pub raise: Option<IndicatorReasonRaise>,
+}
+
+/// The level counting the guessable kind would give, the cut-off it would be reached at, and the guessable minutes there: at or above the cut-off that fell short, so among `IndicatorReasonGuessable::minutes`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IndicatorReasonRaise {
+    pub level: IndicatorLevel,
+    pub cutoff: f64,
+    pub minutes: f64,
 }
 
 /// Why the level is what it is and not the one above, with the numbers the rule read (see the module documentation). The level is `IndicatorReason::level`. Below a good time each case says why new cards do not make one; the sums at the cut-offs above the one carrying the level are not repeated, as each band holds the ones above it, so a sum short at one cut-off is short at every cut-off above it.
@@ -406,25 +423,26 @@ pub enum IndicatorReason {
         due_minutes: f64,
         maximum_minutes: f64,
     },
-    /// Due work and early work at the good cut-off reach the minimum in force (`due`, when they do), or the new cards that fit do (`new_minutes`, when they do), or both. Not work now: `urgent_minutes` under `urgent_minutes_min`, and `due_minutes` not over `maximum_minutes`.
+    /// Due work and early work at the good cut-off reach the minimum in force (`due`, when they do), or the new cards that fit do (`new_minutes`, when they do), or both. Not work now: `urgent_minutes` under `urgent_minutes_min` (or urgency not judged, as `urgent_judged` says), and `due_minutes` not over `maximum_minutes`.
     GoodTime {
         minimum: IndicatorMinimum,
         minimum_minutes: f64,
         due: Option<IndicatorReasonSum>,
         new_minutes: Option<f64>,
+        urgent_judged: bool,
         urgent_minutes: f64,
         urgent_minutes_min: f64,
         due_minutes: f64,
         maximum_minutes: f64,
     },
-    /// `reached` at the fair cut-off reaches the minimum; `short` at the good one does not. `guessable` is the level counting the guessable kind would give, when higher.
+    /// `reached` at the fair cut-off reaches the minimum; `short` at the good one does not. `guessable`: the guessable kind left out at `short`'s cut-off, when there is any.
     TakeItOrLeaveIt {
         minimum: IndicatorMinimum,
         minimum_minutes: f64,
         reached: IndicatorReasonSum,
         short: IndicatorReasonSum,
         new: IndicatorReasonNew,
-        guessable: Option<IndicatorLevel>,
+        guessable: Option<IndicatorReasonGuessable>,
     },
     /// `reached` at the low cut-off reaches the minimum; `short` at the fair one does not.
     TimeToBurn {
@@ -433,7 +451,7 @@ pub enum IndicatorReason {
         reached: IndicatorReasonSum,
         short: IndicatorReasonSum,
         new: IndicatorReasonNew,
-        guessable: Option<IndicatorLevel>,
+        guessable: Option<IndicatorReasonGuessable>,
     },
     /// `short` at the low cut-off does not reach the minimum.
     Stop {
@@ -441,7 +459,7 @@ pub enum IndicatorReason {
         minimum_minutes: f64,
         short: IndicatorReasonSum,
         new: IndicatorReasonNew,
-        guessable: Option<IndicatorLevel>,
+        guessable: Option<IndicatorReasonGuessable>,
     },
     /// Due work alone (`short`, with no early work) does not reach the minimum, and with no efficiency estimate the three levels below a good time are not told apart.
     BelowGood {
@@ -474,7 +492,7 @@ pub fn indicator_level(
     indicator_reason(amounts, settings, minimum).level()
 }
 
-/// Why the level by the owner's rule under `minimum` is what it is (see `indicator_level`). Below a good time, the level counting the guessable kind at each cut-off would give, when higher, is said too.
+/// Why the level by the owner's rule under `minimum` is what it is (see `indicator_level`). Below a good time, the guessable kind left out at the cut-off that fell short is said too, with the level counting it at each cut-off would give, when higher.
 pub fn indicator_reason(
     amounts: &IndicatorAmounts,
     settings: &IndicatorSettings,
@@ -506,13 +524,33 @@ pub fn indicator_reason(
         ..*amounts
     };
     let level = indicator_reason_rule(&with_guessable, settings, minimum).level();
-    let higher = (level.number() > reason.level().number()).then_some(level);
-    if let IndicatorReason::TakeItOrLeaveIt { guessable, .. }
-    | IndicatorReason::TimeToBurn { guessable, .. }
-    | IndicatorReason::Stop { guessable, .. } = &mut reason
-    {
-        *guessable = higher;
-    }
+    let raise = (level.number() > reason.level().number()).then(|| {
+        let band = match level {
+            IndicatorLevel::GoodTime => early.guessable_good,
+            IndicatorLevel::TakeItOrLeaveIt => early.guessable_fair,
+            IndicatorLevel::TimeToBurn => early.guessable,
+            IndicatorLevel::WorkNow | IndicatorLevel::Stop | IndicatorLevel::BelowGood => {
+                unreachable!("the guessable kind counts only as early work, which reaches 2 to 4")
+            }
+        };
+        IndicatorReasonRaise {
+            level,
+            cutoff: band.cutoff,
+            minutes: band.minutes,
+        }
+    });
+    let (guessable, short) = match &mut reason {
+        IndicatorReason::TakeItOrLeaveIt { guessable, .. } => (guessable, early.guessable_good),
+        IndicatorReason::TimeToBurn { guessable, .. } => (guessable, early.guessable_fair),
+        IndicatorReason::Stop { guessable, .. } => (guessable, early.guessable),
+        IndicatorReason::WorkNow { .. }
+        | IndicatorReason::GoodTime { .. }
+        | IndicatorReason::BelowGood { .. } => return reason,
+    };
+    *guessable = (short.minutes > 0.0).then_some(IndicatorReasonGuessable {
+        minutes: short.minutes,
+        raise,
+    });
     reason
 }
 
@@ -538,11 +576,11 @@ fn indicator_reason_rule(
             maximum_minutes: settings.amount_max_minutes,
         };
     }
-    let good = IndicatorReasonSum::of(
-        due_minutes,
-        settings.efficiency_good,
-        amounts.early.map_or(0.0, |early| early.good.minutes),
-    );
+    // The cut-off from the band, as at the fair and low cut-offs, while there is one; the setting's otherwise, with no early work.
+    let good = match amounts.early {
+        Some(early) => IndicatorReasonSum::of(due_minutes, early.good.cutoff, early.good.minutes),
+        None => IndicatorReasonSum::of(due_minutes, settings.efficiency_good, 0.0),
+    };
     let due_reaches = reach(good.total_minutes);
     let new_reaches = reach(amounts.new_fit_minutes);
     if due_reaches || new_reaches {
@@ -551,26 +589,23 @@ fn indicator_reason_rule(
             minimum_minutes,
             due: due_reaches.then_some(good),
             new_minutes: new_reaches.then_some(amounts.new_fit_minutes),
+            urgent_judged: amounts.urgent_judged,
             urgent_minutes: amounts.urgent_minutes,
             urgent_minutes_min: INDICATOR_URGENT_MINUTES_MIN,
             due_minutes,
             maximum_minutes: settings.amount_max_minutes,
         };
     }
-    let new = if amounts.new_fit_minutes > 0.0 {
-        IndicatorReasonNew::Short {
+    // New cards that fit are short of the minimum whatever the intake is said to be; the reading admits none without them.
+    let new = match amounts.new_intake {
+        _ if amounts.new_fit_minutes > 0.0 => IndicatorReasonNew::Short {
             minutes: amounts.new_fit_minutes,
-        }
-    } else {
-        match amounts.new_intake {
-            // Admitted with none fitting: every new card unseen is inside its re-show gap.
-            IndicatorNewIntake::NoneUnseen | IndicatorNewIntake::Admitted => {
-                IndicatorReasonNew::NoneUnseen
-            }
-            IndicatorNewIntake::TargetZero => IndicatorReasonNew::TargetZero,
-            IndicatorNewIntake::TargetUsed { admits_at_ms } => {
-                IndicatorReasonNew::TargetUsed { admits_at_ms }
-            }
+        },
+        IndicatorNewIntake::Admitted => IndicatorReasonNew::Short { minutes: 0.0 },
+        IndicatorNewIntake::NoneUnseen => IndicatorReasonNew::NoneUnseen,
+        IndicatorNewIntake::TargetZero => IndicatorReasonNew::TargetZero,
+        IndicatorNewIntake::TargetUsed { admits_at_ms } => {
+            IndicatorReasonNew::TargetUsed { admits_at_ms }
         }
     };
     let Some(early) = amounts.early else {
@@ -1005,6 +1040,7 @@ pub fn indicator_read(input: &IndicatorInput) -> Result<Indicator, IndicatorErro
     let amounts = IndicatorAmounts {
         memory_saving_minutes,
         urgent_minutes,
+        urgent_judged: urgent_cutoff.is_some(),
         new_fit_minutes: new_fit_cards as f64 * SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES,
         early: match &efficiency {
             IndicatorEfficiency::Ready(efficient) => Some(efficient.early(&input.settings)),

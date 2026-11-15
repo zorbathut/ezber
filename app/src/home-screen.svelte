@@ -2,6 +2,7 @@
 import type { AppModel } from "./app-model.svelte";
 import {
   cardsText,
+  homeIntakeText,
   homeNewCardOffered,
   homeNotices,
   INDICATOR_NOTE,
@@ -12,7 +13,6 @@ import {
   indicatorLines,
   indicatorReasonText,
   indicatorUnfinishedText,
-  intakeText,
   lossAgainstText,
   modelChoiceText,
   modelComparisonText,
@@ -125,7 +125,7 @@ function count(value: number | undefined): string {
     {:else}
       {@const outlook = status.outlook}
       {@const indicator = outlook.indicator}
-      {@const intake = intakeText(outlook.intake, outlook.new_available, nowMs)}
+      {@const intake = homeIntakeText(outlook, nowMs)}
       <p class="level" data-indicator-level={indicator.level}><strong>{indicatorHeadline(indicator)}</strong></p>
       <p class="reason" data-indicator-reason={indicator.reason.kind}>{indicatorReasonText(indicator.reason, nowMs)}</p>
       {#if indicator.unfinished !== undefined}

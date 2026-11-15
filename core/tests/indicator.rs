@@ -444,6 +444,7 @@ fn each_level_boundary_falls_where_the_rule_says() {
             &IndicatorAmounts {
                 memory_saving_minutes,
                 urgent_minutes,
+                urgent_judged: true,
                 new_fit_minutes,
                 early: None,
                 new_intake: IndicatorNewIntake::Admitted,
@@ -628,6 +629,7 @@ fn held_waiting_and_new_cards_count_for_nothing_but_are_held_in_memory() {
         IndicatorAmounts {
             memory_saving_minutes: 0.0,
             urgent_minutes: 0.0,
+            urgent_judged: true,
             new_fit_minutes: 0.0,
             early: None,
             new_intake: IndicatorNewIntake::Admitted,
@@ -777,6 +779,19 @@ fn new_cards_count_only_when_the_intake_admits_them() {
     let held = read(&model, &survey, &[], minute_each(), known(1.0));
     assert_eq!((held.new_fit_cards, held.amounts.new_fit_minutes), (0, 0.0));
     assert_eq!(held.level, IndicatorLevel::BelowGood);
+}
+
+#[test]
+fn urgency_is_judged_exactly_when_the_reference_rate_is_known() {
+    let model = model();
+    let survey = survey(vec![], vec![]);
+    let judged = |reference| {
+        read(&model, &survey, &[], minute_each(), reference)
+            .amounts
+            .urgent_judged
+    };
+    assert!(judged(known(1.0)));
+    assert!(!judged(unknown(3)));
 }
 
 #[test]
@@ -1716,6 +1731,7 @@ fn level_early(
         &IndicatorAmounts {
             memory_saving_minutes: memory_saving,
             urgent_minutes: 0.0,
+            urgent_judged: true,
             new_fit_minutes: 0.0,
             early: Some(IndicatorEarly {
                 good: band(0.9, good),
@@ -1988,6 +2004,7 @@ fn level_under(
         &IndicatorAmounts {
             memory_saving_minutes: memory_saving,
             urgent_minutes: urgent,
+            urgent_judged: true,
             new_fit_minutes: new_fit,
             early: early.map(|[good, fair, low]| IndicatorEarly {
                 good: band(0.9, good),

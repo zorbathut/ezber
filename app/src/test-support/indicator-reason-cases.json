@@ -1,0 +1,637 @@
+{
+  "_about": "Why the indicator's level is what it is, as the command-line tool (cli/src/main.rs) and Home (app/src/home-model.ts) both word it: each reason, as the app sends it, and the text both must give. `{time}` stands for the reason's `admits_at_ms` in each one's own time format.",
+  "cases": [
+    {
+      "name": "work now, urgent",
+      "reason": {
+        "kind": "work-now",
+        "urgent": true,
+        "urgent_minutes": 1.4,
+        "urgent_minutes_min": 1,
+        "over_maximum": false,
+        "due_minutes": 3,
+        "maximum_minutes": 30
+      },
+      "text": "Because 1.4 minutes of due work is urgent."
+    },
+    {
+      "name": "work now, over the maximum",
+      "reason": {
+        "kind": "work-now",
+        "urgent": false,
+        "urgent_minutes": 0,
+        "urgent_minutes_min": 1,
+        "over_maximum": true,
+        "due_minutes": 34,
+        "maximum_minutes": 30
+      },
+      "text": "Because 34.0 minutes of due work is waiting, over your 30-minute maximum."
+    },
+    {
+      "name": "work now, both",
+      "reason": {
+        "kind": "work-now",
+        "urgent": true,
+        "urgent_minutes": 1.4,
+        "urgent_minutes_min": 1,
+        "over_maximum": true,
+        "due_minutes": 34,
+        "maximum_minutes": 30
+      },
+      "text": "Because 1.4 minutes of due work is urgent and 34.0 minutes is waiting, over your 30-minute maximum."
+    },
+    {
+      "name": "good, due",
+      "reason": {
+        "kind": "good-time",
+        "minimum": "setting",
+        "minimum_minutes": 2,
+        "due": {
+          "due_minutes": 2.4,
+          "cutoff": 0.9,
+          "early_minutes": 0,
+          "total_minutes": 2.4
+        },
+        "urgent_judged": true,
+        "urgent_minutes": 0,
+        "urgent_minutes_min": 1,
+        "due_minutes": 2.4,
+        "maximum_minutes": 30
+      },
+      "text": "Because 2.4 minutes of due work is waiting, enough for your 2-minute minimum. Not higher: no due work counts as urgent, and the 2.4 minutes waiting is not over your 30-minute maximum."
+    },
+    {
+      "name": "good, due, a half rounded up",
+      "reason": {
+        "kind": "good-time",
+        "minimum": "setting",
+        "minimum_minutes": 2,
+        "due": {
+          "due_minutes": 3.25,
+          "cutoff": 0.9,
+          "early_minutes": 0,
+          "total_minutes": 3.25
+        },
+        "urgent_judged": true,
+        "urgent_minutes": 0,
+        "urgent_minutes_min": 1,
+        "due_minutes": 3.25,
+        "maximum_minutes": 30
+      },
+      "text": "Because 3.3 minutes of due work is waiting, enough for your 2-minute minimum. Not higher: no due work counts as urgent, and the 3.3 minutes waiting is not over your 30-minute maximum."
+    },
+    {
+      "name": "good, due, some urgent",
+      "reason": {
+        "kind": "good-time",
+        "minimum": "setting",
+        "minimum_minutes": 2,
+        "due": {
+          "due_minutes": 2.4,
+          "cutoff": 0.9,
+          "early_minutes": 0,
+          "total_minutes": 2.4
+        },
+        "urgent_judged": true,
+        "urgent_minutes": 0.4,
+        "urgent_minutes_min": 1,
+        "due_minutes": 2.4,
+        "maximum_minutes": 30
+      },
+      "text": "Because 2.4 minutes of due work is waiting, enough for your 2-minute minimum. Not higher: only 0.4 minutes of due work is urgent, and the 2.4 minutes waiting is not over your 30-minute maximum."
+    },
+    {
+      "name": "good, due, urgent just under a minute",
+      "reason": {
+        "kind": "good-time",
+        "minimum": "setting",
+        "minimum_minutes": 2,
+        "due": {
+          "due_minutes": 2.4,
+          "cutoff": 0.9,
+          "early_minutes": 0,
+          "total_minutes": 2.4
+        },
+        "urgent_judged": true,
+        "urgent_minutes": 0.97,
+        "urgent_minutes_min": 1,
+        "due_minutes": 2.4,
+        "maximum_minutes": 30
+      },
+      "text": "Because 2.4 minutes of due work is waiting, enough for your 2-minute minimum. Not higher: only 0.97 minutes of due work is urgent, and the 2.4 minutes waiting is not over your 30-minute maximum."
+    },
+    {
+      "name": "good, due, urgency not judged",
+      "reason": {
+        "kind": "good-time",
+        "minimum": "setting",
+        "minimum_minutes": 2,
+        "due": {
+          "due_minutes": 2.4,
+          "cutoff": 0.9,
+          "early_minutes": 0,
+          "total_minutes": 2.4
+        },
+        "urgent_judged": false,
+        "urgent_minutes": 0,
+        "urgent_minutes_min": 1,
+        "due_minutes": 2.4,
+        "maximum_minutes": 30
+      },
+      "text": "Because 2.4 minutes of due work is waiting, enough for your 2-minute minimum. Not higher: urgency cannot be judged yet, and the 2.4 minutes waiting is not over your 30-minute maximum."
+    },
+    {
+      "name": "good, due and early",
+      "reason": {
+        "kind": "good-time",
+        "minimum": "setting",
+        "minimum_minutes": 2,
+        "due": {
+          "due_minutes": 0.5,
+          "cutoff": 0.9,
+          "early_minutes": 1.8,
+          "total_minutes": 2.3
+        },
+        "urgent_judged": true,
+        "urgent_minutes": 0,
+        "urgent_minutes_min": 1,
+        "due_minutes": 0.5,
+        "maximum_minutes": 30
+      },
+      "text": "Because 0.5 minutes of due work and 1.8 minutes of early reviews worth at least 90% of a normal review are waiting, 2.3 minutes together, enough for your 2-minute minimum. Not higher: no due work counts as urgent, and the 0.5 minutes waiting is not over your 30-minute maximum."
+    },
+    {
+      "name": "good, early at a cut-off of 0.895",
+      "reason": {
+        "kind": "good-time",
+        "minimum": "setting",
+        "minimum_minutes": 2,
+        "due": {
+          "due_minutes": 0,
+          "cutoff": 0.895,
+          "early_minutes": 2.3,
+          "total_minutes": 2.3
+        },
+        "urgent_judged": true,
+        "urgent_minutes": 0,
+        "urgent_minutes_min": 1,
+        "due_minutes": 0,
+        "maximum_minutes": 30
+      },
+      "text": "Because 2.3 minutes of early reviews worth at least 89.5% of a normal review are waiting, enough for your 2-minute minimum. Not higher: there is no due work."
+    },
+    {
+      "name": "good, new",
+      "reason": {
+        "kind": "good-time",
+        "minimum": "setting",
+        "minimum_minutes": 2,
+        "new_minutes": 2.5,
+        "urgent_judged": true,
+        "urgent_minutes": 0,
+        "urgent_minutes_min": 1,
+        "due_minutes": 0,
+        "maximum_minutes": 30
+      },
+      "text": "Because new cards worth 2.5 minutes fit today's target, enough for your 2-minute minimum. Not higher: there is no due work."
+    },
+    {
+      "name": "good, new, some due",
+      "reason": {
+        "kind": "good-time",
+        "minimum": "setting",
+        "minimum_minutes": 2,
+        "new_minutes": 2.5,
+        "urgent_judged": true,
+        "urgent_minutes": 0,
+        "urgent_minutes_min": 1,
+        "due_minutes": 0.5,
+        "maximum_minutes": 30
+      },
+      "text": "Because new cards worth 2.5 minutes fit today's target, enough for your 2-minute minimum. Not higher: no due work counts as urgent, and the 0.5 minutes waiting is not over your 30-minute maximum."
+    },
+    {
+      "name": "good, both",
+      "reason": {
+        "kind": "good-time",
+        "minimum": "setting",
+        "minimum_minutes": 2,
+        "due": {
+          "due_minutes": 2.4,
+          "cutoff": 0.9,
+          "early_minutes": 0,
+          "total_minutes": 2.4
+        },
+        "new_minutes": 2.5,
+        "urgent_judged": true,
+        "urgent_minutes": 0,
+        "urgent_minutes_min": 1,
+        "due_minutes": 2.4,
+        "maximum_minutes": 30
+      },
+      "text": "Because 2.4 minutes of due work is waiting, and new cards worth 2.5 minutes fit today's target, each enough for your 2-minute minimum. Not higher: no due work counts as urgent, and the 2.4 minutes waiting is not over your 30-minute maximum."
+    },
+    {
+      "name": "good, reviewing",
+      "reason": {
+        "kind": "good-time",
+        "minimum": "zero",
+        "minimum_minutes": 0,
+        "due": {
+          "due_minutes": 0.1,
+          "cutoff": 0.9,
+          "early_minutes": 0,
+          "total_minutes": 0.1
+        },
+        "urgent_judged": true,
+        "urgent_minutes": 0,
+        "urgent_minutes_min": 1,
+        "due_minutes": 0.1,
+        "maximum_minutes": 30
+      },
+      "text": "Because 0.1 minutes of due work is left. Not higher: no due work counts as urgent, and the 0.1 minutes left is not over your 30-minute maximum."
+    },
+    {
+      "name": "take it or leave it",
+      "reason": {
+        "kind": "take-it-or-leave-it",
+        "minimum": "setting",
+        "minimum_minutes": 2,
+        "reached": {
+          "due_minutes": 0.2,
+          "cutoff": 0.7,
+          "early_minutes": 2,
+          "total_minutes": 2.2
+        },
+        "short": {
+          "due_minutes": 0.2,
+          "cutoff": 0.9,
+          "early_minutes": 0,
+          "total_minutes": 0.2
+        },
+        "new": {
+          "kind": "target-used",
+          "admits_at_ms": 1800000000000
+        }
+      },
+      "text": "Only 0.2 minutes of due work is waiting; your minimum is 2 minutes. Early reviews worth at least 70% of a normal review bring it to 2.2 minutes; at 90% it stays at 0.2 minutes. No new cards come by themselves: today's target is used until {time}."
+    },
+    {
+      "name": "time to burn, the owner's store",
+      "reason": {
+        "kind": "time-to-burn",
+        "minimum": "setting",
+        "minimum_minutes": 2,
+        "reached": {
+          "due_minutes": 0.4,
+          "cutoff": 0.4,
+          "early_minutes": 9.6,
+          "total_minutes": 10.0
+        },
+        "short": {
+          "due_minutes": 0.4,
+          "cutoff": 0.7,
+          "early_minutes": 0,
+          "total_minutes": 0.4
+        },
+        "new": {
+          "kind": "none-unseen"
+        },
+        "guessable": {
+          "minutes": 2.8,
+          "raise": {
+            "level": "good-time",
+            "cutoff": 0.9,
+            "minutes": 1.97
+          }
+        }
+      },
+      "text": "Only 0.4 minutes of due work is waiting; your minimum is 2 minutes. Early reviews worth at least 40% of a normal review bring it to 10.0 minutes; at 70% it stays at 0.4 minutes. Not counted: 2.8 minutes of early reviews worth at least 70% of a normal review on cards that could be answered by guessing; 2.0 minutes of them are worth at least 90%, and with those this would be \"This is a good time to work\". No new cards: no unseen card is on offer."
+    },
+    {
+      "name": "time to burn, fair short",
+      "reason": {
+        "kind": "time-to-burn",
+        "minimum": "setting",
+        "minimum_minutes": 2,
+        "reached": {
+          "due_minutes": 0.2,
+          "cutoff": 0.4,
+          "early_minutes": 9.6,
+          "total_minutes": 9.799999999999999
+        },
+        "short": {
+          "due_minutes": 0.2,
+          "cutoff": 0.7,
+          "early_minutes": 1,
+          "total_minutes": 1.2
+        },
+        "new": {
+          "kind": "target-used",
+          "admits_at_ms": 1800000000000
+        }
+      },
+      "text": "Only 0.2 minutes of due work is waiting; your minimum is 2 minutes. Early reviews worth at least 40% of a normal review bring it to 9.8 minutes; at 70% it comes only to 1.2 minutes. No new cards come by themselves: today's target is used until {time}."
+    },
+    {
+      "name": "time to burn, no due",
+      "reason": {
+        "kind": "time-to-burn",
+        "minimum": "setting",
+        "minimum_minutes": 2,
+        "reached": {
+          "due_minutes": 0,
+          "cutoff": 0.4,
+          "early_minutes": 9.6,
+          "total_minutes": 9.6
+        },
+        "short": {
+          "due_minutes": 0,
+          "cutoff": 0.7,
+          "early_minutes": 1,
+          "total_minutes": 1
+        },
+        "new": {
+          "kind": "target-used",
+          "admits_at_ms": 1800000000000
+        }
+      },
+      "text": "No due work is waiting; your minimum is 2 minutes. Early reviews worth at least 40% of a normal review come to 9.6 minutes; at 70% they come only to 1.0 minute. No new cards come by themselves: today's target is used until {time}."
+    },
+    {
+      "name": "time to burn, guessable raising it at the cut-off that fell short",
+      "reason": {
+        "kind": "time-to-burn",
+        "minimum": "setting",
+        "minimum_minutes": 2,
+        "reached": {
+          "due_minutes": 0.2,
+          "cutoff": 0.4,
+          "early_minutes": 9.6,
+          "total_minutes": 9.799999999999999
+        },
+        "short": {
+          "due_minutes": 0.2,
+          "cutoff": 0.7,
+          "early_minutes": 0,
+          "total_minutes": 0.2
+        },
+        "new": {
+          "kind": "target-used",
+          "admits_at_ms": 1800000000000
+        },
+        "guessable": {
+          "minutes": 1.9,
+          "raise": {
+            "level": "take-it-or-leave-it",
+            "cutoff": 0.7,
+            "minutes": 1.9
+          }
+        }
+      },
+      "text": "Only 0.2 minutes of due work is waiting; your minimum is 2 minutes. Early reviews worth at least 40% of a normal review bring it to 9.8 minutes; at 70% it stays at 0.2 minutes. Not counted: 1.9 minutes of early reviews worth at least 70% of a normal review on cards that could be answered by guessing; with them this would be \"Take it or leave it\". No new cards come by themselves: today's target is used until {time}."
+    },
+    {
+      "name": "time to burn, guessable left out",
+      "reason": {
+        "kind": "time-to-burn",
+        "minimum": "setting",
+        "minimum_minutes": 2,
+        "reached": {
+          "due_minutes": 0.2,
+          "cutoff": 0.4,
+          "early_minutes": 9.6,
+          "total_minutes": 9.799999999999999
+        },
+        "short": {
+          "due_minutes": 0.2,
+          "cutoff": 0.7,
+          "early_minutes": 0,
+          "total_minutes": 0.2
+        },
+        "new": {
+          "kind": "target-used",
+          "admits_at_ms": 1800000000000
+        },
+        "guessable": {
+          "minutes": 0.5
+        }
+      },
+      "text": "Only 0.2 minutes of due work is waiting; your minimum is 2 minutes. Early reviews worth at least 40% of a normal review bring it to 9.8 minutes; at 70% it stays at 0.2 minutes. Not counted: 0.5 minutes of early reviews worth at least 70% of a normal review on cards that could be answered by guessing. No new cards come by themselves: today's target is used until {time}."
+    },
+    {
+      "name": "time to burn, reviewing",
+      "reason": {
+        "kind": "time-to-burn",
+        "minimum": "zero",
+        "minimum_minutes": 0,
+        "reached": {
+          "due_minutes": 0,
+          "cutoff": 0.4,
+          "early_minutes": 9.6,
+          "total_minutes": 9.6
+        },
+        "short": {
+          "due_minutes": 0,
+          "cutoff": 0.7,
+          "early_minutes": 0,
+          "total_minutes": 0
+        },
+        "new": {
+          "kind": "none-unseen"
+        }
+      },
+      "text": "No due work is left. Early reviews worth at least 40% of a normal review come to 9.6 minutes; at 70% none count. No new cards: no unseen card is on offer."
+    },
+    {
+      "name": "stop",
+      "reason": {
+        "kind": "stop",
+        "minimum": "setting",
+        "minimum_minutes": 2,
+        "short": {
+          "due_minutes": 0.5,
+          "cutoff": 0.4,
+          "early_minutes": 0.7,
+          "total_minutes": 1.2
+        },
+        "new": {
+          "kind": "target-zero"
+        }
+      },
+      "text": "Only 0.5 minutes of due work is waiting; your minimum is 2 minutes. Early reviews worth at least 40% of a normal review bring it only to 1.2 minutes. No new cards come by themselves: your daily target is 0."
+    },
+    {
+      "name": "stop, nothing",
+      "reason": {
+        "kind": "stop",
+        "minimum": "setting",
+        "minimum_minutes": 2,
+        "short": {
+          "due_minutes": 0,
+          "cutoff": 0.4,
+          "early_minutes": 0,
+          "total_minutes": 0
+        },
+        "new": {
+          "kind": "none-unseen"
+        }
+      },
+      "text": "No due work is waiting; your minimum is 2 minutes. No early review worth at least 40% of a normal review counts. No new cards: no unseen card is on offer."
+    },
+    {
+      "name": "stop, a cut-off of 0.125",
+      "reason": {
+        "kind": "stop",
+        "minimum": "setting",
+        "minimum_minutes": 2,
+        "short": {
+          "due_minutes": 0,
+          "cutoff": 0.125,
+          "early_minutes": 0.4,
+          "total_minutes": 0.4
+        },
+        "new": {
+          "kind": "none-unseen"
+        }
+      },
+      "text": "No due work is waiting; your minimum is 2 minutes. Early reviews worth at least 12.5% of a normal review come only to 0.4 minutes. No new cards: no unseen card is on offer."
+    },
+    {
+      "name": "stop, just short of the minimum",
+      "reason": {
+        "kind": "stop",
+        "minimum": "setting",
+        "minimum_minutes": 2,
+        "short": {
+          "due_minutes": 1.2,
+          "cutoff": 0.4,
+          "early_minutes": 0.79,
+          "total_minutes": 1.99
+        },
+        "new": {
+          "kind": "none-unseen"
+        }
+      },
+      "text": "Only 1.2 minutes of due work is waiting; your minimum is 2 minutes. Early reviews worth at least 40% of a normal review bring it only to 1.99 minutes. No new cards: no unseen card is on offer."
+    },
+    {
+      "name": "stop, reviewing, guessable left out",
+      "reason": {
+        "kind": "stop",
+        "minimum": "zero",
+        "minimum_minutes": 0,
+        "short": {
+          "due_minutes": 0,
+          "cutoff": 0.4,
+          "early_minutes": 0,
+          "total_minutes": 0
+        },
+        "new": {
+          "kind": "none-unseen"
+        },
+        "guessable": {
+          "minutes": 1.2,
+          "raise": {
+            "level": "time-to-burn",
+            "cutoff": 0.4,
+            "minutes": 1.2
+          }
+        }
+      },
+      "text": "No due work is left. No early review worth at least 40% of a normal review counts. Not counted: 1.2 minutes of early reviews worth at least 40% of a normal review on cards that could be answered by guessing; with them this would be \"If you have time to burn\". No new cards: no unseen card is on offer."
+    },
+    {
+      "name": "below good, new cards short",
+      "reason": {
+        "kind": "below-good",
+        "minimum": "setting",
+        "minimum_minutes": 2,
+        "short": {
+          "due_minutes": 1.5,
+          "cutoff": 0.9,
+          "early_minutes": 0,
+          "total_minutes": 1.5
+        },
+        "new": {
+          "kind": "short",
+          "minutes": 1.5
+        }
+      },
+      "text": "Only 1.5 minutes of due work is waiting; your minimum is 2 minutes. Which of the three lower levels this is cannot be told until the efficiency estimate is ready. New cards that fit today's target come to only 1.5 minutes, short of your 2-minute minimum."
+    },
+    {
+      "name": "below good, no new card fits",
+      "reason": {
+        "kind": "below-good",
+        "minimum": "setting",
+        "minimum_minutes": 2,
+        "short": {
+          "due_minutes": 1.5,
+          "cutoff": 0.9,
+          "early_minutes": 0,
+          "total_minutes": 1.5
+        },
+        "new": {
+          "kind": "short",
+          "minutes": 0
+        }
+      },
+      "text": "Only 1.5 minutes of due work is waiting; your minimum is 2 minutes. Which of the three lower levels this is cannot be told until the efficiency estimate is ready. No new card fits today's target."
+    },
+    {
+      "name": "below good, no room",
+      "reason": {
+        "kind": "below-good",
+        "minimum": "setting",
+        "minimum_minutes": 2,
+        "short": {
+          "due_minutes": 1.5,
+          "cutoff": 0.9,
+          "early_minutes": 0,
+          "total_minutes": 1.5
+        },
+        "new": {
+          "kind": "target-used"
+        }
+      },
+      "text": "Only 1.5 minutes of due work is waiting; your minimum is 2 minutes. Which of the three lower levels this is cannot be told until the efficiency estimate is ready. No new cards come by themselves: today's target leaves no room for one."
+    },
+    {
+      "name": "below good, a little due work",
+      "reason": {
+        "kind": "below-good",
+        "minimum": "setting",
+        "minimum_minutes": 2,
+        "short": {
+          "due_minutes": 0.01,
+          "cutoff": 0.9,
+          "early_minutes": 0,
+          "total_minutes": 0.01
+        },
+        "new": {
+          "kind": "none-unseen"
+        }
+      },
+      "text": "Only 0.01 minutes of due work is waiting; your minimum is 2 minutes. Which of the three lower levels this is cannot be told until the efficiency estimate is ready. No new cards: no unseen card is on offer."
+    },
+    {
+      "name": "below good, reviewing",
+      "reason": {
+        "kind": "below-good",
+        "minimum": "zero",
+        "minimum_minutes": 0,
+        "short": {
+          "due_minutes": 0,
+          "cutoff": 0.9,
+          "early_minutes": 0,
+          "total_minutes": 0
+        },
+        "new": {
+          "kind": "none-unseen"
+        }
+      },
+      "text": "No due work is left. Which of the three lower levels this is cannot be told until the efficiency estimate is ready. No new cards: no unseen card is on offer."
+    }
+  ]
+}

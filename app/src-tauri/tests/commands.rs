@@ -1580,6 +1580,8 @@ fn below_a_good_time_the_scheduler_s_own_pick_puts_a_card_up_and_says_what_is_on
         minimum_minutes: 0.0,
         due: Some(short.clone()),
         new_minutes: Some(home.new_fit_minutes),
+        // Too few cards for a reference rate.
+        urgent_judged: false,
         urgent_minutes: 0.0,
         urgent_minutes_min: 1.0,
         due_minutes: home.memory_saving_minutes,

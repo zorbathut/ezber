@@ -24,8 +24,8 @@ use ezber_core::history::{Grade, HISTORY_LAPSE_GAP_MIN_MS};
 use ezber_core::indicator::{
     INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_CARDS_MIN, INDICATOR_REFERENCE_COLLECTION_MIN,
     INDICATOR_URGENT_MINUTES_MIN, Indicator, IndicatorEfficiency, IndicatorLevel, IndicatorMinimum,
-    IndicatorReason, IndicatorReasonNew, IndicatorReasonSum, IndicatorReference,
-    IndicatorReferenceKind, IndicatorReferenceUnknown, IndicatorUnfinished,
+    IndicatorReason, IndicatorReasonGuessable, IndicatorReasonNew, IndicatorReasonSum,
+    IndicatorReference, IndicatorReferenceKind, IndicatorReferenceUnknown, IndicatorUnfinished,
     indicator_urgent_cutoff,
 };
 use ezber_core::model::{
@@ -1688,85 +1688,180 @@ fn minutes_beside_text(minutes: f64, limit: f64) -> String {
     format!("{shown} {unit}")
 }
 
-/// What an efficiency cut-off means, in plain words.
-fn worth_text(cutoff: f64) -> String {
-    format!("worth at least {} of a normal review", percent_text(cutoff))
+/// An efficiency cut-off as a percentage, with as many decimals as it takes (up to three) to say it exactly, and otherwise cut down, never rounded up past its value: 0.9 is 90%, 0.895 is 89.5%. The front end's `cutoffPercentText` is the same rule.
+fn cutoff_percent_text(cutoff: f64) -> String {
+    let percent = 100.0 * cutoff;
+    for places in 0..=2 {
+        let text = figure_fixed(percent, places);
+        if (text.parse::<f64>().expect("a formatted number parses") - percent).abs() < 1e-9 {
+            return format!("{text}%");
+        }
+    }
+    format!("{:.3}%", (percent * 1000.0).floor() / 1000.0)
 }
 
-/// The first part of the reason below a good time: the due work, and the early work at `short`'s cut-off when `estimated`, short of the minimum in force, or, while reviewing, none left.
-fn indicator_reason_short_text(
-    short: &IndicatorReasonSum,
-    estimated: bool,
+/// What an efficiency cut-off means, in plain words.
+fn worth_text(cutoff: f64) -> String {
+    format!(
+        "worth at least {} of a normal review",
+        cutoff_percent_text(cutoff)
+    )
+}
+
+/// A whole number of minutes, or not, as the setting is written, with its unit.
+fn minimum_text(minutes: f64) -> String {
+    format!(
+        "{minutes} {}",
+        if minutes == 1.0 { "minute" } else { "minutes" }
+    )
+}
+
+/// Why new cards come by themselves no more: the one wording of each state of the intake that holds them back, which Home's line on the intake shares.
+fn intake_held_text(held: &IndicatorReasonNew) -> Option<String> {
+    match *held {
+        IndicatorReasonNew::TargetZero => Some("your daily target is 0".to_string()),
+        IndicatorReasonNew::TargetUsed {
+            admits_at_ms: Some(at_ms),
+        } => Some(format!("today's target is used until {}", time_text(at_ms))),
+        IndicatorReasonNew::TargetUsed { admits_at_ms: None } => {
+            Some("today's target leaves no room for one".to_string())
+        }
+        IndicatorReasonNew::NoneUnseen | IndicatorReasonNew::Short { .. } => None,
+    }
+}
+
+/// The sentence on new cards below a good time: why they do not make one.
+fn indicator_reason_new_text(
+    new: &IndicatorReasonNew,
     minimum: IndicatorMinimum,
     minimum_minutes: f64,
 ) -> String {
-    let due = minutes_beside_text(short.due_minutes, minimum_minutes);
-    let early = minutes_beside_text(short.early_minutes, minimum_minutes);
-    let total = minutes_beside_text(short.total_minutes, minimum_minutes);
-    let short_of = format!("short of your {minimum_minutes}-minute minimum");
-    let worth = worth_text(short.cutoff);
-    match (minimum, estimated) {
-        (IndicatorMinimum::Zero, false) => "No due work is left".to_string(),
-        (IndicatorMinimum::Zero, true) => {
-            format!("No due work is left, nor any early review {worth}")
-        }
-        (IndicatorMinimum::Setting, false) if short.due_minutes == 0.0 => {
-            "No due work is waiting".to_string()
-        }
-        (IndicatorMinimum::Setting, false) => {
-            format!("Only {due} of due work is waiting, {short_of}")
-        }
-        (IndicatorMinimum::Setting, true) => {
-            match (short.due_minutes == 0.0, short.early_minutes == 0.0) {
-                (true, true) => format!("No due work is waiting, and no early review is {worth}"),
-                (false, true) => format!(
-                    "Only {due} of due work is waiting, {short_of}, and early reviews {worth} add nothing"
-                ),
-                (true, false) => format!(
-                    "No due work is waiting, and early reviews {worth} come to only {early}, {short_of}"
-                ),
-                (false, false) => format!(
-                    "Only {due} of due work is waiting, and early reviews {worth} bring it only to {total}, {short_of}"
-                ),
-            }
-        }
+    if let Some(held) = intake_held_text(new) {
+        return format!("No new cards come by themselves: {held}.");
     }
-}
-
-/// The second sentence of the reason below a good time: why new cards do not make one, and the level counting the guessable kind would give, when higher.
-fn indicator_reason_below_text(
-    new: &IndicatorReasonNew,
-    guessable: Option<IndicatorLevel>,
-    minimum_minutes: f64,
-) -> String {
-    let new = match *new {
-        IndicatorReasonNew::NoneUnseen => "No new cards: no unseen card is on offer".to_string(),
-        IndicatorReasonNew::TargetZero => "No new cards: your daily target is 0".to_string(),
-        IndicatorReasonNew::TargetUsed {
-            admits_at_ms: Some(at_ms),
-        } => format!(
-            "No new cards: today's target is used until {}",
-            time_text(at_ms)
-        ),
-        IndicatorReasonNew::TargetUsed { admits_at_ms: None } => {
-            "No new cards: today's target leaves no room for one".to_string()
+    match (*new, minimum) {
+        (IndicatorReasonNew::Short { minutes: 0.0 }, _) => {
+            "No new card fits today's target.".to_string()
         }
-        IndicatorReasonNew::Short { minutes } => format!(
-            "New cards that fit today's target come to only {}",
+        (IndicatorReasonNew::Short { minutes }, IndicatorMinimum::Setting) => format!(
+            "New cards that fit today's target come to only {}, short of your {minimum_minutes}-minute minimum.",
             minutes_beside_text(minutes, minimum_minutes)
         ),
-    };
-    match guessable {
-        Some(level) => format!(
-            "{new}; counting cards that could be answered by guessing would make it \"{}\".",
-            level_text(level)
+        (IndicatorReasonNew::Short { minutes }, IndicatorMinimum::Zero) => format!(
+            "New cards that fit today's target come to {}.",
+            minutes_beside_text(minutes, minimum_minutes)
         ),
-        None => format!("{new}."),
+        (IndicatorReasonNew::NoneUnseen, _) => {
+            "No new cards: no unseen card is on offer.".to_string()
+        }
+        (IndicatorReasonNew::TargetZero | IndicatorReasonNew::TargetUsed { .. }, _) => {
+            unreachable!("held back by the intake, said above")
+        }
     }
 }
 
-/// Why the level is what it is, and what kept it from the next one up, in at most two sentences.
+/// The sentence on the guessable kind left out at `short_cutoff`, and the level counting it would give, when higher; nothing when none is left out.
+fn indicator_reason_guessable_text(
+    guessable: Option<IndicatorReasonGuessable>,
+    short_cutoff: f64,
+) -> Option<String> {
+    let guessable = guessable?;
+    let left_out = format!(
+        "Not counted: {} of early reviews {} on cards that could be answered by guessing",
+        minutes_beside_text(guessable.minutes, 0.0),
+        worth_text(short_cutoff)
+    );
+    Some(match guessable.raise {
+        None => format!("{left_out}."),
+        Some(raise) if raise.cutoff == short_cutoff => format!(
+            "{left_out}; with them this would be \"{}\".",
+            level_text(raise.level)
+        ),
+        Some(raise) => format!(
+            "{left_out}; {} of them are worth at least {}, and with those this would be \"{}\".",
+            minutes_beside_text(raise.minutes, 0.0),
+            cutoff_percent_text(raise.cutoff),
+            level_text(raise.level)
+        ),
+    })
+}
+
+/// The early work below a good time: what the cut-off carrying the level brings the due work to (`reached`, for 3 and 2), and what the cut-off above it does (`short`).
+fn indicator_reason_early_text(
+    reached: Option<&IndicatorReasonSum>,
+    short: &IndicatorReasonSum,
+    minimum_minutes: f64,
+) -> String {
+    let at = |minutes| minutes_beside_text(minutes, minimum_minutes);
+    let due = short.due_minutes > 0.0;
+    match reached {
+        Some(reached) => {
+            let reached_text = format!(
+                "Early reviews {} {} {}",
+                worth_text(reached.cutoff),
+                if due { "bring it to" } else { "come to" },
+                at(reached.total_minutes)
+            );
+            let cutoff = cutoff_percent_text(short.cutoff);
+            let short_text = match (short.early_minutes == 0.0, due) {
+                (true, true) => format!("at {cutoff} it stays at {}", at(short.due_minutes)),
+                (true, false) => format!("at {cutoff} none count"),
+                (false, true) => {
+                    format!("at {cutoff} it comes only to {}", at(short.total_minutes))
+                }
+                (false, false) => {
+                    format!("at {cutoff} they come only to {}", at(short.total_minutes))
+                }
+            };
+            format!("{reached_text}; {short_text}.")
+        }
+        None if short.early_minutes == 0.0 => {
+            format!("No early review {} counts.", worth_text(short.cutoff))
+        }
+        None => format!(
+            "Early reviews {} {} {}.",
+            worth_text(short.cutoff),
+            if due {
+                "bring it only to"
+            } else {
+                "come only to"
+            },
+            at(short.total_minutes)
+        ),
+    }
+}
+
+/// Why the level is what it is, and what kept it from the next one up. Below a good time, a sentence each: the due work against the minimum; the early work; the guessable kind left out, when there is any; new cards.
 fn indicator_reason_text(reason: &IndicatorReason) -> String {
+    let below = |minimum: IndicatorMinimum,
+                 minimum_minutes: f64,
+                 short: &IndicatorReasonSum,
+                 early: Option<String>,
+                 guessable: Option<IndicatorReasonGuessable>,
+                 new: &IndicatorReasonNew| {
+        let due = match minimum {
+            IndicatorMinimum::Zero => "No due work is left.".to_string(),
+            IndicatorMinimum::Setting if short.due_minutes == 0.0 => format!(
+                "No due work is waiting; your minimum is {}.",
+                minimum_text(minimum_minutes)
+            ),
+            IndicatorMinimum::Setting => format!(
+                "Only {} of due work is waiting; your minimum is {}.",
+                minutes_beside_text(short.due_minutes, minimum_minutes),
+                minimum_text(minimum_minutes)
+            ),
+        };
+        [
+            Some(due),
+            early,
+            indicator_reason_guessable_text(guessable, short.cutoff),
+            Some(indicator_reason_new_text(new, minimum, minimum_minutes)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<String>>()
+        .join(" ")
+    };
     match *reason {
         IndicatorReason::WorkNow {
             urgent,
@@ -1793,6 +1888,7 @@ fn indicator_reason_text(reason: &IndicatorReason) -> String {
             minimum_minutes,
             due,
             new_minutes,
+            urgent_judged,
             urgent_minutes,
             urgent_minutes_min,
             due_minutes,
@@ -1802,8 +1898,8 @@ fn indicator_reason_text(reason: &IndicatorReason) -> String {
                 IndicatorMinimum::Setting => "waiting",
                 IndicatorMinimum::Zero => "left",
             };
+            let at = |minutes| minutes_beside_text(minutes, minimum_minutes);
             let due_door = due.map(|sum| {
-                let at = |minutes| minutes_beside_text(minutes, minimum_minutes);
                 if sum.early_minutes == 0.0 {
                     format!("{} of due work is {verb}", at(sum.due_minutes))
                 } else if sum.due_minutes == 0.0 {
@@ -1822,12 +1918,8 @@ fn indicator_reason_text(reason: &IndicatorReason) -> String {
                     )
                 }
             });
-            let new_door = new_minutes.map(|minutes| {
-                format!(
-                    "new cards worth {} fit today's target",
-                    minutes_beside_text(minutes, minimum_minutes)
-                )
-            });
+            let new_door = new_minutes
+                .map(|minutes| format!("new cards worth {} fit today's target", at(minutes)));
             let enough = |each: &str| match minimum {
                 IndicatorMinimum::Setting => {
                     format!(", {each}enough for your {minimum_minutes}-minute minimum")
@@ -1837,23 +1929,24 @@ fn indicator_reason_text(reason: &IndicatorReason) -> String {
             let because = match (due_door, new_door) {
                 (Some(due), Some(new)) => format!("Because {due}, and {new}{}", enough("each ")),
                 (Some(door), None) | (None, Some(door)) => format!("Because {door}{}", enough("")),
-                (None, None) => {
-                    unreachable!("a good time is reached through due work or new cards")
-                }
+                (None, None) => unreachable!("a good time is reached through due work or new cards"),
             };
             let not_higher = if due_minutes == 0.0 {
                 "Not higher: there is no due work.".to_string()
             } else {
-                let urgent = if urgent_minutes == 0.0 {
-                    "none of the due work counts as urgent".to_string()
+                let urgent = if !urgent_judged {
+                    "urgency cannot be judged yet".to_string()
+                } else if urgent_minutes == 0.0 {
+                    "no due work counts as urgent".to_string()
                 } else {
                     format!(
-                        "only {} of the due work is urgent",
+                        "only {} of due work is urgent",
                         minutes_beside_text(urgent_minutes, urgent_minutes_min)
                     )
                 };
                 format!(
-                    "Not higher: {urgent}, and it is not over your {maximum_minutes}-minute maximum."
+                    "Not higher: {urgent}, and the {} {verb} is not over your {maximum_minutes}-minute maximum.",
+                    minutes_beside_text(due_minutes, maximum_minutes)
                 )
             };
             format!("{because}. {not_higher}")
@@ -1873,43 +1966,40 @@ fn indicator_reason_text(reason: &IndicatorReason) -> String {
             short,
             new,
             guessable,
-        } => {
-            let cutoff = percent_text(reached.cutoff);
-            let early = minutes_beside_text(reached.early_minutes, minimum_minutes);
-            let comes = match minimum {
-                IndicatorMinimum::Setting => {
-                    format!("the level comes from {early} of early reviews worth at least {cutoff}")
-                }
-                IndicatorMinimum::Zero => {
-                    format!("{early} of early reviews worth at least {cutoff} remain")
-                }
-            };
-            format!(
-                "{}; {comes}. {}",
-                indicator_reason_short_text(&short, true, minimum, minimum_minutes),
-                indicator_reason_below_text(&new, guessable, minimum_minutes)
-            )
-        }
+        } => below(
+            minimum,
+            minimum_minutes,
+            &short,
+            Some(indicator_reason_early_text(Some(&reached), &short, minimum_minutes)),
+            guessable,
+            &new,
+        ),
         IndicatorReason::Stop {
             minimum,
             minimum_minutes,
             short,
             new,
             guessable,
-        } => format!(
-            "{}. {}",
-            indicator_reason_short_text(&short, true, minimum, minimum_minutes),
-            indicator_reason_below_text(&new, guessable, minimum_minutes)
+        } => below(
+            minimum,
+            minimum_minutes,
+            &short,
+            Some(indicator_reason_early_text(None, &short, minimum_minutes)),
+            guessable,
+            &new,
         ),
         IndicatorReason::BelowGood {
             minimum,
             minimum_minutes,
             short,
             new,
-        } => format!(
-            "{}; how far below a good time needs the efficiency estimate. {}",
-            indicator_reason_short_text(&short, false, minimum, minimum_minutes),
-            indicator_reason_below_text(&new, None, minimum_minutes)
+        } => below(
+            minimum,
+            minimum_minutes,
+            &short,
+            Some("Which of the three lower levels this is cannot be told until the efficiency estimate is ready.".to_string()),
+            None,
+            &new,
         ),
     }
 }
@@ -3256,264 +3346,153 @@ mod tests {
         assert_eq!(seconds.len(), 3);
     }
 
-    /// A reason of each case of the rule, under both minimums where the case reads both, and of each state of the new cards.
-    fn indicator_reasons() -> Vec<(&'static str, IndicatorReason)> {
-        use IndicatorMinimum::{Setting, Zero};
-        let sum = |due_minutes: f64, cutoff: f64, early_minutes: f64| IndicatorReasonSum {
-            due_minutes,
-            cutoff,
-            early_minutes,
-            total_minutes: due_minutes + early_minutes,
-        };
-        let work_now = |urgent, over_maximum| IndicatorReason::WorkNow {
-            urgent,
-            urgent_minutes: if urgent { 1.4 } else { 0.0 },
-            urgent_minutes_min: 1.0,
-            over_maximum,
-            due_minutes: if over_maximum { 34.0 } else { 3.0 },
-            maximum_minutes: 30.0,
-        };
-        let good_time = |minimum: IndicatorMinimum,
-                         due: Option<IndicatorReasonSum>,
-                         new_minutes: Option<f64>,
-                         urgent_minutes: f64| IndicatorReason::GoodTime {
-            minimum,
-            minimum_minutes: minimum.minutes(2.0),
-            due,
-            new_minutes,
-            urgent_minutes,
-            urgent_minutes_min: 1.0,
-            due_minutes: due.map_or(0.0, |due| due.due_minutes),
-            maximum_minutes: 30.0,
-        };
-        let time_to_burn = |minimum: IndicatorMinimum,
-                            reached: IndicatorReasonSum,
-                            short: IndicatorReasonSum,
-                            new: IndicatorReasonNew,
-                            guessable| IndicatorReason::TimeToBurn {
-            minimum,
-            minimum_minutes: minimum.minutes(2.0),
-            reached,
-            short,
-            new,
-            guessable,
-        };
-        let stop = |minimum: IndicatorMinimum, short, new| IndicatorReason::Stop {
-            minimum,
-            minimum_minutes: minimum.minutes(2.0),
-            short,
-            new,
-            guessable: None,
-        };
-        let below_good = |minimum: IndicatorMinimum, short, new| IndicatorReason::BelowGood {
-            minimum,
-            minimum_minutes: minimum.minutes(2.0),
-            short,
-            new,
-        };
-        let used = IndicatorReasonNew::TargetUsed {
-            admits_at_ms: Some(1_800_000_000_000),
-        };
-        vec![
-            ("work now, urgent", work_now(true, false)),
-            ("work now, over the maximum", work_now(false, true)),
-            ("work now, both", work_now(true, true)),
-            (
-                "good, due",
-                good_time(Setting, Some(sum(2.4, 0.9, 0.0)), None, 0.0),
-            ),
-            (
-                "good, due, some urgent",
-                good_time(Setting, Some(sum(2.4, 0.9, 0.0)), None, 0.4),
-            ),
-            (
-                "good, due and early",
-                good_time(Setting, Some(sum(0.5, 0.9, 1.8)), None, 0.0),
-            ),
-            (
-                "good, early",
-                good_time(Setting, Some(sum(0.0, 0.9, 2.3)), None, 0.0),
-            ),
-            ("good, new", good_time(Setting, None, Some(2.5), 0.0)),
-            (
-                "good, new, some due",
-                IndicatorReason::GoodTime {
-                    minimum: Setting,
-                    minimum_minutes: 2.0,
-                    due: None,
-                    new_minutes: Some(2.5),
-                    urgent_minutes: 0.0,
-                    urgent_minutes_min: 1.0,
-                    due_minutes: 0.5,
-                    maximum_minutes: 30.0,
-                },
-            ),
-            (
-                "good, both",
-                good_time(Setting, Some(sum(2.4, 0.9, 0.0)), Some(2.5), 0.0),
-            ),
-            (
-                "good, reviewing",
-                good_time(Zero, Some(sum(0.1, 0.9, 0.0)), None, 0.0),
-            ),
-            (
-                "take it or leave it",
-                IndicatorReason::TakeItOrLeaveIt {
-                    minimum: Setting,
-                    minimum_minutes: 2.0,
-                    reached: sum(0.2, 0.7, 2.0),
-                    short: sum(0.2, 0.9, 0.0),
-                    new: used,
-                    guessable: None,
-                },
-            ),
-            (
-                "time to burn",
-                time_to_burn(Setting, sum(0.2, 0.4, 9.6), sum(0.2, 0.7, 0.0), used, None),
-            ),
-            (
-                "time to burn, fair short",
-                time_to_burn(Setting, sum(0.2, 0.4, 9.6), sum(0.2, 0.7, 1.0), used, None),
-            ),
-            (
-                "time to burn, no due",
-                time_to_burn(Setting, sum(0.0, 0.4, 9.6), sum(0.0, 0.7, 1.0), used, None),
-            ),
-            (
-                "time to burn, guessable",
-                time_to_burn(
-                    Setting,
-                    sum(0.2, 0.4, 9.6),
-                    sum(0.2, 0.7, 0.0),
-                    used,
-                    Some(IndicatorLevel::GoodTime),
-                ),
-            ),
-            (
-                "time to burn, reviewing",
-                time_to_burn(
-                    Zero,
-                    sum(0.0, 0.4, 9.6),
-                    sum(0.0, 0.7, 0.0),
-                    IndicatorReasonNew::NoneUnseen,
-                    None,
-                ),
-            ),
-            (
-                "stop",
-                stop(Setting, sum(0.5, 0.4, 0.7), IndicatorReasonNew::TargetZero),
-            ),
-            (
-                "stop, nothing",
-                stop(Setting, sum(0.0, 0.4, 0.0), IndicatorReasonNew::NoneUnseen),
-            ),
-            (
-                "stop, reviewing",
-                stop(Zero, sum(0.0, 0.4, 0.0), IndicatorReasonNew::NoneUnseen),
-            ),
-            (
-                "below good",
-                below_good(
-                    Setting,
-                    sum(1.5, 0.9, 0.0),
-                    IndicatorReasonNew::Short { minutes: 1.5 },
-                ),
-            ),
-            (
-                "below good, no room",
-                below_good(
-                    Setting,
-                    sum(1.5, 0.9, 0.0),
-                    IndicatorReasonNew::TargetUsed { admits_at_ms: None },
-                ),
-            ),
-            (
-                "below good, reviewing",
-                below_good(Zero, sum(0.0, 0.9, 0.0), IndicatorReasonNew::NoneUnseen),
-            ),
-        ]
-    }
+    use ezber_core::indicator::IndicatorReasonRaise;
 
-    #[test]
-    fn each_reason_reads_differently_in_at_most_two_sentences_with_its_figures() {
-        let texts: Vec<(&str, String)> = indicator_reasons()
-            .into_iter()
-            .map(|(what, reason)| (what, indicator_reason_text(&reason)))
-            .collect();
-        for (what, text) in &texts {
-            assert!(!text.is_empty(), "{what}");
-            assert!(text.ends_with('.'), "{what}: {text}");
-            assert!(text.matches(". ").count() <= 1, "{what}: {text}");
-        }
-        let mut distinct: Vec<&String> = texts.iter().map(|(_, text)| text).collect();
-        distinct.sort();
-        distinct.dedup();
-        assert_eq!(distinct.len(), texts.len());
-        let text = |what: &str| {
-            texts
-                .iter()
-                .find(|(name, _)| *name == what)
-                .unwrap()
-                .1
-                .clone()
+    /// The reasons both the command-line tool and Home word, with the text each must give (`app/src/test-support/indicator-reason-cases.json`).
+    const INDICATOR_REASON_CASES: &str =
+        include_str!("../../app/src/test-support/indicator-reason-cases.json");
+
+    /// A reason as the app sends it (`ezber_app::dto::IndicatorReason`), read back into the core's.
+    fn indicator_reason_from_json(json: &serde_json::Value) -> IndicatorReason {
+        let number = |json: &serde_json::Value, key: &str| {
+            json[key]
+                .as_f64()
+                .unwrap_or_else(|| panic!("{key} in {json}"))
         };
-        // The figures the reason carries, and the cut-offs as shares of a normal review.
-        assert!(text("time to burn").contains("0.2 minutes"));
-        assert!(text("time to burn").contains("9.6 minutes"));
-        assert!(text("time to burn").contains("70% of a normal review"));
-        assert!(text("time to burn").contains("40%"));
-        assert!(text("time to burn").contains(&time_text(1_800_000_000_000)));
-        assert!(text("time to burn, guessable").contains(level_text(IndicatorLevel::GoodTime)));
-        // The due work is named where only new cards make a good time.
-        assert!(text("good, new, some due").contains("of the due work"));
-        // While reviewing there is no minimum to fall short of.
-        for what in [
-            "good, reviewing",
-            "time to burn, reviewing",
-            "stop, reviewing",
-            "below good, reviewing",
-        ] {
-            assert!(!text(what).contains("minimum"), "{what}: {}", text(what));
-        }
-        // None of the words the owner found opaque.
-        for (what, text) in &texts {
-            for word in ["memory-saving", "band", "efficiency %"] {
-                assert!(!text.contains(word), "{what}: {text}");
+        let flag = |key: &str| {
+            json[key]
+                .as_bool()
+                .unwrap_or_else(|| panic!("{key} in {json}"))
+        };
+        let minimum = || match json["minimum"].as_str() {
+            Some("setting") => IndicatorMinimum::Setting,
+            Some("zero") => IndicatorMinimum::Zero,
+            other => panic!("minimum {other:?}"),
+        };
+        let sum = |json: &serde_json::Value| IndicatorReasonSum {
+            due_minutes: number(json, "due_minutes"),
+            cutoff: number(json, "cutoff"),
+            early_minutes: number(json, "early_minutes"),
+            total_minutes: number(json, "total_minutes"),
+        };
+        let level = |json: &serde_json::Value| match json.as_str() {
+            Some("good-time") => IndicatorLevel::GoodTime,
+            Some("take-it-or-leave-it") => IndicatorLevel::TakeItOrLeaveIt,
+            Some("time-to-burn") => IndicatorLevel::TimeToBurn,
+            other => panic!("level {other:?}"),
+        };
+        let new = || {
+            let new = &json["new"];
+            match new["kind"].as_str() {
+                Some("none-unseen") => IndicatorReasonNew::NoneUnseen,
+                Some("target-zero") => IndicatorReasonNew::TargetZero,
+                Some("target-used") => IndicatorReasonNew::TargetUsed {
+                    admits_at_ms: new["admits_at_ms"].as_i64(),
+                },
+                Some("short") => IndicatorReasonNew::Short {
+                    minutes: number(new, "minutes"),
+                },
+                other => panic!("new {other:?}"),
             }
+        };
+        let guessable = || {
+            let guessable = json.get("guessable")?;
+            Some(IndicatorReasonGuessable {
+                minutes: number(guessable, "minutes"),
+                raise: guessable.get("raise").map(|raise| IndicatorReasonRaise {
+                    level: level(&raise["level"]),
+                    cutoff: number(raise, "cutoff"),
+                    minutes: number(raise, "minutes"),
+                }),
+            })
+        };
+        let minimum_minutes = || number(json, "minimum_minutes");
+        match json["kind"].as_str() {
+            Some("work-now") => IndicatorReason::WorkNow {
+                urgent: flag("urgent"),
+                urgent_minutes: number(json, "urgent_minutes"),
+                urgent_minutes_min: number(json, "urgent_minutes_min"),
+                over_maximum: flag("over_maximum"),
+                due_minutes: number(json, "due_minutes"),
+                maximum_minutes: number(json, "maximum_minutes"),
+            },
+            Some("good-time") => IndicatorReason::GoodTime {
+                minimum: minimum(),
+                minimum_minutes: minimum_minutes(),
+                due: json.get("due").map(sum),
+                new_minutes: json.get("new_minutes").map(|_| number(json, "new_minutes")),
+                urgent_judged: flag("urgent_judged"),
+                urgent_minutes: number(json, "urgent_minutes"),
+                urgent_minutes_min: number(json, "urgent_minutes_min"),
+                due_minutes: number(json, "due_minutes"),
+                maximum_minutes: number(json, "maximum_minutes"),
+            },
+            Some("take-it-or-leave-it") => IndicatorReason::TakeItOrLeaveIt {
+                minimum: minimum(),
+                minimum_minutes: minimum_minutes(),
+                reached: sum(&json["reached"]),
+                short: sum(&json["short"]),
+                new: new(),
+                guessable: guessable(),
+            },
+            Some("time-to-burn") => IndicatorReason::TimeToBurn {
+                minimum: minimum(),
+                minimum_minutes: minimum_minutes(),
+                reached: sum(&json["reached"]),
+                short: sum(&json["short"]),
+                new: new(),
+                guessable: guessable(),
+            },
+            Some("stop") => IndicatorReason::Stop {
+                minimum: minimum(),
+                minimum_minutes: minimum_minutes(),
+                short: sum(&json["short"]),
+                new: new(),
+                guessable: guessable(),
+            },
+            Some("below-good") => IndicatorReason::BelowGood {
+                minimum: minimum(),
+                minimum_minutes: minimum_minutes(),
+                short: sum(&json["short"]),
+                new: new(),
+            },
+            other => panic!("kind {other:?}"),
         }
     }
 
     #[test]
-    fn a_figure_short_of_a_threshold_never_reads_as_reaching_it() {
-        let short = IndicatorReason::Stop {
+    fn each_reason_reads_as_the_cases_shared_with_home_say() {
+        let cases: serde_json::Value = serde_json::from_str(INDICATOR_REASON_CASES).unwrap();
+        let cases = cases["cases"].as_array().unwrap();
+        let mut kinds = std::collections::BTreeSet::new();
+        for case in cases {
+            let reason = indicator_reason_from_json(&case["reason"]);
+            kinds.insert(level_text(reason.level()));
+            let time = case["reason"]["new"]["admits_at_ms"]
+                .as_i64()
+                .map_or(String::new(), time_text);
+            let expected = case["text"].as_str().unwrap().replace("{time}", &time);
+            assert_eq!(indicator_reason_text(&reason), expected, "{}", case["name"]);
+        }
+        assert_eq!(kinds.len(), 6);
+    }
+
+    #[test]
+    fn the_time_new_cards_come_again_is_the_tool_s_own() {
+        let reason = IndicatorReason::BelowGood {
             minimum: IndicatorMinimum::Setting,
             minimum_minutes: 2.0,
             short: IndicatorReasonSum {
-                due_minutes: 1.2,
-                cutoff: 0.4,
-                early_minutes: 0.79,
-                total_minutes: 1.99,
-            },
-            new: IndicatorReasonNew::NoneUnseen,
-            guessable: None,
-        };
-        let text = indicator_reason_text(&short);
-        assert!(text.contains("1.99 minutes"), "{text}");
-        assert!(!text.contains("2.0 minutes"), "{text}");
-        // Work there is never reads as none.
-        let tiny = IndicatorReason::BelowGood {
-            minimum: IndicatorMinimum::Setting,
-            minimum_minutes: 2.0,
-            short: IndicatorReasonSum {
-                due_minutes: 0.01,
+                due_minutes: 0.0,
                 cutoff: 0.9,
                 early_minutes: 0.0,
-                total_minutes: 0.01,
+                total_minutes: 0.0,
             },
-            new: IndicatorReasonNew::NoneUnseen,
+            new: IndicatorReasonNew::TargetUsed {
+                admits_at_ms: Some(1_800_000_000_000),
+            },
         };
-        let text = indicator_reason_text(&tiny);
-        assert!(!text.contains("0.0 minutes"), "{text}");
+        assert!(indicator_reason_text(&reason).contains(&time_text(1_800_000_000_000)));
     }
 
     #[test]

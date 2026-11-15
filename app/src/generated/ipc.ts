@@ -187,14 +187,24 @@ export type IndicatorLevel = "work-now" | "good-time" | "take-it-or-leave-it" | 
 export type IndicatorMinimum = "setting" | "zero";
 
 /**
- * Why the level is what it is and not the one above (`ezber_core::indicator::IndicatorReason`), with the numbers the rule read; the core decides every case, and the front end only puts it in words. `minimum_minutes` is the minimum in force (0 while reviewing, as `minimum` says). `guessable` is the level counting the cards that could be answered by guessing would give, when higher.
+ * Why the level is what it is and not the one above (`ezber_core::indicator::IndicatorReason`), with the numbers the rule read; the core decides every case, and the front end only puts it in words. `minimum_minutes` is the minimum in force (0 while reviewing, as `minimum` says). `guessable` is the early work left out at `short`'s cut-off as it could be answered by guessing, when there is any.
  */
-export type IndicatorReason = { "kind": "work-now", urgent: boolean, urgent_minutes: number, urgent_minutes_min: number, over_maximum: boolean, due_minutes: number, maximum_minutes: number, } | { "kind": "good-time", minimum: IndicatorMinimum, minimum_minutes: number, due?: IndicatorReasonSum, new_minutes?: number, urgent_minutes: number, urgent_minutes_min: number, due_minutes: number, maximum_minutes: number, } | { "kind": "take-it-or-leave-it", minimum: IndicatorMinimum, minimum_minutes: number, reached: IndicatorReasonSum, short: IndicatorReasonSum, new: IndicatorReasonNew, guessable?: IndicatorLevel, } | { "kind": "time-to-burn", minimum: IndicatorMinimum, minimum_minutes: number, reached: IndicatorReasonSum, short: IndicatorReasonSum, new: IndicatorReasonNew, guessable?: IndicatorLevel, } | { "kind": "stop", minimum: IndicatorMinimum, minimum_minutes: number, short: IndicatorReasonSum, new: IndicatorReasonNew, guessable?: IndicatorLevel, } | { "kind": "below-good", minimum: IndicatorMinimum, minimum_minutes: number, short: IndicatorReasonSum, new: IndicatorReasonNew, };
+export type IndicatorReason = { "kind": "work-now", urgent: boolean, urgent_minutes: number, urgent_minutes_min: number, over_maximum: boolean, due_minutes: number, maximum_minutes: number, } | { "kind": "good-time", minimum: IndicatorMinimum, minimum_minutes: number, due?: IndicatorReasonSum, new_minutes?: number, urgent_judged: boolean, urgent_minutes: number, urgent_minutes_min: number, due_minutes: number, maximum_minutes: number, } | { "kind": "take-it-or-leave-it", minimum: IndicatorMinimum, minimum_minutes: number, reached: IndicatorReasonSum, short: IndicatorReasonSum, new: IndicatorReasonNew, guessable?: IndicatorReasonGuessable, } | { "kind": "time-to-burn", minimum: IndicatorMinimum, minimum_minutes: number, reached: IndicatorReasonSum, short: IndicatorReasonSum, new: IndicatorReasonNew, guessable?: IndicatorReasonGuessable, } | { "kind": "stop", minimum: IndicatorMinimum, minimum_minutes: number, short: IndicatorReasonSum, new: IndicatorReasonNew, guessable?: IndicatorReasonGuessable, } | { "kind": "below-good", minimum: IndicatorMinimum, minimum_minutes: number, short: IndicatorReasonSum, new: IndicatorReasonNew, };
 
 /**
- * Why new cards do not make a good time, below one (`ezber_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the target used (new cards again at `admits_at_ms` if no more study comes; absent when not even then), or new cards fitting whose minutes fall short of the minimum.
+ * Early work of the guessable kind left out at the cut-off a reason below a good time says fell short (`minutes`), and the level counting the guessable kind would give, when higher (`ezber_core::indicator::IndicatorReasonGuessable`).
+ */
+export type IndicatorReasonGuessable = { minutes: number, raise?: IndicatorReasonRaise, };
+
+/**
+ * Why new cards do not make a good time, below one (`ezber_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the target used (new cards again at `admits_at_ms` if no more study comes; absent when the target leaves no room for one even then), or the new cards that fit (perhaps none) falling short of the minimum.
  */
 export type IndicatorReasonNew = { "kind": "none-unseen" } | { "kind": "target-zero" } | { "kind": "target-used", admits_at_ms?: number, } | { "kind": "short", minutes: number, };
+
+/**
+ * The level counting the guessable kind would give, the cut-off it would be reached at, and the guessable minutes there (`ezber_core::indicator::IndicatorReasonRaise`).
+ */
+export type IndicatorReasonRaise = { level: IndicatorLevel, cutoff: number, minutes: number, };
 
 /**
  * Due work and early work at a cut-off, against the minimum in force (`ezber_core::indicator::IndicatorReasonSum`): `total_minutes` is the sum the rule read, to be shown beside the minimum. With no efficiency estimate there is no early work.

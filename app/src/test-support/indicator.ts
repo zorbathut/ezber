@@ -1,6 +1,7 @@
 // Test data: an indicator reading as the core sends it, with the fields a test cares about overridden.
 
-import type { Indicator, IndicatorEfficiency, IndicatorMinimum, IndicatorReason } from "../generated/ipc";
+import type { Indicator, IndicatorEfficiency, IndicatorMinimum, IndicatorReason, IndicatorReasonNew } from "../generated/ipc";
+import reasonCasesFile from "./indicator-reason-cases.json";
 
 /** The efficiency estimated, the reference minute over the collection: 3.6 minutes of 60 cards at 90% or better, 5 at 70%, 13.8 at 40%, and 3.8 minutes of 67 guessable cards left out. */
 export function efficiencyReadyFixture(): Extract<IndicatorEfficiency, { kind: "ready" }> {
@@ -24,6 +25,7 @@ export function reasonGoodTimeFixture(minimum: IndicatorMinimum): IndicatorReaso
     minimum,
     minimum_minutes: minimum === "setting" ? 2 : 0,
     due: { due_minutes: 3, cutoff: 0.9, early_minutes: 3.6, total_minutes: 6.6 },
+    urgent_judged: true,
     urgent_minutes: 0,
     urgent_minutes_min: 1,
     due_minutes: 3,
@@ -67,4 +69,32 @@ export function indicatorFixture(overrides: Partial<Indicator> = {}): Indicator 
 /** `indicatorFixture` read as a card put up carries it, while reviewing (against no minimum). */
 export function indicatorReviewingFixture(overrides: Partial<Indicator> = {}): Indicator {
   return indicatorFixture({ minimum: "zero", reason: reasonGoodTimeFixture("zero"), ...overrides });
+}
+
+/** Below a good time with no efficiency estimate, against the setting's minimum: 1.5 minutes of due work, and new cards as `newCards` says. */
+export function indicatorReasonFixtureBelowGood(newCards: IndicatorReasonNew): IndicatorReason {
+  return {
+    kind: "below-good",
+    minimum: "setting",
+    minimum_minutes: 2,
+    short: { due_minutes: 1.5, cutoff: 0.9, early_minutes: 0, total_minutes: 1.5 },
+    new: newCards,
+  };
+}
+
+const REASON_KINDS: ReadonlySet<unknown> = new Set(["work-now", "good-time", "take-it-or-leave-it", "time-to-burn", "stop", "below-good"]);
+
+/** Whether a case's reason is one of the app's: by its kind here; every field is held to the app's own type by the app's test `reason_cases_are_reasons_the_app_sends`. */
+function reasonIs(value: unknown): value is IndicatorReason {
+  return typeof value === "object" && value !== null && "kind" in value && REASON_KINDS.has(value.kind);
+}
+
+/** The reasons the command-line tool and Home both word, with the text each must give; `{time}` stands for the reason's `admits_at_ms` in each one's own time format. */
+export function reasonCases(): { name: string; reason: IndicatorReason; text: string }[] {
+  return reasonCasesFile.cases.map(({ name, reason, text }) => {
+    if (!reasonIs(reason)) {
+      throw new Error(`case ${name}: not a reason: ${JSON.stringify(reason)}`);
+    }
+    return { name, reason, text };
+  });
 }

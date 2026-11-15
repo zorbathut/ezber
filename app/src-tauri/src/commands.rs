@@ -25,10 +25,10 @@ use ezber_core::indicator::{
     INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_CARDS_MIN, INDICATOR_REFERENCE_COLLECTION_MIN,
     INDICATOR_URGENT_MINUTES_MIN, Indicator as CoreIndicator, IndicatorBand as CoreBand,
     IndicatorEfficiency, IndicatorLevel as CoreLevel, IndicatorMinimum as CoreMinimum,
-    IndicatorReason as CoreReason, IndicatorReasonNew as CoreReasonNew,
-    IndicatorReasonSum as CoreReasonSum, IndicatorReference as CoreReference,
-    IndicatorReferenceKind, IndicatorReferenceUnknown as CoreReferenceUnknown,
-    indicator_urgent_cutoff,
+    IndicatorReason as CoreReason, IndicatorReasonGuessable as CoreReasonGuessable,
+    IndicatorReasonNew as CoreReasonNew, IndicatorReasonSum as CoreReasonSum,
+    IndicatorReference as CoreReference, IndicatorReferenceKind,
+    IndicatorReferenceUnknown as CoreReferenceUnknown, indicator_urgent_cutoff,
 };
 use ezber_core::media::MediaSkipKind as CoreSkipKind;
 use ezber_core::model::ModelCrossing;
@@ -54,16 +54,17 @@ use crate::dto::{
     EfficiencyNotReadyWhy, ErrorReport, EventSkipped, EventUnreadable, EventWritten, FocusLapse,
     ImportRun, ImportRunRequest, ImportSnapshot, ImportSummary, Indicator, IndicatorAnswerSeconds,
     IndicatorBand, IndicatorDeck, IndicatorEfficiency as DtoEfficiency, IndicatorLevel,
-    IndicatorMinimum, IndicatorReason, IndicatorReasonNew, IndicatorReasonSum, IndicatorReference,
-    IndicatorReturning, IndicatorUnfinished, LearningConfirm, MediaSkipKind, MediaSkipped,
-    MediaSound, ModelDue, ModelFitDue, ModelFitRun, ModelFitSince, ModelKind, ModelSource,
-    OutlookIntake, OutlookLearners, ReferenceOver, ReferenceUnknownWhy, RevealButton,
-    ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer, ReviewCard, ReviewContinueRequest,
-    ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPick, ReviewPrevious,
-    ReviewPreviousCard, ReviewReason, ReviewRevealRequest, ReviewShownRequest, SchedulerAnomaly,
-    SchedulerAnomalyKind as AnomalyKind, SettingsSetRequest, Status, StatusCardLeft, StatusDeck,
-    StatusMedia, StatusModel, StatusModelComparison, StatusModelFingerprint, StatusModelFit,
-    StatusModelKept, StatusModelReplaced, StatusOutlook, StatusSettings, StatusUnsupported,
+    IndicatorMinimum, IndicatorReason, IndicatorReasonGuessable, IndicatorReasonNew,
+    IndicatorReasonRaise, IndicatorReasonSum, IndicatorReference, IndicatorReturning,
+    IndicatorUnfinished, LearningConfirm, MediaSkipKind, MediaSkipped, MediaSound, ModelDue,
+    ModelFitDue, ModelFitRun, ModelFitSince, ModelKind, ModelSource, OutlookIntake,
+    OutlookLearners, ReferenceOver, ReferenceUnknownWhy, RevealButton, ReviewAbandonRequest,
+    ReviewAbandoned, ReviewAnswer, ReviewCard, ReviewContinueRequest, ReviewCorrectRequest,
+    ReviewGradeRequest, ReviewNext, ReviewPick, ReviewPrevious, ReviewPreviousCard, ReviewReason,
+    ReviewRevealRequest, ReviewShownRequest, SchedulerAnomaly, SchedulerAnomalyKind as AnomalyKind,
+    SettingsSetRequest, Status, StatusCardLeft, StatusDeck, StatusMedia, StatusModel,
+    StatusModelComparison, StatusModelFingerprint, StatusModelFit, StatusModelKept,
+    StatusModelReplaced, StatusOutlook, StatusSettings, StatusUnsupported,
 };
 
 pub fn app_info(state: &AppState) -> Result<AppInfo, ErrorReport> {
@@ -232,6 +233,16 @@ fn indicator_reason(reason: &CoreReason) -> IndicatorReason {
         early_minutes: sum.early_minutes,
         total_minutes: sum.total_minutes,
     };
+    let guessable = |guessable: Option<CoreReasonGuessable>| {
+        guessable.map(|guessable| IndicatorReasonGuessable {
+            minutes: guessable.minutes,
+            raise: guessable.raise.map(|raise| IndicatorReasonRaise {
+                level: indicator_level(raise.level),
+                cutoff: raise.cutoff,
+                minutes: raise.minutes,
+            }),
+        })
+    };
     let new = |new: CoreReasonNew| match new {
         CoreReasonNew::NoneUnseen => IndicatorReasonNew::NoneUnseen,
         CoreReasonNew::TargetZero => IndicatorReasonNew::TargetZero,
@@ -261,6 +272,7 @@ fn indicator_reason(reason: &CoreReason) -> IndicatorReason {
             minimum_minutes,
             due,
             new_minutes,
+            urgent_judged,
             urgent_minutes,
             urgent_minutes_min,
             due_minutes,
@@ -270,6 +282,7 @@ fn indicator_reason(reason: &CoreReason) -> IndicatorReason {
             minimum_minutes,
             due: due.map(sum),
             new_minutes,
+            urgent_judged,
             urgent_minutes,
             urgent_minutes_min,
             due_minutes,
@@ -281,14 +294,14 @@ fn indicator_reason(reason: &CoreReason) -> IndicatorReason {
             reached,
             short,
             new: reason_new,
-            guessable,
+            guessable: reason_guessable,
         } => IndicatorReason::TakeItOrLeaveIt {
             minimum: indicator_minimum(minimum),
             minimum_minutes,
             reached: sum(reached),
             short: sum(short),
             new: new(reason_new),
-            guessable: guessable.map(indicator_level),
+            guessable: guessable(reason_guessable),
         },
         CoreReason::TimeToBurn {
             minimum,
@@ -296,27 +309,27 @@ fn indicator_reason(reason: &CoreReason) -> IndicatorReason {
             reached,
             short,
             new: reason_new,
-            guessable,
+            guessable: reason_guessable,
         } => IndicatorReason::TimeToBurn {
             minimum: indicator_minimum(minimum),
             minimum_minutes,
             reached: sum(reached),
             short: sum(short),
             new: new(reason_new),
-            guessable: guessable.map(indicator_level),
+            guessable: guessable(reason_guessable),
         },
         CoreReason::Stop {
             minimum,
             minimum_minutes,
             short,
             new: reason_new,
-            guessable,
+            guessable: reason_guessable,
         } => IndicatorReason::Stop {
             minimum: indicator_minimum(minimum),
             minimum_minutes,
             short: sum(short),
             new: new(reason_new),
-            guessable: guessable.map(indicator_level),
+            guessable: guessable(reason_guessable),
         },
         CoreReason::BelowGood {
             minimum,
@@ -1240,5 +1253,160 @@ mod tests {
         assert!(!fit_automatic(None));
         assert!(!fit_automatic(Some(&EventModelFitRequest::Asked)));
         assert!(fit_automatic(Some(&EventModelFitRequest::Automatic)));
+    }
+
+    #[test]
+    fn every_reason_goes_to_the_front_end_field_for_field() {
+        use ezber_core::indicator::IndicatorReasonRaise as CoreReasonRaise;
+        // Every figure distinct, so a field read into another shows.
+        let core_sum = |base: f64| CoreReasonSum {
+            due_minutes: base + 0.1,
+            cutoff: base + 0.2,
+            early_minutes: base + 0.3,
+            total_minutes: base + 0.4,
+        };
+        let sum = |base: f64| IndicatorReasonSum {
+            due_minutes: base + 0.1,
+            cutoff: base + 0.2,
+            early_minutes: base + 0.3,
+            total_minutes: base + 0.4,
+        };
+        let core_guessable = |base: f64| {
+            Some(CoreReasonGuessable {
+                minutes: base + 0.5,
+                raise: Some(CoreReasonRaise {
+                    level: CoreLevel::GoodTime,
+                    cutoff: base + 0.6,
+                    minutes: base + 0.7,
+                }),
+            })
+        };
+        let guessable = |base: f64| {
+            Some(IndicatorReasonGuessable {
+                minutes: base + 0.5,
+                raise: Some(IndicatorReasonRaise {
+                    level: IndicatorLevel::GoodTime,
+                    cutoff: base + 0.6,
+                    minutes: base + 0.7,
+                }),
+            })
+        };
+        let cases = [
+            (
+                CoreReason::WorkNow {
+                    urgent: true,
+                    urgent_minutes: 1.0,
+                    urgent_minutes_min: 2.0,
+                    over_maximum: false,
+                    due_minutes: 3.0,
+                    maximum_minutes: 4.0,
+                },
+                IndicatorReason::WorkNow {
+                    urgent: true,
+                    urgent_minutes: 1.0,
+                    urgent_minutes_min: 2.0,
+                    over_maximum: false,
+                    due_minutes: 3.0,
+                    maximum_minutes: 4.0,
+                },
+            ),
+            (
+                CoreReason::GoodTime {
+                    minimum: CoreMinimum::Zero,
+                    minimum_minutes: 1.0,
+                    due: Some(core_sum(10.0)),
+                    new_minutes: Some(2.0),
+                    urgent_judged: false,
+                    urgent_minutes: 3.0,
+                    urgent_minutes_min: 4.0,
+                    due_minutes: 5.0,
+                    maximum_minutes: 6.0,
+                },
+                IndicatorReason::GoodTime {
+                    minimum: IndicatorMinimum::Zero,
+                    minimum_minutes: 1.0,
+                    due: Some(sum(10.0)),
+                    new_minutes: Some(2.0),
+                    urgent_judged: false,
+                    urgent_minutes: 3.0,
+                    urgent_minutes_min: 4.0,
+                    due_minutes: 5.0,
+                    maximum_minutes: 6.0,
+                },
+            ),
+            (
+                CoreReason::TakeItOrLeaveIt {
+                    minimum: CoreMinimum::Setting,
+                    minimum_minutes: 1.0,
+                    reached: core_sum(10.0),
+                    short: core_sum(20.0),
+                    new: CoreReasonNew::TargetUsed {
+                        admits_at_ms: Some(7),
+                    },
+                    guessable: core_guessable(30.0),
+                },
+                IndicatorReason::TakeItOrLeaveIt {
+                    minimum: IndicatorMinimum::Setting,
+                    minimum_minutes: 1.0,
+                    reached: sum(10.0),
+                    short: sum(20.0),
+                    new: IndicatorReasonNew::TargetUsed {
+                        admits_at_ms: Some(7),
+                    },
+                    guessable: guessable(30.0),
+                },
+            ),
+            (
+                CoreReason::TimeToBurn {
+                    minimum: CoreMinimum::Setting,
+                    minimum_minutes: 2.0,
+                    reached: core_sum(40.0),
+                    short: core_sum(50.0),
+                    new: CoreReasonNew::Short { minutes: 8.0 },
+                    guessable: core_guessable(60.0),
+                },
+                IndicatorReason::TimeToBurn {
+                    minimum: IndicatorMinimum::Setting,
+                    minimum_minutes: 2.0,
+                    reached: sum(40.0),
+                    short: sum(50.0),
+                    new: IndicatorReasonNew::Short { minutes: 8.0 },
+                    guessable: guessable(60.0),
+                },
+            ),
+            (
+                CoreReason::Stop {
+                    minimum: CoreMinimum::Zero,
+                    minimum_minutes: 3.0,
+                    short: core_sum(70.0),
+                    new: CoreReasonNew::TargetZero,
+                    guessable: core_guessable(80.0),
+                },
+                IndicatorReason::Stop {
+                    minimum: IndicatorMinimum::Zero,
+                    minimum_minutes: 3.0,
+                    short: sum(70.0),
+                    new: IndicatorReasonNew::TargetZero,
+                    guessable: guessable(80.0),
+                },
+            ),
+            (
+                CoreReason::BelowGood {
+                    minimum: CoreMinimum::Setting,
+                    minimum_minutes: 4.0,
+                    short: core_sum(90.0),
+                    new: CoreReasonNew::NoneUnseen,
+                },
+                IndicatorReason::BelowGood {
+                    minimum: IndicatorMinimum::Setting,
+                    minimum_minutes: 4.0,
+                    short: sum(90.0),
+                    new: IndicatorReasonNew::NoneUnseen,
+                },
+            ),
+        ];
+        for (core, dto) in cases {
+            assert_eq!(indicator_reason(&core), dto, "{core:?}");
+        }
     }
 }

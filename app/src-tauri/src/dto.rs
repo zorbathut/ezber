@@ -558,7 +558,7 @@ pub struct IndicatorReasonSum {
     pub total_minutes: f64,
 }
 
-/// Why new cards do not make a good time, below one (`ezber_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the target used (new cards again at `admits_at_ms` if no more study comes; absent when not even then), or new cards fitting whose minutes fall short of the minimum.
+/// Why new cards do not make a good time, below one (`ezber_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the target used (new cards again at `admits_at_ms` if no more study comes; absent when the target leaves no room for one even then), or the new cards that fit (perhaps none) falling short of the minimum.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 #[schemars(deny_unknown_fields)]
@@ -575,7 +575,26 @@ pub enum IndicatorReasonNew {
     },
 }
 
-/// Why the level is what it is and not the one above (`ezber_core::indicator::IndicatorReason`), with the numbers the rule read; the core decides every case, and the front end only puts it in words. `minimum_minutes` is the minimum in force (0 while reviewing, as `minimum` says). `guessable` is the level counting the cards that could be answered by guessing would give, when higher.
+/// Early work of the guessable kind left out at the cut-off a reason below a good time says fell short (`minutes`), and the level counting the guessable kind would give, when higher (`ezber_core::indicator::IndicatorReasonGuessable`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct IndicatorReasonGuessable {
+    pub minutes: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raise: Option<IndicatorReasonRaise>,
+}
+
+/// The level counting the guessable kind would give, the cut-off it would be reached at, and the guessable minutes there (`ezber_core::indicator::IndicatorReasonRaise`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IndicatorReasonRaise {
+    pub level: IndicatorLevel,
+    pub cutoff: f64,
+    pub minutes: f64,
+}
+
+/// Why the level is what it is and not the one above (`ezber_core::indicator::IndicatorReason`), with the numbers the rule read; the core decides every case, and the front end only puts it in words. `minimum_minutes` is the minimum in force (0 while reviewing, as `minimum` says). `guessable` is the early work left out at `short`'s cut-off as it could be answered by guessing, when there is any.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 #[schemars(deny_unknown_fields)]
@@ -590,7 +609,7 @@ pub enum IndicatorReason {
         due_minutes: f64,
         maximum_minutes: f64,
     },
-    /// Due and early work at the good cut-off reach the minimum (`due`), new cards that fit do (`new_minutes`), or both; and why not work now.
+    /// Due and early work at the good cut-off reach the minimum (`due`), new cards that fit do (`new_minutes`), or both; and why not work now, with whether urgency could be judged (`urgent_judged`: the reference rate is known).
     GoodTime {
         minimum: IndicatorMinimum,
         minimum_minutes: f64,
@@ -598,6 +617,7 @@ pub enum IndicatorReason {
         due: Option<IndicatorReasonSum>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         new_minutes: Option<f64>,
+        urgent_judged: bool,
         urgent_minutes: f64,
         urgent_minutes_min: f64,
         due_minutes: f64,
@@ -611,7 +631,7 @@ pub enum IndicatorReason {
         short: IndicatorReasonSum,
         new: IndicatorReasonNew,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        guessable: Option<IndicatorLevel>,
+        guessable: Option<IndicatorReasonGuessable>,
     },
     /// `reached` at the low cut-off reaches the minimum; `short` at the fair one does not.
     TimeToBurn {
@@ -621,7 +641,7 @@ pub enum IndicatorReason {
         short: IndicatorReasonSum,
         new: IndicatorReasonNew,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        guessable: Option<IndicatorLevel>,
+        guessable: Option<IndicatorReasonGuessable>,
     },
     /// `short` at the low cut-off does not reach the minimum.
     Stop {
@@ -630,7 +650,7 @@ pub enum IndicatorReason {
         short: IndicatorReasonSum,
         new: IndicatorReasonNew,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        guessable: Option<IndicatorLevel>,
+        guessable: Option<IndicatorReasonGuessable>,
     },
     /// Due work alone (`short`) does not reach the minimum, and with no efficiency estimate the three levels below a good time are not told apart.
     BelowGood {
@@ -1285,4 +1305,41 @@ pub struct SelfdriveSnapshotRequest {
 pub struct SelfdriveCloseRequest {
     /// Whether the script failed; the app then exits with status 1.
     pub failed: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reason_cases_are_reasons_the_app_sends() {
+        // The cases the command-line tool and Home are both held to (`app/src/test-support/indicator-reason-cases.json`): each reason must be one this type reads, every field and no other, as Home's test takes it on trust.
+        let cases: serde_json::Value = serde_json::from_str(include_str!(
+            "../../src/test-support/indicator-reason-cases.json"
+        ))
+        .unwrap();
+        for case in cases["cases"].as_array().unwrap() {
+            let reason: IndicatorReason = serde_json::from_value(case["reason"].clone())
+                .unwrap_or_else(|error| panic!("{}: {error}", case["name"]));
+            // Written back, it is the case's reason: no field the type does not read, whole numbers read as numbers.
+            fn numbers_as_floats(value: &serde_json::Value) -> serde_json::Value {
+                match value {
+                    serde_json::Value::Number(number) => {
+                        serde_json::json!(number.as_f64().unwrap())
+                    }
+                    serde_json::Value::Object(object) => object
+                        .iter()
+                        .map(|(key, value)| (key.clone(), numbers_as_floats(value)))
+                        .collect(),
+                    other => other.clone(),
+                }
+            }
+            assert_eq!(
+                numbers_as_floats(&serde_json::to_value(&reason).unwrap()),
+                numbers_as_floats(&case["reason"]),
+                "{}",
+                case["name"]
+            );
+        }
+    }
 }

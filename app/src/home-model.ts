@@ -7,6 +7,7 @@ import type {
   IndicatorLevel,
   IndicatorMinimum,
   IndicatorReason,
+  IndicatorReasonGuessable,
   IndicatorReasonNew,
   IndicatorReasonSum,
   LearningConfirm,
@@ -191,18 +192,19 @@ export function learnersText(learners: OutlookLearners, nowMs: number): string |
   return `${learners.waiting} ${learners.waiting === 1 ? "card" : "cards"} in learning waiting; the first comes back at ${timeLocalText(learners.first_at_ms, nowMs)}.`;
 }
 
-/** Why new cards do not come by themselves, when they do not and some are left: no target, the target used for now, or a target too small for a new card's first day. */
+/** How a new card can be had while they do not come by themselves. */
+const INTAKE_ASK_TEXT = "Ask for one with New card.";
+
+/** Why new cards do not come by themselves, when they do not and some are left: no target, the target used for now, or a target that leaves no room for a new card's first day; in the words the indicator's reason uses. */
 export function intakeText(intake: OutlookIntake, newAvailable: number, nowMs: number): string | undefined {
   if (intake.admitted || newAvailable === 0) {
     return undefined;
   }
-  if (intake.target_minutes === 0) {
-    return "No new cards come by themselves: the target daily work is 0. Ask for one with New card.";
-  }
-  if (intake.admits_at_ms !== undefined) {
-    return `Today's target is used; new cards again at ${timeLocalText(intake.admits_at_ms, nowMs)}.`;
-  }
-  return "The target daily work is too small for a new card's first day; ask for one with New card.";
+  const held: IndicatorReasonNew =
+    intake.target_minutes === 0
+      ? { kind: "target-zero" }
+      : { kind: "target-used", ...(intake.admits_at_ms === undefined ? {} : { admits_at_ms: intake.admits_at_ms }) };
+  return `No new cards come by themselves: ${intakeHeldText(held, nowMs)}. ${INTAKE_ASK_TEXT}`;
 }
 
 /** The owner's names for the levels, and what is said below a good time while the three lowest cannot be told apart. */
@@ -322,60 +324,125 @@ function minutesBesideText(minutes: number, limit: number): string {
   return minutesText(minutes, [0, limit]);
 }
 
+/** An efficiency cut-off as a percentage, with as many decimals as it takes (up to two) to say it exactly, and otherwise cut down, never rounded up past its value: 0.9 is 90%, 0.895 is 89.5%. The command-line tool's `cutoff_percent_text` is the same rule. */
+function cutoffPercentText(cutoff: number): string {
+  const percent = 100 * cutoff;
+  for (let places = 0; places <= 2; places++) {
+    const text = figureFixed(percent, places);
+    if (Math.abs(Number(text) - percent) < 1e-9) {
+      return `${text}%`;
+    }
+  }
+  return `${(Math.floor(percent * 1000) / 1000).toFixed(3)}%`;
+}
+
 /** What an efficiency cut-off means, in plain words. */
 function worthText(cutoff: number): string {
-  return `worth at least ${(100 * cutoff).toFixed(0)}% of a normal review`;
+  return `worth at least ${cutoffPercentText(cutoff)} of a normal review`;
 }
 
-/** The first part of the reason below a good time: the due work, and the early work at `short`'s cut-off when `estimated`, short of the minimum in force, or, while reviewing, none left. */
-function reasonShortText(short: IndicatorReasonSum, estimated: boolean, minimum: IndicatorMinimum, minimumMinutes: number): string {
-  const due = minutesBesideText(short.due_minutes, minimumMinutes);
-  const shortOf = `short of your ${minimumMinutes}-minute minimum`;
-  const worth = worthText(short.cutoff);
-  if (minimum === "zero") {
-    return estimated ? `No due work is left, nor any early review ${worth}` : "No due work is left";
+/** Why new cards come by themselves no more: the one wording of each state of the intake that holds them back, which Home's line on the intake and the indicator's reason share; undefined for a state that does not hold them back. */
+function intakeHeldText(held: IndicatorReasonNew, nowMs: number): string | undefined {
+  switch (held.kind) {
+    case "target-zero":
+      return "your daily target is 0";
+    case "target-used":
+      return held.admits_at_ms === undefined
+        ? "today's target leaves no room for one"
+        : `today's target is used until ${timeLocalText(held.admits_at_ms, nowMs)}`;
+    case "none-unseen":
+    case "short":
+      return undefined;
+    default:
+      return unreachable(held);
   }
-  if (!estimated) {
-    return short.due_minutes === 0 ? "No due work is waiting" : `Only ${due} of due work is waiting, ${shortOf}`;
+}
+
+/** The sentence on new cards below a good time: why they do not make one. */
+function reasonNewText(newCards: IndicatorReasonNew, minimum: IndicatorMinimum, minimumMinutes: number, nowMs: number): string {
+  const held = intakeHeldText(newCards, nowMs);
+  if (held !== undefined) {
+    return `No new cards come by themselves: ${held}.`;
   }
-  if (short.due_minutes === 0 && short.early_minutes === 0) {
-    return `No due work is waiting, and no early review is ${worth}`;
+  switch (newCards.kind) {
+    case "short":
+      if (newCards.minutes === 0) {
+        return "No new card fits today's target.";
+      }
+      return minimum === "setting"
+        ? `New cards that fit today's target come to only ${minutesBesideText(newCards.minutes, minimumMinutes)}, short of your ${minimumMinutes}-minute minimum.`
+        : `New cards that fit today's target come to ${minutesBesideText(newCards.minutes, minimumMinutes)}.`;
+    case "none-unseen":
+      return "No new cards: no unseen card is on offer.";
+    default:
+      throw new Error(`the intake's state ${JSON.stringify(newCards)} holds new cards back but has no words`);
+  }
+}
+
+/** The sentence on the guessable kind left out at `shortCutoff`, and the level counting it would give, when higher; undefined when none is left out. */
+function reasonGuessableText(guessable: IndicatorReasonGuessable | undefined, shortCutoff: number): string | undefined {
+  if (guessable === undefined) {
+    return undefined;
+  }
+  const leftOut = `Not counted: ${minutesBesideText(guessable.minutes, 0)} of early reviews ${worthText(shortCutoff)} on cards that could be answered by guessing`;
+  const raise = guessable.raise;
+  if (raise === undefined) {
+    return `${leftOut}.`;
+  }
+  if (raise.cutoff === shortCutoff) {
+    return `${leftOut}; with them this would be "${indicatorLevelText(raise.level)}".`;
+  }
+  return `${leftOut}; ${minutesBesideText(raise.minutes, 0)} of them are worth at least ${cutoffPercentText(raise.cutoff)}, and with those this would be "${indicatorLevelText(raise.level)}".`;
+}
+
+/** The early work below a good time: what the cut-off carrying the level brings the due work to (`reached`, for 3 and 2), and what the cut-off above it does (`short`). */
+function reasonEarlyText(reached: IndicatorReasonSum | undefined, short: IndicatorReasonSum, minimumMinutes: number): string {
+  const at = (minutes: number) => minutesBesideText(minutes, minimumMinutes);
+  const due = short.due_minutes > 0;
+  if (reached !== undefined) {
+    const reachedText = `Early reviews ${worthText(reached.cutoff)} ${due ? "bring it to" : "come to"} ${at(reached.total_minutes)}`;
+    const cutoff = cutoffPercentText(short.cutoff);
+    const shortText =
+      short.early_minutes === 0
+        ? due
+          ? `at ${cutoff} it stays at ${at(short.due_minutes)}`
+          : `at ${cutoff} none count`
+        : `at ${cutoff} ${due ? "it comes" : "they come"} only to ${at(short.total_minutes)}`;
+    return `${reachedText}; ${shortText}.`;
   }
   if (short.early_minutes === 0) {
-    return `Only ${due} of due work is waiting, ${shortOf}, and early reviews ${worth} add nothing`;
+    return `No early review ${worthText(short.cutoff)} counts.`;
   }
-  if (short.due_minutes === 0) {
-    return `No due work is waiting, and early reviews ${worth} come to only ${minutesBesideText(short.early_minutes, minimumMinutes)}, ${shortOf}`;
-  }
-  return `Only ${due} of due work is waiting, and early reviews ${worth} bring it only to ${minutesBesideText(short.total_minutes, minimumMinutes)}, ${shortOf}`;
+  return `Early reviews ${worthText(short.cutoff)} ${due ? "bring it only to" : "come only to"} ${at(short.total_minutes)}.`;
 }
 
-/** The second sentence of the reason below a good time: why new cards do not make one, and the level counting the guessable kind would give, when higher. */
-function reasonBelowText(newCards: IndicatorReasonNew, guessable: IndicatorLevel | undefined, minimumMinutes: number, nowMs: number): string {
-  let text: string;
-  switch (newCards.kind) {
-    case "none-unseen":
-      text = "No new cards: no unseen card is on offer";
-      break;
-    case "target-zero":
-      text = "No new cards: your daily target is 0";
-      break;
-    case "target-used":
-      text =
-        newCards.admits_at_ms === undefined
-          ? "No new cards: today's target leaves no room for one"
-          : `No new cards: today's target is used until ${timeLocalText(newCards.admits_at_ms, nowMs)}`;
-      break;
-    case "short":
-      text = `New cards that fit today's target come to only ${minutesBesideText(newCards.minutes, minimumMinutes)}`;
-      break;
-    default:
-      return unreachable(newCards);
-  }
-  return guessable === undefined ? `${text}.` : `${text}; counting cards that could be answered by guessing would make it "${indicatorLevelText(guessable)}".`;
+/** A whole number of minutes, or not, as the setting is written, with its unit. */
+function minimumText(minutes: number): string {
+  return `${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
 }
 
-/** Why the level is what it is, and what kept it from the next one up, in at most two sentences: the core decides every case, this only puts it in words. */
+/** Below a good time, a sentence each: the due work against the minimum; the early work; the guessable kind left out, when there is any; new cards. */
+function reasonBelowText(
+  minimum: IndicatorMinimum,
+  minimumMinutes: number,
+  short: IndicatorReasonSum,
+  early: string,
+  guessable: IndicatorReasonGuessable | undefined,
+  newCards: IndicatorReasonNew,
+  nowMs: number,
+): string {
+  const due =
+    minimum === "zero"
+      ? "No due work is left."
+      : short.due_minutes === 0
+        ? `No due work is waiting; your minimum is ${minimumText(minimumMinutes)}.`
+        : `Only ${minutesBesideText(short.due_minutes, minimumMinutes)} of due work is waiting; your minimum is ${minimumText(minimumMinutes)}.`;
+  return [due, early, reasonGuessableText(guessable, short.cutoff), reasonNewText(newCards, minimum, minimumMinutes, nowMs)]
+    .filter((sentence) => sentence !== undefined)
+    .join(" ");
+}
+
+/** Why the level is what it is, and what kept it from the next one up: the core decides every case, this only puts it in words, as the command-line tool's `indicator_reason_text` does (the two are held to the same cases, `test-support/indicator-reason-cases.json`). */
 export function indicatorReasonText(reason: IndicatorReason, nowMs: number): string {
   switch (reason.kind) {
     case "work-now": {
@@ -400,35 +467,64 @@ export function indicatorReasonText(reason: IndicatorReason, nowMs: number): str
               ? `${at(sum.early_minutes)} of early reviews ${worthText(sum.cutoff)} are ${verb}`
               : `${at(sum.due_minutes)} of due work and ${at(sum.early_minutes)} of early reviews ${worthText(sum.cutoff)} are ${verb}, ${at(sum.total_minutes)} together`;
       const newDoor = reason.new_minutes === undefined ? undefined : `new cards worth ${at(reason.new_minutes)} fit today's target`;
-      const enough = (each: string) => (reason.minimum === "setting" ? `, ${each}enough for your ${reason.minimum_minutes}-minute minimum` : "");
       const doors = [dueDoor, newDoor].filter((door) => door !== undefined);
-      const because = `Because ${doors.join(", and ")}${enough(doors.length > 1 ? "each " : "")}.`;
+      if (doors.length === 0) {
+        throw new Error(`a good time reached through neither due work nor new cards: ${JSON.stringify(reason)}`);
+      }
+      const enough = reason.minimum === "setting" ? `, ${doors.length > 1 ? "each " : ""}enough for your ${reason.minimum_minutes}-minute minimum` : "";
+      const because = `Because ${doors.join(", and ")}${enough}.`;
       if (reason.due_minutes === 0) {
         return `${because} Not higher: there is no due work.`;
       }
-      const urgent =
-        reason.urgent_minutes === 0
-          ? "none of the due work counts as urgent"
-          : `only ${minutesBesideText(reason.urgent_minutes, reason.urgent_minutes_min)} of the due work is urgent`;
-      return `${because} Not higher: ${urgent}, and it is not over your ${reason.maximum_minutes}-minute maximum.`;
+      const urgent = !reason.urgent_judged
+        ? "urgency cannot be judged yet"
+        : reason.urgent_minutes === 0
+          ? "no due work counts as urgent"
+          : `only ${minutesBesideText(reason.urgent_minutes, reason.urgent_minutes_min)} of due work is urgent`;
+      return `${because} Not higher: ${urgent}, and the ${minutesBesideText(reason.due_minutes, reason.maximum_minutes)} ${verb} is not over your ${reason.maximum_minutes}-minute maximum.`;
     }
     case "take-it-or-leave-it":
-    case "time-to-burn": {
-      const early = minutesBesideText(reason.reached.early_minutes, reason.minimum_minutes);
-      const cutoff = `${(100 * reason.reached.cutoff).toFixed(0)}%`;
-      const comes =
-        reason.minimum === "setting"
-          ? `the level comes from ${early} of early reviews worth at least ${cutoff}`
-          : `${early} of early reviews worth at least ${cutoff} remain`;
-      return `${reasonShortText(reason.short, true, reason.minimum, reason.minimum_minutes)}; ${comes}. ${reasonBelowText(reason.new, reason.guessable, reason.minimum_minutes, nowMs)}`;
-    }
+    case "time-to-burn":
+      return reasonBelowText(
+        reason.minimum,
+        reason.minimum_minutes,
+        reason.short,
+        reasonEarlyText(reason.reached, reason.short, reason.minimum_minutes),
+        reason.guessable,
+        reason.new,
+        nowMs,
+      );
     case "stop":
-      return `${reasonShortText(reason.short, true, reason.minimum, reason.minimum_minutes)}. ${reasonBelowText(reason.new, reason.guessable, reason.minimum_minutes, nowMs)}`;
+      return reasonBelowText(
+        reason.minimum,
+        reason.minimum_minutes,
+        reason.short,
+        reasonEarlyText(undefined, reason.short, reason.minimum_minutes),
+        reason.guessable,
+        reason.new,
+        nowMs,
+      );
     case "below-good":
-      return `${reasonShortText(reason.short, false, reason.minimum, reason.minimum_minutes)}; how far below a good time needs the efficiency estimate. ${reasonBelowText(reason.new, undefined, reason.minimum_minutes, nowMs)}`;
+      return reasonBelowText(
+        reason.minimum,
+        reason.minimum_minutes,
+        reason.short,
+        "Which of the three lower levels this is cannot be told until the efficiency estimate is ready.",
+        undefined,
+        reason.new,
+        nowMs,
+      );
     default:
       return unreachable(reason);
   }
+}
+
+/** Home's line on the intake: `intakeText`, but when the indicator's reason already says why new cards are held back, only what it does not say (that one can be asked for). */
+export function homeIntakeText(outlook: Exclude<StatusOutlook, { kind: "unavailable" }>, nowMs: number): string | undefined {
+  const text = intakeText(outlook.intake, outlook.new_available, nowMs);
+  const reason = outlook.indicator.reason;
+  const said = "new" in reason && intakeHeldText(reason.new, nowMs) !== undefined;
+  return text !== undefined && said ? INTAKE_ASK_TEXT : text;
 }
 
 /** "N cards come back in M": the returning cards waiting, with how long until the first. */

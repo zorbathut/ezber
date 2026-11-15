@@ -963,7 +963,7 @@
           "type": "string"
         },
         "IndicatorReason": {
-          "description": "Why the level is what it is and not the one above (`ezber_core::indicator::IndicatorReason`), with the numbers the rule read; the core decides every case, and the front end only puts it in words. `minimum_minutes` is the minimum in force (0 while reviewing, as `minimum` says). `guessable` is the level counting the cards that could be answered by guessing would give, when higher.",
+          "description": "Why the level is what it is and not the one above (`ezber_core::indicator::IndicatorReason`), with the numbers the rule read; the core decides every case, and the front end only puts it in words. `minimum_minutes` is the minimum in force (0 while reviewing, as `minimum` says). `guessable` is the early work left out at `short`'s cut-off as it could be answered by guessing, when there is any.",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -1009,7 +1009,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Due and early work at the good cut-off reach the minimum (`due`), new cards that fit do (`new_minutes`), or both; and why not work now.",
+              "description": "Due and early work at the good cut-off reach the minimum (`due`), new cards that fit do (`new_minutes`), or both; and why not work now, with whether urgency could be judged (`urgent_judged`: the reference rate is known).",
               "properties": {
                 "due": {
                   "$ref": "#/$defs/IndicatorReasonSum"
@@ -1037,6 +1037,9 @@
                   "format": "double",
                   "type": "number"
                 },
+                "urgent_judged": {
+                  "type": "boolean"
+                },
                 "urgent_minutes": {
                   "format": "double",
                   "type": "number"
@@ -1050,6 +1053,7 @@
                 "kind",
                 "minimum",
                 "minimum_minutes",
+                "urgent_judged",
                 "urgent_minutes",
                 "urgent_minutes_min",
                 "due_minutes",
@@ -1062,7 +1066,7 @@
               "description": "`reached` at the fair cut-off reaches the minimum; `short` at the good one does not.",
               "properties": {
                 "guessable": {
-                  "$ref": "#/$defs/IndicatorLevel"
+                  "$ref": "#/$defs/IndicatorReasonGuessable"
                 },
                 "kind": {
                   "const": "take-it-or-leave-it",
@@ -1100,7 +1104,7 @@
               "description": "`reached` at the low cut-off reaches the minimum; `short` at the fair one does not.",
               "properties": {
                 "guessable": {
-                  "$ref": "#/$defs/IndicatorLevel"
+                  "$ref": "#/$defs/IndicatorReasonGuessable"
                 },
                 "kind": {
                   "const": "time-to-burn",
@@ -1138,7 +1142,7 @@
               "description": "`short` at the low cut-off does not reach the minimum.",
               "properties": {
                 "guessable": {
-                  "$ref": "#/$defs/IndicatorLevel"
+                  "$ref": "#/$defs/IndicatorReasonGuessable"
                 },
                 "kind": {
                   "const": "stop",
@@ -1200,8 +1204,25 @@
             }
           ]
         },
+        "IndicatorReasonGuessable": {
+          "additionalProperties": false,
+          "description": "Early work of the guessable kind left out at the cut-off a reason below a good time says fell short (`minutes`), and the level counting the guessable kind would give, when higher (`ezber_core::indicator::IndicatorReasonGuessable`).",
+          "properties": {
+            "minutes": {
+              "format": "double",
+              "type": "number"
+            },
+            "raise": {
+              "$ref": "#/$defs/IndicatorReasonRaise"
+            }
+          },
+          "required": [
+            "minutes"
+          ],
+          "type": "object"
+        },
         "IndicatorReasonNew": {
-          "description": "Why new cards do not make a good time, below one (`ezber_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the target used (new cards again at `admits_at_ms` if no more study comes; absent when not even then), or new cards fitting whose minutes fall short of the minimum.",
+          "description": "Why new cards do not make a good time, below one (`ezber_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the target used (new cards again at `admits_at_ms` if no more study comes; absent when the target leaves no room for one even then), or the new cards that fit (perhaps none) falling short of the minimum.",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -1265,6 +1286,29 @@
               "type": "object"
             }
           ]
+        },
+        "IndicatorReasonRaise": {
+          "additionalProperties": false,
+          "description": "The level counting the guessable kind would give, the cut-off it would be reached at, and the guessable minutes there (`ezber_core::indicator::IndicatorReasonRaise`).",
+          "properties": {
+            "cutoff": {
+              "format": "double",
+              "type": "number"
+            },
+            "level": {
+              "$ref": "#/$defs/IndicatorLevel"
+            },
+            "minutes": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "level",
+            "cutoff",
+            "minutes"
+          ],
+          "type": "object"
         },
         "IndicatorReasonSum": {
           "additionalProperties": false,
@@ -2209,7 +2253,7 @@
           "type": "string"
         },
         "IndicatorReason": {
-          "description": "Why the level is what it is and not the one above (`ezber_core::indicator::IndicatorReason`), with the numbers the rule read; the core decides every case, and the front end only puts it in words. `minimum_minutes` is the minimum in force (0 while reviewing, as `minimum` says). `guessable` is the level counting the cards that could be answered by guessing would give, when higher.",
+          "description": "Why the level is what it is and not the one above (`ezber_core::indicator::IndicatorReason`), with the numbers the rule read; the core decides every case, and the front end only puts it in words. `minimum_minutes` is the minimum in force (0 while reviewing, as `minimum` says). `guessable` is the early work left out at `short`'s cut-off as it could be answered by guessing, when there is any.",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -2255,7 +2299,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Due and early work at the good cut-off reach the minimum (`due`), new cards that fit do (`new_minutes`), or both; and why not work now.",
+              "description": "Due and early work at the good cut-off reach the minimum (`due`), new cards that fit do (`new_minutes`), or both; and why not work now, with whether urgency could be judged (`urgent_judged`: the reference rate is known).",
               "properties": {
                 "due": {
                   "$ref": "#/$defs/IndicatorReasonSum"
@@ -2283,6 +2327,9 @@
                   "format": "double",
                   "type": "number"
                 },
+                "urgent_judged": {
+                  "type": "boolean"
+                },
                 "urgent_minutes": {
                   "format": "double",
                   "type": "number"
@@ -2296,6 +2343,7 @@
                 "kind",
                 "minimum",
                 "minimum_minutes",
+                "urgent_judged",
                 "urgent_minutes",
                 "urgent_minutes_min",
                 "due_minutes",
@@ -2308,7 +2356,7 @@
               "description": "`reached` at the fair cut-off reaches the minimum; `short` at the good one does not.",
               "properties": {
                 "guessable": {
-                  "$ref": "#/$defs/IndicatorLevel"
+                  "$ref": "#/$defs/IndicatorReasonGuessable"
                 },
                 "kind": {
                   "const": "take-it-or-leave-it",
@@ -2346,7 +2394,7 @@
               "description": "`reached` at the low cut-off reaches the minimum; `short` at the fair one does not.",
               "properties": {
                 "guessable": {
-                  "$ref": "#/$defs/IndicatorLevel"
+                  "$ref": "#/$defs/IndicatorReasonGuessable"
                 },
                 "kind": {
                   "const": "time-to-burn",
@@ -2384,7 +2432,7 @@
               "description": "`short` at the low cut-off does not reach the minimum.",
               "properties": {
                 "guessable": {
-                  "$ref": "#/$defs/IndicatorLevel"
+                  "$ref": "#/$defs/IndicatorReasonGuessable"
                 },
                 "kind": {
                   "const": "stop",
@@ -2446,8 +2494,25 @@
             }
           ]
         },
+        "IndicatorReasonGuessable": {
+          "additionalProperties": false,
+          "description": "Early work of the guessable kind left out at the cut-off a reason below a good time says fell short (`minutes`), and the level counting the guessable kind would give, when higher (`ezber_core::indicator::IndicatorReasonGuessable`).",
+          "properties": {
+            "minutes": {
+              "format": "double",
+              "type": "number"
+            },
+            "raise": {
+              "$ref": "#/$defs/IndicatorReasonRaise"
+            }
+          },
+          "required": [
+            "minutes"
+          ],
+          "type": "object"
+        },
         "IndicatorReasonNew": {
-          "description": "Why new cards do not make a good time, below one (`ezber_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the target used (new cards again at `admits_at_ms` if no more study comes; absent when not even then), or new cards fitting whose minutes fall short of the minimum.",
+          "description": "Why new cards do not make a good time, below one (`ezber_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the target used (new cards again at `admits_at_ms` if no more study comes; absent when the target leaves no room for one even then), or the new cards that fit (perhaps none) falling short of the minimum.",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -2511,6 +2576,29 @@
               "type": "object"
             }
           ]
+        },
+        "IndicatorReasonRaise": {
+          "additionalProperties": false,
+          "description": "The level counting the guessable kind would give, the cut-off it would be reached at, and the guessable minutes there (`ezber_core::indicator::IndicatorReasonRaise`).",
+          "properties": {
+            "cutoff": {
+              "format": "double",
+              "type": "number"
+            },
+            "level": {
+              "$ref": "#/$defs/IndicatorLevel"
+            },
+            "minutes": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "level",
+            "cutoff",
+            "minutes"
+          ],
+          "type": "object"
         },
         "IndicatorReasonSum": {
           "additionalProperties": false,
@@ -3941,7 +4029,7 @@
           "type": "string"
         },
         "IndicatorReason": {
-          "description": "Why the level is what it is and not the one above (`ezber_core::indicator::IndicatorReason`), with the numbers the rule read; the core decides every case, and the front end only puts it in words. `minimum_minutes` is the minimum in force (0 while reviewing, as `minimum` says). `guessable` is the level counting the cards that could be answered by guessing would give, when higher.",
+          "description": "Why the level is what it is and not the one above (`ezber_core::indicator::IndicatorReason`), with the numbers the rule read; the core decides every case, and the front end only puts it in words. `minimum_minutes` is the minimum in force (0 while reviewing, as `minimum` says). `guessable` is the early work left out at `short`'s cut-off as it could be answered by guessing, when there is any.",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -3987,7 +4075,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Due and early work at the good cut-off reach the minimum (`due`), new cards that fit do (`new_minutes`), or both; and why not work now.",
+              "description": "Due and early work at the good cut-off reach the minimum (`due`), new cards that fit do (`new_minutes`), or both; and why not work now, with whether urgency could be judged (`urgent_judged`: the reference rate is known).",
               "properties": {
                 "due": {
                   "$ref": "#/$defs/IndicatorReasonSum"
@@ -4015,6 +4103,9 @@
                   "format": "double",
                   "type": "number"
                 },
+                "urgent_judged": {
+                  "type": "boolean"
+                },
                 "urgent_minutes": {
                   "format": "double",
                   "type": "number"
@@ -4028,6 +4119,7 @@
                 "kind",
                 "minimum",
                 "minimum_minutes",
+                "urgent_judged",
                 "urgent_minutes",
                 "urgent_minutes_min",
                 "due_minutes",
@@ -4040,7 +4132,7 @@
               "description": "`reached` at the fair cut-off reaches the minimum; `short` at the good one does not.",
               "properties": {
                 "guessable": {
-                  "$ref": "#/$defs/IndicatorLevel"
+                  "$ref": "#/$defs/IndicatorReasonGuessable"
                 },
                 "kind": {
                   "const": "take-it-or-leave-it",
@@ -4078,7 +4170,7 @@
               "description": "`reached` at the low cut-off reaches the minimum; `short` at the fair one does not.",
               "properties": {
                 "guessable": {
-                  "$ref": "#/$defs/IndicatorLevel"
+                  "$ref": "#/$defs/IndicatorReasonGuessable"
                 },
                 "kind": {
                   "const": "time-to-burn",
@@ -4116,7 +4208,7 @@
               "description": "`short` at the low cut-off does not reach the minimum.",
               "properties": {
                 "guessable": {
-                  "$ref": "#/$defs/IndicatorLevel"
+                  "$ref": "#/$defs/IndicatorReasonGuessable"
                 },
                 "kind": {
                   "const": "stop",
@@ -4178,8 +4270,25 @@
             }
           ]
         },
+        "IndicatorReasonGuessable": {
+          "additionalProperties": false,
+          "description": "Early work of the guessable kind left out at the cut-off a reason below a good time says fell short (`minutes`), and the level counting the guessable kind would give, when higher (`ezber_core::indicator::IndicatorReasonGuessable`).",
+          "properties": {
+            "minutes": {
+              "format": "double",
+              "type": "number"
+            },
+            "raise": {
+              "$ref": "#/$defs/IndicatorReasonRaise"
+            }
+          },
+          "required": [
+            "minutes"
+          ],
+          "type": "object"
+        },
         "IndicatorReasonNew": {
-          "description": "Why new cards do not make a good time, below one (`ezber_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the target used (new cards again at `admits_at_ms` if no more study comes; absent when not even then), or new cards fitting whose minutes fall short of the minimum.",
+          "description": "Why new cards do not make a good time, below one (`ezber_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the target used (new cards again at `admits_at_ms` if no more study comes; absent when the target leaves no room for one even then), or the new cards that fit (perhaps none) falling short of the minimum.",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -4243,6 +4352,29 @@
               "type": "object"
             }
           ]
+        },
+        "IndicatorReasonRaise": {
+          "additionalProperties": false,
+          "description": "The level counting the guessable kind would give, the cut-off it would be reached at, and the guessable minutes there (`ezber_core::indicator::IndicatorReasonRaise`).",
+          "properties": {
+            "cutoff": {
+              "format": "double",
+              "type": "number"
+            },
+            "level": {
+              "$ref": "#/$defs/IndicatorLevel"
+            },
+            "minutes": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "level",
+            "cutoff",
+            "minutes"
+          ],
+          "type": "object"
         },
         "IndicatorReasonSum": {
           "additionalProperties": false,

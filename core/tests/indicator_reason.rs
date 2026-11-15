@@ -2,8 +2,9 @@
 
 use ezber_core::indicator::{
     INDICATOR_URGENT_MINUTES_MIN, IndicatorAmounts, IndicatorBand, IndicatorEarly, IndicatorLevel,
-    IndicatorMinimum, IndicatorNewIntake, IndicatorReason, IndicatorReasonNew, IndicatorReasonSum,
-    IndicatorSettings, indicator_level, indicator_reason,
+    IndicatorMinimum, IndicatorNewIntake, IndicatorReason, IndicatorReasonGuessable,
+    IndicatorReasonNew, IndicatorReasonRaise, IndicatorReasonSum, IndicatorSettings,
+    indicator_level, indicator_reason,
 };
 
 const MINIMUM: f64 = 2.0;
@@ -66,6 +67,7 @@ fn amounts(
     IndicatorAmounts {
         memory_saving_minutes: due,
         urgent_minutes: urgent,
+        urgent_judged: true,
         new_fit_minutes: new_fit,
         early: early.map(|early| IndicatorEarly {
             good: band(0.9, early.good),
@@ -87,7 +89,7 @@ fn reason(
     early: Option<Early>,
 ) -> IndicatorReason {
     indicator_reason(
-        &amounts(due, urgent, new_fit, early, IndicatorNewIntake::Admitted),
+        &amounts(due, urgent, new_fit, early, IndicatorNewIntake::NoneUnseen),
         &settings(),
         minimum,
     )
@@ -174,11 +176,32 @@ fn good_time(
         minimum_minutes: minimum.minutes(MINIMUM),
         due,
         new_minutes,
+        urgent_judged: true,
         urgent_minutes: 0.0,
         urgent_minutes_min: 1.0,
         due_minutes,
         maximum_minutes: MAXIMUM,
     }
+}
+
+#[test]
+fn a_good_time_says_whether_urgency_could_be_judged() {
+    let judged = |urgent_judged: bool| {
+        let reason = indicator_reason(
+            &IndicatorAmounts {
+                urgent_judged,
+                ..amounts(2.0, 0.0, 0.0, None, IndicatorNewIntake::NoneUnseen)
+            },
+            &settings(),
+            IndicatorMinimum::Setting,
+        );
+        match reason {
+            IndicatorReason::GoodTime { urgent_judged, .. } => urgent_judged,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(judged(true));
+    assert!(!judged(false));
 }
 
 #[test]
@@ -309,8 +332,11 @@ fn new_cards_are_said_not_to_make_a_good_time_by_the_intake_s_state_or_their_min
                 IndicatorNewIntake::NoneUnseen,
                 IndicatorReasonNew::NoneUnseen,
             ),
-            // Admitted, yet none fits: each card unseen is inside its re-show gap.
-            (IndicatorNewIntake::Admitted, IndicatorReasonNew::NoneUnseen),
+            // Admitted with none said to fit, as only amounts made by hand can be: none fit, short of the minimum.
+            (
+                IndicatorNewIntake::Admitted,
+                IndicatorReasonNew::Short { minutes: 0.0 },
+            ),
             (
                 IndicatorNewIntake::TargetZero,
                 IndicatorReasonNew::TargetZero,
@@ -375,7 +401,7 @@ fn while_reviewing_any_work_reaches_and_the_reason_says_there_is_no_minimum() {
     );
 }
 
-fn guessable_of(reason: IndicatorReason) -> Option<IndicatorLevel> {
+fn guessable_of(reason: IndicatorReason) -> Option<IndicatorReasonGuessable> {
     match reason {
         IndicatorReason::TakeItOrLeaveIt { guessable, .. }
         | IndicatorReason::TimeToBurn { guessable, .. }
@@ -386,43 +412,65 @@ fn guessable_of(reason: IndicatorReason) -> Option<IndicatorLevel> {
     }
 }
 
+fn raise(level: IndicatorLevel, cutoff: f64, minutes: f64) -> Option<IndicatorReasonRaise> {
+    Some(IndicatorReasonRaise {
+        level,
+        cutoff,
+        minutes,
+    })
+}
+
+fn left_out(minutes: f64, raise: Option<IndicatorReasonRaise>) -> Option<IndicatorReasonGuessable> {
+    Some(IndicatorReasonGuessable { minutes, raise })
+}
+
 #[test]
-fn the_guessable_kind_counted_at_each_cut_off_is_said_only_when_it_would_raise_the_level() {
+fn the_guessable_kind_left_out_at_the_cut_off_that_fell_short_is_said_with_the_level_it_would_give()
+{
     use IndicatorLevel::{GoodTime, Stop, TakeItOrLeaveIt, TimeToBurn};
     let read = |due: f64, early: Early| {
         let reason = setting(due, 0.0, 0.0, Some(early));
         (reason.level(), guessable_of(reason))
     };
     let none = early(0.0, 0.0, 0.0);
-    // Exactly enough at each cut-off.
+    // Exactly enough at each cut-off: the level, the cut-off it is reached at and the guessable minutes there.
     assert_eq!(
         read(1.0, none.guessable(1.0, 1.0, 1.0)),
-        (Stop, Some(GoodTime))
+        (Stop, left_out(1.0, raise(GoodTime, 0.9, 1.0)))
     );
     assert_eq!(
         read(1.0, none.guessable(0.0, 1.0, 1.0)),
-        (Stop, Some(TakeItOrLeaveIt))
+        (Stop, left_out(1.0, raise(TakeItOrLeaveIt, 0.7, 1.0)))
     );
     assert_eq!(
         read(1.0, none.guessable(0.0, 0.0, 1.0)),
-        (Stop, Some(TimeToBurn))
+        (Stop, left_out(1.0, raise(TimeToBurn, 0.4, 1.0)))
     );
-    // Just short: nothing said.
-    assert_eq!(read(1.0, none.guessable(0.0, 0.0, SHORT)), (Stop, None));
+    // Reached at a cut-off above the one that fell short: the minutes at each.
+    assert_eq!(
+        read(1.0, none.guessable(0.6, 1.2, 2.0)),
+        (Stop, left_out(2.0, raise(TakeItOrLeaveIt, 0.7, 1.2)))
+    );
+    // Just short: left out all the same, with no higher level.
+    assert_eq!(
+        read(1.0, none.guessable(0.0, 0.0, SHORT)),
+        (Stop, left_out(SHORT, None))
+    );
     // Added to the cards not of the guessable kind at the same cut-off.
     assert_eq!(
         read(1.0, early(0.0, 0.5, 1.0).guessable(0.0, 0.5, 0.5)),
-        (TimeToBurn, Some(TakeItOrLeaveIt))
+        (TimeToBurn, left_out(0.5, raise(TakeItOrLeaveIt, 0.7, 0.5)))
     );
-    // Guessable cards only where the level already reaches: no higher.
+    // Guessable cards only below the cut-off that fell short: nothing is said of them.
     assert_eq!(
         read(1.0, early(0.0, 0.0, 1.0).guessable(0.0, 0.0, 5.0)),
         (TimeToBurn, None)
     );
     assert_eq!(
         read(1.0, early(0.0, 1.0, 1.0).guessable(0.5, 0.5, 0.5)),
-        (TakeItOrLeaveIt, None)
+        (TakeItOrLeaveIt, left_out(0.5, None))
     );
+    assert_eq!(read(1.0, none), (Stop, None));
     // A good time or work now says nothing of them; nor does a reading with no estimate, which has none.
     assert_eq!(
         guessable_of(setting(2.0, 0.0, 0.0, Some(none.guessable(9.0, 9.0, 9.0)))),
@@ -533,7 +581,39 @@ fn the_level_from_the_reason_is_the_rule_s_over_a_grid_of_amounts() {
                             minimum,
                         );
                         let expected = (counted.number() > oracle.number()).then_some(counted);
-                        assert_eq!(guessable_of(reason), expected, "{amounts:?} {minimum:?}");
+                        let said = guessable_of(reason);
+                        assert_eq!(
+                            said.and_then(|guessable| guessable.raise)
+                                .map(|raise| raise.level),
+                            expected,
+                            "{amounts:?} {minimum:?}"
+                        );
+                        // The minutes left out are those at the cut-off that fell short, and include those where the higher level is reached.
+                        if let Some(guessable) = said {
+                            let short_cutoff = match reason {
+                                IndicatorReason::TakeItOrLeaveIt { short, .. }
+                                | IndicatorReason::TimeToBurn { short, .. }
+                                | IndicatorReason::Stop { short, .. } => short.cutoff,
+                                other => panic!("{other:?}"),
+                            };
+                            let at = |cutoff: f64| {
+                                let early = early.unwrap();
+                                [
+                                    (0.9, early.guessable[0]),
+                                    (0.7, early.guessable[1]),
+                                    (0.4, early.guessable[2]),
+                                ]
+                                .into_iter()
+                                .find(|(at, _)| *at == cutoff)
+                                .unwrap()
+                                .1
+                            };
+                            assert_eq!(guessable.minutes, at(short_cutoff));
+                            if let Some(raise) = guessable.raise {
+                                assert_eq!(raise.minutes, at(raise.cutoff));
+                                assert!(raise.cutoff >= short_cutoff);
+                            }
+                        }
                         raised += usize::from(expected.is_some());
                         checked += 1;
                     }
