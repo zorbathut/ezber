@@ -761,7 +761,7 @@ pub enum IndicatorEfficiency {
         over: ReferenceOver,
         detail: String,
     },
-    /// Estimated, relative to the reference minute (card-days a minute of a review at the threshold, pooled over `reference_states` states as `over` says): the cards not of the guessable kind at the good, fair and low cut-offs (each band holds the ones above it), and those of the guessable kind at the low one, left out as they could be answered by guessing.
+    /// Estimated, relative to the reference minute (card-days a minute of a review at the threshold, pooled over `reference_states` states as `over` says): the cards not of the guessable kind at the good, fair and low cut-offs (each band holds the ones above it), and those of the guessable kind at the low one, left out as they could be answered by guessing; `guessable_common` says when an answer is common enough in its deck for that.
     Ready {
         reference: f64,
         reference_states: u64,
@@ -771,7 +771,17 @@ pub enum IndicatorEfficiency {
         fair: IndicatorBand,
         low: IndicatorBand,
         guessable: IndicatorBand,
+        guessable_common: GuessableCommon,
     },
+}
+
+/// When a card's answer is common in its deck, one of the conditions of the guessable kind (`ezber_core::guessable::GuessableShare::common`): on at least `share_cards` in every `share_of` of the deck's cards with an answer, in a deck of at least `deck_answered_min` of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GuessableCommon {
+    pub share_cards: u64,
+    pub share_of: u64,
+    pub deck_answered_min: u64,
 }
 
 /// A deck's cards not yet seen, and how long they last at the last `rate_days` days' intake (absent when none were introduced then).
@@ -1119,7 +1129,7 @@ pub enum ReviewReason {
     New,
     /// Not yet due, its efficiency estimated (the model's estimate), and not of the guessable kind.
     Early,
-    /// Not yet due, of the guessable kind (passed at its first showing, never failed on a later day, and answered as a third or more of its deck is), offered after every early card.
+    /// Not yet due, of the guessable kind (passed at its first showing, never failed on a later day, and with an answer common in its deck: on a third or more of the deck's cards with an answer, in a deck of ten or more of them), offered after every early card.
     EarlyGuessable,
     /// Not yet due, with no efficiency estimate, offered after the guessable ones.
     EarlyUnestimated,

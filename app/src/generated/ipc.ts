@@ -76,6 +76,11 @@ export type EventWritten = { event_id: string, kind: string, time_ms: number, wa
  */
 export type FocusLapse = { lost_ms: number, regained_ms?: number, };
 
+/**
+ * When a card's answer is common in its deck, one of the conditions of the guessable kind (`ezber_core::guessable::GuessableShare::common`): on at least `share_cards` in every `share_of` of the deck's cards with an answer, in a deck of at least `deck_answered_min` of them.
+ */
+export type GuessableCommon = { share_cards: number, share_of: number, deck_answered_min: number, };
+
 export type ImportRun = { summary: ImportSummary, snapshot: ImportSnapshot, warnings: Array<string>, };
 
 export type ImportRunRequest = { 
@@ -174,7 +179,7 @@ export type IndicatorDeck = { deck_id: number, name: string, cards_left: number,
 /**
  * The model's estimate of the efficiency of work not due (`ezber_core::indicator::IndicatorEfficiency`).
  */
-export type IndicatorEfficiency = { "kind": "not-ready", why: EfficiencyNotReadyWhy, detail: string, } | { "kind": "unreferenced", grid_states: number, over: ReferenceOver, detail: string, } | { "kind": "ready", reference: number, reference_states: number, over: ReferenceOver, grid_states: number, good: IndicatorBand, fair: IndicatorBand, low: IndicatorBand, guessable: IndicatorBand, };
+export type IndicatorEfficiency = { "kind": "not-ready", why: EfficiencyNotReadyWhy, detail: string, } | { "kind": "unreferenced", grid_states: number, over: ReferenceOver, detail: string, } | { "kind": "ready", reference: number, reference_states: number, over: ReferenceOver, grid_states: number, good: IndicatorBand, fair: IndicatorBand, low: IndicatorBand, guessable: IndicatorBand, guessable_common: GuessableCommon, };
 
 /**
  * The usefulness indicator's level (`ezber_core::indicator::IndicatorLevel`): the owner's five, and `below-good` while the three lowest cannot be told apart (the efficiency of work not due is not estimated). A closed set: the core computes it now.

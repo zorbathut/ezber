@@ -570,6 +570,33 @@
             }
           ]
         },
+        "GuessableCommon": {
+          "additionalProperties": false,
+          "description": "When a card's answer is common in its deck, one of the conditions of the guessable kind (`ezber_core::guessable::GuessableShare::common`): on at least `share_cards` in every `share_of` of the deck's cards with an answer, in a deck of at least `deck_answered_min` of them.",
+          "properties": {
+            "deck_answered_min": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "share_cards": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "share_of": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "share_cards",
+            "share_of",
+            "deck_answered_min"
+          ],
+          "type": "object"
+        },
         "Indicator": {
           "additionalProperties": false,
           "description": "What the usefulness indicator says for the scheduler's own choice now (`ezber_core::indicator::Indicator`), with the numbers behind it. Minutes are of work at the expected minutes per card; rates are card-days per minute.",
@@ -891,7 +918,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Estimated, relative to the reference minute (card-days a minute of a review at the threshold, pooled over `reference_states` states as `over` says): the cards not of the guessable kind at the good, fair and low cut-offs (each band holds the ones above it), and those of the guessable kind at the low one, left out as they could be answered by guessing.",
+              "description": "Estimated, relative to the reference minute (card-days a minute of a review at the threshold, pooled over `reference_states` states as `over` says): the cards not of the guessable kind at the good, fair and low cut-offs (each band holds the ones above it), and those of the guessable kind at the low one, left out as they could be answered by guessing; `guessable_common` says when an answer is common enough in its deck for that.",
               "properties": {
                 "fair": {
                   "$ref": "#/$defs/IndicatorBand"
@@ -906,6 +933,9 @@
                 },
                 "guessable": {
                   "$ref": "#/$defs/IndicatorBand"
+                },
+                "guessable_common": {
+                  "$ref": "#/$defs/GuessableCommon"
                 },
                 "kind": {
                   "const": "ready",
@@ -936,7 +966,8 @@
                 "good",
                 "fair",
                 "low",
-                "guessable"
+                "guessable",
+                "guessable_common"
               ],
               "type": "object"
             }
@@ -1746,7 +1777,7 @@
             },
             {
               "const": "early-guessable",
-              "description": "Not yet due, of the guessable kind (passed at its first showing, never failed on a later day, and answered as a third or more of its deck is), offered after every early card.",
+              "description": "Not yet due, of the guessable kind (passed at its first showing, never failed on a later day, and with an answer common in its deck: on a third or more of the deck's cards with an answer, in a deck of ten or more of them), offered after every early card.",
               "type": "string"
             },
             {
@@ -1860,6 +1891,33 @@
             }
           ]
         },
+        "GuessableCommon": {
+          "additionalProperties": false,
+          "description": "When a card's answer is common in its deck, one of the conditions of the guessable kind (`ezber_core::guessable::GuessableShare::common`): on at least `share_cards` in every `share_of` of the deck's cards with an answer, in a deck of at least `deck_answered_min` of them.",
+          "properties": {
+            "deck_answered_min": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "share_cards": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "share_of": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "share_cards",
+            "share_of",
+            "deck_answered_min"
+          ],
+          "type": "object"
+        },
         "Indicator": {
           "additionalProperties": false,
           "description": "What the usefulness indicator says for the scheduler's own choice now (`ezber_core::indicator::Indicator`), with the numbers behind it. Minutes are of work at the expected minutes per card; rates are card-days per minute.",
@@ -2181,7 +2239,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Estimated, relative to the reference minute (card-days a minute of a review at the threshold, pooled over `reference_states` states as `over` says): the cards not of the guessable kind at the good, fair and low cut-offs (each band holds the ones above it), and those of the guessable kind at the low one, left out as they could be answered by guessing.",
+              "description": "Estimated, relative to the reference minute (card-days a minute of a review at the threshold, pooled over `reference_states` states as `over` says): the cards not of the guessable kind at the good, fair and low cut-offs (each band holds the ones above it), and those of the guessable kind at the low one, left out as they could be answered by guessing; `guessable_common` says when an answer is common enough in its deck for that.",
               "properties": {
                 "fair": {
                   "$ref": "#/$defs/IndicatorBand"
@@ -2196,6 +2254,9 @@
                 },
                 "guessable": {
                   "$ref": "#/$defs/IndicatorBand"
+                },
+                "guessable_common": {
+                  "$ref": "#/$defs/GuessableCommon"
                 },
                 "kind": {
                   "const": "ready",
@@ -2226,7 +2287,8 @@
                 "good",
                 "fair",
                 "low",
-                "guessable"
+                "guessable",
+                "guessable_common"
               ],
               "type": "object"
             }
@@ -3036,7 +3098,7 @@
             },
             {
               "const": "early-guessable",
-              "description": "Not yet due, of the guessable kind (passed at its first showing, never failed on a later day, and answered as a third or more of its deck is), offered after every early card.",
+              "description": "Not yet due, of the guessable kind (passed at its first showing, never failed on a later day, and with an answer common in its deck: on a third or more of the deck's cards with an answer, in a deck of ten or more of them), offered after every early card.",
               "type": "string"
             },
             {
@@ -3512,6 +3574,33 @@
           ],
           "type": "object"
         },
+        "GuessableCommon": {
+          "additionalProperties": false,
+          "description": "When a card's answer is common in its deck, one of the conditions of the guessable kind (`ezber_core::guessable::GuessableShare::common`): on at least `share_cards` in every `share_of` of the deck's cards with an answer, in a deck of at least `deck_answered_min` of them.",
+          "properties": {
+            "deck_answered_min": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "share_cards": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "share_of": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "share_cards",
+            "share_of",
+            "deck_answered_min"
+          ],
+          "type": "object"
+        },
         "ImportSummary": {
           "additionalProperties": false,
           "description": "One import as its event recorded it. The media and later fields are absent from imports made by versions that did not record them.",
@@ -3957,7 +4046,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Estimated, relative to the reference minute (card-days a minute of a review at the threshold, pooled over `reference_states` states as `over` says): the cards not of the guessable kind at the good, fair and low cut-offs (each band holds the ones above it), and those of the guessable kind at the low one, left out as they could be answered by guessing.",
+              "description": "Estimated, relative to the reference minute (card-days a minute of a review at the threshold, pooled over `reference_states` states as `over` says): the cards not of the guessable kind at the good, fair and low cut-offs (each band holds the ones above it), and those of the guessable kind at the low one, left out as they could be answered by guessing; `guessable_common` says when an answer is common enough in its deck for that.",
               "properties": {
                 "fair": {
                   "$ref": "#/$defs/IndicatorBand"
@@ -3972,6 +4061,9 @@
                 },
                 "guessable": {
                   "$ref": "#/$defs/IndicatorBand"
+                },
+                "guessable_common": {
+                  "$ref": "#/$defs/GuessableCommon"
                 },
                 "kind": {
                   "const": "ready",
@@ -4002,7 +4094,8 @@
                 "good",
                 "fair",
                 "low",
-                "guessable"
+                "guessable",
+                "guessable_common"
               ],
               "type": "object"
             }

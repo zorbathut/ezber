@@ -15,6 +15,7 @@ export function efficiencyReadyFixture(): Extract<IndicatorEfficiency, { kind: "
     fair: { cutoff: 0.7, cards: 84, minutes: 5 },
     low: { cutoff: 0.4, cards: 235, minutes: 13.8 },
     guessable: { cutoff: 0.4, cards: 67, minutes: 3.8 },
+    guessable_common: { share_cards: 1, share_of: 3, deck_answered_min: 10 },
   };
 }
 

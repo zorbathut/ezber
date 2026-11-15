@@ -581,6 +581,19 @@ describe("what Home says of the efficiency of work not yet due", () => {
     }
   });
 
+  it("says when an answer is common in its deck as the core sends it", () => {
+    const leftOut = (efficiency: typeof ready) =>
+      indicatorEfficiencyLines(efficiency, idle, 2).filter(
+        (line) =>
+          !indicatorEfficiencyLines({ ...efficiency, guessable_common: { share_cards: 7, share_of: 8, deck_answered_min: 99 } }, idle, 2).includes(line),
+      );
+    const line = leftOut(ready);
+    expect(line).toHaveLength(1);
+    for (const figure of [ready.guessable_common.share_cards, ready.guessable_common.share_of, ready.guessable_common.deck_answered_min]) {
+      expect(line[0]).toContain(String(figure));
+    }
+  });
+
   it("shows estimating while a build runs or is about to, never for a threshold no table supports, and reads the status again soon meanwhile", () => {
     const estimating = Object.entries(states)
       .filter(([, [efficiency, build]]) => indicatorEstimating(efficiency, build))

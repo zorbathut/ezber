@@ -20,6 +20,7 @@ use ezber_core::event::{
     EventRevealButton, EventSchedulerReason, card_id_anki,
 };
 use ezber_core::event_ledger::LedgerEntry;
+use ezber_core::guessable::{GUESSABLE_ANSWER_SHARE_MIN, GUESSABLE_DECK_CARDS_MIN};
 use ezber_core::history::Grade;
 use ezber_core::indicator::{
     INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_CARDS_MIN, INDICATOR_REFERENCE_COLLECTION_MIN,
@@ -52,19 +53,19 @@ use crate::app_state::{AppSession, AppState};
 use crate::dto::{
     AnswerSecondsSource, AppInfo, CardNotice, CardProblem, DeckHandoverRequest, EfficiencyBuild,
     EfficiencyNotReadyWhy, ErrorReport, EventSkipped, EventUnreadable, EventWritten, FocusLapse,
-    ImportRun, ImportRunRequest, ImportSnapshot, ImportSummary, Indicator, IndicatorAnswerSeconds,
-    IndicatorBand, IndicatorDeck, IndicatorEfficiency as DtoEfficiency, IndicatorLevel,
-    IndicatorMinimum, IndicatorReason, IndicatorReasonGuessable, IndicatorReasonNew,
-    IndicatorReasonRaise, IndicatorReasonSum, IndicatorReference, IndicatorReturning,
-    IndicatorUnfinished, LearningConfirm, MediaSkipKind, MediaSkipped, MediaSound, ModelDue,
-    ModelFitDue, ModelFitRun, ModelFitSince, ModelKind, ModelSource, OutlookIntake,
-    OutlookLearners, ReferenceOver, ReferenceUnknownWhy, RevealButton, ReviewAbandonRequest,
-    ReviewAbandoned, ReviewAnswer, ReviewCard, ReviewContinueRequest, ReviewCorrectRequest,
-    ReviewGradeRequest, ReviewNext, ReviewPick, ReviewPrevious, ReviewPreviousCard, ReviewReason,
-    ReviewRevealRequest, ReviewShownRequest, SchedulerAnomaly, SchedulerAnomalyKind as AnomalyKind,
-    SettingsSetRequest, Status, StatusCardLeft, StatusDeck, StatusMedia, StatusModel,
-    StatusModelComparison, StatusModelFingerprint, StatusModelFit, StatusModelKept,
-    StatusModelReplaced, StatusOutlook, StatusSettings, StatusUnsupported,
+    GuessableCommon, ImportRun, ImportRunRequest, ImportSnapshot, ImportSummary, Indicator,
+    IndicatorAnswerSeconds, IndicatorBand, IndicatorDeck, IndicatorEfficiency as DtoEfficiency,
+    IndicatorLevel, IndicatorMinimum, IndicatorReason, IndicatorReasonGuessable,
+    IndicatorReasonNew, IndicatorReasonRaise, IndicatorReasonSum, IndicatorReference,
+    IndicatorReturning, IndicatorUnfinished, LearningConfirm, MediaSkipKind, MediaSkipped,
+    MediaSound, ModelDue, ModelFitDue, ModelFitRun, ModelFitSince, ModelKind, ModelSource,
+    OutlookIntake, OutlookLearners, ReferenceOver, ReferenceUnknownWhy, RevealButton,
+    ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer, ReviewCard, ReviewContinueRequest,
+    ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPick, ReviewPrevious,
+    ReviewPreviousCard, ReviewReason, ReviewRevealRequest, ReviewShownRequest, SchedulerAnomaly,
+    SchedulerAnomalyKind as AnomalyKind, SettingsSetRequest, Status, StatusCardLeft, StatusDeck,
+    StatusMedia, StatusModel, StatusModelComparison, StatusModelFingerprint, StatusModelFit,
+    StatusModelKept, StatusModelReplaced, StatusOutlook, StatusSettings, StatusUnsupported,
 };
 
 pub fn app_info(state: &AppState) -> Result<AppInfo, ErrorReport> {
@@ -527,6 +528,11 @@ fn indicator_efficiency(indicator: &CoreIndicator) -> Result<DtoEfficiency, Erro
             fair: band(early.fair),
             low: band(early.low),
             guessable: band(early.guessable),
+            guessable_common: GuessableCommon {
+                share_cards: GUESSABLE_ANSWER_SHARE_MIN.cards,
+                share_of: GUESSABLE_ANSWER_SHARE_MIN.of,
+                deck_answered_min: GUESSABLE_DECK_CARDS_MIN,
+            },
         },
         // The indicator works out the early work exactly when it estimates efficiency.
         (IndicatorEfficiency::Ready(_), None) => {
