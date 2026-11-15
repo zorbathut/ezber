@@ -1119,7 +1119,7 @@ pub enum ReviewReason {
     New,
     /// Not yet due, its efficiency estimated (the model's estimate), and not of the guessable kind.
     Early,
-    /// Not yet due, of the guessable kind (passed at its first showing and never failed on a later day), offered after every early card.
+    /// Not yet due, of the guessable kind (passed at its first showing, never failed on a later day, and answered as a third or more of its deck is), offered after every early card.
     EarlyGuessable,
     /// Not yet due, with no efficiency estimate, offered after the guessable ones.
     EarlyUnestimated,

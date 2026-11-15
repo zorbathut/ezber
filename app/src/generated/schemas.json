@@ -1746,7 +1746,7 @@
             },
             {
               "const": "early-guessable",
-              "description": "Not yet due, of the guessable kind (passed at its first showing and never failed on a later day), offered after every early card.",
+              "description": "Not yet due, of the guessable kind (passed at its first showing, never failed on a later day, and answered as a third or more of its deck is), offered after every early card.",
               "type": "string"
             },
             {
@@ -3036,7 +3036,7 @@
             },
             {
               "const": "early-guessable",
-              "description": "Not yet due, of the guessable kind (passed at its first showing and never failed on a later day), offered after every early card.",
+              "description": "Not yet due, of the guessable kind (passed at its first showing, never failed on a later day, and answered as a third or more of its deck is), offered after every early card.",
               "type": "string"
             },
             {

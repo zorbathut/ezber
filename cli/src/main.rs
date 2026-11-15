@@ -20,6 +20,7 @@ use ezber_core::event::{
     EventModelFitKeptReason, EventModelFitRequest, EventModelSource, EventRevealButton,
     EventSchedulerReason, card_id_anki, card_id_anki_parse,
 };
+use ezber_core::guessable::{GUESSABLE_ANSWER_SHARE_MIN, GUESSABLE_DECK_CARDS_MIN};
 use ezber_core::history::{Grade, HISTORY_LAPSE_GAP_MIN_MS};
 use ezber_core::indicator::{
     INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_CARDS_MIN, INDICATOR_REFERENCE_COLLECTION_MIN,
@@ -1767,7 +1768,7 @@ fn indicator_reason_guessable_text(
 ) -> Option<String> {
     let guessable = guessable?;
     let left_out = format!(
-        "Not counted: {} of early reviews {} on cards that could be answered by guessing",
+        "Not counted: {} of early reviews {} on cards that could be answered by guessing their deck's common answer",
         minutes_beside_text(guessable.minutes, 0.0),
         worth_text(short_cutoff)
     );
@@ -2168,16 +2169,20 @@ fn efficiency_text(out: &mut String, indicator: &Indicator) {
                     cards_text(band.cards)
                 );
             }
+            let share = GUESSABLE_ANSWER_SHARE_MIN;
             out_line!(
                 out,
-                "    left out, as they could be answered by guessing (passed on first sight, never failed on a later day): {} minutes ({}) at {} or better, the model's estimate",
+                "    left out, as they could be answered by guessing (their answer is on {} in {} or more of their deck's cards, in a deck of {} or more with an answer; passed on first sight, never failed on a later day): {} minutes ({}) at {} or better, the model's estimate",
+                share.cards,
+                share.of,
+                GUESSABLE_DECK_CARDS_MIN,
                 figure_beside(early.guessable.minutes, 1, &[]),
                 cards_text(early.guessable.cards),
                 percent_text(early.guessable.cutoff)
             );
             out_line!(
                 out,
-                "    cards passed on first sight and never failed on a later day, often guessed rather than known: {}",
+                "    of the cards not due, those whose answer is common in their deck, passed on first sight and never failed on a later day, often guessed rather than known: {}",
                 cards_text(guessable)
             );
         }

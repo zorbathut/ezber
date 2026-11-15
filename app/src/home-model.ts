@@ -384,7 +384,7 @@ function reasonGuessableText(guessable: IndicatorReasonGuessable | undefined, sh
   if (guessable === undefined) {
     return undefined;
   }
-  const leftOut = `Not counted: ${minutesBesideText(guessable.minutes, 0)} of early reviews ${worthText(shortCutoff)} on cards that could be answered by guessing`;
+  const leftOut = `Not counted: ${minutesBesideText(guessable.minutes, 0)} of early reviews ${worthText(shortCutoff)} on cards that could be answered by guessing their deck's common answer`;
   const raise = guessable.raise;
   if (raise === undefined) {
     return `${leftOut}.`;
@@ -740,7 +740,7 @@ export function indicatorEfficiencyLines(efficiency: IndicatorEfficiency, build:
         bandText(efficiency.good, minimum),
         bandText(efficiency.fair, minimum),
         bandText(efficiency.low, minimum),
-        `Left out of the level: ${cardsText(efficiency.guessable.cards)} (${minutesText(efficiency.guessable.minutes)}) not yet due at ${(100 * efficiency.guessable.cutoff).toFixed(0)}% efficiency or better that could be answered by guessing, ${INDICATOR_ESTIMATE_MARK}; they are offered after the rest.`,
+        `Left out of the level: ${cardsText(efficiency.guessable.cards)} (${minutesText(efficiency.guessable.minutes)}) not yet due at ${(100 * efficiency.guessable.cutoff).toFixed(0)}% efficiency or better, ${INDICATOR_ESTIMATE_MARK}, that could be answered by guessing: their answer is on a third or more of their deck's cards, and they were passed on first sight and never failed later. They are offered after the rest.`,
         `Efficiency is a minute's worth against a review at the recall threshold, taken over ${referenceOverText(efficiency.over)}.`,
       ];
     case "not-ready":
@@ -764,7 +764,7 @@ export function indicatorEstimating(efficiency: IndicatorEfficiency, build: Effi
 
 /** The known weaknesses of the efficiency estimate, stated on Home. */
 export const INDICATOR_NOTE =
-  "The efficiency figures are the model's estimate, and a rough one. They depend on which of two kinds of fit the model landed on, which your history cannot tell apart, and the two disagree about them. Cards that can be answered by guessing look efficient when they are not, which is why those passed on first sight and never failed later are left out.";
+  "The efficiency figures are the model's estimate, and a rough one. They depend on which of two kinds of fit the model landed on, which your history cannot tell apart, and the two disagree about them. Cards that can be answered by guessing look efficient when they are not, which is why those whose answer is on a third or more of their deck's cards, passed on first sight and never failed later, are left out.";
 
 /** While Home's estimate is being built, how soon it reads the status again to see it land. */
 export const HOME_BUILD_POLL_MS = 2_000;

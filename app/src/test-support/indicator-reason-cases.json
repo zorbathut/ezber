@@ -306,7 +306,7 @@
           }
         }
       },
-      "text": "Only 0.4 minutes of due work is waiting; your minimum is 2 minutes. Early reviews worth at least 40% of a normal review bring it to 10.0 minutes; at 70% it stays at 0.4 minutes. Not counted: 2.8 minutes of early reviews worth at least 70% of a normal review on cards that could be answered by guessing; 2.0 minutes of them are worth at least 90%, and with those this would be \"This is a good time to work\". No new cards: no unseen card is on offer."
+      "text": "Only 0.4 minutes of due work is waiting; your minimum is 2 minutes. Early reviews worth at least 40% of a normal review bring it to 10.0 minutes; at 70% it stays at 0.4 minutes. Not counted: 2.8 minutes of early reviews worth at least 70% of a normal review on cards that could be answered by guessing their deck's common answer; 2.0 minutes of them are worth at least 90%, and with those this would be \"This is a good time to work\". No new cards: no unseen card is on offer."
     },
     {
       "name": "time to burn, fair short",
@@ -389,7 +389,7 @@
           }
         }
       },
-      "text": "Only 0.2 minutes of due work is waiting; your minimum is 2 minutes. Early reviews worth at least 40% of a normal review bring it to 9.8 minutes; at 70% it stays at 0.2 minutes. Not counted: 1.9 minutes of early reviews worth at least 70% of a normal review on cards that could be answered by guessing; with them this would be \"Take it or leave it\". No new cards come by themselves: today's target is used until {time}."
+      "text": "Only 0.2 minutes of due work is waiting; your minimum is 2 minutes. Early reviews worth at least 40% of a normal review bring it to 9.8 minutes; at 70% it stays at 0.2 minutes. Not counted: 1.9 minutes of early reviews worth at least 70% of a normal review on cards that could be answered by guessing their deck's common answer; with them this would be \"Take it or leave it\". No new cards come by themselves: today's target is used until {time}."
     },
     {
       "name": "time to burn, guessable left out",
@@ -417,7 +417,7 @@
           "minutes": 0.5
         }
       },
-      "text": "Only 0.2 minutes of due work is waiting; your minimum is 2 minutes. Early reviews worth at least 40% of a normal review bring it to 9.8 minutes; at 70% it stays at 0.2 minutes. Not counted: 0.5 minutes of early reviews worth at least 70% of a normal review on cards that could be answered by guessing. No new cards come by themselves: today's target is used until {time}."
+      "text": "Only 0.2 minutes of due work is waiting; your minimum is 2 minutes. Early reviews worth at least 40% of a normal review bring it to 9.8 minutes; at 70% it stays at 0.2 minutes. Not counted: 0.5 minutes of early reviews worth at least 70% of a normal review on cards that could be answered by guessing their deck's common answer. No new cards come by themselves: today's target is used until {time}."
     },
     {
       "name": "time to burn, reviewing",
@@ -539,7 +539,7 @@
           }
         }
       },
-      "text": "No due work is left. No early review worth at least 40% of a normal review counts. Not counted: 1.2 minutes of early reviews worth at least 40% of a normal review on cards that could be answered by guessing; with them this would be \"If you have time to burn\". No new cards: no unseen card is on offer."
+      "text": "No due work is left. No early review worth at least 40% of a normal review counts. Not counted: 1.2 minutes of early reviews worth at least 40% of a normal review on cards that could be answered by guessing their deck's common answer; with them this would be \"If you have time to burn\". No new cards: no unseen card is on offer."
     },
     {
       "name": "below good, new cards short",
