@@ -14,10 +14,11 @@ use ezber_core::indicator::{
     INDICATOR_PANEL_FIRST_DAYS, INDICATOR_REFERENCE_CARDS_MIN, INDICATOR_URGENT_MINUTES_MIN,
     Indicator, IndicatorAmounts, IndicatorBand, IndicatorCrossing, IndicatorDay, IndicatorDeck,
     IndicatorDeckIntake, IndicatorEarly, IndicatorEfficiency, IndicatorEfficiencyInput,
-    IndicatorInput, IndicatorLevel, IndicatorMemory, IndicatorMinimum, IndicatorReference,
-    IndicatorReferenceKind, IndicatorReferenceUnknown, IndicatorReturning, IndicatorSettings,
-    IndicatorUnfinished, indicator_cost_day, indicator_crossing, indicator_day, indicator_due,
-    indicator_integrate, indicator_kappa, indicator_level, indicator_read, indicator_reference,
+    IndicatorInput, IndicatorLevel, IndicatorMemory, IndicatorMinimum, IndicatorNewIntake,
+    IndicatorReference, IndicatorReferenceKind, IndicatorReferenceUnknown, IndicatorReturning,
+    IndicatorSettings, IndicatorUnfinished, indicator_cost_day, indicator_crossing, indicator_day,
+    indicator_due, indicator_integrate, indicator_kappa, indicator_level, indicator_read,
+    indicator_reference,
 };
 use ezber_core::model::{MODEL_DAY_MS, MODEL_DEFAULT_PARAMETERS, Model, ModelCrossing, ModelState};
 use ezber_core::scheduler::{
@@ -445,6 +446,7 @@ fn each_level_boundary_falls_where_the_rule_says() {
                 urgent_minutes,
                 new_fit_minutes,
                 early: None,
+                new_intake: IndicatorNewIntake::Admitted,
             },
             &settings(),
             IndicatorMinimum::Setting,
@@ -628,6 +630,7 @@ fn held_waiting_and_new_cards_count_for_nothing_but_are_held_in_memory() {
             urgent_minutes: 0.0,
             new_fit_minutes: 0.0,
             early: None,
+            new_intake: IndicatorNewIntake::Admitted,
         }
     );
     assert_eq!(indicator.memory_saving_cards, 0);
@@ -774,6 +777,76 @@ fn new_cards_count_only_when_the_intake_admits_them() {
     let held = read(&model, &survey, &[], minute_each(), known(1.0));
     assert_eq!((held.new_fit_cards, held.amounts.new_fit_minutes), (0, 0.0));
     assert_eq!(held.level, IndicatorLevel::BelowGood);
+}
+
+#[test]
+fn the_intake_s_state_for_new_cards_is_none_unseen_a_target_of_0_the_target_used_or_admitted() {
+    let model = model();
+    let new_offered = vec![offer("anki:1", SchedulerOffer::New { order: 1 })];
+    let new_waiting = || {
+        vec![wait(
+            "anki:1",
+            SchedulerWait::Intake,
+            Some(NOW_MS + HOUR_MS),
+            None,
+        )]
+    };
+    let state = |offered: Vec<SchedulerOffered>,
+                 waiting: Vec<SchedulerWaiting>,
+                 change: &dyn Fn(&mut SchedulerIntakeState)| {
+        let mut survey = survey(offered, waiting);
+        change(&mut survey.intake);
+        read(&model, &survey, &[], minute_each(), known(1.0))
+            .amounts
+            .new_intake
+    };
+    let used = |intake: &mut SchedulerIntakeState| {
+        intake.admitted = false;
+        intake.admits_at_ms = Some(NOW_MS + HOUR_MS);
+    };
+    // No card unseen on offer or waiting for the intake, whatever the intake says; one inside its re-show gap is not on offer.
+    assert_eq!(
+        state(Vec::new(), Vec::new(), &|_| ()),
+        IndicatorNewIntake::NoneUnseen
+    );
+    assert_eq!(
+        state(Vec::new(), Vec::new(), &used),
+        IndicatorNewIntake::NoneUnseen
+    );
+    assert_eq!(
+        state(
+            Vec::new(),
+            vec![wait(
+                "anki:1",
+                SchedulerWait::ReshowGap,
+                Some(NOW_MS + GAP_MS),
+                None
+            )],
+            &|_| ()
+        ),
+        IndicatorNewIntake::NoneUnseen
+    );
+    assert_eq!(
+        state(new_offered.clone(), Vec::new(), &|_| ()),
+        IndicatorNewIntake::Admitted
+    );
+    assert_eq!(
+        state(Vec::new(), new_waiting(), &used),
+        IndicatorNewIntake::TargetUsed {
+            admits_at_ms: Some(NOW_MS + HOUR_MS)
+        }
+    );
+    assert_eq!(
+        state(Vec::new(), new_waiting(), &|intake| intake.admitted = false),
+        IndicatorNewIntake::TargetUsed { admits_at_ms: None }
+    );
+    assert_eq!(
+        state(Vec::new(), new_waiting(), &|intake| {
+            intake.admitted = false;
+            intake.target_minutes = 0.0;
+        }),
+        IndicatorNewIntake::TargetZero
+    );
 }
 
 #[test]
@@ -1645,6 +1718,7 @@ fn level_early(
                 guessable_good: band(0.9, guessable),
                 guessable_fair: band(0.7, guessable),
             }),
+            new_intake: IndicatorNewIntake::Admitted,
         },
         &settings(),
         IndicatorMinimum::Setting,
@@ -1916,6 +1990,7 @@ fn level_under(
                 guessable_good: band(0.9, 0.0),
                 guessable_fair: band(0.7, 0.0),
             }),
+            new_intake: IndicatorNewIntake::Admitted,
         },
         &settings(),
         minimum,
@@ -2102,7 +2177,7 @@ fn while_reviewing_exactly_one_card_on_offer_reaches_its_level_where_deciding_to
         assert_eq!(zero.level, reviewing, "{what}");
         // One card is far under the minimum of two: deciding whether to start, it is time to stop.
         assert_eq!(setting.level, Stop, "{what}");
-        // The two readings differ in their level and the minimum they say they applied, nothing else.
+        // The two readings differ in their level, its reason and the minimum they say they applied, nothing else.
         assert_eq!(
             (
                 zero.minimum,
@@ -2119,6 +2194,7 @@ fn while_reviewing_exactly_one_card_on_offer_reaches_its_level_where_deciding_to
         assert_eq!(
             Indicator {
                 level: setting.level,
+                reason: setting.reason,
                 minimum: setting.minimum,
                 ..zero
             },

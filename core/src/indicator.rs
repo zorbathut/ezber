@@ -12,6 +12,8 @@
 //!
 //! **Levels** (`indicator_level`), from the amounts in minutes: work now when at least `INDICATOR_URGENT_MINUTES_MIN` of due work is at or above the urgent cut-off, or memory-saving work exceeds the maximum; a good time when memory-saving work and early work at the good cut-off together, or the new cards the intake admits (`scheduler::SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES` each), reach the minimum in force. Below that, once efficiency is estimated: take it or leave it when memory-saving work and early work at the fair cut-off together reach it; time to burn when they do at the low cut-off; otherwise stop. Work reaches a minimum when it is more than none and at least the minimum. While efficiency is not estimated the three are not told apart (`IndicatorLevel::BelowGood`). The level is a reading only: what is on offer does not depend on it.
 //!
+//! **The reason** (`indicator_reason`): the level comes from a reason, which carries the numbers its rule read: which rule gave the level, what kept it from the one above, below a good time why new cards do not make one (`IndicatorNewIntake`), and whether counting the guessable kind would have given a higher level. It is worked out at each reading and never recorded.
+//!
 //! **Cards left unfinished** (`IndicatorUnfinished`): while cards in their first day are on offer or one is due back within the re-show gap, or a lapse return is on offer, the reading says so beside the level, whatever the level; they never take its place.
 //!
 //! **Two readings** (`IndicatorMinimum`): deciding whether to start, the minimum in force is the setting's, as sitting down costs something; while reviewing, there is none, as going on costs nothing. So while reviewing it is a good time as long as any due or returning card, any card not yet due at the good cut-off, or a new card that fits is on offer. Work now, and the cards left unfinished, are read the same way in both.
@@ -299,7 +301,7 @@ pub struct IndicatorEarly {
     pub guessable_fair: IndicatorBand,
 }
 
-/// The amounts a level is read off, in minutes.
+/// The amounts a level is read off, in minutes, and the state of the intake, which says why no new card fits when none does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct IndicatorAmounts {
     pub memory_saving_minutes: f64,
@@ -307,6 +309,19 @@ pub struct IndicatorAmounts {
     pub new_fit_minutes: f64,
     /// None while efficiency is not estimated.
     pub early: Option<IndicatorEarly>,
+    pub new_intake: IndicatorNewIntake,
+}
+
+/// Where the intake stands for new cards (`scheduler::SchedulerIntakeState`), in the order it is told: no new card unseen on offer or waiting for the intake; a target of 0; the day's target used; or new cards admitted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndicatorNewIntake {
+    NoneUnseen,
+    TargetZero,
+    /// New cards again at `admits_at_ms` if no more study comes; None when the target leaves no room for one even then.
+    TargetUsed {
+        admits_at_ms: Option<i64>,
+    },
+    Admitted,
 }
 
 /// The settings the indicator reads.
@@ -341,35 +356,259 @@ impl IndicatorMinimum {
     }
 }
 
+/// Due work and early work at a cut-off against the minimum in force: the sum a level's rule reads.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IndicatorReasonSum {
+    pub due_minutes: f64,
+    /// The cut-off the early work is counted at; while efficiency is not estimated there is no early work, and `early_minutes` is 0.
+    pub cutoff: f64,
+    pub early_minutes: f64,
+    /// `due_minutes + early_minutes`, as the rule adds them.
+    pub total_minutes: f64,
+}
+
+impl IndicatorReasonSum {
+    fn of(due_minutes: f64, cutoff: f64, early_minutes: f64) -> IndicatorReasonSum {
+        IndicatorReasonSum {
+            due_minutes,
+            cutoff,
+            early_minutes,
+            total_minutes: due_minutes + early_minutes,
+        }
+    }
+}
+
+/// Why new cards do not make a good time, below one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum IndicatorReasonNew {
+    /// No new card unseen is on offer (none is left, or each is inside its re-show gap) or waits for the intake.
+    NoneUnseen,
+    TargetZero,
+    /// The day's target is used, as `IndicatorNewIntake::TargetUsed` says.
+    TargetUsed {
+        admits_at_ms: Option<i64>,
+    },
+    /// New cards fit, but their `minutes` do not reach the minimum in force.
+    Short {
+        minutes: f64,
+    },
+}
+
+/// Why the level is what it is and not the one above, with the numbers the rule read (see the module documentation). The level is `IndicatorReason::level`. Below a good time each case says why new cards do not make one; the sums at the cut-offs above the one carrying the level are not repeated, as each band holds the ones above it, so a sum short at one cut-off is short at every cut-off above it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum IndicatorReason {
+    /// At least `urgent_minutes_min` of urgent work (`urgent`), more due work than the maximum (`over_maximum`), or both.
+    WorkNow {
+        urgent: bool,
+        urgent_minutes: f64,
+        urgent_minutes_min: f64,
+        over_maximum: bool,
+        due_minutes: f64,
+        maximum_minutes: f64,
+    },
+    /// Due work and early work at the good cut-off reach the minimum in force (`due`, when they do), or the new cards that fit do (`new_minutes`, when they do), or both. Not work now: `urgent_minutes` under `urgent_minutes_min`, and `due_minutes` not over `maximum_minutes`.
+    GoodTime {
+        minimum: IndicatorMinimum,
+        minimum_minutes: f64,
+        due: Option<IndicatorReasonSum>,
+        new_minutes: Option<f64>,
+        urgent_minutes: f64,
+        urgent_minutes_min: f64,
+        due_minutes: f64,
+        maximum_minutes: f64,
+    },
+    /// `reached` at the fair cut-off reaches the minimum; `short` at the good one does not. `guessable` is the level counting the guessable kind would give, when higher.
+    TakeItOrLeaveIt {
+        minimum: IndicatorMinimum,
+        minimum_minutes: f64,
+        reached: IndicatorReasonSum,
+        short: IndicatorReasonSum,
+        new: IndicatorReasonNew,
+        guessable: Option<IndicatorLevel>,
+    },
+    /// `reached` at the low cut-off reaches the minimum; `short` at the fair one does not.
+    TimeToBurn {
+        minimum: IndicatorMinimum,
+        minimum_minutes: f64,
+        reached: IndicatorReasonSum,
+        short: IndicatorReasonSum,
+        new: IndicatorReasonNew,
+        guessable: Option<IndicatorLevel>,
+    },
+    /// `short` at the low cut-off does not reach the minimum.
+    Stop {
+        minimum: IndicatorMinimum,
+        minimum_minutes: f64,
+        short: IndicatorReasonSum,
+        new: IndicatorReasonNew,
+        guessable: Option<IndicatorLevel>,
+    },
+    /// Due work alone (`short`, with no early work) does not reach the minimum, and with no efficiency estimate the three levels below a good time are not told apart.
+    BelowGood {
+        minimum: IndicatorMinimum,
+        minimum_minutes: f64,
+        short: IndicatorReasonSum,
+        new: IndicatorReasonNew,
+    },
+}
+
+impl IndicatorReason {
+    pub fn level(&self) -> IndicatorLevel {
+        match self {
+            IndicatorReason::WorkNow { .. } => IndicatorLevel::WorkNow,
+            IndicatorReason::GoodTime { .. } => IndicatorLevel::GoodTime,
+            IndicatorReason::TakeItOrLeaveIt { .. } => IndicatorLevel::TakeItOrLeaveIt,
+            IndicatorReason::TimeToBurn { .. } => IndicatorLevel::TimeToBurn,
+            IndicatorReason::Stop { .. } => IndicatorLevel::Stop,
+            IndicatorReason::BelowGood { .. } => IndicatorLevel::BelowGood,
+        }
+    }
+}
+
 /// The level by the owner's rule under `minimum` (see the module documentation); urgent work counts only when the reference rate is known, which the caller has seen to in `amounts.urgent_minutes`.
 pub fn indicator_level(
     amounts: &IndicatorAmounts,
     settings: &IndicatorSettings,
     minimum: IndicatorMinimum,
 ) -> IndicatorLevel {
+    indicator_reason(amounts, settings, minimum).level()
+}
+
+/// Why the level by the owner's rule under `minimum` is what it is (see `indicator_level`). Below a good time, the level counting the guessable kind at each cut-off would give, when higher, is said too.
+pub fn indicator_reason(
+    amounts: &IndicatorAmounts,
+    settings: &IndicatorSettings,
+    minimum: IndicatorMinimum,
+) -> IndicatorReason {
+    let mut reason = indicator_reason_rule(amounts, settings, minimum);
+    let Some(early) = amounts.early else {
+        return reason;
+    };
+    let counted = |band: IndicatorBand, guessable: IndicatorBand| IndicatorBand {
+        cutoff: band.cutoff,
+        cards: band.cards + guessable.cards,
+        minutes: band.minutes + guessable.minutes,
+    };
+    let none = |band: IndicatorBand| IndicatorBand {
+        cutoff: band.cutoff,
+        cards: 0,
+        minutes: 0.0,
+    };
+    let with_guessable = IndicatorAmounts {
+        early: Some(IndicatorEarly {
+            good: counted(early.good, early.guessable_good),
+            fair: counted(early.fair, early.guessable_fair),
+            low: counted(early.low, early.guessable),
+            guessable: none(early.guessable),
+            guessable_good: none(early.guessable_good),
+            guessable_fair: none(early.guessable_fair),
+        }),
+        ..*amounts
+    };
+    let level = indicator_reason_rule(&with_guessable, settings, minimum).level();
+    let higher = (level.number() > reason.level().number()).then_some(level);
+    if let IndicatorReason::TakeItOrLeaveIt { guessable, .. }
+    | IndicatorReason::TimeToBurn { guessable, .. }
+    | IndicatorReason::Stop { guessable, .. } = &mut reason
+    {
+        *guessable = higher;
+    }
+    reason
+}
+
+/// The owner's rule, with no word on the guessable kind.
+fn indicator_reason_rule(
+    amounts: &IndicatorAmounts,
+    settings: &IndicatorSettings,
+    minimum: IndicatorMinimum,
+) -> IndicatorReason {
     let minimum_minutes = minimum.minutes(settings.amount_min_minutes);
     // More than none as well: against no minimum, no work at all would otherwise reach it.
     let reach = |minutes: f64| minutes > 0.0 && minutes >= minimum_minutes;
-    if amounts.urgent_minutes >= INDICATOR_URGENT_MINUTES_MIN
-        || amounts.memory_saving_minutes > settings.amount_max_minutes
-    {
-        IndicatorLevel::WorkNow
-    } else if reach(
-        amounts.memory_saving_minutes + amounts.early.map_or(0.0, |early| early.good.minutes),
-    ) || reach(amounts.new_fit_minutes)
-    {
-        IndicatorLevel::GoodTime
-    } else if let Some(early) = amounts.early {
-        let reach = |band: IndicatorBand| reach(amounts.memory_saving_minutes + band.minutes);
-        if reach(early.fair) {
-            IndicatorLevel::TakeItOrLeaveIt
-        } else if reach(early.low) {
-            IndicatorLevel::TimeToBurn
-        } else {
-            IndicatorLevel::Stop
+    let due_minutes = amounts.memory_saving_minutes;
+    let urgent = amounts.urgent_minutes >= INDICATOR_URGENT_MINUTES_MIN;
+    let over_maximum = due_minutes > settings.amount_max_minutes;
+    if urgent || over_maximum {
+        return IndicatorReason::WorkNow {
+            urgent,
+            urgent_minutes: amounts.urgent_minutes,
+            urgent_minutes_min: INDICATOR_URGENT_MINUTES_MIN,
+            over_maximum,
+            due_minutes,
+            maximum_minutes: settings.amount_max_minutes,
+        };
+    }
+    let good = IndicatorReasonSum::of(
+        due_minutes,
+        settings.efficiency_good,
+        amounts.early.map_or(0.0, |early| early.good.minutes),
+    );
+    let due_reaches = reach(good.total_minutes);
+    let new_reaches = reach(amounts.new_fit_minutes);
+    if due_reaches || new_reaches {
+        return IndicatorReason::GoodTime {
+            minimum,
+            minimum_minutes,
+            due: due_reaches.then_some(good),
+            new_minutes: new_reaches.then_some(amounts.new_fit_minutes),
+            urgent_minutes: amounts.urgent_minutes,
+            urgent_minutes_min: INDICATOR_URGENT_MINUTES_MIN,
+            due_minutes,
+            maximum_minutes: settings.amount_max_minutes,
+        };
+    }
+    let new = if amounts.new_fit_minutes > 0.0 {
+        IndicatorReasonNew::Short {
+            minutes: amounts.new_fit_minutes,
         }
     } else {
-        IndicatorLevel::BelowGood
+        match amounts.new_intake {
+            // Admitted with none fitting: every new card unseen is inside its re-show gap.
+            IndicatorNewIntake::NoneUnseen | IndicatorNewIntake::Admitted => {
+                IndicatorReasonNew::NoneUnseen
+            }
+            IndicatorNewIntake::TargetZero => IndicatorReasonNew::TargetZero,
+            IndicatorNewIntake::TargetUsed { admits_at_ms } => {
+                IndicatorReasonNew::TargetUsed { admits_at_ms }
+            }
+        }
+    };
+    let Some(early) = amounts.early else {
+        return IndicatorReason::BelowGood {
+            minimum,
+            minimum_minutes,
+            short: good,
+            new,
+        };
+    };
+    let fair = IndicatorReasonSum::of(due_minutes, early.fair.cutoff, early.fair.minutes);
+    let low = IndicatorReasonSum::of(due_minutes, early.low.cutoff, early.low.minutes);
+    if reach(fair.total_minutes) {
+        IndicatorReason::TakeItOrLeaveIt {
+            minimum,
+            minimum_minutes,
+            reached: fair,
+            short: good,
+            new,
+            guessable: None,
+        }
+    } else if reach(low.total_minutes) {
+        IndicatorReason::TimeToBurn {
+            minimum,
+            minimum_minutes,
+            reached: low,
+            short: fair,
+            new,
+            guessable: None,
+        }
+    } else {
+        IndicatorReason::Stop {
+            minimum,
+            minimum_minutes,
+            short: low,
+            new,
+            guessable: None,
+        }
     }
 }
 
@@ -593,7 +832,10 @@ pub enum IndicatorEfficiency {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Indicator {
     pub now_ms: i64,
+    /// `reason.level()`.
     pub level: IndicatorLevel,
+    /// Why the level is what it is and not the one above.
+    pub reason: IndicatorReason,
     /// Shown beside whatever level applies.
     pub unfinished: Option<IndicatorUnfinished>,
     /// Shown beside whatever level applies.
@@ -752,6 +994,14 @@ pub fn indicator_read(input: &IndicatorInput) -> Result<Indicator, IndicatorErro
     let efficiency = indicator_efficiency(input);
     let intake = survey.intake;
     let new_fit_cards = if intake.admitted { intake.new_fit } else { 0 };
+    let new_unseen = survey
+        .offered
+        .iter()
+        .any(|offered| offered.offer.reason() == SchedulerReason::New)
+        || survey
+            .waiting
+            .iter()
+            .any(|waiting| waiting.wait == SchedulerWait::Intake);
     let amounts = IndicatorAmounts {
         memory_saving_minutes,
         urgent_minutes,
@@ -760,8 +1010,20 @@ pub fn indicator_read(input: &IndicatorInput) -> Result<Indicator, IndicatorErro
             IndicatorEfficiency::Ready(efficient) => Some(efficient.early(&input.settings)),
             IndicatorEfficiency::NotReady(_) | IndicatorEfficiency::Unreferenced { .. } => None,
         },
+        new_intake: if !new_unseen {
+            IndicatorNewIntake::NoneUnseen
+        } else if intake.target_minutes == 0.0 {
+            IndicatorNewIntake::TargetZero
+        } else if !intake.admitted {
+            IndicatorNewIntake::TargetUsed {
+                admits_at_ms: intake.admits_at_ms,
+            }
+        } else {
+            IndicatorNewIntake::Admitted
+        },
     };
-    let level = indicator_level(&amounts, &input.settings, input.minimum);
+    let reason = indicator_reason(&amounts, &input.settings, input.minimum);
+    let level = reason.level();
     let learners = survey.learners();
     let unfinished_due = learners.on_offer > 0
         || returns_cards > 0
@@ -815,6 +1077,7 @@ pub fn indicator_read(input: &IndicatorInput) -> Result<Indicator, IndicatorErro
     Ok(Indicator {
         now_ms,
         level,
+        reason,
         unfinished,
         returning_soon,
         amounts,
