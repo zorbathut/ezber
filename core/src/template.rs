@@ -468,6 +468,53 @@ pub fn card_render(
     })
 }
 
+// The answer a card is compared by
+
+/// A card's answer as the cards of a deck are compared by (`guessable::GuessableShare`), without rendering: the values of the note fields its answer template puts in (`{{Field}}`, with or without filters, in any branch of a conditional) and its question template does not, in the order they first appear in the answer template, each with its sounds, HTML tags and comments removed and entities decoded as the `text:` filter does, whitespace collapsed, lowercased and NFC-normalised; the values left non-empty, joined by U+001F. `{{FrontSide}}` adds nothing, being the question; a field the answer only tests in a conditional, and a name that is no field of the note (a special field, a misspelling), are passed over. None for a cloze note type, a template that does not parse, and an answer that comes to nothing (no such field, or nothing but pictures, sounds and markup).
+pub fn card_answer_key(source: &CardSource) -> Option<String> {
+    if source.kind == NotetypeKind::Cloze {
+        return None;
+    }
+    let mut question = Vec::new();
+    replacement_keys(&template_parse(source.format_question).ok()?, &mut question);
+    let mut answer = Vec::new();
+    replacement_keys(&template_parse(source.format_answer).ok()?, &mut answer);
+    let mut taken: Vec<&str> = Vec::new();
+    let mut parts = Vec::new();
+    for key in answer {
+        if key == "FrontSide" || question.contains(&key) || taken.contains(&key) {
+            continue;
+        }
+        taken.push(key);
+        let Some(field) = source.fields.iter().find(|field| field.name == key) else {
+            continue;
+        };
+        let (without_sounds, _, _) = sounds_extract(field.value);
+        let text: String = html_strip(&without_sounds)
+            .split_whitespace()
+            .collect::<Vec<&str>>()
+            .join(" ")
+            .to_lowercase()
+            .nfc()
+            .collect();
+        if !text.is_empty() {
+            parts.push(text);
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("\u{1f}"))
+}
+
+/// The field names of every replacement in `nodes`, conditionals' children included, in order.
+fn replacement_keys<'a>(nodes: &[Node<'a>], out: &mut Vec<&'a str>) {
+    for node in nodes {
+        match node {
+            Node::Text(_) => {}
+            Node::Replacement { key, .. } => out.push(key),
+            Node::Conditional { children, .. } => replacement_keys(children, out),
+        }
+    }
+}
+
 // Parsing templates (`template.rs:36-252`)
 
 const ALT_DIRECTIVE: &str = "{{=<% %>=}}";

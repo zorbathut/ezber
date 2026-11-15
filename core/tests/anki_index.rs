@@ -180,6 +180,7 @@ struct IndexAnswers {
     revlog_vanished: Vec<ezber_core::anki_index::RevlogVanished>,
     revlog_history: Vec<ezber_core::anki_index::RevlogHistory>,
     counts: ezber_core::anki_index::IndexCounts,
+    answer_shares: std::collections::BTreeMap<i64, ezber_core::guessable::GuessableShare>,
 }
 
 fn answers(index: &AnkiIndex) -> IndexAnswers {
@@ -193,6 +194,7 @@ fn answers(index: &AnkiIndex) -> IndexAnswers {
         revlog_vanished: index.revlog_vanished().unwrap(),
         revlog_history: index.revlog_history().unwrap(),
         counts: index.counts().unwrap(),
+        answer_shares: index.card_answer_shares().unwrap(),
     }
 }
 

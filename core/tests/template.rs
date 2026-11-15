@@ -8,8 +8,8 @@ use ezber_core::anki_read::AnkiCollection;
 use ezber_core::anki_render::anki_card_render;
 use ezber_core::template::{
     CardPart, CardRendered, CardSide, CardSource, Feature, Field, MediaBase, MediaUrl,
-    MediaVersions, NotetypeKind, TemplateProblem, Unsupported, UnsupportedReason, card_render,
-    html_attribute_allowed, html_element_allowed,
+    MediaVersions, NotetypeKind, TemplateProblem, Unsupported, UnsupportedReason, card_answer_key,
+    card_render, html_attribute_allowed, html_element_allowed,
 };
 use html5gum::{DefaultEmitter, Token, Tokenizer};
 
@@ -1787,4 +1787,210 @@ fn elide(html: &str) -> String {
         rest = &rest[c.len_utf8()..];
     }
     out
+}
+
+// The answer a card is compared by
+
+fn answer_key(
+    kind: NotetypeKind,
+    fields: &[(&str, &str)],
+    question: &str,
+    answer: &str,
+) -> Option<String> {
+    let fields: Vec<Field> = fields
+        .iter()
+        .map(|&(name, value)| Field { name, value })
+        .collect();
+    card_answer_key(&CardSource {
+        kind,
+        fields: &fields,
+        format_question: question,
+        format_answer: answer,
+        css: "",
+        ordinal: 0,
+    })
+}
+
+fn answer_key_basic(back: &str) -> Option<String> {
+    answer_key(
+        NotetypeKind::Standard,
+        &[("Front", "soru"), ("Back", back)],
+        "{{Front}}",
+        "{{FrontSide}}\n\n<hr id=answer>\n\n{{Back}}",
+    )
+}
+
+#[test]
+fn a_basic_card_s_answer_is_its_back() {
+    assert_eq!(answer_key_basic("book"), Some("book".to_string()));
+    // The front is not part of it: two cards with one back and different fronts share it.
+    assert_eq!(
+        answer_key(
+            NotetypeKind::Standard,
+            &[("Front", "kitap"), ("Back", "book")],
+            "{{Front}}",
+            "{{FrontSide}}<hr id=answer>{{Back}}",
+        ),
+        answer_key_basic("book")
+    );
+}
+
+#[test]
+fn a_photo_card_s_answer_is_its_name() {
+    assert_eq!(
+        answer_key(
+            NotetypeKind::Standard,
+            &[("Photo", "<img src=\"ali.jpg\">"), ("Name", "Ali Veli")],
+            "{{Photo}}",
+            "{{FrontSide}}<hr id=answer>{{Name}}",
+        ),
+        Some("ali veli".to_string())
+    );
+}
+
+#[test]
+fn a_field_on_both_sides_is_not_part_of_the_answer() {
+    assert_eq!(
+        answer_key(
+            NotetypeKind::Standard,
+            &[("Front", "kitap"), ("Back", "book")],
+            "{{Front}}",
+            "{{Front}}<hr id=answer>{{Back}}",
+        ),
+        Some("book".to_string())
+    );
+    // Without `{{FrontSide}}` the question's fields are still the question's.
+    assert_eq!(
+        answer_key(
+            NotetypeKind::Standard,
+            &[("Front", "kitap"), ("Back", "book")],
+            "{{Front}} {{Back}}",
+            "{{Front}}<hr id=answer>{{Back}}",
+        ),
+        None
+    );
+    assert_eq!(
+        answer_key(
+            NotetypeKind::Standard,
+            &[("Front", "kitap")],
+            "{{Front}}",
+            "{{FrontSide}}",
+        ),
+        None
+    );
+}
+
+#[test]
+fn several_answer_fields_are_kept_apart_in_the_answer_template_s_order() {
+    let key = |extra: &str, back: &str| {
+        answer_key(
+            NotetypeKind::Standard,
+            &[("Front", "x"), ("Back", back), ("Extra", extra)],
+            "{{Front}}",
+            "{{FrontSide}}<hr id=answer>{{Extra}} {{Back}}{{#Extra}}<br>{{Extra}}{{/Extra}}",
+        )
+    };
+    assert_eq!(key("a", "b"), Some("a\u{1f}b".to_string()));
+    assert_ne!(key("a b", "c"), key("a", "b c"));
+    // An empty field adds nothing, so cards differing only in an empty extra share their answer.
+    assert_eq!(key("", "b"), Some("b".to_string()));
+    assert_eq!(key("<br>", "b"), key("", "b"));
+}
+
+#[test]
+fn a_field_the_answer_only_tests_in_a_conditional_is_not_part_of_it() {
+    assert_eq!(
+        answer_key(
+            NotetypeKind::Standard,
+            &[("Front", "x"), ("Back", "b"), ("Hint", "h")],
+            "{{Front}}",
+            "{{FrontSide}}{{#Hint}}<hr>{{/Hint}}{{Back}}",
+        ),
+        Some("b".to_string())
+    );
+}
+
+#[test]
+fn a_cloze_card_has_no_answer() {
+    assert_eq!(
+        answer_key(
+            NotetypeKind::Cloze,
+            &[
+                ("Text", "{{c1::Ankara}} is the capital"),
+                ("Back Extra", "Turkey")
+            ],
+            "{{cloze:Text}}",
+            "{{cloze:Text}}<br>{{Back Extra}}",
+        ),
+        None
+    );
+}
+
+#[test]
+fn an_answer_of_nothing_but_pictures_sounds_or_markup_is_none() {
+    for back in [
+        "",
+        " ",
+        "<br>",
+        "<div></div>",
+        "<img src=\"house.jpg\">",
+        "[sound:ev.mp3]",
+        "<img src=a.png> [sound:b.mp3] &nbsp;",
+        "<!-- note -->",
+    ] {
+        assert_eq!(answer_key_basic(back), None, "{back:?}");
+    }
+    // A picture or a sound beside text leaves the text.
+    assert_eq!(
+        answer_key_basic("<img src=\"house.jpg\">house [sound:ev.mp3]"),
+        Some("house".to_string())
+    );
+}
+
+#[test]
+fn an_answer_is_compared_without_html_entities_case_or_spacing() {
+    assert_eq!(
+        answer_key_basic("<b>Paris</b>&nbsp;&amp;\n <i>LYON</i>"),
+        Some("paris & lyon".to_string())
+    );
+    for back in [
+        "Paris",
+        "paris",
+        "  PARIS\n",
+        "<div>paris</div>",
+        "pa<b></b>ris",
+        "&#80;aris",
+    ] {
+        assert_eq!(
+            answer_key_basic(back),
+            Some("paris".to_string()),
+            "{back:?}"
+        );
+    }
+    // Composed and decomposed forms are one answer; letters that differ are not.
+    assert_eq!(answer_key_basic("Çay"), answer_key_basic("C\u{327}ay"));
+    assert_ne!(answer_key_basic("çay"), answer_key_basic("cay"));
+}
+
+#[test]
+fn an_answer_template_that_cannot_be_read_gives_no_answer() {
+    assert_eq!(
+        answer_key(
+            NotetypeKind::Standard,
+            &[("Front", "x"), ("Back", "b")],
+            "{{Front}}",
+            "{{#Back}}{{Back}}",
+        ),
+        None
+    );
+    // A name that is no field of the note (a special field, a misspelling) is passed over.
+    assert_eq!(
+        answer_key(
+            NotetypeKind::Standard,
+            &[("Front", "x"), ("Back", "b")],
+            "{{Front}}",
+            "{{Deck}} {{Bakc}} {{text:Back}}",
+        ),
+        Some("b".to_string())
+    );
 }
