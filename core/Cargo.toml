@@ -30,3 +30,6 @@ unicode-normalization = "0.1.26"
 uuid = "1.29.2"
 zstd = "0.14.3"
 
+# The store's lock is taken with flock(2) on Unix (`store::file_try_lock`).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"

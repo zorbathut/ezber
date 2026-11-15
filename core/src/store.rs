@@ -236,7 +236,7 @@ fn store_lock(paths: &StorePaths) -> Result<File, Error> {
         .truncate(false)
         .open(&paths.lock)
         .map_err(io_error(&paths.lock))?;
-    match file.try_lock() {
+    match file_try_lock(&file) {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => Err(ErrorUser::StoreLocked {
             dir: paths.dir.clone(),
@@ -244,6 +244,27 @@ fn store_lock(paths: &StorePaths) -> Result<File, Error> {
         .into()),
         Err(TryLockError::Error(error)) => Err(io_error(&paths.lock)(error)),
     }
+}
+
+/// Takes `file`'s exclusive lock without waiting. On Unix with flock(2) itself, which is what the standard library's `File::try_lock` does on Linux and macOS, but which it does not support on Android: one code path for all of them, so the desktop's tests exercise what a phone runs.
+#[cfg(unix)]
+fn file_try_lock(file: &File) -> Result<(), TryLockError> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: a plain system call on a descriptor `file` keeps open for the duration of the call.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    if error.kind() == std::io::ErrorKind::WouldBlock {
+        Err(TryLockError::WouldBlock)
+    } else {
+        Err(TryLockError::Error(error))
+    }
+}
+
+#[cfg(not(unix))]
+fn file_try_lock(file: &File) -> Result<(), TryLockError> {
+    file.try_lock()
 }
 
 /// Whether a directory holds nothing at all. A directory without a log receives a new store only then: even a `lock` or `tmp` there may be someone else's.

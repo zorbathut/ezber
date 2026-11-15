@@ -968,6 +968,7 @@ dependencies = [
  "hex",
  "html5gum",
  "htmlescape",
+ "libc",
  "percent-encoding",
  "prost",
  "rusqlite",
