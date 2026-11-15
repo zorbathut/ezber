@@ -1,6 +1,8 @@
 //! The media scheme handler against a real import: a URL naming a name's stored content maps to that file, everything else is refused, and every response carries the CORS header the page's sound fetches need.
 
-use ezber_app::media_scheme::{MEDIA_BASE_URL, media_respond};
+use ezber_app::media_scheme::{
+    MEDIA_BASE_ANDROID, MEDIA_BASE_URL, MEDIA_BASE_WEBKIT, media_request_url, media_respond,
+};
 use ezber_core::media::MediaResolver;
 use ezber_core::template::MediaBase;
 use ezber_core::test_support::SessionScene;
@@ -146,4 +148,77 @@ fn only_get_is_answered() {
     let response = get(&resolver, Method::POST, &url(&resolver, "house.jpg"));
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(cors(&response), Some("*"));
+}
+
+#[test]
+fn a_request_is_read_in_the_form_of_either_base_as_wry_hands_it_over() {
+    for base in [MEDIA_BASE_WEBKIT, MEDIA_BASE_ANDROID] {
+        assert_eq!(
+            media_request_url("ezbermedia://localhost/0a1b/house.jpg", base).as_deref(),
+            Some(format!("{base}0a1b/house.jpg").as_str()),
+            "{base}"
+        );
+        // No other form reaches the handler; one that did would name nothing.
+        for other in [
+            "http://ezbermedia.localhost/0a1b/house.jpg",
+            "ezbermedia://other/0a1b/house.jpg",
+            "ezbermedia:house.jpg",
+        ] {
+            assert_eq!(media_request_url(other, base), None, "{base} {other}");
+        }
+    }
+}
+
+#[test]
+fn under_the_android_base_a_request_as_wry_hands_it_over_is_served() {
+    let scene = scene_with_media();
+    let resolver = resolver(&scene);
+    let base = MediaBase::new(MEDIA_BASE_ANDROID).unwrap();
+    let page_url = base.with_versions(resolver.versions()).url("house.jpg");
+    assert!(page_url.starts_with(MEDIA_BASE_ANDROID), "{page_url}");
+    let handed_over = page_url.replacen(MEDIA_BASE_ANDROID, MEDIA_BASE_WEBKIT, 1);
+    let respond = |uri: &str| {
+        let request = Request::builder().uri(uri).body(Vec::new()).unwrap();
+        media_respond(&resolver, &base, &request)
+    };
+    let response = respond(&handed_over);
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.body().as_slice(), b"jpeg bytes");
+    assert_eq!(respond(&page_url).status(), StatusCode::NOT_FOUND);
+}
+
+/// The card frame is a `srcdoc` frame, under the page's CSP as well as its own: the page's must allow images and fonts from wherever the frame's does, and the page's sound fetches from there too.
+#[test]
+fn each_page_csp_allows_the_media_its_platform_s_card_frame_loads() {
+    let config = |name: &str| -> serde_json::Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap()
+    };
+    let desktop = config("tauri.conf.json");
+    let android = config("tauri.android.conf.json");
+    for (csp, base) in [
+        (&desktop["app"]["security"]["csp"], MEDIA_BASE_WEBKIT),
+        (&desktop["app"]["security"]["devCsp"], MEDIA_BASE_WEBKIT),
+        (&android["app"]["security"]["csp"], MEDIA_BASE_ANDROID),
+    ] {
+        let csp = csp.as_str().unwrap();
+        let source = MediaBase::new(base).unwrap().csp_source();
+        for directive in ["img-src", "font-src", "connect-src"] {
+            let sources: Vec<&str> = csp
+                .split(';')
+                .map(str::trim)
+                .find_map(|part| part.strip_prefix(directive))
+                .unwrap_or_else(|| panic!("{directive} missing from {csp}"))
+                .split_whitespace()
+                .collect();
+            assert!(
+                sources.contains(&source.as_str()),
+                "{directive} lacks {source} in {csp}"
+            );
+            assert!(
+                !sources.contains(&"http:"),
+                "{directive} allows all of http: in {csp}"
+            );
+        }
+    }
 }

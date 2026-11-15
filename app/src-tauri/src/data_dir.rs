@@ -1,6 +1,6 @@
 //! Where the app keeps its data. A development build never touches the real data directory: it refuses to start unless `EZBER_DATA_DIR` names one. A release build uses `EZBER_DATA_DIR` if it is set and otherwise the XDG data directory, `$XDG_DATA_HOME/ezber` (by default `~/.local/share/ezber`), where the store creates itself by its own rules on first start.
 //!
-//! The XDG rules are Linux's; other platforms are not supported yet (see `media_scheme` for the other place that says so).
+//! The XDG rules are Linux's. On Android the store is in the app's private directory instead (`run_android` in `lib.rs`); other platforms are not supported yet (see `media_scheme` for the other place that says so).
 
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};

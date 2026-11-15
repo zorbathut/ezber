@@ -1,6 +1,6 @@
 //! The `ezbermedia:` URI scheme: serves the latest import's media files by name to the card frame (images, fonts) and to the page (sounds, which it fetches and plays itself).
 //!
-//! A request is answered only for a URL the renderer could have produced under the media base for stored content, `<base><sha256>/<name>` (`MediaBase::media_from_url` refuses anything else, so a path like `..%2Fezber.db` never reaches the filesystem), whose name the latest import holds that very content for; everything else is a 404. The content goes by its SHA-256 and the name only gives the media type, so a webview that keeps what it fetched under a URL never shows a name's old file after an import changed it: the new file has another URL. Every response allows any origin: the page (`tauri://localhost`) fetches sounds, and nothing served is secret from the app's own pages.
+//! A request is answered only for a URL the renderer could have produced under the media base for stored content, `<base><sha256>/<name>` (`MediaBase::media_from_url` refuses anything else, so a path like `..%2Fezber.db` never reaches the filesystem), whose name the latest import holds that very content for; everything else is a 404. The content goes by its SHA-256 and the name only gives the media type, so a webview that keeps what it fetched under a URL never shows a name's old file after an import changed it: the new file has another URL. Every response allows any origin: the page (`tauri://localhost`, on Android `http://tauri.localhost`) fetches sounds, and nothing served is secret from the app's own pages.
 
 use ezber_core::media::MediaResolver;
 use ezber_core::template::MediaBase;
@@ -8,14 +8,28 @@ use tauri::http::{Method, Request, Response, StatusCode, header};
 
 pub const MEDIA_SCHEME: &str = "ezbermedia";
 
-// WebView2 (Windows) and Android serve a custom scheme as `http://<scheme>.localhost/`, which the cards' CSP (`img-src <scheme>:`) would turn into all of `http:`; that needs its own review before those platforms are supported.
-#[cfg(any(target_os = "windows", target_os = "android"))]
-compile_error!(
-    "the media scheme's URL form and the card frame's CSP are only worked out for Linux and macOS"
-);
+// WebView2 (Windows) serves a custom scheme as `http://<scheme>.localhost/`, as Android's WebView does, but whether wry hands the handler the same form back as on Android is not worked out.
+#[cfg(target_os = "windows")]
+compile_error!("the media scheme's URL form is only worked out for Linux, macOS and Android");
 
-/// Where media references in rendered cards point: the form WebKit gives a custom scheme on Linux and macOS.
-pub const MEDIA_BASE_URL: &str = "ezbermedia://localhost/";
+/// The form WebKit gives a custom scheme on Linux and macOS, which is also the form wry hands every request to the handler in.
+pub const MEDIA_BASE_WEBKIT: &str = "ezbermedia://localhost/";
+
+/// The form wry serves a custom scheme under on Android. The card frame's CSP allows only this origin (`MediaBase::csp_source`), and so must the page's (`tauri.android.conf.json`), as a `srcdoc` frame is under the page's CSP too.
+pub const MEDIA_BASE_ANDROID: &str = "http://ezbermedia.localhost/";
+
+/// Where media references in rendered cards point.
+pub const MEDIA_BASE_URL: &str = if cfg!(target_os = "android") {
+    MEDIA_BASE_ANDROID
+} else {
+    MEDIA_BASE_WEBKIT
+};
+
+/// The URL a request names, in the form of `base`: wry hands the handler every request as `ezbermedia://localhost/<path>`, whatever the form the page used (on Android it turns `http://ezbermedia.localhost/<path>` back into this). None for a request of any other form.
+pub fn media_request_url(uri: &str, base: &str) -> Option<String> {
+    uri.strip_prefix(MEDIA_BASE_WEBKIT)
+        .map(|path| format!("{base}{path}"))
+}
 
 /// The response to one request of the scheme. The file is read whole and each request gets a thread of its own (in `lib.rs`): card media are small and few per card, so neither streaming nor a pool has paid for itself yet.
 pub fn media_respond(
@@ -26,7 +40,9 @@ pub fn media_respond(
     if request.method() != Method::GET {
         return media_status(StatusCode::METHOD_NOT_ALLOWED);
     }
-    let url = request.uri().to_string();
+    let Some(url) = media_request_url(&request.uri().to_string(), base.as_str()) else {
+        return media_status(StatusCode::NOT_FOUND);
+    };
     let Ok(media) = base.media_from_url(&url) else {
         return media_status(StatusCode::NOT_FOUND);
     };

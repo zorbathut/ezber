@@ -118,6 +118,11 @@ impl MediaBase {
         }
     }
 
+    /// The base itself.
+    pub fn as_str(&self) -> &str {
+        &self.base
+    }
+
     /// The URL of a media name; see the type's documentation for the forms.
     pub fn url(&self, name: &str) -> String {
         let encoded = utf8_percent_encode(name, MEDIA_NAME_RESERVED);
@@ -152,7 +157,7 @@ impl MediaBase {
     }
 
     /// The CSP source that allows this base's URLs and as little else as the form allows: an http(s) base's origin (`http://ezbermedia.localhost`, the form wry gives a custom scheme on Android), never all of `http:`; any other base's whole scheme (`ezbermedia:`).
-    fn csp_source(&self) -> String {
+    pub fn csp_source(&self) -> String {
         if url_scheme_http(&self.base) {
             url_origin(&self.base)
                 .expect("checked in MediaBase::new")
