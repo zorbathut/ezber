@@ -1665,14 +1665,17 @@ fn the_efficiency_cards_are_exactly_the_early_and_guessable_offers() {
 
 #[test]
 fn the_guessable_kind_is_counted_apart_at_each_cut_off() {
+    // The two kinds differ in cards and in minutes at every cut-off, so a band of one kind read as the other's, or at another cut-off, shows.
     let survey = survey(
         vec![
-            guessable("anki:1", 0.9, Some(0.95)),
-            guessable("anki:2", 0.9, Some(0.75)),
-            guessable("anki:3", 0.9, Some(0.5)),
-            guessable("anki:4", 0.9, Some(0.3)),
-            guessable("anki:5", 0.9, None),
-            early("anki:6", 0.9, 0.95),
+            guessable("anki:1", 0.8, Some(0.95)),
+            guessable("anki:2", 0.8, Some(0.95)),
+            guessable("anki:3", 0.8, Some(0.75)),
+            guessable("anki:4", 0.8, Some(0.5)),
+            guessable("anki:5", 0.8, Some(0.3)),
+            guessable("anki:6", 0.8, None),
+            early("anki:7", 0.9, 0.95),
+            early("anki:8", 0.9, 0.6),
         ],
         Vec::new(),
     );
@@ -1681,12 +1684,16 @@ fn the_guessable_kind_is_counted_apart_at_each_cut_off() {
         .amounts
         .early
         .unwrap();
-    let minute = answer(3.0, 6.0).expected_minutes(f64::from(0.9_f32));
+    let guessed = answer(3.0, 6.0).expected_minutes(f64::from(0.8_f32));
+    let known = answer(3.0, 6.0).expected_minutes(f64::from(0.9_f32));
+    assert_ne!(guessed, known);
     let counted = |band: IndicatorBand| (band.cutoff, band.cards, band.minutes);
-    assert_eq!(counted(early.guessable_good), (0.9, 1, minute));
-    assert_eq!(counted(early.guessable_fair), (0.7, 2, 2.0 * minute));
-    assert_eq!(counted(early.guessable), (0.4, 3, 3.0 * minute));
-    assert_eq!(counted(early.good), (0.9, 1, minute));
+    assert_eq!(counted(early.guessable_good), (0.9, 2, 2.0 * guessed));
+    assert_eq!(counted(early.guessable_fair), (0.7, 3, 3.0 * guessed));
+    assert_eq!(counted(early.guessable), (0.4, 4, 4.0 * guessed));
+    assert_eq!(counted(early.good), (0.9, 1, known));
+    assert_eq!(counted(early.fair), (0.7, 1, known));
+    assert_eq!(counted(early.low), (0.4, 2, 2.0 * known));
 }
 
 fn band(cutoff: f64, minutes: f64) -> IndicatorBand {
