@@ -4,6 +4,7 @@ import { mount } from "svelte";
 import "./app.css";
 import { appModelCreate } from "./app-model.svelte";
 import AppShell from "./app-shell.svelte";
+import { eventTime } from "./event-time";
 import { ipcCreate } from "./ipc";
 import { soundDepsBrowser, soundPlayerCreate } from "./sound-player";
 
@@ -13,8 +14,7 @@ const app = appModelCreate({
   run,
   now,
   away: () => !document.hasFocus() || document.visibilityState === "hidden",
-  // The moment of an event as Unix ms: now, less how long ago the event was. Its age is measured on the monotonic clock its timeStamp uses; `performance.timeOrigin + timeStamp` would be wrong after a suspend, during which that clock stops while the wall clock does not.
-  eventTime: (timeStamp) => Date.now() - Math.max(0, performance.now() - timeStamp),
+  eventTime: (timeStamp) => eventTime(timeStamp, Date.now(), performance.now()),
   timerSet(delayMs, fire) {
     const timer = setTimeout(fire, delayMs);
     return () => clearTimeout(timer);
