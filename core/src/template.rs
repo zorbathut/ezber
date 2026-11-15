@@ -78,7 +78,7 @@ pub struct MediaUrl {
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "media base {base:?} must be a scheme URL ending in `/` (an http or https one naming its host), of printable ASCII without quotes, backslashes, parentheses or any of < > & = `"
+    "media base {base:?} must be a scheme URL ending in `/` (an http or https one naming its host, without a port or user), of printable ASCII without quotes, backslashes, parentheses or any of < > & = `"
 )]
 pub struct MediaBaseInvalid {
     pub base: String,
@@ -177,12 +177,15 @@ fn url_scheme_http(url: &str) -> bool {
     })
 }
 
-/// `scheme://host` of a URL of that form with a non-empty host, up to the path.
+/// `scheme://host` of a URL of that form, up to the path, with a host of letters, digits, `-` and `.` only: it becomes a CSP source, where a port, a user, a wildcard or a `;` would be read as something else.
 fn url_origin(url: &str) -> Option<&str> {
     let scheme = url_scheme(url)?;
     let rest = url[scheme.len()..].strip_prefix("://")?;
     let host = rest.split('/').next()?;
-    (!host.is_empty()).then(|| &url[..scheme.len() + 3 + host.len()])
+    let plain = host
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
+    (!host.is_empty() && plain).then(|| &url[..scheme.len() + 3 + host.len()])
 }
 
 /// Everything but RFC 3986 unreserved characters.

@@ -1429,7 +1429,19 @@ fn frame_document_allows_media_from_an_http_base_s_origin_not_from_all_of_http()
 fn an_http_media_base_names_its_host() {
     assert!(MediaBase::new(BASE_HTTP).is_ok());
     assert!(MediaBase::new("https://media.example/x/").is_ok());
-    for bad in ["http:/x/", "http:///", "https:x/", "HTTP:///"] {
+    // The host goes into the card frame's CSP as a source: a name only, no port, user or anything a policy would read otherwise.
+    for bad in [
+        "http:/x/",
+        "http:///",
+        "https:x/",
+        "HTTP:///",
+        "http://a;b/",
+        "http://a:8080/",
+        "http://u@a/",
+        "http://u:p@a/",
+        "http://a,b/",
+        "http://*.a/",
+    ] {
         assert!(MediaBase::new(bad).is_err(), "{bad:?}");
     }
 }
