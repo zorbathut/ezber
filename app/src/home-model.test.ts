@@ -477,6 +477,9 @@ describe("what Home says of the indicator", () => {
     expect(figureBeside(29.97, 1, [2, 30])).toBe("29.97");
     expect(figureBeside(1.9999999, 1, [2])).toBe("1.9999");
     expect(figureBeside(2.0000001, 1, [2])).toBe("2.0001");
+    // A half is rounded up, as in the command-line tool.
+    expect(figureBeside(3.25, 1, [])).toBe("3.3");
+    expect(figureBeside(0.125, 2, [])).toBe("0.13");
     // Beside the minimum, memory-saving work just short of it does not read as reaching it.
     const short = indicatorLines(indicatorFixture({ level: "below-good", memory_saving_minutes: 1.96, memory_saving_cards: 20 }), now);
     expect(short[0]).toContain("1.96");

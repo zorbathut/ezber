@@ -1614,6 +1614,13 @@ fn cards_text(cards: usize) -> String {
 /// At most this many decimals more than asked are added to keep a figure on its side of a limit (`figure_beside`).
 const FIGURE_EXTRA_DECIMALS_MAX: usize = 3;
 
+/// `value` to `places` decimals, a half rounded up: `value` times ten to the `places` is rounded to the nearest whole number, half away from zero, in floating point. The front end's `figureFixed` is the same rule for the figures shown, which are never negative (it rounds a negative half towards zero), so both print the same figure.
+fn figure_fixed(value: f64, places: usize) -> String {
+    let scale = 10f64.powi(places as i32);
+    let rounded = (value * scale).round() / scale;
+    format!("{rounded:.places$}")
+}
+
 /// `value` to `decimals` places, for showing beside the limits it is read against: never on another side of a limit than it lies, so 1.95 beside a minimum of 2 reads 1.95, not 2.0. A decimal is added while rounding would put it across or onto a limit; past `FIGURE_EXTRA_DECIMALS_MAX` more, it is rounded towards its side of the nearest such limit.
 fn figure_beside(value: f64, decimals: usize, limits: &[f64]) -> String {
     let honest = |text: &str| {
@@ -1623,7 +1630,7 @@ fn figure_beside(value: f64, decimals: usize, limits: &[f64]) -> String {
             .all(|limit| shown.partial_cmp(limit) == value.partial_cmp(limit))
     };
     for places in decimals..=decimals + FIGURE_EXTRA_DECIMALS_MAX {
-        let text = format!("{value:.places$}");
+        let text = figure_fixed(value, places);
         if honest(&text) {
             return text;
         }
@@ -3628,6 +3635,9 @@ mod tests {
         // Closer than the decimals added can show: towards its side.
         assert_eq!(figure_beside(1.999_999_9, 1, &[2.0]), "1.9999");
         assert_eq!(figure_beside(2.000_000_1, 1, &[2.0]), "2.0001");
+        // A half is rounded up, as on Home.
+        assert_eq!(figure_beside(3.25, 1, &[]), "3.3");
+        assert_eq!(figure_beside(0.125, 2, &[]), "0.13");
     }
 
     #[test]

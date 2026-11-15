@@ -234,11 +234,17 @@ export function homeNewCardOffered(outlook: Exclude<StatusOutlook, { kind: "unav
 /** At most this many decimals more than asked are added to keep a figure on its side of a limit (`figureBeside`). */
 const FIGURE_EXTRA_DECIMALS_MAX = 3;
 
+/** `value` to `places` decimals, a half rounded up: `value` times ten to the `places` is rounded to the nearest whole number, half up, in floating point. The command-line tool's `figure_fixed` is the same rule, so both print the same figure. */
+export function figureFixed(value: number, places: number): string {
+  const scale = 10 ** places;
+  return (Math.round(value * scale) / scale).toFixed(places);
+}
+
 /** `value` to `decimals` places, for showing beside the limits it is read against: never on another side of a limit than it lies, so 1.96 beside a minimum of 2 reads 1.96, not 2.0. A decimal is added while rounding would put it across or onto a limit; past `FIGURE_EXTRA_DECIMALS_MAX` more, it is rounded towards its side of the nearest such limit. */
 export function figureBeside(value: number, decimals: number, limits: readonly number[]): string {
   const honest = (text: string) => limits.every((limit) => Math.sign(Number(text) - limit) === Math.sign(value - limit));
   for (let places = decimals; places <= decimals + FIGURE_EXTRA_DECIMALS_MAX; places++) {
-    const text = value.toFixed(places);
+    const text = figureFixed(value, places);
     if (honest(text)) {
       return text;
     }
