@@ -75,7 +75,7 @@ fn review(device: &mut SyncDevice, grade: Grade) -> (EventRecord, String) {
 
 /// The devices exchange with the mailbox in turn until a round moves nothing: then each holds everything any of them wrote, the markers of the merges included.
 fn exchange_all(mailbox: &mut Mailbox, devices: &mut [&mut SyncDevice], files_from: &[&Path]) {
-    loop {
+    for _ in 0..support::SYNC_EXCHANGE_ROUNDS_MAX {
         let mut moved = 0;
         for device in devices.iter_mut() {
             moved += device.exchange(mailbox, files_from);
@@ -84,6 +84,7 @@ fn exchange_all(mailbox: &mut Mailbox, devices: &mut [&mut SyncDevice], files_fr
             return;
         }
     }
+    panic!("the devices' exchanges did not settle");
 }
 
 /// Every pair folds alike, each equals a fresh build from its own log, and the logs hold the same events in the same order.

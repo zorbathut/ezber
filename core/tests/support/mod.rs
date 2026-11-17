@@ -1864,6 +1864,9 @@ pub fn store_files_copy(from: &Path, to: &Path) {
     }
 }
 
+/// The most rounds an exchange, or every device's exchange in turn, may take before a test fails for it.
+pub const SYNC_EXCHANGE_ROUNDS_MAX: usize = 20;
+
 /// A device for sync tests: a store of its own, in its own directory, with its own clock and its own random seed (equal seeds would give equal device and event ids).
 pub struct SyncDevice {
     pub data: PathBuf,
@@ -1911,7 +1914,8 @@ impl SyncDevice {
             store_files_copy(from, &self.data);
         }
         let mut moved = 0;
-        loop {
+        // Each round can only send this store's marker of the last: a few rounds settle it, and a store that keeps finding something to send or receive is a bug, which must fail rather than hang.
+        for _ in 0..SYNC_EXCHANGE_ROUNDS_MAX {
             let held = mailbox.count();
             mailbox_send(&mut self.session, mailbox, usize::MAX);
             moved += mailbox.count() - held;
@@ -1922,6 +1926,7 @@ impl SyncDevice {
                 return moved;
             }
         }
+        panic!("an exchange did not settle in {SYNC_EXCHANGE_ROUNDS_MAX} rounds");
     }
 
     /// The event ids of the store's log in fold order.

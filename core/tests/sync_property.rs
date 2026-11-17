@@ -57,7 +57,7 @@ struct Reached {
 
 /// The devices exchange with the mailbox in turn until a round moves nothing.
 fn exchange_all(mailbox: &mut Mailbox, devices: &mut [SyncDevice]) {
-    loop {
+    for _ in 0..support::SYNC_EXCHANGE_ROUNDS_MAX {
         let mut moved = 0;
         for device in devices.iter_mut() {
             acceptable(device.session.review_abandon(None, Vec::new()), "the end");
@@ -67,6 +67,7 @@ fn exchange_all(mailbox: &mut Mailbox, devices: &mut [SyncDevice]) {
             return;
         }
     }
+    panic!("the devices' exchanges did not settle");
 }
 
 /// `steps` random steps from `seed` on `stores` stores of the review deck.
@@ -103,7 +104,7 @@ fn run(seed: u64, stores: usize, steps: usize, fixture: &AnkiFixture) -> Reached
     let mut reached = Reached::default();
     for step in 0..steps {
         let at = rng.below(stores as u64) as usize;
-        let action = rng.below(16);
+        let action = rng.below(17);
         let label =
             format!("seed {seed}, {stores} stores, step {step}, store {at}, action {action}");
         let device = &mut devices[at];
@@ -196,6 +197,10 @@ fn run(seed: u64, stores: usize, steps: usize, fixture: &AnkiFixture) -> Reached
             11 => device
                 .clock
                 .advance(-1_000 * (1 + rng.below(2 * 3_600) as i64)),
+            // The clock standing still, so that events share a stamp and their device's numbers order them; or moving again.
+            16 => device
+                .clock
+                .step_set(if rng.below(2) == 0 { 0 } else { 1_000 }),
             // Part of what it has not sent, or of what it has not received; or everything both ways.
             12 => {
                 mailbox_send(&mut device.session, &mut mailbox, 1 + rng.below(4) as usize);
