@@ -45,7 +45,7 @@ use crate::store_event::{
 };
 use crate::{Error, ErrorUser};
 
-/// The format version of `ezber.db` this program writes and the newest it reads. A database with a newer version is refused. Version 2 added `event.origin_seq` (see `store_event::EVENT_SCHEMA`); a store of version 1 is read as it is when opened read-only, and brought to version 2 when opened for writing, after a backup (`log_migrate`).
+/// The format version of `ezber.db` this program writes and the newest it reads. A database with a newer version is refused. Version 2 added `event.origin_seq` (see `store_event::EVENT_SCHEMA`). A store of version 1 is read and written as it is, so that a store that never syncs can still be opened by a build of version 1; it is brought to version 2 by its first merge, after a backup (`log_migrate`).
 pub const STORE_FORMAT_VERSION: i64 = 2;
 
 /// Part of the persisted format: `format_version`, `device_id`, and for each mailbox this store has exchanged events with, `mailbox-received-through:<mailbox id>` (the mailbox's number for the last event merged from it) and `mailbox-sent-through:<mailbox id>` (the `seq` of the last event of this store's own sent to it); see `Store::mailbox_cursors`. The device id is fixed when the database is created; the triggers keep it so.
@@ -257,7 +257,7 @@ pub struct Store {
     paths: StorePaths,
     mode: StoreOpenMode,
     log: Connection,
-    /// The format version of `ezber.db` as opened: `STORE_FORMAT_VERSION` but for a version 1 store opened read-only.
+    /// The format version of `ezber.db`: 1 until a store of version 1 first merges (`log_migrate`).
     log_format: i64,
     index: Option<AnkiIndex>,
     index_rebuilt: Option<IndexRebuildReason>,
@@ -573,17 +573,11 @@ impl Store {
             }
             .into());
         };
-        let mut log = log_open(&paths.log, mode)?;
-        let (device_id, mut log_format) = meta_read(&log, &paths)?;
+        let log = log_open(&paths.log, mode)?;
+        let (device_id, log_format) = meta_read(&log, &paths)?;
         let tmp_swept = tmp_sweep(&paths)?;
         let backup = if mode == StoreOpenMode::ReadOnly {
             StoreBackup::Skipped
-        } else if log_format < STORE_FORMAT_VERSION {
-            // A failed backup fails the open: the log is not changed without one. It can still be opened read-only.
-            let backup = backup_write(&log, &paths, clock.now())?;
-            log_migrate(&mut log)?;
-            log_format = STORE_FORMAT_VERSION;
-            StoreBackup::Written(backup)
         } else {
             match backup_if_grown(&log, &paths, clock.now()) {
                 Ok(Some(path)) => StoreBackup::Written(path),
@@ -806,7 +800,7 @@ impl Store {
         )
     }
 
-    /// Merges a batch the mailbox `mailbox_id` gave, its events in the mailbox's order up to its number `mailbox_through`, in one transaction: each event this store does not hold is stored verbatim (`store_event::event_insert_received`); one it holds alike (its own sent and given back, or one that came another way) is passed over, and one it holds with other content refuses the whole batch. Then, if any event arrived but merge markers, a marker of this merge is appended (`event::EventSyncMerged`), and the cursor is raised to `mailbox_through`. An import arriving drops the index, which is rebuilt in the fold's order on next use. `session::Session::events_merge` is the way in: the live state must follow.
+    /// Merges a batch the mailbox `mailbox_id` gave, its events in the mailbox's order up to its number `mailbox_through`, in one transaction (a store of format 1 first backed up and brought to format 2): each event this store does not hold is stored verbatim (`store_event::event_insert_received`); one it holds alike (its own sent and given back, or one that came another way) is passed over, and one it holds with other content refuses the whole batch. Then, if any event arrived but merge markers, a marker of this merge is appended (`event::EventSyncMerged`), and the cursor is raised to `mailbox_through`. An import arriving drops the index, which is rebuilt in the fold's order on next use. `session::Session::events_merge` is the way in: the live state must follow.
     pub(crate) fn events_merge(
         &mut self,
         batch: &[EventWire],
@@ -814,6 +808,12 @@ impl Store {
         mailbox_through: i64,
     ) -> Result<EventsMerged, Error> {
         self.writable()?;
+        if self.log_format < STORE_FORMAT_VERSION {
+            // A failed backup fails the merge: the log is not changed without one.
+            backup_write(&self.log, &self.paths, self.clock.now())?;
+            log_migrate(&mut self.log)?;
+            self.log_format = STORE_FORMAT_VERSION;
+        }
         let transaction = self.log.transaction()?;
         let mut arrived = Vec::new();
         for event in batch {

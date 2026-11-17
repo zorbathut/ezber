@@ -188,7 +188,7 @@ pub(crate) fn event_read_written_after(
     )
 }
 
-/// Every event, in `seq` order. A table of store format 1 (`has_origin` false, read-only, as a writable open brings it to format 2) has no `origin_seq`: every event in it was written there or copied in whole.
+/// Every event, in `seq` order. A table of store format 1 (`has_origin` false: one that has never merged) has no `origin_seq`: every event in it was written there or copied in whole.
 pub(crate) fn event_read_all(
     connection: &Connection,
     has_origin: bool,

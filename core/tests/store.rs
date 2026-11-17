@@ -637,45 +637,91 @@ fn store_v1_opened_read_only_is_read_and_left_as_it_was() {
     assert!(!StorePaths::new(&data).backups.exists());
 }
 
+/// The schema of `ezber.db` as SQLite states it, its tables, columns and triggers.
+fn log_schema(log: &Path) -> Vec<String> {
+    let connection = Connection::open(log).unwrap();
+    let mut statement = connection
+        .prepare("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name")
+        .unwrap();
+    statement
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<String>>>()
+        .unwrap()
+}
+
+/// A store of format 2 with one import, and the events it has to send.
+fn store_sender() -> (Scene, Vec<ezber_core::store_event::EventWire>) {
+    let scene = Scene::new();
+    let mut store = support::store_open_at(&scene.data, 1_800_000_000_000, 41);
+    store.anki_import(&scene.collection).unwrap();
+    let unsent = store.events_unsent("m").unwrap();
+    (scene, unsent)
+}
+
 #[test]
-fn store_v1_opened_writable_is_migrated_after_a_backup_its_events_untouched() {
+fn store_v1_used_without_merging_stays_v1() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    copy_dir(&fixture_dir().join("data"), &data);
+    let log = StorePaths::new(&data).log;
+    let schema = log_schema(&log);
+    let rows = event_rows_quoted(&log);
+    let mut store = store_open_mode(&data, StoreOpenMode::Existing).expect("a v1 store opens");
+    let scene = Scene::new();
+    let imported = store.anki_import(&scene.collection).unwrap();
+    assert_eq!(imported.event.format_version, EVENT_FORMAT_VERSION);
+    assert_eq!(imported.event.origin_seq, None);
+    let events = store.events().unwrap();
+    assert_eq!(events.len(), 3);
+    assert!(events.iter().all(|event| event.origin_seq.is_none()));
+    // What it has written, the import with them, is all it has to send; reading that changes nothing.
+    let unsent = store.events_unsent("m").unwrap();
+    assert_eq!(unsent.len(), 3);
+    assert_eq!(unsent[2].number, imported.event.seq);
+    drop(store);
+    assert_eq!(log_format_version(&log), 1);
+    assert_eq!(
+        log_schema(&log),
+        schema,
+        "a build of format 1 can still open it"
+    );
+    assert_eq!(event_rows_quoted(&log)[..2], rows[..]);
+}
+
+#[test]
+fn store_v1_is_brought_to_v2_by_its_first_merge_after_a_backup() {
     let root = tempfile::tempdir().unwrap();
     let data = root.path().join("data");
     copy_dir(&fixture_dir().join("data"), &data);
     let log = StorePaths::new(&data).log;
     let rows = event_rows_quoted(&log);
-    assert_eq!(log_format_version(&log), 1);
-    assert!(!log_has_origin_seq(&log));
-    let mut store = store_open_mode(&data, StoreOpenMode::Existing).expect("a v1 store opens");
-    let StoreBackup::Written(backup) = &store.opened().backup else {
-        panic!(
-            "migrating writes a backup first: {:?}",
-            store.opened().backup
-        )
-    };
-    let backup = backup.clone();
+    let store = store_open_mode(&data, StoreOpenMode::Existing).unwrap();
+    let backups_before = dir_names(&StorePaths::new(&data).backups);
+    let mut session = ezber_core::session::Session::new(
+        store,
+        ezber_core::template::MediaBase::new(support::SESSION_MEDIA_BASE).unwrap(),
+    );
+    let (_sender, batch) = store_sender();
+    let merged = session.events_merge(&batch, "m", 1).unwrap();
+    assert_eq!(merged.arrived.len(), 1);
+    let backups: Vec<String> = dir_names(&StorePaths::new(&data).backups)
+        .into_iter()
+        .filter(|name| !backups_before.contains(name))
+        .collect();
+    assert_eq!(backups.len(), 1, "a backup made for the migration");
+    let backup = StorePaths::new(&data).backups.join(&backups[0]);
     // The backup is the store as it was: format 1, its events.
     assert_eq!(log_format_version(&backup), 1);
     assert!(!log_has_origin_seq(&backup));
     assert_eq!(event_rows_quoted(&backup), rows);
-    // The store is format 2, every event as it was, none with an origin.
+    // The store is format 2, every event it held as it was, none of those with an origin.
     assert_eq!(log_format_version(&log), STORE_FORMAT_VERSION);
     assert!(log_has_origin_seq(&log));
-    assert_eq!(event_rows_quoted(&log), rows, "no event changed");
-    let events = store.events().unwrap();
-    assert!(events.iter().all(|event| event.origin_seq.is_none()));
-    let scene = Scene::new();
-    let imported = store.anki_import(&scene.collection).unwrap();
-    assert_eq!(imported.event.format_version, EVENT_FORMAT_VERSION);
-    drop(store);
-    // Migrated once: opened again, it is a format 2 store like any other.
-    let store = store_open_mode(&data, StoreOpenMode::Existing).unwrap();
-    assert!(
-        matches!(store.opened().backup, StoreBackup::Written(_)),
-        "the log grew by the import"
-    );
-    assert_eq!(store.events().unwrap().len(), 3);
-    assert_eq!(dir_names(&StorePaths::new(&data).backups).len(), 2);
+    assert_eq!(event_rows_quoted(&log)[..2], rows[..], "no event changed");
+    let events = session.store().events().unwrap();
+    assert!(events[..2].iter().all(|event| event.origin_seq.is_none()));
+    assert_eq!(events[2].origin_seq, Some(batch[0].number));
 }
 
 #[test]
@@ -684,13 +730,21 @@ fn store_v1_is_not_migrated_without_its_backup() {
     let data = root.path().join("data");
     copy_dir(&fixture_dir().join("data"), &data);
     let log = StorePaths::new(&data).log;
-    let before = std::fs::read(&log).unwrap();
-    // A file where the backups directory should be makes the backup fail.
-    std::fs::write(StorePaths::new(&data).backups, b"in the way").unwrap();
-    assert!(store_open_mode(&data, StoreOpenMode::Existing).is_err());
-    assert_eq!(std::fs::read(&log).unwrap(), before, "left at format 1");
-    assert!(
-        store_open_mode(&data, StoreOpenMode::ReadOnly).is_ok(),
-        "and still readable"
+    let rows = event_rows_quoted(&log);
+    let schema = log_schema(&log);
+    let store = store_open_mode(&data, StoreOpenMode::Existing).unwrap();
+    let mut session = ezber_core::session::Session::new(
+        store,
+        ezber_core::template::MediaBase::new(support::SESSION_MEDIA_BASE).unwrap(),
     );
+    // A file where the backups directory should be (the one opening wrote moved aside) makes the backup fail.
+    let backups = StorePaths::new(&data).backups;
+    std::fs::rename(&backups, root.path().join("backups aside")).unwrap();
+    std::fs::write(&backups, b"in the way").unwrap();
+    let (_sender, batch) = store_sender();
+    assert!(session.events_merge(&batch, "m", 1).is_err());
+    drop(session);
+    assert_eq!(log_format_version(&log), 1, "left at format 1");
+    assert_eq!(log_schema(&log), schema);
+    assert_eq!(event_rows_quoted(&log), rows, "nothing merged");
 }
