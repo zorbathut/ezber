@@ -547,3 +547,27 @@ The owner asked for an Android port reusing the UI and the logic, as a brief tri
 - **The copy is throwaway.** It keeps the desktop's device id, so its events must never be merged into the desktop's log; each carries an Android build id in `client.build`. The debug app is to be uninstalled before the sync project starts. Cloud backup and device-to-device transfer of the app's data are turned off.
 - **Not built, by decision:** sync, importing through a file picker, export from the phone, a new device id on copy-in, a signed release.
 - **On the owner's phone (2026-11-16):** installed, a pushed copy of the real store opened, and it "seems to work in general". Not checked: sound actually heard, dark mode.
+
+## 18. Sync between devices: the design (2026-11-17)
+
+Decided with the owner. Not built yet.
+
+**What the owner wants.** Both devices (desktop, phone; later perhaps more) work offline and merge later. The server is a relay and backup on a machine of the owner's, reachable from anywhere; it may read the data. One user for now, without foreclosing accounts. Good research capabilities later.
+
+**The design, in the owner's terms:** the log is a set of timestamped records; merge them and recalculate.
+
+- **Merge is a union by event id.** Events from other devices go into the same `event` table as local ones, verbatim, with their own device ids. Event ids are random, so a restored backup or a copied store only contributes more events; there are no forks to detect.
+- **State is recomputed in timestamp order**, ties by device id and event id, where today it is folded in the order events were appended. On the owner's log the two orders are the same (382 events on 2026-11-14: the clock never steps back and no two events share a timestamp). **[measured]**
+- **References are by id, not position.** A correction applies to its review wherever each sorts. Settings and the model in use are the latest by time.
+- **The server is a mailbox.** It numbers events as they arrive; a device asks for everything after the last number it saw and sends what it has written since. It stores files by hash: Anki snapshots, media lists, media, efficiency tables. A device does not use an import until it holds that import's snapshot.
+- **One marker per sync:** an event saying "I now hold everything on the server up to number N". It is what lets anyone reconstruct later exactly what a device knew at each of its decisions, which timestamps alone cannot tell (a review made offline at 10:00 and synced at 18:00 was unknown to another device's 14:00 decision). It is recorded from the first sync because it cannot be recovered afterwards; the tools that use it (replaying another scheduler against the history) are not built now.
+- **Refits:** a device holds off on an automatic refit until it has checked the server, or tried and failed. If two fits land anyway, the later wins.
+- **Media:** only media that a card references leaves the desktop (222 MB in 455 files of the owner's store; 412 MB in 1,250 files are leftovers that Anki keeps from deleted notes until its media check is run, and stay on the desktop). **[measured]**
+- **Clocks:** a wrong clock puts that device's reviews out of order for the cards it touched until their next review or two; nothing else is affected. A device warns when its clock disagrees with the server's.
+- **Versions:** a device ignores events it does not understand, as now, and says an update is available.
+
+**Given up, knowingly.** Checking one device's decision records on another device now (the marker keeps it possible later). A defined outcome under badly wrong clocks. Merging two offline settings changes field by field: the later change wins whole.
+
+**Considered and dropped (2026-11-16 to 17).** A first design kept a separate chain per device, hash-linked, with merge markers naming chain positions, a causal ordering and fork detection, so that every decision record could be re-derived exactly on any device. A hostile review found it sound in its ordering but fragile around restored backups and missing files, and the owner judged it overcomplicated for what the data is. Measured on the way: a model fit is not bit-identical between x86_64 and arm64 (the fitting library uses a different kernel on ARM; same seed chosen), which does not matter since a fit's parameters travel in its event; predictions, scheduling and the efficiency table were byte-identical between the desktop and an arm64 build run under translation; Android on x86_64 differs from the desktop by one unit in the last place in one maths function. **[measured]**
+
+**Build order.** The core change first (merge by id, fold by timestamp, the marker), tested between local stores with no network; then files; then the server and its client; then the app and the phone's join, which retires the push script.
