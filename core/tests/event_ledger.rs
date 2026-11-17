@@ -241,8 +241,14 @@ fn every_committed_fixture_folds_in_seq_order_but_where_its_clock_stepped_back()
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let mut checked = 0;
     for entry in std::fs::read_dir(&fixtures).unwrap() {
-        let data = entry.unwrap().path().join("data");
-        if !data.is_dir() {
+        let path = entry.unwrap().path();
+        let data = path.join("data");
+        // The stores of format 1, one device's each; a sync fixture's own test checks its fold.
+        let v1 = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("store-v1"));
+        if !v1 || !data.is_dir() {
             continue;
         }
         // On a copy: even a read-only open takes the directory's lock file.
