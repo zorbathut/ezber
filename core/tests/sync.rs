@@ -12,6 +12,7 @@ use ezber_core::history::Grade;
 use ezber_core::session::{Session, SessionNext};
 use ezber_core::settings::SettingsChange;
 use ezber_core::store_event::{EventRecord, EventWire, event_export_jsonl};
+use ezber_core::store_file::{FileKind, file_read, file_write};
 use support::{
     AnkiFixture, DAY_MS, FIXTURE_DECK_TURKISH, Mailbox, REVIEW_CARD_LEARNED, SESSION_START_MS,
     SessionScene, SyncDevice, mailbox_receive, mailbox_send,
@@ -833,6 +834,72 @@ fn an_import_arriving_by_merge_is_applied_by_the_index() {
         SessionNext::Presented(_)
     ));
     b.session.review_abandon(None, vec![]).unwrap();
+}
+
+/// An import is merged only once the store holds the files it names: a batch bringing one before its snapshot is refused whole, and taken once the snapshot is there.
+#[test]
+fn an_import_is_merged_only_after_its_snapshot() {
+    let World {
+        scene,
+        mut mailbox,
+        mut a,
+        mut b,
+    } = world();
+    let mut fixture = AnkiFixture::review_deck();
+    fixture.cards[0].queue = -1;
+    fixture.write(&scene.scene.collection);
+    let imported = a.session.anki_import(&scene.scene.collection).unwrap();
+    review(&mut a, Grade::Good);
+    mailbox_send(&mut a.session, &mut mailbox, usize::MAX);
+    let received = b
+        .session
+        .store()
+        .mailbox_cursors(&mailbox.id)
+        .unwrap()
+        .received_through;
+    let batch = mailbox.after(received);
+    let events = b.session.store().events().unwrap();
+    let snapshot = imported.summary.snapshot_sha256.clone();
+    let error = support::error_user(b.session.events_merge(
+        &batch,
+        &mailbox.id,
+        mailbox.count() as i64,
+    ));
+    assert!(
+        matches!(&error, ErrorUser::SyncFileMissing { event_id, kind: FileKind::Snapshot, name } if *event_id == imported.event.event_id && *name == snapshot),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains(&snapshot), "{error}");
+    assert_eq!(
+        b.session.store().events().unwrap(),
+        events,
+        "nothing merged"
+    );
+    let a_paths = a.session.store().paths().clone();
+    let b_paths = b.session.store().paths().clone();
+    file_write(
+        &b_paths,
+        FileKind::Snapshot,
+        &snapshot,
+        &file_read(&a_paths, FileKind::Snapshot, &snapshot).unwrap(),
+    )
+    .unwrap();
+    let merged = b
+        .session
+        .events_merge(&batch, &mailbox.id, mailbox.count() as i64)
+        .unwrap();
+    assert_eq!(merged.arrived.len(), batch.len());
+    assert_eq!(
+        b.session
+            .store()
+            .index()
+            .unwrap()
+            .import_latest()
+            .unwrap()
+            .unwrap()
+            .event_id,
+        imported.event.event_id
+    );
 }
 
 #[test]

@@ -43,7 +43,7 @@ use crate::store_event::{
     EVENT_SCHEMA, EVENT_SCHEMA_ORIGIN_ADD, EventRecord, EventWire, event_append, event_by_id,
     event_insert_received, event_read_all, event_read_written_after, event_seq_max,
 };
-use crate::store_file::{FileRef, file_name_valid, import_files};
+use crate::store_file::{FileRef, file_name_valid, file_path, import_files};
 use crate::{Error, ErrorUser};
 
 /// The format version of `ezber.db` this program writes and the newest it reads. A database with a newer version is refused. Version 2 added `event.origin_seq` (see `store_event::EVENT_SCHEMA`). A store of version 1 is read and written as it is, so that a store that never syncs can still be opened by a build of version 1; it is brought to version 2 by its first merge, after a backup (`log_migrate`).
@@ -850,7 +850,7 @@ impl Store {
         )
     }
 
-    /// Merges a batch the mailbox `mailbox_id` gave: its events with the mailbox's numbers for them, in the mailbox's order, up to its number `mailbox_through`, in one transaction (a store of format 1 first backed up and brought to format 2). The numbers must run on without a gap, the first at most one past the last number merged from the mailbox (an earlier one is a stale repeat, harmless) and the last `mailbox_through`; a batch breaking that is refused whole. Each event this store does not hold is stored verbatim (`store_event::event_insert_received`); one it holds alike (its own sent and given back, or one that came another way) is passed over, and one it holds with other content refuses the whole batch. Then, if any event arrived but merge markers, a marker of this merge is appended (`event::EventSyncMerged`), and the cursor is raised to `mailbox_through`. An import arriving drops the index, which is brought up to date in the fold's order on next use. `session::Session::events_merge` is the way in: the live state must follow.
+    /// Merges a batch the mailbox `mailbox_id` gave: its events with the mailbox's numbers for them, in the mailbox's order, up to its number `mailbox_through`, in one transaction (a store of format 1 first backed up and brought to format 2). The numbers must run on without a gap, the first at most one past the last number merged from the mailbox (an earlier one is a stale repeat, harmless) and the last `mailbox_through`; a batch breaking that is refused whole. Each event this store does not hold is stored verbatim (`store_event::event_insert_received`); one it holds alike (its own sent and given back, or one that came another way) is passed over, and one it holds with other content refuses the whole batch, and so does an import among the events not held unless the store holds the files it names (`store_file::files_required`). Then, if any event arrived but merge markers, a marker of this merge is appended (`event::EventSyncMerged`), and the cursor is raised to `mailbox_through`. An import arriving drops the index, which is brought up to date in the fold's order on next use. `session::Session::events_merge` is the way in: the live state must follow.
     pub(crate) fn events_merge(
         &mut self,
         batch: &[(i64, EventWire)],
@@ -890,6 +890,25 @@ impl Store {
                         event_id: event.event_id.clone(),
                         held: format!("{held:?}"),
                         received: format!("{event:?}"),
+                    }
+                    .into());
+                }
+            }
+        }
+        // Files first: an import is merged only once the files it names are here, so that no import is ever held that the index cannot apply for want of a file another store has.
+        for event in new.iter().filter(|event| event.kind == EventImport::KIND) {
+            // An import this version cannot read names no file it can know of; the index leaves it out (`Store::imports`).
+            let Ok(EventBody::Import(import)) = EventBody::parse(&event.kind, &event.payload)
+            else {
+                continue;
+            };
+            for file in import_files(&import) {
+                let path = file_path(&self.paths, file.kind, &file.name);
+                if !path.try_exists().map_err(io_error(&path))? {
+                    return Err(ErrorUser::SyncFileMissing {
+                        event_id: event.event_id.clone(),
+                        kind: file.kind,
+                        name: file.name,
                     }
                     .into());
                 }

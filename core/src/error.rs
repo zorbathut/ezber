@@ -159,6 +159,14 @@ pub enum ErrorUser {
         path: PathBuf,
     },
     #[error(
+        "import {event_id} needs {kind} {name}, which this store does not hold yet, so nothing was merged; fetch the file before merging the import"
+    )]
+    SyncFileMissing {
+        event_id: String,
+        kind: crate::store_file::FileKind,
+        name: String,
+    },
+    #[error(
         "the mailbox {mailbox_id} numbered a batch of events in a way no working mailbox does, so nothing was merged: {detail}"
     )]
     SyncMailboxNumbers { mailbox_id: String, detail: String },
@@ -205,6 +213,7 @@ impl ErrorUser {
             ErrorUser::SyncEventConflict { .. } => "sync-event-conflict",
             ErrorUser::SyncMailboxNumbers { .. } => "sync-mailbox-numbers",
             ErrorUser::FileInvalid { .. } => "file-invalid",
+            ErrorUser::SyncFileMissing { .. } => "sync-file-missing",
             ErrorUser::StoreFileMissing { .. } => "store-file-missing",
         }
     }

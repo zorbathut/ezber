@@ -702,7 +702,8 @@ fn store_v1_is_brought_to_v2_by_its_first_merge_after_a_backup() {
         store,
         ezber_core::template::MediaBase::new(support::SESSION_MEDIA_BASE).unwrap(),
     );
-    let (_sender, batch) = store_sender();
+    let (sender, batch) = store_sender();
+    support::store_files_copy(&sender.data, &data);
     let merged = session.events_merge(&batch, "m", 1).unwrap();
     assert_eq!(merged.arrived.len(), 1);
     let backups: Vec<String> = dir_names(&StorePaths::new(&data).backups)
@@ -741,8 +742,12 @@ fn store_v1_is_not_migrated_without_its_backup() {
     let backups = StorePaths::new(&data).backups;
     std::fs::rename(&backups, root.path().join("backups aside")).unwrap();
     std::fs::write(&backups, b"in the way").unwrap();
-    let (_sender, batch) = store_sender();
-    assert!(session.events_merge(&batch, "m", 1).is_err());
+    let (sender, batch) = store_sender();
+    support::store_files_copy(&sender.data, &data);
+    assert!(matches!(
+        session.events_merge(&batch, "m", 1),
+        Err(ezber_core::Error::Io { path, .. }) if path == backups
+    ));
     drop(session);
     assert_eq!(log_format_version(&log), 1, "left at format 1");
     assert_eq!(log_schema(&log), schema);
@@ -795,7 +800,8 @@ fn store_v1_first_merge_in_the_millisecond_of_the_open_s_backup_has_a_backup_of_
     // A clock standing still: the open's backup and the merge's are made at one reading.
     let clock = support::ClockManual::new(1_900_000_000_000, 0);
     let (mut session, log) = v1_session(root.path(), &clock);
-    let (_sender, batch) = store_sender();
+    let (sender, batch) = store_sender();
+    support::store_files_copy(&sender.data, log.parent().unwrap());
     session.events_merge(&batch, "m", 1).unwrap();
     assert_eq!(log_format_version(&log), 2);
     let backups = dir_names(&log.parent().unwrap().join("backups"));

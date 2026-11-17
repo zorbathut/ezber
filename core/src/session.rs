@@ -1943,7 +1943,7 @@ impl Session {
             .ok_or_else(|| Error::Internal("the media resolver was not built".to_string()))
     }
 
-    /// Merges a batch of events from the mailbox `mailbox_id`, each with the mailbox's number for it, given up to its number `mailbox_through` (`store::Store::events_merge`, in one transaction: the numbers checked, the events not held stored verbatim, a marker of the merge, the mailbox's cursor). Refused while a card is up, whose decision was made on the log without them. The files an event names (an import's snapshot and media) must be in the store already. Whatever arrived, the live state and the media are worked out again from the log on next use.
+    /// Merges a batch of events from the mailbox `mailbox_id`, each with the mailbox's number for it, given up to its number `mailbox_through` (`store::Store::events_merge`, in one transaction: the numbers checked, the events not held stored verbatim, a marker of the merge, the mailbox's cursor). Refused while a card is up, whose decision was made on the log without them. The files an import names (its snapshot and media manifest) must be in the store already, or the batch is refused; the media its cards reference may follow. Whatever arrived, the live state and the media are worked out again from the log on next use.
     pub fn events_merge(
         &mut self,
         batch: &[(i64, EventWire)],
