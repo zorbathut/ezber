@@ -2239,6 +2239,35 @@ event_fields_checked!(EventReviewAbandoned, |abandoned| {
     Ok(())
 });
 
+/// This store now holds every event the mailbox `mailbox_id` numbered up to `mailbox_through` (`session::Session::events_merge`): written once per merge that brought in any event but such a marker. The events' times cannot tell what a device knew when it decided (a review made offline at 10:00 and merged at 18:00 was unknown to another device's decision at 14:00); with these markers that can be worked out later. Nothing is folded from it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EventSyncMerged {
+    pub mailbox_id: String,
+    /// The mailbox's number for the last event it gave this store; it numbers events as they reach it, from 1.
+    pub mailbox_through: i64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "event_part_option"
+    )]
+    pub client: Option<EventClient>,
+    #[serde(skip)]
+    pub extra: EventExtra,
+}
+
+event_fields_checked!(EventSyncMerged, |marker| {
+    if marker.mailbox_id.is_empty() {
+        return Err("a merge marker names its mailbox".to_string());
+    }
+    if marker.mailbox_through < 1 {
+        return Err(format!(
+            "a mailbox numbers its events from 1, not {}",
+            marker.mailbox_through
+        ));
+    }
+    Ok(())
+});
+
 event_payload!(EventImport, "import");
 event_payload!(EventDeckHandover, "deck-handover");
 event_payload!(EventSettings, "settings");
@@ -2247,6 +2276,7 @@ event_payload!(EventModelFitKept, "model-fit-kept");
 event_payload!(EventReview, "review");
 event_payload!(EventReviewCorrection, "review-correction");
 event_payload!(EventReviewAbandoned, "review-abandoned");
+event_payload!(EventSyncMerged, "sync-merged");
 
 event_fields_plain!(
     EventImport,
@@ -2276,6 +2306,7 @@ pub enum EventBody {
     Review(EventReview),
     ReviewCorrection(EventReviewCorrection),
     ReviewAbandoned(EventReviewAbandoned),
+    SyncMerged(EventSyncMerged),
     /// A kind this version does not know, with its payload text exactly as stored.
     Unknown {
         kind: String,
@@ -2297,6 +2328,7 @@ impl EventBody {
                 EventBody::ReviewCorrection(event_payload_parse(payload)?)
             }
             EventReviewAbandoned::KIND => EventBody::ReviewAbandoned(event_payload_parse(payload)?),
+            EventSyncMerged::KIND => EventBody::SyncMerged(event_payload_parse(payload)?),
             _ => EventBody::Unknown {
                 kind: kind.to_string(),
                 payload: payload.to_string(),

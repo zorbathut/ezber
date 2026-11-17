@@ -156,6 +156,7 @@ fn store_fixture_v1_session_loads() {
             EventBody::Review(payload) => payload.extra.is_empty(),
             EventBody::ReviewCorrection(payload) => payload.extra.is_empty(),
             EventBody::ReviewAbandoned(payload) => payload.extra.is_empty(),
+            EventBody::SyncMerged(payload) => payload.extra.is_empty(),
             EventBody::Unknown { kind, .. } => panic!("unknown kind {kind}"),
         };
         assert!(

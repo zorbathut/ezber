@@ -243,6 +243,8 @@ impl EventLedger {
                 Ok(EventBody::ReviewAbandoned(payload)) => ledger
                     .abandoned
                     .push(LedgerEntry::from_record(event, place, payload)),
+                // A merge marker says what this store held when; nothing is folded from it, though it has its place like every event.
+                Ok(EventBody::SyncMerged(_)) => {}
                 Ok(EventBody::Unknown { .. }) => ledger.unknown += 1,
             }
         }

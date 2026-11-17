@@ -4,8 +4,8 @@ use ezber_core::event::{
     EventBody, EventDeckHandover, EventIndicatorLevel, EventIndicatorMinimum,
     EventIndicatorReference, EventModelFit, EventModelFitKept, EventPayload, EventRevealButton,
     EventReview, EventReviewAbandoned, EventReviewCorrection, EventSchedulerGuessable,
-    EventSchedulerReason, EventSettings, card_id_anki, card_id_anki_parse, event_payload_parse,
-    event_payload_write, event_write_check,
+    EventSchedulerReason, EventSettings, EventSyncMerged, card_id_anki, card_id_anki_parse,
+    event_payload_parse, event_payload_write, event_write_check,
 };
 use serde_json::{Value, json};
 
@@ -491,6 +491,10 @@ fn correction_mark_json() -> Value {
     json!({"review_event_id": "r1", "guessed": true})
 }
 
+fn sync_merged_json() -> Value {
+    json!({"mailbox_id": "m1", "mailbox_through": 12})
+}
+
 /// Every kind this version knows, with a full example payload.
 fn every_kind() -> Vec<(&'static str, Value)> {
     vec![
@@ -508,6 +512,7 @@ fn every_kind() -> Vec<(&'static str, Value)> {
         (EventReview::KIND, review_stuck_json()),
         (EventReviewCorrection::KIND, correction_json()),
         (EventReviewAbandoned::KIND, abandoned_json()),
+        (EventSyncMerged::KIND, sync_merged_json()),
     ]
 }
 
@@ -521,6 +526,7 @@ fn rewrite(kind: &str, text: &str) -> String {
         EventBody::Review(payload) => event_payload_write(&payload),
         EventBody::ReviewCorrection(payload) => event_payload_write(&payload),
         EventBody::ReviewAbandoned(payload) => event_payload_write(&payload),
+        EventBody::SyncMerged(payload) => event_payload_write(&payload),
         EventBody::Import(payload) => event_payload_write(&payload),
         EventBody::Unknown { kind, .. } => panic!("{kind} is not a known kind"),
     }
@@ -741,6 +747,7 @@ fn written_ok(kind: &str, json: &Value) -> bool {
         EventBody::Review(payload) => event_write_check(&payload),
         EventBody::ReviewCorrection(payload) => event_write_check(&payload),
         EventBody::ReviewAbandoned(payload) => event_write_check(&payload),
+        EventBody::SyncMerged(payload) => event_write_check(&payload),
         EventBody::Import(payload) => event_write_check(&payload),
         EventBody::Unknown { kind, .. } => panic!("{kind} is not a known kind"),
     }
@@ -2860,4 +2867,32 @@ fn a_fit_chosen_by_kind_is_an_automatic_one_whose_recall_keeps_falling() {
     let mut frozen = model_fit_json();
     frozen["chosen"] = json!("loss");
     writer_refuses(EventModelFit::KIND, frozen);
+}
+
+#[test]
+fn a_merge_marker_names_its_mailbox_and_how_far_it_holds_it() {
+    let marker = sync_merged_json();
+    let EventBody::SyncMerged(parsed) =
+        EventBody::parse(EventSyncMerged::KIND, &marker.to_string()).unwrap()
+    else {
+        panic!("expected a merge marker")
+    };
+    assert_eq!(
+        (parsed.mailbox_id.as_str(), parsed.mailbox_through),
+        ("m1", 12)
+    );
+    for field in ["mailbox_id", "mailbox_through"] {
+        let mut without = marker.clone();
+        without.as_object_mut().unwrap().remove(field);
+        assert!(
+            EventBody::parse(EventSyncMerged::KIND, &without.to_string()).is_err(),
+            "a marker without {field} must be refused"
+        );
+    }
+    // A mailbox numbers from 1, and has an id.
+    for (field, value) in [("mailbox_through", json!(0)), ("mailbox_id", json!(""))] {
+        let mut wrong = marker.clone();
+        wrong[field] = value;
+        writer_refuses(EventSyncMerged::KIND, wrong);
+    }
 }
