@@ -19,6 +19,7 @@ use crate::anki_read::{
 };
 use crate::error::io_error;
 use crate::store::{StorePaths, file_persist, file_sha256, file_temp};
+use crate::store_file::FileKind;
 use crate::{Error, ErrorUser};
 
 // Snapshots are written once and kept forever; level 9 compresses a 4 MB collection to about a quarter in a fraction of a second.
@@ -222,15 +223,15 @@ impl SnapshotOpen {
     }
 }
 
-/// Decompresses a stored snapshot and checks that its bytes still hash to its name.
+/// Decompresses a stored snapshot and checks that its bytes still hash to its name. A snapshot missing is told apart from one damaged: a store copied without it, or restored without it, works again once it is put back.
 pub fn snapshot_open(paths: &StorePaths, sha256: &str) -> Result<SnapshotOpen, Error> {
     let stored = snapshot_path(paths, sha256);
     let input = match File::open(&stored) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(ErrorUser::SnapshotCorrupt {
+            return Err(ErrorUser::StoreFileMissing {
+                kind: FileKind::Snapshot,
                 path: stored,
-                detail: "the file is missing".to_string(),
             }
             .into());
         }

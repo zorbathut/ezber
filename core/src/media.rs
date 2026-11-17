@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 
 use crate::error::io_error;
 use crate::store::{StorePaths, dir_sync, file_persist, file_persist_unsynced, file_temp};
+use crate::store_file::FileKind;
 use crate::template::{MediaUrl, MediaVersions};
 use crate::{Error, ErrorUser};
 
@@ -337,7 +338,11 @@ pub fn media_manifest_read(paths: &StorePaths, sha256: &str) -> Result<MediaMani
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(corrupt("the file is missing".to_string()));
+            return Err(ErrorUser::StoreFileMissing {
+                kind: FileKind::Manifest,
+                path,
+            }
+            .into());
         }
         Err(error) => return Err(io_error(&path)(error)),
     };

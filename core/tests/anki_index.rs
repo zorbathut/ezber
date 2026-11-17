@@ -8,6 +8,7 @@ use ezber_core::efficiency::EfficiencyStored;
 use ezber_core::event::{EventBody, EventImport};
 use ezber_core::store::{Store, StoreOpenMode, StorePaths};
 use ezber_core::store_event::event_export_jsonl;
+use ezber_core::store_file::{FileKind, file_path, file_write};
 use rusqlite::Connection;
 use support::{
     AnkiFixture, FIXTURE_CARD_FILTERED, FIXTURE_DECK_FILTERED, FIXTURE_DECK_TURKISH, Scene,
@@ -304,9 +305,10 @@ fn index_missing_snapshot_fails_the_index_but_not_the_log() {
     let mut exported = Vec::new();
     event_export_jsonl(&events, &mut exported).unwrap();
     assert_eq!(String::from_utf8(exported).unwrap().lines().count(), 1);
+    let snapshot = snapshot_path(&paths, &imported.summary.snapshot_sha256);
     assert!(matches!(
         error_user(store.index().map(|_| ())),
-        ErrorUser::SnapshotCorrupt { .. }
+        ErrorUser::StoreFileMissing { kind: FileKind::Snapshot, path } if path == snapshot
     ));
     assert!(
         !paths.index.exists(),
@@ -322,12 +324,45 @@ fn index_missing_snapshot_fails_the_index_but_not_the_log() {
     let mut store = store_open(&scene.data);
     assert!(matches!(
         error_user(store.anki_import(&changed)),
-        ErrorUser::SnapshotCorrupt { .. }
+        ErrorUser::StoreFileMissing { .. }
     ));
     store
         .anki_import(&scene.collection)
         .expect("importing the same collection again restores its snapshot");
     assert_eq!(store.index().unwrap().imports().unwrap().len(), 2);
+}
+
+/// A store copied by hand without its files, or a log restored beside files that do not reach so far: what needs the index fails, naming the file missing, until the file is put back.
+#[test]
+fn index_works_again_once_a_missing_file_is_put_back() {
+    let scene = Scene::with_media();
+    let mut store = store_open(&scene.data);
+    let imported = store.anki_import(&scene.collection).unwrap();
+    drop(store);
+    let paths = StorePaths::new(&scene.data);
+    let kept = scene.root.path().join("kept");
+    std::fs::create_dir(&kept).unwrap();
+    for (kind, name) in [
+        (FileKind::Snapshot, &imported.summary.snapshot_sha256),
+        (FileKind::Manifest, &imported.media.manifest_sha256),
+    ] {
+        let path = file_path(&paths, kind, name);
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(&paths.index).unwrap();
+        let mut store = store_open(&scene.data);
+        let error = error_user(store.index().map(|_| ()));
+        assert!(
+            matches!(&error, ErrorUser::StoreFileMissing { kind: missing, path: named } if *missing == kind && *named == path),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains(name.as_str()), "{error}");
+        assert!(error.to_string().contains("missing"), "{error}");
+        file_write(&paths, kind, name, &bytes).unwrap();
+        store
+            .index()
+            .expect("the index builds once the file is back");
+    }
 }
 
 #[test]
