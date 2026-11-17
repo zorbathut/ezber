@@ -509,11 +509,19 @@ fn backup_write(log: &Connection, paths: &StorePaths, moment: Moment) -> Result<
             moment.time_ms
         ))
     })?;
-    let target = paths.backups.join(format!(
-        "{BACKUP_PREFIX}{}{BACKUP_SEQ_MARK}{seq}{BACKUP_SUFFIX}",
-        time.format("%Y%m%dT%H%M%S%.3fZ")
-    ));
     std::fs::create_dir_all(&paths.backups).map_err(io_error(&paths.backups))?;
+    // Two backups in one millisecond (a first merge right after the open's, by a clock standing still) are told apart by a count before the `seq` mark, which `backup_seq` reads past.
+    let stamp = time.format("%Y%m%dT%H%M%S%.3fZ").to_string();
+    let mut target = paths.backups.join(format!(
+        "{BACKUP_PREFIX}{stamp}{BACKUP_SEQ_MARK}{seq}{BACKUP_SUFFIX}"
+    ));
+    let mut count = 1;
+    while target.try_exists().map_err(io_error(&target))? {
+        count += 1;
+        target = paths.backups.join(format!(
+            "{BACKUP_PREFIX}{stamp}-{count}{BACKUP_SEQ_MARK}{seq}{BACKUP_SUFFIX}"
+        ));
+    }
     let temp = file_temp(paths, "backup-", ".db")?;
     {
         let mut to = Connection::open(temp.path())?;
@@ -810,7 +818,37 @@ impl Store {
         mailbox_through: i64,
     ) -> Result<EventsMerged, Error> {
         self.writable()?;
-        if self.log_format < STORE_FORMAT_VERSION {
+        if batch.is_empty() {
+            // Nothing given, nothing to record.
+            return Ok(EventsMerged {
+                arrived: Vec::new(),
+                marker: None,
+            });
+        }
+        // The batch is checked before anything is written: an event held with other content refuses it, and a store of format 1 is migrated only when an event will arrive.
+        let mut new: Vec<&EventWire> = Vec::new();
+        for event in batch {
+            let held = match event_by_id(&self.log, self.log_format >= 2, &event.event_id)? {
+                Some(held) => Some(EventWire::of_record(&held)),
+                None => new
+                    .iter()
+                    .find(|earlier| earlier.event_id == event.event_id)
+                    .map(|earlier| (*earlier).clone()),
+            };
+            match held {
+                None => new.push(event),
+                Some(held) if held == *event => {}
+                Some(held) => {
+                    return Err(ErrorUser::SyncEventConflict {
+                        event_id: event.event_id.clone(),
+                        held: format!("{held:?}"),
+                        received: format!("{event:?}"),
+                    }
+                    .into());
+                }
+            }
+        }
+        if !new.is_empty() && self.log_format < STORE_FORMAT_VERSION {
             // A failed backup fails the merge: the log is not changed without one.
             backup_write(&self.log, &self.paths, self.clock.now())?;
             log_migrate(&mut self.log)?;
@@ -818,19 +856,8 @@ impl Store {
         }
         let transaction = self.log.transaction()?;
         let mut arrived = Vec::new();
-        for event in batch {
-            match event_by_id(&transaction, &event.event_id)? {
-                None => arrived.push(event_insert_received(&transaction, event)?),
-                Some(held) if EventWire::of_record(&held) == *event => {}
-                Some(held) => {
-                    return Err(ErrorUser::SyncEventConflict {
-                        event_id: event.event_id.clone(),
-                        held: format!("{:?}", EventWire::of_record(&held)),
-                        received: format!("{event:?}"),
-                    }
-                    .into());
-                }
-            }
+        for event in new {
+            arrived.push(event_insert_received(&transaction, event)?);
         }
         let marker = if arrived
             .iter()

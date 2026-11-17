@@ -142,9 +142,10 @@ impl EventWire {
 /// The event with id `event_id`, if the log holds it.
 pub(crate) fn event_by_id(
     connection: &Connection,
+    has_origin: bool,
     event_id: &str,
 ) -> Result<Option<EventRecord>, Error> {
-    Ok(event_read(connection, true, "WHERE event_id = ?1", [event_id])?.pop())
+    Ok(event_read(connection, has_origin, "WHERE event_id = ?1", [event_id])?.pop())
 }
 
 /// Stores an event received from another store, verbatim, its writer's number as its `origin_seq`. Nothing is checked beyond the table's own guards: it is the writer's event, and a reader takes what it can (see `event`).

@@ -748,3 +748,90 @@ fn store_v1_is_not_migrated_without_its_backup() {
     assert_eq!(log_schema(&log), schema);
     assert_eq!(event_rows_quoted(&log), rows, "nothing merged");
 }
+
+/// A copy of the format 1 fixture opened for writing, in a session driven by `clock`, and the log's path.
+fn v1_session(
+    root: &Path,
+    clock: &support::ClockManual,
+) -> (ezber_core::session::Session, PathBuf) {
+    let data = root.join("data");
+    copy_dir(&fixture_dir().join("data"), &data);
+    let store = support::store_open_clock(&data, clock, 43);
+    let session = ezber_core::session::Session::new(
+        store,
+        ezber_core::template::MediaBase::new(support::SESSION_MEDIA_BASE).unwrap(),
+    );
+    (session, StorePaths::new(&data).log)
+}
+
+#[test]
+fn store_v1_merging_nothing_or_a_conflict_is_left_at_format_1_byte_for_byte() {
+    let root = tempfile::tempdir().unwrap();
+    let clock = support::ClockManual::new(1_900_000_000_000, 1_000);
+    let (mut session, log) = v1_session(root.path(), &clock);
+    let before = std::fs::read(&log).unwrap();
+    // An empty batch.
+    let merged = session.events_merge(&[], "m", 0).unwrap();
+    assert!(merged.arrived.is_empty() && merged.marker.is_none());
+    assert!(std::fs::read(&log).unwrap() == before, "nothing written");
+    // A batch whose one new event comes with an event it holds, altered.
+    let held = session.store().events().unwrap().remove(0);
+    let mut altered = ezber_core::store_event::EventWire::of_record(&held);
+    altered.time_ms += 1;
+    let (_sender, mut batch) = store_sender();
+    batch.push(altered);
+    assert!(matches!(
+        error_user(session.events_merge(&batch, "m", 2)),
+        ErrorUser::SyncEventConflict { .. }
+    ));
+    drop(session);
+    assert!(std::fs::read(&log).unwrap() == before, "nothing written");
+    assert_eq!(log_format_version(&log), 1);
+}
+
+#[test]
+fn store_v1_first_merge_in_the_millisecond_of_the_open_s_backup_has_a_backup_of_its_own() {
+    let root = tempfile::tempdir().unwrap();
+    // A clock standing still: the open's backup and the merge's are made at one reading.
+    let clock = support::ClockManual::new(1_900_000_000_000, 0);
+    let (mut session, log) = v1_session(root.path(), &clock);
+    let (_sender, batch) = store_sender();
+    session.events_merge(&batch, "m", 1).unwrap();
+    assert_eq!(log_format_version(&log), 2);
+    let backups = dir_names(&log.parent().unwrap().join("backups"));
+    assert_eq!(backups.len(), 2, "{backups:?}");
+    drop(session);
+    // Both are read as backups of the log as far as it then went.
+    let store = store_open_mode(log.parent().unwrap(), StoreOpenMode::Existing).unwrap();
+    assert!(
+        matches!(store.opened().backup, StoreBackup::Written(_)),
+        "the merge grew the log"
+    );
+}
+
+#[test]
+fn store_v1_recording_events_sent_keeps_format_1_and_still_opens() {
+    let root = tempfile::tempdir().unwrap();
+    let clock = support::ClockManual::new(1_900_000_000_000, 1_000);
+    let (mut session, log) = v1_session(root.path(), &clock);
+    let schema = log_schema(&log);
+    let unsent = session.store().events_unsent("m").unwrap();
+    session
+        .store()
+        .events_sent_record("m", unsent.last().unwrap().number)
+        .unwrap();
+    assert_eq!(
+        session.store().mailbox_cursors("m").unwrap().sent_through,
+        unsent.last().unwrap().number
+    );
+    drop(session);
+    assert_eq!(log_format_version(&log), 1);
+    assert!(!log_has_origin_seq(&log));
+    assert_eq!(log_schema(&log), schema);
+    // The cursor is one more `meta` row, which a reader of format 1 passes over.
+    for mode in [StoreOpenMode::ReadOnly, StoreOpenMode::Existing] {
+        let store = store_open_mode(log.parent().unwrap(), mode).unwrap();
+        assert_eq!(store.events().unwrap().len(), 2);
+        assert!(store.events_unsent("m").unwrap().is_empty());
+    }
+}
