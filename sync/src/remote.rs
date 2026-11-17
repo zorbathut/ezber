@@ -1,0 +1,89 @@
+//! What a round asks of a server (`SyncRemote`), and how a round fails (`SyncError`).
+
+use std::collections::BTreeSet;
+
+use ezber_core::Error;
+use ezber_core::store_event::EventWire;
+use ezber_core::store_file::FileKind;
+
+/// Where the server's mailbox stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteInfo {
+    /// Names the mailbox; a new one after the server's mailbox is renewed, when every store starts again from its start.
+    pub mailbox_id: String,
+    /// The server's clock now.
+    pub time_ms: i64,
+    /// The highest number the mailbox has given an event; 0 when it holds none.
+    pub through: i64,
+}
+
+/// A server, as a round uses it: a mailbox that numbers events as they arrive, from 1, in arrival order, never reusing a number under one mailbox id; and a store of files by kind and name.
+pub trait SyncRemote {
+    fn info(&mut self) -> Result<RemoteInfo, SyncError>;
+
+    /// Up to `limit` of the events after the mailbox's number `after`, each with its number, in arrival order; possibly fewer than `limit` though more follow, and none when there are none after `after`.
+    fn events_after(
+        &mut self,
+        after: i64,
+        limit: usize,
+    ) -> Result<Vec<(i64, EventWire)>, SyncError>;
+
+    /// Appends the events the mailbox does not hold (by event id), passing over those it holds alike; all or nothing: one held with other content refuses the whole batch (`SyncError::Conflict`).
+    fn events_append(&mut self, events: &[EventWire]) -> Result<(), SyncError>;
+
+    /// The names of the files of `kind` the server holds.
+    fn files_held(&mut self, kind: FileKind) -> Result<BTreeSet<String>, SyncError>;
+
+    /// The bytes of a file the server holds; `SyncError::FileAbsent` when it holds none of that name.
+    fn file_get(&mut self, kind: FileKind, name: &str) -> Result<Vec<u8>, SyncError>;
+
+    /// Stores a file, which the server checks against its name; one it holds already is left as it is.
+    fn file_put(&mut self, kind: FileKind, name: &str, bytes: &[u8]) -> Result<(), SyncError>;
+}
+
+/// How a sync fails. `Core` carries the store's own errors; everything else is about the server or the way to it, which the user can act on.
+#[derive(Debug, thiserror::Error)]
+pub enum SyncError {
+    #[error(transparent)]
+    Core(#[from] Error),
+    /// The server could not be reached, or answered with a failure or with something no working server sends.
+    #[error("the sync server: {detail}")]
+    Remote { detail: String },
+    #[error(
+        "the sync server holds event {event_id} with other content than this device sent, so it appended none of them"
+    )]
+    Conflict { event_id: String },
+    #[error(
+        "the server holds fewer events ({server_through}) than this device has seen from its mailbox ({received_through}); if it was restored from a backup, renew its mailbox (`ezber-server mailbox-renew`)"
+    )]
+    ServerBehind {
+        server_through: i64,
+        received_through: i64,
+    },
+    #[error(
+        "the sync server does not hold {kind} {name}, which this device needs; the device that has it uploads it when it next syncs"
+    )]
+    FileAbsent { kind: FileKind, name: String },
+    #[error(
+        "{kind} {name} is {size} bytes, more than a sync server takes ({max}), so the import that names it cannot be shared"
+    )]
+    FileTooLarge {
+        kind: FileKind,
+        name: String,
+        size: u64,
+        max: u64,
+    },
+    /// The device's sync settings are missing or unusable.
+    #[error("{detail}")]
+    Config { detail: String },
+}
+
+impl SyncError {
+    /// Whether this is a bug rather than something the user can act on.
+    pub fn is_bug(&self) -> bool {
+        match self {
+            SyncError::Core(error) => !matches!(error, Error::User(_) | Error::Output(_)),
+            _ => false,
+        }
+    }
+}

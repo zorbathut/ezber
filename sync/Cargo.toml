@@ -1,0 +1,13 @@
+[package]
+name = "ezber-sync"
+version = "0.1.0"
+edition = "2024"
+description = "Sync between Ezber stores through a server: one round over a small remote interface, and its HTTP client."
+publish = false
+
+[dependencies]
+ezber-core = { version = "0.1.0", path = "../core" }
+thiserror = "2.0.21"
+
+[dev-dependencies]
+ezber-core = { version = "0.1.0", path = "../core", features = ["test-support"] }

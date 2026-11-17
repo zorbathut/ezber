@@ -1,0 +1,335 @@
+//! One round of sync with a server: check where the server stands, upload the files it lacks, send this store's events, take in the server's, then fetch the media the latest import's cards reference.
+//!
+//! Every step can be repeated: the server passes over events and files it holds, a merge passes over events the store holds, a file is written only whole and checked, and each cursor moves only once what it records is done. So a round that fails anywhere, or a process that dies in one, leaves the store as consistent as before, and the next round carries on.
+//!
+//! The round needs the session only for short local steps (`SyncLocal`), never while it waits on the server: reading what to send and which files the events need, each merge, and recording what was sent. Files are read and written beside the session (`ezber_core::store_file`).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use ezber_core::Error;
+use ezber_core::session::Session;
+use ezber_core::store::{EventsMerged, StorePaths};
+use ezber_core::store_event::EventWire;
+use ezber_core::store_file::{
+    FileKind, FileRef, file_read, file_write, files_held, files_required, media_wanted,
+};
+
+use crate::remote::{SyncError, SyncRemote};
+
+/// How far the server's clock and this device's may differ before a round warns: further apart than a phone's clock drifts between network time checks, near enough that the order of reviews made minutes apart on two devices is still right. **[guess]**
+pub const SYNC_CLOCK_SKEW_WARN_MS: i64 = 2 * 60_000;
+
+/// How many events a round sends or asks for at once.
+const SYNC_EVENTS_PAGE: usize = 500;
+
+/// The most payload text a round sends at once, well under the largest request a server takes (`ezber-server`'s events body limit, 32 MiB), so that a page of unusually large events still fits.
+const SYNC_EVENTS_PAGE_BYTES: usize = 8 << 20;
+
+/// The session, for the round's short local steps. The command line holds the session throughout; an app holding it behind a lock takes the lock for each step, so that reviewing goes on while the round waits on the server.
+pub trait SyncLocal {
+    fn with_session<T>(
+        &mut self,
+        step: impl FnOnce(&mut Session) -> Result<T, Error>,
+    ) -> Result<T, Error>;
+}
+
+impl SyncLocal for Session {
+    fn with_session<T>(
+        &mut self,
+        step: impl FnOnce(&mut Session) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        step(self)
+    }
+}
+
+/// Something a round noticed that does not stop it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SyncWarning {
+    /// The server's clock and this device's differ by more than `SYNC_CLOCK_SKEW_WARN_MS`: events this device writes are put where its clock says.
+    ClockSkew { local_ms: i64, server_ms: i64 },
+}
+
+/// The files a step moved.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyncFilesMoved {
+    pub up: Vec<FileRef>,
+    pub down: Vec<FileRef>,
+    /// Media files too large for a server to take, with their sizes: never uploaded, so other devices go without them.
+    pub too_large: Vec<(FileRef, u64)>,
+    /// Files the store's imports need that neither it nor the server holds: a store that does must sync before any store can use those imports.
+    pub lacking: Vec<FileRef>,
+}
+
+/// What sending did (`sync_push`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyncPushed {
+    pub mailbox_id: String,
+    pub warnings: Vec<SyncWarning>,
+    pub files: SyncFilesMoved,
+    /// Events sent, this store's own and, to a mailbox it had never exchanged with, every other it holds.
+    pub sent: usize,
+}
+
+/// The media a store wants: those the latest import's cards reference.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyncMedia {
+    /// Fetched by this round.
+    pub fetched: usize,
+    /// Held now, of `wanted`.
+    pub here: usize,
+    pub wanted: usize,
+    /// Wanted, not held, and not on the server either (by name).
+    pub absent: Vec<String>,
+}
+
+/// How a round ended.
+#[derive(Debug)]
+pub enum SyncEnd {
+    /// A merge was refused because a card is up: an expected race with reviewing. What was merged stays; the next round resumes from there.
+    Interrupted,
+    /// Everything the server held was merged. Fetching the media comes after and can fail on its own, which leaves the events merged.
+    Finished { media: Result<SyncMedia, SyncError> },
+}
+
+/// What a round did (`sync_round`).
+#[derive(Debug)]
+pub struct SyncRound {
+    pub pushed: SyncPushed,
+    /// Files fetched for the events taken in.
+    pub files_down: Vec<FileRef>,
+    /// Each merge, in order.
+    pub merged: Vec<EventsMerged>,
+    pub end: SyncEnd,
+}
+
+/// Checks where the server stands, uploads every file the store's events need that the server lacks, and sends the store's events. Touches no state of the session, so it can run while a card is up.
+pub fn sync_push(
+    remote: &mut impl SyncRemote,
+    local: &mut impl SyncLocal,
+) -> Result<SyncPushed, SyncError> {
+    let info = remote.info()?;
+    let (local_ms, cursors, paths) = local.with_session(|session| {
+        let store = session.store();
+        Ok((
+            store.now().time_ms,
+            store.mailbox_cursors(&info.mailbox_id)?,
+            store.paths().clone(),
+        ))
+    })?;
+    if info.through < cursors.received_through {
+        return Err(SyncError::ServerBehind {
+            server_through: info.through,
+            received_through: cursors.received_through,
+        });
+    }
+    let mut warnings = Vec::new();
+    if (info.time_ms - local_ms).abs() > SYNC_CLOCK_SKEW_WARN_MS {
+        warnings.push(SyncWarning::ClockSkew {
+            local_ms,
+            server_ms: info.time_ms,
+        });
+    }
+    let files = files_upload(remote, local, &paths)?;
+    let sent = events_send(remote, local, &info.mailbox_id)?;
+    Ok(SyncPushed {
+        mailbox_id: info.mailbox_id,
+        warnings,
+        files,
+        sent,
+    })
+}
+
+/// One round: `sync_push`, then the server's events taken in page by page, each page's files fetched before it is merged, then the wanted media fetched one file at a time.
+pub fn sync_round(
+    remote: &mut impl SyncRemote,
+    local: &mut impl SyncLocal,
+) -> Result<SyncRound, SyncError> {
+    let pushed = sync_push(remote, local)?;
+    let paths = local.with_session(|session| Ok(session.store().paths().clone()))?;
+    let mailbox_id = pushed.mailbox_id.clone();
+    let mut round = SyncRound {
+        pushed,
+        files_down: Vec::new(),
+        merged: Vec::new(),
+        end: SyncEnd::Interrupted,
+    };
+    loop {
+        let received = local.with_session(|session| {
+            Ok(session
+                .store()
+                .mailbox_cursors(&mailbox_id)?
+                .received_through)
+        })?;
+        let page = remote.events_after(received, SYNC_EVENTS_PAGE)?;
+        let Some(&(through, _)) = page.last() else {
+            break;
+        };
+        let events: Vec<EventWire> = page.iter().map(|(_, event)| event.clone()).collect();
+        round
+            .files_down
+            .extend(files_fetch(remote, &paths, files_required(&events))?);
+        match local.with_session(|session| session.events_merge(&page, &mailbox_id, through)) {
+            Ok(merged) => round.merged.push(merged),
+            // A card came up while the round waited on the server: expected, and the merge refused touched nothing. The next round resumes here.
+            Err(Error::SessionTransition { .. }) => return Ok(round),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    round.end = SyncEnd::Finished {
+        media: media_fetch(remote, local, &paths),
+    };
+    Ok(round)
+}
+
+/// The names of the files of every kind the store holds.
+fn files_held_all(paths: &StorePaths) -> Result<BTreeMap<FileKind, BTreeSet<String>>, Error> {
+    FileKind::ALL
+        .into_iter()
+        .map(|kind| Ok((kind, files_held(paths, kind)?)))
+        .collect()
+}
+
+/// Fetches each of `files` the store does not hold; the ones fetched.
+fn files_fetch(
+    remote: &mut impl SyncRemote,
+    paths: &StorePaths,
+    files: impl IntoIterator<Item = FileRef>,
+) -> Result<Vec<FileRef>, SyncError> {
+    let held = files_held_all(paths)?;
+    let mut fetched = Vec::new();
+    for file in files {
+        if held[&file.kind].contains(&file.name) {
+            continue;
+        }
+        let bytes = remote.file_get(file.kind, &file.name)?;
+        file_write(paths, file.kind, &file.name, &bytes)?;
+        fetched.push(file);
+    }
+    Ok(fetched)
+}
+
+/// Makes the server hold every file the store's events need: each import's snapshot and media manifest and the media the latest import's cards reference, every round, so that a server restored, an upload cut off or a crash is made good by the next round. A required file the store lacks and the server holds is fetched, which repairs a store copied without it.
+fn files_upload(
+    remote: &mut impl SyncRemote,
+    local: &mut impl SyncLocal,
+    paths: &StorePaths,
+) -> Result<SyncFilesMoved, SyncError> {
+    let needed = local.with_session(|session| session.store().files_needed())?;
+    let mut remote_held = BTreeMap::new();
+    for kind in FileKind::ALL {
+        remote_held.insert(kind, remote.files_held(kind)?);
+    }
+    let mut moved = SyncFilesMoved::default();
+    let held_here = files_held_all(paths)?;
+    let missing_here = needed.required.iter().filter(|file| {
+        !held_here[&file.kind].contains(&file.name) && remote_held[&file.kind].contains(&file.name)
+    });
+    moved.down = files_fetch(remote, paths, missing_here.cloned())?;
+    let held_here = files_held_all(paths)?;
+    moved.lacking = needed
+        .required
+        .iter()
+        .filter(|file| !held_here[&file.kind].contains(&file.name))
+        .cloned()
+        .collect();
+    let media = match &needed.manifest_latest {
+        Some(manifest) if held_here[&FileKind::Manifest].contains(manifest) => {
+            media_wanted(paths, manifest)?
+        }
+        // The latest manifest is lacking, and reported so: which media its cards reference cannot be known, and the events still go.
+        _ => BTreeSet::new(),
+    };
+    let wanted = needed
+        .required
+        .into_iter()
+        .chain(media.into_iter().map(|name| FileRef {
+            kind: FileKind::Media,
+            name,
+        }));
+    for file in wanted {
+        if !held_here[&file.kind].contains(&file.name)
+            || remote_held[&file.kind].contains(&file.name)
+        {
+            continue;
+        }
+        let bytes = file_read(paths, file.kind, &file.name)?;
+        let size = bytes.len() as u64;
+        if size > file.kind.size_max() {
+            if file.kind == FileKind::Media {
+                moved.too_large.push((file, size));
+                continue;
+            }
+            return Err(SyncError::FileTooLarge {
+                kind: file.kind,
+                name: file.name,
+                size,
+                max: file.kind.size_max(),
+            });
+        }
+        remote.file_put(file.kind, &file.name, &bytes)?;
+        moved.up.push(file);
+    }
+    Ok(moved)
+}
+
+/// Sends the store's outgoing events (`ezber_core::store::Store::events_outgoing`) in pages, and records them sent once the server holds them all: recorded after a page, an interrupted first send to a renewed mailbox would leave the other stores' events in later pages unsent for good. How many were sent.
+fn events_send(
+    remote: &mut impl SyncRemote,
+    local: &mut impl SyncLocal,
+    mailbox_id: &str,
+) -> Result<usize, SyncError> {
+    let outgoing = local.with_session(|session| session.store().events_outgoing(mailbox_id))?;
+    let mut start = 0;
+    while start < outgoing.events.len() {
+        let mut end = start;
+        let mut bytes = 0;
+        while end < outgoing.events.len() && end - start < SYNC_EVENTS_PAGE {
+            bytes += outgoing.events[end].payload.len();
+            if end > start && bytes > SYNC_EVENTS_PAGE_BYTES {
+                break;
+            }
+            end += 1;
+        }
+        remote.events_append(&outgoing.events[start..end])?;
+        start = end;
+    }
+    if let Some(through_seq) = outgoing.through_seq {
+        local
+            .with_session(|session| session.store().events_sent_record(mailbox_id, through_seq))?;
+    }
+    Ok(outgoing.events.len())
+}
+
+/// Fetches the media the latest import's cards reference that the store lacks, one file at a time, each written whole, so that a round cut off resumes with the next file.
+fn media_fetch(
+    remote: &mut impl SyncRemote,
+    local: &mut impl SyncLocal,
+    paths: &StorePaths,
+) -> Result<SyncMedia, SyncError> {
+    let manifest =
+        local.with_session(|session| Ok(session.store().files_needed()?.manifest_latest))?;
+    let wanted = match &manifest {
+        Some(manifest) => media_wanted(paths, manifest)?,
+        None => BTreeSet::new(),
+    };
+    let held = files_held(paths, FileKind::Media)?;
+    let mut media = SyncMedia {
+        fetched: 0,
+        here: wanted.intersection(&held).count(),
+        wanted: wanted.len(),
+        absent: Vec::new(),
+    };
+    for name in wanted.difference(&held) {
+        match remote.file_get(FileKind::Media, name) {
+            Ok(bytes) => {
+                file_write(paths, FileKind::Media, name, &bytes)?;
+                media.fetched += 1;
+                media.here += 1;
+            }
+            // Not uploaded yet, or too large to be: the cards show without it until it is there.
+            Err(SyncError::FileAbsent { .. }) => media.absent.push(name.clone()),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(media)
+}

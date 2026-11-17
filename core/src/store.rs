@@ -238,6 +238,14 @@ fn meta_cursor_raise(log: &Connection, key: &str, through: i64) -> Result<(), Er
     Ok(())
 }
 
+/// What a store sends a mailbox next (`Store::events_outgoing`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EventsOutgoing {
+    pub events: Vec<EventWire>,
+    /// The `seq` to record as sent (`Store::events_sent_record`) once the mailbox holds every one of `events`, and not before: an event's `number` is its writer's, not this store's; None when there is nothing to send.
+    pub through_seq: Option<i64>,
+}
+
 /// What merging a batch of events from a mailbox did (`Store::events_merge`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct EventsMerged {
@@ -832,6 +840,21 @@ impl Store {
                 .map(EventWire::of_record)
                 .collect(),
         )
+    }
+
+    /// What this store sends the mailbox `mailbox_id` next, in `seq` order: the events it wrote and has not sent it (`events_unsent`), or, on a mailbox it has neither sent to nor received from, every event it holds, so that a mailbox new or renewed after a restore receives other stores' events from it too. The mailbox passes over events it holds, so sending one twice is harmless.
+    pub fn events_outgoing(&self, mailbox_id: &str) -> Result<EventsOutgoing, Error> {
+        let has_origin = self.log_format >= 2;
+        let records = if self.mailbox_cursors(mailbox_id)? == MailboxCursors::default() {
+            event_read_all(&self.log, has_origin)?
+        } else {
+            let sent = self.mailbox_cursors(mailbox_id)?.sent_through;
+            event_read_written_after(&self.log, has_origin, sent)?
+        };
+        Ok(EventsOutgoing {
+            through_seq: records.last().map(|event| event.seq),
+            events: records.iter().map(EventWire::of_record).collect(),
+        })
     }
 
     /// Records that the mailbox `mailbox_id` holds this store's own events up to the one at `through_seq` (the last `events_unsent` gave and the mailbox took).

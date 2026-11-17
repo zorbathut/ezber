@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core", "cli", "app/src-tauri"]
+members = ["core", "cli", "sync", "app/src-tauri"]
 # The research driver is built on its own, pinned to the fsrs-rs revision the backtest used.
 exclude = ["research/fsrs-driver"]
 

@@ -882,27 +882,36 @@ impl Scene {
 pub const MEDIA_HOUSE: &[u8] = b"house image bytes";
 
 impl AnkiFixture {
-    /// The standard fixture with more media references: a sound on note 1's back, a missing image on note 1's front, and an image in the Basic note type's CSS.
+    /// The standard fixture with more media references (`AnkiFixture::media_referenced`).
     pub fn media() -> AnkiFixture {
-        let mut fixture = AnkiFixture::standard();
-        fixture.notes[0].fields = vec![
+        AnkiFixture::standard().media_referenced()
+    }
+
+    /// The fixture with more media references: a sound on note 1's back, a missing image on note 1's front, and an image in the Basic note type's CSS, besides the image on note 2's back.
+    pub fn media_referenced(mut self) -> AnkiFixture {
+        self.notes[0].fields = vec![
             "kitap <img src=\"gone.png\">".to_string(),
             "book [sound:kitap.mp3]".to_string(),
         ];
-        fixture.notetypes[0].css = ".card { background: url(\"paper.jpg\"); }".to_string();
-        fixture
+        self.notetypes[0].css = ".card { background: url(\"paper.jpg\"); }".to_string();
+        self
     }
 }
 
 impl Scene {
-    /// `AnkiFixture::media` with a media folder holding three of the files it references (`gone.png` is missing) and one no card references, `unreferenced.jpg`.
+    /// `AnkiFixture::media` with its media folder (`Scene::media_files_put`).
     pub fn with_media() -> Scene {
         let scene = Scene::with_fixture(&AnkiFixture::media());
-        scene.media_put("house.jpg", MEDIA_HOUSE);
-        scene.media_put("kitap.mp3", b"sound");
-        scene.media_put("paper.jpg", b"paper");
-        scene.media_put("unreferenced.jpg", b"never referenced");
+        scene.media_files_put();
         scene
+    }
+
+    /// Fills the media folder with three of the files `AnkiFixture::media_referenced` references (`gone.png` is missing) and one no card references, `unreferenced.jpg`.
+    pub fn media_files_put(&self) {
+        self.media_put("house.jpg", MEDIA_HOUSE);
+        self.media_put("kitap.mp3", b"sound");
+        self.media_put("paper.jpg", b"paper");
+        self.media_put("unreferenced.jpg", b"never referenced");
     }
 }
 
@@ -1793,6 +1802,7 @@ pub fn minimum_sitting(
 }
 
 /// A mailbox, as a relay between stores would be: it numbers events as they reach it, from 1, keeps the first copy of each event id and passes over any other, and gives everything after a number in the order it numbered them.
+#[derive(Clone)]
 pub struct Mailbox {
     pub id: String,
     events: Vec<ezber_core::store_event::EventWire>,
