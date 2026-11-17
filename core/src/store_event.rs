@@ -111,19 +111,106 @@ pub(crate) fn event_append<P: EventPayload>(
     })
 }
 
+/// An event as it travels between stores: every column but where it arrived in a store's log, with `number`, its writer's `seq` for it (`EventRecord::origin_seq` for an event received, `seq` for one written here), which every store gives it alike.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EventWire {
+    pub number: i64,
+    pub event_id: String,
+    pub device_id: String,
+    pub format_version: i64,
+    pub time_ms: i64,
+    pub utc_offset_minutes: i64,
+    pub kind: String,
+    pub payload: String,
+}
+
+impl EventWire {
+    pub fn of_record(event: &EventRecord) -> EventWire {
+        EventWire {
+            number: event.origin_seq.unwrap_or(event.seq),
+            event_id: event.event_id.clone(),
+            device_id: event.device_id.clone(),
+            format_version: event.format_version,
+            time_ms: event.time_ms,
+            utc_offset_minutes: event.utc_offset_minutes,
+            kind: event.kind.clone(),
+            payload: event.payload.clone(),
+        }
+    }
+}
+
+/// The event with id `event_id`, if the log holds it.
+pub(crate) fn event_by_id(
+    connection: &Connection,
+    event_id: &str,
+) -> Result<Option<EventRecord>, Error> {
+    Ok(event_read(connection, true, "WHERE event_id = ?1", [event_id])?.pop())
+}
+
+/// Stores an event received from another store, verbatim, its writer's number as its `origin_seq`. Nothing is checked beyond the table's own guards: it is the writer's event, and a reader takes what it can (see `event`).
+pub(crate) fn event_insert_received(
+    connection: &Connection,
+    event: &EventWire,
+) -> Result<EventRecord, Error> {
+    connection.execute(
+        "INSERT INTO event (event_id, device_id, format_version, time_ms, utc_offset_minutes, kind, payload, origin_seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        rusqlite::params![event.event_id, event.device_id, event.format_version, event.time_ms, event.utc_offset_minutes, event.kind, event.payload, event.number],
+    )?;
+    Ok(EventRecord {
+        seq: connection.last_insert_rowid(),
+        event_id: event.event_id.clone(),
+        device_id: event.device_id.clone(),
+        format_version: event.format_version,
+        time_ms: event.time_ms,
+        utc_offset_minutes: event.utc_offset_minutes,
+        kind: event.kind.clone(),
+        payload: event.payload.clone(),
+        origin_seq: Some(event.number),
+    })
+}
+
+/// The events written by this store (`origin_seq` NULL, whatever their device id: a store restored from a backup may hold its own events received back) after `after_seq`, in `seq` order.
+pub(crate) fn event_read_written_after(
+    connection: &Connection,
+    has_origin: bool,
+    after_seq: i64,
+) -> Result<Vec<EventRecord>, Error> {
+    let written = if has_origin {
+        "AND origin_seq IS NULL"
+    } else {
+        ""
+    };
+    event_read(
+        connection,
+        has_origin,
+        &format!("WHERE seq > ?1 {written}"),
+        [after_seq],
+    )
+}
+
 /// Every event, in `seq` order. A table of store format 1 (`has_origin` false, read-only, as a writable open brings it to format 2) has no `origin_seq`: every event in it was written there or copied in whole.
 pub(crate) fn event_read_all(
     connection: &Connection,
     has_origin: bool,
+) -> Result<Vec<EventRecord>, Error> {
+    event_read(connection, has_origin, "", [])
+}
+
+/// The events `filter` (a WHERE clause over `params`, or nothing) selects, in `seq` order.
+fn event_read<P: rusqlite::Params>(
+    connection: &Connection,
+    has_origin: bool,
+    filter: &str,
+    params: P,
 ) -> Result<Vec<EventRecord>, Error> {
     let origin = if has_origin {
         "origin_seq"
     } else {
         "NULL AS origin_seq"
     };
-    let mut statement = connection.prepare(&format!("SELECT seq, event_id, device_id, format_version, time_ms, utc_offset_minutes, kind, payload, {origin} FROM event ORDER BY seq"))?;
+    let mut statement = connection.prepare(&format!("SELECT seq, event_id, device_id, format_version, time_ms, utc_offset_minutes, kind, payload, {origin} FROM event {filter} ORDER BY seq"))?;
     let events = statement
-        .query_map([], |row| {
+        .query_map(params, |row| {
             Ok(EventRecord {
                 seq: row.get(0)?,
                 event_id: row.get(1)?,

@@ -34,18 +34,21 @@ use crate::deck_handover::{
 };
 use crate::env::{Clock, Moment, Random, random_id};
 use crate::error::io_error;
-use crate::event::{EventBody, EventClient, EventExtra, EventImport, EventPayload};
+use crate::event::{
+    EventBody, EventClient, EventExtra, EventImport, EventPayload, EventSyncMerged,
+};
 use crate::event_ledger::{EventLedger, events_fold_order};
 use crate::media::{MediaImported, media_blob_path, media_dir_of, media_import};
 use crate::store_event::{
-    EVENT_SCHEMA, EVENT_SCHEMA_ORIGIN_ADD, EventRecord, event_append, event_read_all, event_seq_max,
+    EVENT_SCHEMA, EVENT_SCHEMA_ORIGIN_ADD, EventRecord, EventWire, event_append, event_by_id,
+    event_insert_received, event_read_all, event_read_written_after, event_seq_max,
 };
 use crate::{Error, ErrorUser};
 
 /// The format version of `ezber.db` this program writes and the newest it reads. A database with a newer version is refused. Version 2 added `event.origin_seq` (see `store_event::EVENT_SCHEMA`); a store of version 1 is read as it is when opened read-only, and brought to version 2 when opened for writing, after a backup (`log_migrate`).
 pub const STORE_FORMAT_VERSION: i64 = 2;
 
-/// Part of the persisted format. The device id is fixed when the database is created; the triggers keep it so.
+/// Part of the persisted format: `format_version`, `device_id`, and for each mailbox this store has exchanged events with, `mailbox-received-through:<mailbox id>` (the mailbox's number for the last event merged from it) and `mailbox-sent-through:<mailbox id>` (the `seq` of the last event of this store's own sent to it); see `Store::mailbox_cursors`. The device id is fixed when the database is created; the triggers keep it so.
 const META_SCHEMA: &str = "
 CREATE TABLE meta (key TEXT PRIMARY KEY NOT NULL, value ANY NOT NULL) STRICT;
 CREATE TRIGGER meta_device_id_update BEFORE UPDATE ON meta WHEN OLD.key = 'device_id' OR NEW.key = 'device_id' BEGIN SELECT RAISE(ABORT, 'the device id never changes'); END;
@@ -200,6 +203,45 @@ pub struct AnkiImported {
     pub summary: EventImport,
     pub snapshot: SnapshotStored,
     pub media: MediaImported,
+}
+
+/// Where this store stands with one mailbox.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MailboxCursors {
+    /// The mailbox's number for the last event merged from it; 0 before the first.
+    pub received_through: i64,
+    /// The `seq` of the last of this store's own events sent to it; 0 before the first.
+    pub sent_through: i64,
+}
+
+const MAILBOX_RECEIVED: &str = "mailbox-received-through:";
+const MAILBOX_SENT: &str = "mailbox-sent-through:";
+
+fn meta_integer(log: &Connection, key: &str) -> Result<i64, Error> {
+    let value: Option<i64> = log
+        .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    Ok(value.unwrap_or(0))
+}
+
+/// Raises the cursor at `key` to `through`; a cursor never goes back, so a stale exchange repeated (an expected race: a batch fetched before the last merge, merged after it) leaves it where it is.
+fn meta_cursor_raise(log: &Connection, key: &str, through: i64) -> Result<(), Error> {
+    log.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = max(value, excluded.value)",
+        rusqlite::params![key, through],
+    )?;
+    Ok(())
+}
+
+/// What merging a batch of events from a mailbox did (`Store::events_merge`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EventsMerged {
+    /// The events this store did not hold, as stored, in the batch's order.
+    pub arrived: Vec<EventRecord>,
+    /// The marker written, when any event arrived but markers.
+    pub marker: Option<EventRecord>,
 }
 
 /// An import whose event records a different revlog classification from the one recomputed from its snapshot when the index was built.
@@ -727,6 +769,99 @@ impl Store {
     /// Every event, in `seq` order. Never touches the index or the snapshots.
     pub fn events(&self) -> Result<Vec<EventRecord>, Error> {
         event_read_all(&self.log, self.log_format >= 2)
+    }
+
+    /// Where this store stands with the mailbox `mailbox_id`.
+    pub fn mailbox_cursors(&self, mailbox_id: &str) -> Result<MailboxCursors, Error> {
+        Ok(MailboxCursors {
+            received_through: meta_integer(&self.log, &format!("{MAILBOX_RECEIVED}{mailbox_id}"))?,
+            sent_through: meta_integer(&self.log, &format!("{MAILBOX_SENT}{mailbox_id}"))?,
+        })
+    }
+
+    /// The events this store wrote that it has not yet sent to the mailbox `mailbox_id`, in `seq` order, each with its number for the mailbox (its `seq`). Events received from elsewhere are never sent on, not even this store's own received back (a store restored from a backup): their writer sent them.
+    pub fn events_unsent(&self, mailbox_id: &str) -> Result<Vec<EventWire>, Error> {
+        let sent = self.mailbox_cursors(mailbox_id)?.sent_through;
+        Ok(
+            event_read_written_after(&self.log, self.log_format >= 2, sent)?
+                .iter()
+                .map(EventWire::of_record)
+                .collect(),
+        )
+    }
+
+    /// Records that the mailbox `mailbox_id` holds this store's own events up to the one at `through_seq` (the last `events_unsent` gave and the mailbox took).
+    pub fn events_sent_record(&mut self, mailbox_id: &str, through_seq: i64) -> Result<(), Error> {
+        self.writable()?;
+        let seq_max = event_seq_max(&self.log)?;
+        if through_seq > seq_max {
+            return Err(Error::Internal(format!(
+                "events up to {through_seq} cannot have been sent: the log ends at {seq_max}"
+            )));
+        }
+        meta_cursor_raise(
+            &self.log,
+            &format!("{MAILBOX_SENT}{mailbox_id}"),
+            through_seq,
+        )
+    }
+
+    /// Merges a batch the mailbox `mailbox_id` gave, its events in the mailbox's order up to its number `mailbox_through`, in one transaction: each event this store does not hold is stored verbatim (`store_event::event_insert_received`); one it holds alike (its own sent and given back, or one that came another way) is passed over, and one it holds with other content refuses the whole batch. Then, if any event arrived but merge markers, a marker of this merge is appended (`event::EventSyncMerged`), and the cursor is raised to `mailbox_through`. An import arriving drops the index, which is rebuilt in the fold's order on next use. `session::Session::events_merge` is the way in: the live state must follow.
+    pub(crate) fn events_merge(
+        &mut self,
+        batch: &[EventWire],
+        mailbox_id: &str,
+        mailbox_through: i64,
+    ) -> Result<EventsMerged, Error> {
+        self.writable()?;
+        let transaction = self.log.transaction()?;
+        let mut arrived = Vec::new();
+        for event in batch {
+            match event_by_id(&transaction, &event.event_id)? {
+                None => arrived.push(event_insert_received(&transaction, event)?),
+                Some(held) if EventWire::of_record(&held) == *event => {}
+                Some(held) => {
+                    return Err(ErrorUser::SyncEventConflict {
+                        event_id: event.event_id.clone(),
+                        held: format!("{:?}", EventWire::of_record(&held)),
+                        received: format!("{event:?}"),
+                    }
+                    .into());
+                }
+            }
+        }
+        let marker = if arrived
+            .iter()
+            .any(|event| event.kind != EventSyncMerged::KIND)
+        {
+            let marker = EventSyncMerged {
+                mailbox_id: mailbox_id.to_string(),
+                mailbox_through,
+                client: Some(self.client.clone()),
+                extra: EventExtra::default(),
+            };
+            let event_id = random_id(&mut *self.random);
+            let moment = self.clock.now();
+            Some(event_append(
+                &transaction,
+                &self.device_id,
+                moment,
+                event_id,
+                &marker,
+            )?)
+        } else {
+            None
+        };
+        meta_cursor_raise(
+            &transaction,
+            &format!("{MAILBOX_RECEIVED}{mailbox_id}"),
+            mailbox_through,
+        )?;
+        transaction.commit()?;
+        if arrived.iter().any(|event| event.kind == EventImport::KIND) {
+            self.index = None;
+        }
+        Ok(EventsMerged { arrived, marker })
     }
 
     /// The import events this version can read, in fold order (`event_ledger::events_fold_order`), the order the index applies them in. Only import events are parsed, so no other event can stop the index; an unreadable import is left out here (its snapshot cannot be known) and reported by the ledger.

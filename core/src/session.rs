@@ -78,8 +78,8 @@ use crate::scheduler::{
     SchedulerReason, SchedulerRecall, SchedulerSurvey, SchedulerTier, scheduler_confirm_draw,
 };
 use crate::settings::{EventUnusable, Settings, SettingsChange};
-use crate::store::{AnkiImportPrepared, AnkiImported, Store};
-use crate::store_event::EventRecord;
+use crate::store::{AnkiImportPrepared, AnkiImported, EventsMerged, Store};
+use crate::store_event::{EventRecord, EventWire};
 use crate::study::{StudyCounted, StudyLog, StudyShowing};
 use crate::template::{CardSide, MediaBase};
 use crate::{Error, ErrorUser};
@@ -1803,99 +1803,18 @@ impl Session {
             self.study_counted,
             self.guessable_rule,
         )?;
-        let mut differences = Vec::new();
-        if live.model.entry.event_id != fresh.model.entry.event_id {
-            differences.push("model in use".to_string());
-        }
-        if live.settings != fresh.settings {
-            differences.push("settings".to_string());
-        }
-        if live.review_cards != fresh.review_cards {
-            differences.push("review cards".to_string());
-        }
-        if live.study != fresh.study {
-            differences.push(format!(
-                "study: live {:?}, from the log {:?}",
-                live.study, fresh.study
-            ));
-        }
-        if live.assignments != fresh.assignments {
-            differences.push(format!(
-                "assignments: live {:?}, from the log {:?}",
-                live.assignments, fresh.assignments
-            ));
-        }
-        if live.device_id != fresh.device_id {
-            differences.push("device id".to_string());
-        }
-        if live.order != fresh.order {
-            differences.push(format!(
-                "order: live {:?}, from the log {:?}",
-                live.order, fresh.order
-            ));
-        }
-        if live.answer_times != fresh.answer_times || live.answer != fresh.answer {
-            differences.push(format!(
-                "answer seconds: live {:?}, from the log {:?}",
-                live.answer, fresh.answer
-            ));
-        }
-        if live.reference != fresh.reference {
-            differences.push(format!(
-                "reference rate: live {:?}, from the log {:?}",
-                live.reference, fresh.reference
-            ));
-        }
-        if live.deck_names != fresh.deck_names {
-            differences.push("deck names".to_string());
-        }
-        match (&live.efficiency, &fresh.efficiency) {
-            (
-                LiveEfficiency::Ready {
-                    table,
-                    grid_crossings,
-                    minute,
-                },
-                LiveEfficiency::Ready {
-                    table: fresh_table,
-                    grid_crossings: fresh_grid_crossings,
-                    minute: fresh_minute,
-                },
-            ) => {
-                if (table, grid_crossings) != (fresh_table, fresh_grid_crossings) {
-                    differences.push("efficiency table".to_string());
-                }
-                if minute != fresh_minute {
-                    differences.push(format!(
-                        "efficiency reference minute: live {minute:?}, from the log {fresh_minute:?}"
-                    ));
-                }
-            }
-            (live_efficiency, fresh_efficiency) if live_efficiency != fresh_efficiency => {
-                differences.push("efficiency table".to_string());
-            }
-            _ => {}
-        }
-        if live.showings != fresh.showings {
-            differences.push(format!(
-                "showings: live {:?}, from the log {:?}",
-                live.showings, fresh.showings
-            ));
-        }
-        let ids = |cards: &BTreeMap<i64, LiveCard>| cards.keys().copied().collect::<Vec<i64>>();
-        if ids(&live.cards) != ids(&fresh.cards) {
-            differences.push("eligible cards".to_string());
-        }
-        for (card_id, card) in &live.cards {
-            if let Some(other) = fresh.cards.get(card_id)
-                && card != other
-            {
-                differences.push(format!(
-                    "card {card_id}: live {card:?}, from the log {other:?}"
-                ));
-            }
-        }
-        Ok(differences)
+        Ok(live_differences(live, &fresh, LiveCompared::OneStore))
+    }
+
+    /// Compares the live state (built if need be) with another session's, as folded from another store's log: empty when the two folded the same events alike. The device ids differ, and with them a card's own confirmation-delay draw, which is the device's until a record settles it; the rest must not.
+    #[doc(hidden)]
+    pub fn live_compare(&mut self, other: &mut Session) -> Result<Vec<String>, Error> {
+        let other = other.live()?;
+        Ok(live_differences(
+            self.live()?,
+            other,
+            LiveCompared::TwoStores,
+        ))
     }
 
     /// Appends an event that changes what the live state is built from, and drops the live state.
@@ -1938,6 +1857,26 @@ impl Session {
         self.media_resolver
             .clone()
             .ok_or_else(|| Error::Internal("the media resolver was not built".to_string()))
+    }
+
+    /// Merges a batch of events from the mailbox `mailbox_id`, given up to its number `mailbox_through` (`store::Store::events_merge`, in one transaction: the events not held stored verbatim, a marker of the merge, the mailbox's cursor). Refused while a card is up, whose decision was made on the log without them. The files an event names (an import's snapshot and media) must be in the store already. Whatever arrived, the live state and the media are worked out again from the log on next use.
+    pub fn events_merge(
+        &mut self,
+        batch: &[EventWire],
+        mailbox_id: &str,
+        mailbox_through: i64,
+    ) -> Result<EventsMerged, Error> {
+        if self.showing.is_some() {
+            return Err(self.transition_error("events_merge"));
+        }
+        let merged = self
+            .store
+            .events_merge(batch, mailbox_id, mailbox_through)?;
+        if !merged.arrived.is_empty() {
+            self.live = None;
+            self.media_resolver = None;
+        }
+        Ok(merged)
     }
 
     /// Hands a deck of the latest import over to Ezber, or, for a deck already handed over, refreshes which of its cards Anki has suspended.
@@ -2906,6 +2845,112 @@ impl Session {
             refresh_problem,
         })
     }
+}
+
+/// Whose live states `live_differences` compares.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LiveCompared {
+    /// One store's, kept and built afresh: they must be equal throughout.
+    OneStore,
+    /// Two stores' folded from the same events: equal but for the device id.
+    TwoStores,
+}
+
+/// A description of each difference between two live states.
+fn live_differences(live: &Live, fresh: &Live, compared: LiveCompared) -> Vec<String> {
+    let mut differences = Vec::new();
+    if live.model.entry.event_id != fresh.model.entry.event_id {
+        differences.push("model in use".to_string());
+    }
+    if live.settings != fresh.settings {
+        differences.push("settings".to_string());
+    }
+    if live.review_cards != fresh.review_cards {
+        differences.push("review cards".to_string());
+    }
+    if live.study != fresh.study {
+        differences.push(format!(
+            "study: live {:?}, from the log {:?}",
+            live.study, fresh.study
+        ));
+    }
+    if live.assignments != fresh.assignments {
+        differences.push(format!(
+            "assignments: live {:?}, from the log {:?}",
+            live.assignments, fresh.assignments
+        ));
+    }
+    if compared == LiveCompared::OneStore && live.device_id != fresh.device_id {
+        differences.push("device id".to_string());
+    }
+    if live.order != fresh.order {
+        differences.push(format!(
+            "order: live {:?}, from the log {:?}",
+            live.order, fresh.order
+        ));
+    }
+    if live.answer_times != fresh.answer_times || live.answer != fresh.answer {
+        differences.push(format!(
+            "answer seconds: live {:?}, from the log {:?}",
+            live.answer, fresh.answer
+        ));
+    }
+    if live.reference != fresh.reference {
+        differences.push(format!(
+            "reference rate: live {:?}, from the log {:?}",
+            live.reference, fresh.reference
+        ));
+    }
+    if live.deck_names != fresh.deck_names {
+        differences.push("deck names".to_string());
+    }
+    match (&live.efficiency, &fresh.efficiency) {
+        (
+            LiveEfficiency::Ready {
+                table,
+                grid_crossings,
+                minute,
+            },
+            LiveEfficiency::Ready {
+                table: fresh_table,
+                grid_crossings: fresh_grid_crossings,
+                minute: fresh_minute,
+            },
+        ) => {
+            if (table, grid_crossings) != (fresh_table, fresh_grid_crossings) {
+                differences.push("efficiency table".to_string());
+            }
+            if minute != fresh_minute {
+                differences.push(format!(
+                    "efficiency reference minute: live {minute:?}, from the log {fresh_minute:?}"
+                ));
+            }
+        }
+        (live_efficiency, fresh_efficiency) if live_efficiency != fresh_efficiency => {
+            differences.push("efficiency table".to_string());
+        }
+        _ => {}
+    }
+    if live.showings != fresh.showings {
+        differences.push(format!(
+            "showings: live {:?}, from the log {:?}",
+            live.showings, fresh.showings
+        ));
+    }
+    let ids = |cards: &BTreeMap<i64, LiveCard>| cards.keys().copied().collect::<Vec<i64>>();
+    if ids(&live.cards) != ids(&fresh.cards) {
+        differences.push("eligible cards".to_string());
+    }
+    for (card_id, card) in &live.cards {
+        if let Some(other) = fresh.cards.get(card_id)
+            && card != other
+        {
+            differences.push(format!(
+                "card {card_id}: live {card:?}, from the log {other:?}"
+            ));
+        }
+    }
+    differences
 }
 
 /// What a written event adds to the live state beyond its card: a showing (for the lapse returns' counts), the study it took, the card's assignment to the confirmation-delay experiment, and what it changes of the answer times.

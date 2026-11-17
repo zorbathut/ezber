@@ -1,0 +1,795 @@
+//! Stores exchanging events through a mailbox: a merge stores what a store does not hold, verbatim, and the fold puts every store's events in one order, so that stores holding the same events fold them alike, whatever their clocks said and whatever order the events arrived in.
+
+mod support;
+
+use std::path::{Path, PathBuf};
+
+use ezber_core::ErrorUser;
+use ezber_core::event::{
+    EventBody, EventPayload, EventRevealButton, EventSyncMerged, card_id_anki,
+};
+use ezber_core::history::Grade;
+use ezber_core::session::{Session, SessionNext};
+use ezber_core::settings::SettingsChange;
+use ezber_core::store_event::{EventRecord, EventWire, event_export_jsonl};
+use support::{
+    AnkiFixture, DAY_MS, FIXTURE_DECK_TURKISH, Mailbox, REVIEW_CARD_LEARNED, SESSION_START_MS,
+    SessionScene, SyncDevice, mailbox_receive, mailbox_send,
+};
+
+const HOUR_MS: i64 = 3_600_000;
+
+/// A first device that imported the review deck, handed the Turkish deck over and loaded a model, and a second, new, that has received all of it through the mailbox, files included; both hold the same events. Both stores live in the scene's directory, removed when it is dropped.
+struct World {
+    scene: SessionScene,
+    mailbox: Mailbox,
+    a: SyncDevice,
+    b: SyncDevice,
+}
+
+fn world() -> World {
+    world_of(&AnkiFixture::review_deck())
+}
+
+fn world_of(fixture: &AnkiFixture) -> World {
+    let scene = SessionScene::with_fixture(fixture);
+    let mut a = SyncDevice::open(&scene.scene.data, SESSION_START_MS, 7);
+    a.session.anki_import(&scene.scene.collection).unwrap();
+    a.session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
+    a.session.model_load_frozen(&scene.frozen).unwrap();
+    let mut mailbox = Mailbox::new("mailbox-test");
+    a.exchange(&mut mailbox, &[]);
+    // Its clock two hours behind, so that its events sort before the first's unless a test sets it.
+    let mut b = device(&scene, "b", SESSION_START_MS - 2 * HOUR_MS, 8);
+    b.exchange(&mut mailbox, &[&a.data]);
+    a.exchange(&mut mailbox, &[]);
+    World {
+        scene,
+        mailbox,
+        a,
+        b,
+    }
+}
+
+fn device(scene: &SessionScene, name: &str, start_ms: i64, seed: u64) -> SyncDevice {
+    SyncDevice::open(&scene.scene.root.path().join(name), start_ms, seed)
+}
+
+/// Puts the scheduler's next card up and grades it; the review written, and its card.
+fn review(device: &mut SyncDevice, grade: Grade) -> (EventRecord, String) {
+    let SessionNext::Presented(card) = device.session.review_next().unwrap() else {
+        panic!("a card is up")
+    };
+    device.session.review_shown(1).unwrap();
+    device
+        .session
+        .review_reveal(EventRevealButton::Show, 2, vec![])
+        .unwrap();
+    let event = device
+        .session
+        .review_grade(grade, false, 3, 4, vec![])
+        .unwrap()
+        .event;
+    (event, card.card_id)
+}
+
+/// The devices exchange with the mailbox in turn until a round moves nothing: then each holds everything any of them wrote, the markers of the merges included.
+fn exchange_all(mailbox: &mut Mailbox, devices: &mut [&mut SyncDevice], files_from: &[&Path]) {
+    loop {
+        let mut moved = 0;
+        for device in devices.iter_mut() {
+            moved += device.exchange(mailbox, files_from);
+        }
+        if moved == 0 {
+            return;
+        }
+    }
+}
+
+/// Every pair folds alike, each equals a fresh build from its own log, and the logs hold the same events in the same order.
+fn assert_alike(devices: &mut [&mut SyncDevice]) {
+    let (first, rest) = devices.split_first_mut().unwrap();
+    let ids = first.fold_ids();
+    assert_eq!(first.session.live_verify().unwrap(), Vec::<String>::new());
+    for other in rest.iter_mut() {
+        assert_eq!(other.fold_ids(), ids, "the same events in the same order");
+        assert_eq!(
+            first.session.live_compare(&mut other.session).unwrap(),
+            Vec::<String>::new(),
+            "folded alike"
+        );
+        assert_eq!(other.session.live_verify().unwrap(), Vec::<String>::new());
+    }
+}
+
+/// Every review each store made is worked out again on that store, from its log as it had arrived there.
+fn assert_records_rebuilt(devices: Vec<SyncDevice>) {
+    for device in devices {
+        let SyncDevice { data, session, .. } = device;
+        let events = session.into_store().events().unwrap();
+        support::records_rebuilt_check(&data, &events, None, &mut Default::default());
+    }
+}
+
+fn card_reviews(session: &mut Session, card_id: i64) -> usize {
+    session.predict(card_id).unwrap().memory.unwrap().reviews
+}
+
+#[test]
+fn a_new_store_receives_a_collection_and_can_show_its_cards() {
+    let World {
+        scene: _scene,
+        mut a,
+        mut b,
+        ..
+    } = world();
+    assert_alike(&mut [&mut a, &mut b]);
+    assert_ne!(a.session.store().device_id(), b.session.store().device_id());
+    let received: Vec<EventRecord> = b
+        .session
+        .store()
+        .events()
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.device_id != b.session.store().device_id())
+        .collect();
+    assert!(received.iter().all(|event| event.origin_seq.is_some()));
+    assert_eq!(
+        received
+            .iter()
+            .map(|event| event.origin_seq.unwrap())
+            .collect::<Vec<_>>(),
+        a.session
+            .store()
+            .events()
+            .unwrap()
+            .iter()
+            .take(received.len())
+            .map(|event| event.seq)
+            .collect::<Vec<_>>(),
+        "each numbered by its writer"
+    );
+    let (event, _) = review(&mut b, Grade::Good);
+    assert_eq!(event.origin_seq, None);
+    assert_records_rebuilt(vec![a, b]);
+}
+
+#[test]
+fn the_same_card_reviewed_on_two_stores_between_merges_keeps_both_reviews_on_both() {
+    let World {
+        mut mailbox,
+        mut a,
+        mut b,
+        scene: _scene,
+    } = world();
+    let before = card_reviews(&mut a.session, REVIEW_CARD_LEARNED);
+    a.clock.advance(3 * 365 * DAY_MS);
+    b.clock.advance(3 * 365 * DAY_MS + 60_000);
+    let (_, on_a) = review(&mut a, Grade::Good);
+    let (_, on_b) = review(&mut b, Grade::Again);
+    assert_eq!(on_a, card_id_anki(REVIEW_CARD_LEARNED));
+    assert_eq!(on_b, on_a);
+    exchange_all(&mut mailbox, &mut [&mut a, &mut b], &[]);
+    assert_alike(&mut [&mut a, &mut b]);
+    for device in [&mut a, &mut b] {
+        assert_eq!(
+            card_reviews(&mut device.session, REVIEW_CARD_LEARNED),
+            before + 2
+        );
+        assert!(device.session.status().unwrap().cards_excluded.is_empty());
+    }
+    assert_records_rebuilt(vec![a, b]);
+}
+
+#[test]
+fn a_correction_stamped_before_its_review_applies_on_every_store() {
+    let World {
+        scene,
+        mut mailbox,
+        mut a,
+        mut b,
+    } = world();
+    let (reviewed, _) = review(&mut a, Grade::Again);
+    exchange_all(&mut mailbox, &mut [&mut a, &mut b], &[]);
+    // The second store's clock an hour behind the review it corrects.
+    b.clock.set(reviewed.time_ms - HOUR_MS);
+    let correction = b
+        .session
+        .review_correct(&reviewed.event_id, Some(Grade::Easy), None)
+        .unwrap()
+        .event;
+    let mut c = device(&scene, "c", SESSION_START_MS, 9);
+    exchange_all(
+        &mut mailbox,
+        &mut [&mut a, &mut b, &mut c],
+        &[&scene.scene.data],
+    );
+    assert_alike(&mut [&mut a, &mut b, &mut c]);
+    for device in [&mut a, &mut b, &mut c] {
+        let ledger = device.session.store().ledger().unwrap();
+        let place = |id: &str| {
+            ledger
+                .reviews
+                .iter()
+                .map(|entry| (&entry.event_id, entry.place))
+                .chain(
+                    ledger
+                        .corrections
+                        .iter()
+                        .map(|entry| (&entry.event_id, entry.place)),
+                )
+                .find(|(event_id, _)| *event_id == id)
+                .unwrap()
+                .1
+        };
+        assert!(place(&correction.event_id) < place(&reviewed.event_id));
+        let status = device.session.status().unwrap();
+        assert!(status.notices.is_empty(), "{:?}", status.notices);
+        assert!(status.cards_excluded.is_empty());
+    }
+    // The correction is in force: the card is scheduled as if passed Easy, as on a store that graded it so.
+    let easy = a.session.predict(REVIEW_CARD_LEARNED).unwrap();
+    let scene_easy = SessionScene::new();
+    let mut graded = SyncDevice::open(&scene_easy.scene.data, SESSION_START_MS, 7);
+    graded
+        .session
+        .anki_import(&scene_easy.scene.collection)
+        .unwrap();
+    graded.session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
+    graded
+        .session
+        .model_load_frozen(&scene_easy.frozen)
+        .unwrap();
+    review(&mut graded, Grade::Easy);
+    assert_eq!(
+        easy.memory.unwrap().stability,
+        graded
+            .session
+            .predict(REVIEW_CARD_LEARNED)
+            .unwrap()
+            .memory
+            .unwrap()
+            .stability
+    );
+    assert_records_rebuilt(vec![a, b, c]);
+}
+
+#[test]
+fn clocks_an_hour_ahead_and_behind_fold_alike_everywhere() {
+    let World {
+        scene,
+        mut mailbox,
+        mut a,
+        mut b,
+    } = world();
+    let mut c = device(&scene, "c", SESSION_START_MS, 9);
+    c.exchange(&mut mailbox, &[&scene.scene.data]);
+    b.clock.set(a.clock.peek() + HOUR_MS);
+    c.clock.set(a.clock.peek() - HOUR_MS);
+    for round in 0..3 {
+        for device in [&mut a, &mut b, &mut c] {
+            review(device, [Grade::Good, Grade::Again, Grade::Hard][round]);
+            device.clock.advance(10 * 60_000);
+        }
+        if round == 1 {
+            exchange_all(&mut mailbox, &mut [&mut a, &mut b, &mut c], &[]);
+        }
+    }
+    exchange_all(&mut mailbox, &mut [&mut a, &mut b, &mut c], &[]);
+    assert_alike(&mut [&mut a, &mut b, &mut c]);
+    for device in [&mut a, &mut b, &mut c] {
+        let status = device.session.status().unwrap();
+        assert!(
+            status.cards_excluded.is_empty(),
+            "{:?}",
+            status.cards_excluded
+        );
+        assert_eq!(status.reviews, 9);
+    }
+    assert_records_rebuilt(vec![a, b, c]);
+}
+
+#[test]
+fn a_clock_a_year_ahead_and_then_put_right_does_not_hold_back_its_later_events() {
+    let World {
+        mut mailbox,
+        mut a,
+        mut b,
+        scene: _scene,
+    } = world();
+    let now_ms = a.clock.peek();
+    b.clock.set(now_ms + 365 * DAY_MS);
+    review(&mut b, Grade::Good);
+    b.clock.set(now_ms + 60_000);
+    // Put right, the second device changes a setting; then the first changes it again, later.
+    b.session
+        .settings_set(&support::settings_scheduler(Some(0.9), None))
+        .unwrap();
+    a.clock.set(now_ms + 120_000);
+    exchange_all(&mut mailbox, &mut [&mut a, &mut b], &[]);
+    a.session
+        .settings_set(&support::settings_scheduler(Some(0.8), None))
+        .unwrap();
+    exchange_all(&mut mailbox, &mut [&mut a, &mut b], &[]);
+    assert_alike(&mut [&mut a, &mut b]);
+    for device in [&mut a, &mut b] {
+        assert_eq!(device.session.settings().unwrap().recall_threshold, 0.8);
+        let status = device.session.status().unwrap();
+        assert!(
+            status.cards_excluded.is_empty(),
+            "{:?}",
+            status.cards_excluded
+        );
+        assert!(device.session.review_next().is_ok());
+        device.session.review_abandon(None, vec![]).unwrap();
+    }
+    assert_records_rebuilt(vec![a, b]);
+}
+
+#[test]
+fn a_review_written_before_a_held_event_stamped_later_is_folded_where_it_sorts() {
+    let World {
+        mut mailbox,
+        mut a,
+        mut b,
+        scene: _scene,
+    } = world();
+    b.clock.set(a.clock.peek() + HOUR_MS);
+    let (later, _) = review(&mut b, Grade::Good);
+    exchange_all(&mut mailbox, &mut [&mut a, &mut b], &[]);
+    // The first store's next review sorts before the second's, which it holds: its live state, built to put the card up, cannot take it in place.
+    let (earlier, _) = review(&mut a, Grade::Again);
+    assert!(earlier.time_ms < later.time_ms);
+    assert_eq!(a.session.live_verify().unwrap(), Vec::<String>::new());
+    a.session
+        .peek(
+            ezber_core::scheduler::SchedulerAsk::Next,
+            ezber_core::indicator::IndicatorMinimum::Setting,
+        )
+        .unwrap();
+    assert_eq!(a.session.live_verify().unwrap(), Vec::<String>::new());
+    let ledger = a.session.store().ledger().unwrap();
+    let place = |id: &str| {
+        ledger
+            .reviews
+            .iter()
+            .find(|entry| entry.event_id == id)
+            .unwrap()
+            .place
+    };
+    assert!(place(&earlier.event_id) < place(&later.event_id));
+    review(&mut a, Grade::Good);
+    assert_eq!(a.session.live_verify().unwrap(), Vec::<String>::new());
+    exchange_all(&mut mailbox, &mut [&mut a, &mut b], &[]);
+    assert_alike(&mut [&mut a, &mut b]);
+    assert_records_rebuilt(vec![a, b]);
+}
+
+/// Copies a store's directory whole, as a user copying it to another machine would.
+fn dir_copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            dir_copy(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_copied_store_and_its_original_diverge_and_merge_alike_with_a_third() {
+    let World {
+        scene,
+        mut mailbox,
+        a,
+        mut b,
+    } = world();
+    let copy_dir: PathBuf = scene.scene.root.path().join("a copy");
+    let SyncDevice {
+        data,
+        clock,
+        session,
+    } = a;
+    drop(session);
+    dir_copy(&data, &copy_dir);
+    // Each reopened with a seed of its own: reopened with the first's, either would issue ids already in its log again.
+    let mut a = SyncDevice::open(&data, clock.peek(), 27);
+    let mut copy = SyncDevice::open(&copy_dir, clock.peek() + 30_000, 37);
+    assert_eq!(
+        a.session.store().device_id(),
+        copy.session.store().device_id()
+    );
+    for grade in [Grade::Good, Grade::Again] {
+        review(&mut a, grade);
+        review(&mut copy, grade);
+        review(&mut b, grade);
+    }
+    exchange_all(&mut mailbox, &mut [&mut a, &mut copy, &mut b], &[]);
+    assert_alike(&mut [&mut a, &mut copy, &mut b]);
+    assert_eq!(a.session.status().unwrap().reviews, 6);
+    assert_records_rebuilt(vec![a, copy, b]);
+}
+
+#[test]
+fn a_store_restored_from_a_backup_takes_its_own_later_events_back_and_sends_only_what_it_wrote_since()
+ {
+    let World {
+        mut mailbox,
+        mut a,
+        mut b,
+        scene: _scene,
+    } = world();
+    let backup = a
+        .session
+        .store()
+        .backup_if_grown()
+        .unwrap()
+        .expect("the log grew since the backup made at open");
+    review(&mut a, Grade::Good);
+    review(&mut a, Grade::Again);
+    exchange_all(&mut mailbox, &mut [&mut a, &mut b], &[]);
+    let held = mailbox.count();
+    // Restored: the log as it was at the backup.
+    let SyncDevice {
+        data,
+        clock,
+        session,
+    } = a;
+    drop(session);
+    std::fs::copy(&backup, data.join("ezber.db")).unwrap();
+    let mut a = SyncDevice::open(&data, clock.peek(), 47);
+    assert!(
+        a.session
+            .store()
+            .events_unsent(&mailbox.id)
+            .unwrap()
+            .is_empty()
+    );
+    let merged = mailbox_receive(&mut a.session, &mailbox, usize::MAX).unwrap();
+    assert!(
+        merged
+            .arrived
+            .iter()
+            .any(|event| event.device_id == a.session.store().device_id())
+    );
+    assert!(
+        merged
+            .arrived
+            .iter()
+            .all(|event| event.origin_seq.is_some())
+    );
+    // Only its marker of that merge is its own to send.
+    let unsent = a.session.store().events_unsent(&mailbox.id).unwrap();
+    assert_eq!(
+        unsent
+            .iter()
+            .map(|event| event.kind.as_str())
+            .collect::<Vec<_>>(),
+        [EventSyncMerged::KIND]
+    );
+    review(&mut a, Grade::Hard);
+    exchange_all(&mut mailbox, &mut [&mut a, &mut b], &[]);
+    assert_eq!(
+        mailbox.count(),
+        held + 3,
+        "the marker, the review and b's marker"
+    );
+    assert_alike(&mut [&mut a, &mut b]);
+    assert_eq!(a.session.status().unwrap().reviews, 3);
+    assert_records_rebuilt(vec![a, b]);
+}
+
+#[test]
+fn merging_a_batch_again_changes_nothing() {
+    let World {
+        mut mailbox,
+        mut a,
+        mut b,
+        scene: _scene,
+    } = world();
+    review(&mut a, Grade::Good);
+    mailbox_send(&mut a.session, &mut mailbox, usize::MAX);
+    let after = b
+        .session
+        .store()
+        .mailbox_cursors(&mailbox.id)
+        .unwrap()
+        .received_through;
+    let batch: Vec<EventWire> = mailbox
+        .after(after)
+        .into_iter()
+        .map(|(_, event)| event)
+        .collect();
+    let through = mailbox.count() as i64;
+    let first = b
+        .session
+        .events_merge(&batch, &mailbox.id, through)
+        .unwrap();
+    assert_eq!(first.arrived.len(), 1);
+    assert!(first.marker.is_some());
+    let events = b.session.store().events().unwrap();
+    let again = b
+        .session
+        .events_merge(&batch, &mailbox.id, through)
+        .unwrap();
+    assert!(again.arrived.is_empty() && again.marker.is_none());
+    assert_eq!(b.session.store().events().unwrap(), events);
+    assert_eq!(
+        b.session
+            .store()
+            .mailbox_cursors(&mailbox.id)
+            .unwrap()
+            .received_through,
+        through
+    );
+    // A batch fetched before, merged after: the cursor stays where it is.
+    b.session.events_merge(&batch, &mailbox.id, after).unwrap();
+    assert_eq!(
+        b.session
+            .store()
+            .mailbox_cursors(&mailbox.id)
+            .unwrap()
+            .received_through,
+        through
+    );
+}
+
+#[test]
+fn a_batch_of_only_merge_markers_writes_no_marker() {
+    let World {
+        mut mailbox,
+        mut a,
+        mut b,
+        scene: _scene,
+    } = world();
+    review(&mut b, Grade::Good);
+    mailbox_send(&mut b.session, &mut mailbox, usize::MAX);
+    // The first store takes the review in, writing a marker, and sends that.
+    let merged = mailbox_receive(&mut a.session, &mailbox, usize::MAX).unwrap();
+    assert!(merged.marker.is_some());
+    mailbox_send(&mut a.session, &mut mailbox, usize::MAX);
+    let merged = mailbox_receive(&mut b.session, &mailbox, usize::MAX).unwrap();
+    assert_eq!(
+        merged
+            .arrived
+            .iter()
+            .map(|event| event.kind.as_str())
+            .collect::<Vec<_>>(),
+        [EventSyncMerged::KIND]
+    );
+    assert!(merged.marker.is_none(), "no marker of a marker");
+    assert_eq!(mailbox_send(&mut b.session, &mut mailbox, usize::MAX), 0);
+    let EventBody::SyncMerged(marker) = merged.arrived[0].body().unwrap() else {
+        panic!("a merge marker")
+    };
+    assert_eq!(marker.mailbox_id, mailbox.id);
+    assert_eq!(marker.mailbox_through, mailbox.count() as i64 - 1);
+}
+
+#[test]
+fn an_event_held_arriving_with_other_content_refuses_the_batch() {
+    let World {
+        mut mailbox,
+        mut a,
+        mut b,
+        scene: _scene,
+    } = world();
+    review(&mut a, Grade::Good);
+    mailbox_send(&mut a.session, &mut mailbox, usize::MAX);
+    let mut batch: Vec<EventWire> = mailbox
+        .after(0)
+        .into_iter()
+        .map(|(_, event)| event)
+        .collect();
+    let new = batch.pop().unwrap();
+    let mut altered = batch[0].clone();
+    altered.time_ms += 1;
+    let events = b.session.store().events().unwrap();
+    let cursors = b.session.store().mailbox_cursors(&mailbox.id).unwrap();
+    let result = b
+        .session
+        .events_merge(&[new, altered], &mailbox.id, mailbox.count() as i64);
+    assert!(matches!(
+        support::error_user(result),
+        ErrorUser::SyncEventConflict { .. }
+    ));
+    assert_eq!(
+        b.session.store().events().unwrap(),
+        events,
+        "nothing merged"
+    );
+    assert_eq!(
+        b.session.store().mailbox_cursors(&mailbox.id).unwrap(),
+        cursors
+    );
+}
+
+#[test]
+fn merging_is_refused_while_a_card_is_up() {
+    let World {
+        mut mailbox,
+        mut a,
+        mut b,
+        scene: _scene,
+    } = world();
+    review(&mut a, Grade::Good);
+    mailbox_send(&mut a.session, &mut mailbox, usize::MAX);
+    let batch: Vec<EventWire> = mailbox
+        .after(0)
+        .into_iter()
+        .map(|(_, event)| event)
+        .collect();
+    assert!(matches!(
+        b.session.review_next().unwrap(),
+        SessionNext::Presented(_)
+    ));
+    let events = b.session.store().events().unwrap();
+    assert!(matches!(
+        b.session
+            .events_merge(&batch, &mailbox.id, mailbox.count() as i64),
+        Err(ezber_core::Error::SessionTransition { .. })
+    ));
+    assert_eq!(b.session.store().events().unwrap(), events);
+    b.session.review_abandon(None, vec![]).unwrap();
+    assert!(
+        b.session
+            .events_merge(&batch, &mailbox.id, mailbox.count() as i64)
+            .is_ok()
+    );
+}
+
+#[test]
+fn an_import_arriving_by_merge_is_applied_by_the_index() {
+    let World {
+        scene,
+        mut mailbox,
+        mut a,
+        mut b,
+    } = world();
+    // The collection changed in Anki and imported again on the first store: a card suspended.
+    let mut fixture = AnkiFixture::review_deck();
+    for card in &mut fixture.cards {
+        if card.id == REVIEW_CARD_LEARNED {
+            card.queue = -1;
+        }
+    }
+    let eligible = |session: &mut Session| -> u64 {
+        session
+            .status()
+            .unwrap()
+            .decks
+            .iter()
+            .find(|deck| deck.deck.id == FIXTURE_DECK_TURKISH)
+            .unwrap()
+            .eligible
+    };
+    let before = eligible(&mut b.session);
+    fixture.write(&scene.scene.collection);
+    let imported = a.session.anki_import(&scene.scene.collection).unwrap();
+    a.session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
+    exchange_all(&mut mailbox, &mut [&mut a, &mut b], &[&scene.scene.data]);
+    assert_eq!(
+        b.session
+            .store()
+            .index()
+            .unwrap()
+            .import_latest()
+            .unwrap()
+            .unwrap()
+            .event_id,
+        imported.event.event_id
+    );
+    assert_alike(&mut [&mut a, &mut b]);
+    assert_eq!(eligible(&mut b.session), before - 1);
+    assert!(matches!(
+        b.session.review_next().unwrap(),
+        SessionNext::Presented(_)
+    ));
+    b.session.review_abandon(None, vec![]).unwrap();
+}
+
+#[test]
+fn an_export_states_the_writer_s_number_of_each_event_received() {
+    let World {
+        scene: _scene,
+        mut a,
+        mut b,
+        ..
+    } = world();
+    let written_on_a: std::collections::BTreeMap<String, i64> = a
+        .session
+        .store()
+        .events()
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.origin_seq.is_none())
+        .map(|event| (event.event_id, event.seq))
+        .collect();
+    let on_b = b.session.store().events().unwrap();
+    let mut text = Vec::new();
+    event_export_jsonl(&on_b, &mut text).unwrap();
+    let lines: Vec<serde_json::Value> = String::from_utf8(text)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines.len(), on_b.len());
+    let mut from_a = 0;
+    for line in &lines {
+        let event_id = line["event_id"].as_str().unwrap();
+        match written_on_a.get(event_id) {
+            Some(seq) => {
+                assert_eq!(line["origin_seq"], *seq);
+                from_a += 1;
+            }
+            // Its own, written there, states none.
+            None => assert!(line.get("origin_seq").is_none(), "{line}"),
+        }
+    }
+    assert_eq!(from_a, written_on_a.len());
+}
+
+#[test]
+fn settings_changed_offline_on_two_stores_take_the_later_whole() {
+    let World {
+        mut mailbox,
+        mut a,
+        mut b,
+        scene: _scene,
+    } = world();
+    a.session
+        .settings_set(&SettingsChange {
+            daily_target_minutes: Some(30.0),
+            ..support::settings_scheduler(Some(0.9), None)
+        })
+        .unwrap();
+    b.clock.set(a.clock.peek() + 60_000);
+    b.session
+        .settings_set(&support::settings_scheduler(Some(0.8), None))
+        .unwrap();
+    exchange_all(&mut mailbox, &mut [&mut a, &mut b], &[]);
+    assert_alike(&mut [&mut a, &mut b]);
+    let settings = a.session.settings().unwrap();
+    assert_eq!(settings.recall_threshold, 0.8);
+    assert_ne!(
+        settings.daily_target_minutes, 30.0,
+        "the later change wins whole"
+    );
+}
+
+#[test]
+fn a_local_import_sorting_before_one_held_leaves_the_held_one_latest() {
+    let World {
+        scene,
+        mut mailbox,
+        mut a,
+        mut b,
+    } = world();
+    // The second device, its clock an hour ahead, imports; the first holds that, then imports with its own clock.
+    b.clock.set(a.clock.peek() + HOUR_MS);
+    let held = b.session.anki_import(&scene.scene.collection).unwrap();
+    exchange_all(&mut mailbox, &mut [&mut b, &mut a], &[]);
+    let latest = |session: &mut Session| {
+        session
+            .store()
+            .index()
+            .unwrap()
+            .import_latest()
+            .unwrap()
+            .unwrap()
+            .event_id
+    };
+    assert_eq!(latest(&mut a.session), held.event.event_id);
+    let local = a.session.anki_import(&scene.scene.collection).unwrap();
+    assert!(local.event.time_ms < held.event.time_ms);
+    assert_eq!(
+        latest(&mut a.session),
+        held.event.event_id,
+        "the index applies imports in the fold's order"
+    );
+    exchange_all(&mut mailbox, &mut [&mut a, &mut b], &[]);
+    assert_alike(&mut [&mut a, &mut b]);
+}

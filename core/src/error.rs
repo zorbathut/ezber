@@ -137,6 +137,14 @@ pub enum ErrorUser {
         "review {event_id} has no grade in force (a stuck press, or a review this version leaves out), so it has no guess mark to set or clear; give it a grade too"
     )]
     GuessStuck { event_id: String },
+    #[error(
+        "the mailbox gave event {event_id} with other content than the one this store holds, so nothing was merged; held {held}, received {received}"
+    )]
+    SyncEventConflict {
+        event_id: String,
+        held: String,
+        received: String,
+    },
 }
 
 impl ErrorUser {
@@ -177,6 +185,7 @@ impl ErrorUser {
             ErrorUser::ReviewUnknown { .. } => "review-unknown",
             ErrorUser::CorrectionEmpty => "correction-empty",
             ErrorUser::GuessStuck { .. } => "guess-stuck",
+            ErrorUser::SyncEventConflict { .. } => "sync-event-conflict",
         }
     }
 }

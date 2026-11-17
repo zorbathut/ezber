@@ -1148,7 +1148,7 @@ pub struct RecordRebuilt {
     pub minimum: ezber_core::indicator::IndicatorMinimum,
 }
 
-/// Works every review's decision in `events` (the log of the store at `data`) out again from the log before it, under the rules its record states for the study counted against the day's target and for the guessable kind, its indicator read against the minimum the record states, and checks that the record says what that gives: the pick, its place and recall, the counts, the first cards of each reason with their efficiencies, the confirmation delay and assignment, the indicator, and the efficiency estimate. The table, which lives in the index, is built again (with `recipe`, the one the session looked for) when the record names one, or taken from `tables` when one of its key was built before (and kept there when built here); a record that names none is worked out with no table. A record naming a table of another key than the one built here cannot have its efficiencies checked, and the check fails, since here the same code wrote it.
+/// Works every review's decision in `events` (the log of the store at `data`) that this store made (not one received from another) out again from the log before it, as it had arrived here, under the rules its record states for the study counted against the day's target and for the guessable kind, its indicator read against the minimum the record states, and checks that the record says what that gives: the pick, its place and recall, the counts, the first cards of each reason with their efficiencies, the confirmation delay and assignment, the indicator, and the efficiency estimate. The table, which lives in the index, is built again (with `recipe`, the one the session looked for) when the record names one, or taken from `tables` when one of its key was built before (and kept there when built here); a record that names none is worked out with no table. A record naming a table of another key than the one built here cannot have its efficiencies checked, and the check fails, since here the same code wrote it.
 ///
 /// The log before a review is everything before it less what was appended while its card was up (`session` allows imports, handovers, settings and models then, and corrections), which the decision did not see. The log does not say when a card was put up, so each cut through the run of such events just before the review is tried, the latest first; the record must be worked out exactly at one of them.
 pub fn records_rebuilt_check(
@@ -1174,6 +1174,10 @@ pub fn records_rebuilt_check(
         let Ok(EventBody::Review(review)) = event.body() else {
             continue;
         };
+        // Decided on the store that wrote it, from the log there; checked there.
+        if event.origin_seq.is_some() {
+            continue;
+        }
         let mut cuts = vec![event.seq];
         cuts.extend(
             events[..index]
@@ -1757,5 +1761,175 @@ pub fn minimum_sitting(
         if last {
             return picks;
         }
+    }
+}
+
+/// A mailbox, as a relay between stores would be: it numbers events as they reach it, from 1, keeps the first copy of each event id and passes over any other, and gives everything after a number in the order it numbered them.
+pub struct Mailbox {
+    pub id: String,
+    events: Vec<ezber_core::store_event::EventWire>,
+}
+
+impl Mailbox {
+    pub fn new(id: &str) -> Mailbox {
+        Mailbox {
+            id: id.to_string(),
+            events: Vec::new(),
+        }
+    }
+
+    pub fn put(&mut self, events: &[ezber_core::store_event::EventWire]) {
+        for event in events {
+            if self
+                .events
+                .iter()
+                .all(|held| held.event_id != event.event_id)
+            {
+                self.events.push(event.clone());
+            }
+        }
+    }
+
+    /// The events after its number `after`, each with its number.
+    pub fn after(&self, after: i64) -> Vec<(i64, ezber_core::store_event::EventWire)> {
+        (1_i64..)
+            .zip(self.events.iter().cloned())
+            .skip(after.max(0) as usize)
+            .collect()
+    }
+
+    /// How many events it holds.
+    pub fn count(&self) -> usize {
+        self.events.len()
+    }
+}
+
+/// Sends `mailbox` up to `limit` of the events `session`'s store wrote and has not sent it, and records them sent; returns how many.
+pub fn mailbox_send(
+    session: &mut ezber_core::session::Session,
+    mailbox: &mut Mailbox,
+    limit: usize,
+) -> usize {
+    let unsent = session.store().events_unsent(&mailbox.id).unwrap();
+    let sent = &unsent[..unsent.len().min(limit)];
+    if let Some(last) = sent.last() {
+        mailbox.put(sent);
+        session
+            .store()
+            .events_sent_record(&mailbox.id, last.number)
+            .unwrap();
+    }
+    sent.len()
+}
+
+/// Merges into `session` up to `limit` of the events `mailbox` holds after the last it gave the store; None when it had none to give.
+pub fn mailbox_receive(
+    session: &mut ezber_core::session::Session,
+    mailbox: &Mailbox,
+    limit: usize,
+) -> Option<ezber_core::store::EventsMerged> {
+    let after = session
+        .store()
+        .mailbox_cursors(&mailbox.id)
+        .unwrap()
+        .received_through;
+    let batch: Vec<(i64, ezber_core::store_event::EventWire)> =
+        mailbox.after(after).into_iter().take(limit).collect();
+    let through = batch.last()?.0;
+    let events: Vec<ezber_core::store_event::EventWire> =
+        batch.into_iter().map(|(_, event)| event).collect();
+    Some(
+        session
+            .events_merge(&events, &mailbox.id, through)
+            .expect("merge"),
+    )
+}
+
+/// Copies the files events name (snapshots, media and media lists) from the store at `from` to the one at `to`, as file sync is to: every file of those directories `to` lacks.
+pub fn store_files_copy(from: &Path, to: &Path) {
+    for dir in ["snapshots", "media", "media-manifests"] {
+        let from_dir = from.join(dir);
+        if !from_dir.exists() {
+            continue;
+        }
+        let to_dir = to.join(dir);
+        std::fs::create_dir_all(&to_dir).unwrap();
+        for entry in std::fs::read_dir(&from_dir).unwrap() {
+            let entry = entry.unwrap();
+            let target = to_dir.join(entry.file_name());
+            if !target.exists() {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+}
+
+/// A device for sync tests: a store of its own, in its own directory, with its own clock and its own random seed (equal seeds would give equal device and event ids).
+pub struct SyncDevice {
+    pub data: PathBuf,
+    pub clock: ClockManual,
+    pub session: ezber_core::session::Session,
+}
+
+impl SyncDevice {
+    /// Opens (creating if needed) the store at `data` with a clock at `start_ms` and the random seed `seed`.
+    pub fn open(data: &Path, start_ms: i64, seed: u64) -> SyncDevice {
+        let clock = ClockManual::new(start_ms, 1_000);
+        let session = ezber_core::session::Session::new(
+            store_open_clock(data, &clock, seed),
+            ezber_core::template::MediaBase::new(SESSION_MEDIA_BASE).unwrap(),
+        );
+        SyncDevice {
+            data: data.to_path_buf(),
+            clock,
+            session,
+        }
+    }
+
+    /// Closes the store and opens it again with the random seed `seed`.
+    pub fn reopen(self, seed: u64) -> SyncDevice {
+        let SyncDevice {
+            data,
+            clock,
+            session,
+        } = self;
+        drop(session);
+        let session = ezber_core::session::Session::new(
+            store_open_clock(&data, &clock, seed),
+            ezber_core::template::MediaBase::new(SESSION_MEDIA_BASE).unwrap(),
+        );
+        SyncDevice {
+            data,
+            clock,
+            session,
+        }
+    }
+
+    /// Sends and receives through `mailbox` until neither has anything for the other, copying the files events name from `files_from` first; returns how many events went either way that the other side did not hold.
+    pub fn exchange(&mut self, mailbox: &mut Mailbox, files_from: &[&Path]) -> usize {
+        for from in files_from {
+            store_files_copy(from, &self.data);
+        }
+        let mut moved = 0;
+        loop {
+            let held = mailbox.count();
+            mailbox_send(&mut self.session, mailbox, usize::MAX);
+            moved += mailbox.count() - held;
+            let merged = mailbox_receive(&mut self.session, mailbox, usize::MAX);
+            let arrived = merged.map_or(0, |merged| merged.arrived.len());
+            moved += arrived;
+            if mailbox.count() == held && arrived == 0 {
+                return moved;
+            }
+        }
+    }
+
+    /// The event ids of the store's log in fold order.
+    pub fn fold_ids(&mut self) -> Vec<String> {
+        let events = self.session.store().events().unwrap();
+        ezber_core::event_ledger::events_fold_order(&events)
+            .into_iter()
+            .map(|event| event.event_id.clone())
+            .collect()
     }
 }
