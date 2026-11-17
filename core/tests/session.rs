@@ -615,6 +615,28 @@ fn corrections_go_by_time_and_by_write_order_at_one_clock_reading_and_never_stop
         .unwrap()
         .unwrap();
     assert_eq!(in_force.grade, Some(Grade::Easy));
+    // And the card is scheduled as on a store where it was graded Easy, not as on one where it was graded Good.
+    let memory = |session: &mut Session| {
+        let memory = session
+            .predict(REVIEW_CARD_LEARNED)
+            .unwrap()
+            .memory
+            .unwrap();
+        (memory.stability, memory.difficulty, memory.stability_fast)
+    };
+    let graded = |grade: Grade| {
+        let scene = SessionScene::new();
+        let mut session = scene.session();
+        up(&mut session);
+        session
+            .review_reveal(EventRevealButton::Show, 2, vec![])
+            .unwrap();
+        session.review_grade(grade, false, 3, 4, vec![]).unwrap();
+        memory(&mut session)
+    };
+    let corrected = memory(&mut fresh);
+    assert_eq!(corrected, graded(Grade::Easy));
+    assert_ne!(corrected, graded(Grade::Good));
     assert_schedulable(&mut fresh);
 }
 

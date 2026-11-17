@@ -8,7 +8,9 @@ mod support;
 
 use std::path::{Path, PathBuf};
 
-use ezber_core::event::{EventPayload, EventRevealButton, EventReviewCorrection, EventSyncMerged};
+use ezber_core::event::{
+    EventBody, EventPayload, EventRevealButton, EventReviewCorrection, EventSyncMerged,
+};
 use ezber_core::event_ledger::events_fold_order;
 use ezber_core::history::Grade;
 use ezber_core::indicator::IndicatorMinimum;
@@ -56,6 +58,24 @@ fn store_fixture_v2_sync1_loads() {
         )
         .unwrap();
     assert_eq!(format, 2);
+    // Its schema is the one this version creates: tables, columns, guards and the triggers keeping the device id.
+    let schema = |log: &Path| -> Vec<String> {
+        let connection = rusqlite::Connection::open(log).unwrap();
+        let mut statement = connection
+            .prepare("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name")
+            .unwrap();
+        statement
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<String>>>()
+            .unwrap()
+    };
+    let fresh = root.path().join("fresh");
+    drop(support::store_open(&fresh));
+    assert_eq!(
+        schema(&StorePaths::new(&data).log),
+        schema(&StorePaths::new(&fresh).log)
+    );
     let store = store_open_mode(&data, StoreOpenMode::Existing).expect("the fixture loads");
     let events = store.events().unwrap();
     let own: Vec<_> = events
@@ -88,7 +108,26 @@ fn store_fixture_v2_sync1_loads() {
     assert!(kinds.contains(&EventSyncMerged::KIND));
     assert!(kinds.contains(&"review"));
     assert!(kinds.contains(&EventReviewCorrection::KIND));
+    // Every marker names the mailbox and how far its writer held it.
+    let markers: Vec<EventSyncMerged> = events
+        .iter()
+        .filter_map(|event| match event.body().unwrap() {
+            EventBody::SyncMerged(marker) => Some(marker),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(markers.len(), 3);
+    for marker in &markers {
+        assert_eq!(marker.mailbox_id, MAILBOX);
+        assert!(marker.mailbox_through >= 1);
+        assert!(marker.extra.is_empty());
+    }
     let cursors = store.mailbox_cursors(MAILBOX).unwrap();
+    // The first store's own marker held the mailbox up to the second store's last events; that marker given back to it moved the cursor on by one.
+    assert_eq!(
+        markers.last().unwrap().mailbox_through + 1,
+        cursors.received_through
+    );
     assert!(cursors.received_through > 0);
     assert_eq!(cursors.sent_through, own.last().unwrap().seq);
 
