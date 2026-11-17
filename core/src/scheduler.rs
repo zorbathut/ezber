@@ -144,7 +144,7 @@ pub enum SchedulerPhase {
     Review,
     /// It lapsed in Ezber and has not been recalled since (`history::HistoryCard::failure_since_lapse`): its return is pending, timed from its last review, the latest failure (see the module documentation).
     LapseReturn {
-        /// Showings of other cards (reviews, and cards shown and abandoned) since the latest failure, by place in the log; counted up to `SCHEDULER_LAPSE_RETURN_SHOWINGS`, beyond which more make no difference.
+        /// Showings of other cards (reviews, and cards shown and abandoned) since the latest failure, by place in the fold; counted up to `SCHEDULER_LAPSE_RETURN_SHOWINGS`, beyond which more make no difference.
         showings_since: u64,
     },
     /// In its first day, not recalled since its first showing or its latest failure (`history::HistoryLearning::Unrecalled`): on offer again once its re-show gap has passed, whatever the model predicts.

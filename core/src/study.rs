@@ -8,7 +8,7 @@
 //!
 //! **Its moment.** Each showing counts at its own end, by the clock that timed it: no running maximum, so a clock that was wrong affects only the showings it timed. The study of the last 24 hours as of `now` is the showings ending in `(now − 24 h, now + 24 h]`: those of the day before, and any timed up to a day ahead by a clock somewhat fast. A showing timed by a clock wildly off counts only within a day of the time it was given, never holding the window open.
 //!
-//! **Kept in full.** The log holds every showing, sorted by its end (ties in log order). Pruning by `now` would make the live state depend on when it was built, so that a rebuild after the clock stepped back would hold showings the live state had dropped; with no pruning the live state always equals a rebuild. A showing costs 24 bytes, so years of study fit in a few megabytes, and a query is a binary search and a sum over the window.
+//! **Kept in full.** The log holds every showing, sorted by its end (ties in fold order). Pruning by `now` would make the live state depend on when it was built, so that a rebuild after the clock stepped back would hold showings the live state had dropped; with no pruning the live state always equals a rebuild. A showing costs 24 bytes, so years of study fit in a few megabytes, and a query is a binary search and a sum over the window.
 
 use crate::event::{
     EventFocusLapse, EventReview, EventReviewAbandoned, EventSchedulerReason, EventSchedulerRecord,

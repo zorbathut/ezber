@@ -334,6 +334,34 @@ fn stuck_presses_and_guesses_are_not_recalled_and_corrections_move_a_review() {
 }
 
 #[test]
+fn a_correction_counts_wherever_it_sorts_against_its_review() {
+    let mut revlog = enough();
+    revlog.push(graduated());
+    let reviews = || {
+        vec![
+            review(1, 1_000, None, false, false),
+            review(2, 1_000, Some(3), true, false),
+            review(3, 1_000, Some(3), false, false),
+        ]
+    };
+    let corrections = || {
+        vec![
+            correction(5, 1, Some(3), None),
+            correction(6, 2, None, Some(false)),
+            correction(7, 3, Some(1), None),
+        ]
+    };
+    let after = seconds(&revlog, &ledger(reviews(), corrections()));
+    // The same corrections placed before the reviews they correct, as another device's would be with its clock behind.
+    let mut late = reviews();
+    for review in &mut late {
+        review.place += 100;
+    }
+    assert_eq!(seconds(&revlog, &ledger(late, corrections())), after);
+    assert_ne!(after, seconds(&revlog, &ledger(reviews(), vec![])));
+}
+
+#[test]
 fn ezber_reviews_count_only_past_the_card_s_first_day_never_a_first_exposure() {
     // Card 1 has no Learning row, so its Ezber reviews open a run: shown (Again), recalled, confirmed, held, and the fourth review ends the first day; only the fifth is past it.
     let revlog = enough();

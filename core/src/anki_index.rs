@@ -33,7 +33,7 @@ pub const INDEX_VERSION: i64 = 7;
 
 const INDEX_SCHEMA: &str = "
 CREATE TABLE index_meta (key TEXT PRIMARY KEY NOT NULL, value ANY NOT NULL) STRICT;
--- The imports applied, in log order; `position` numbers them from 1.
+-- The imports applied, in fold order (`event_ledger::events_fold_order`); `position` numbers them from 1.
 -- The revlog columns are the classification recomputed when the import was applied, to compare with what its event recorded.
 -- `media_manifest_sha256` is NULL for an import made before media was imported.
 -- `media_referenced` is NULL when the manifest does not say (format 1) or there is none.
@@ -255,7 +255,7 @@ pub struct AnkiIndex {
 }
 
 impl AnkiIndex {
-    /// Opens the index, rebuilding it from the snapshots unless it is exactly the one `imports` (in log order) produce. Returns why it was rebuilt, if it was.
+    /// Opens the index, rebuilding it from the snapshots unless it is exactly the one `imports` (in fold order) produce. Returns why it was rebuilt, if it was.
     pub(crate) fn open(
         paths: &StorePaths,
         imports: &[IndexImport],
@@ -615,7 +615,7 @@ impl AnkiIndex {
         Ok(())
     }
 
-    /// The imports applied, in log order.
+    /// The imports applied, in fold order.
     pub fn imports(&self) -> Result<Vec<IndexImport>, Error> {
         let mut statement = self.connection.prepare(
             "SELECT event_id, snapshot_sha256, media_manifest_sha256 FROM index_import ORDER BY position",
@@ -1041,7 +1041,7 @@ impl AnkiIndex {
         Ok(rows)
     }
 
-    /// For each import applied, in log order, its event id and the classification recomputed from the snapshots.
+    /// For each import applied, in fold order, its event id and the classification recomputed from the snapshots.
     pub fn revlog_classifications(&self) -> Result<Vec<(String, RevlogClassification)>, Error> {
         let mut statement = self.connection.prepare("SELECT event_id, revlog_new, revlog_changed, revlog_vanished, revlog_reappeared FROM index_import ORDER BY position")?;
         let rows = statement

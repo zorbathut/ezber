@@ -662,6 +662,36 @@ fn a_clock_stepping_back_between_reviews_of_one_card_keeps_it_schedulable() {
 }
 
 #[test]
+fn a_review_written_with_the_clock_put_back_beyond_the_cap_is_folded_where_it_sorts() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    up(&mut session);
+    let first = answer(&mut session, Grade::Good);
+    scene
+        .clock
+        .advance(-ezber_core::event_ledger::ORDER_CLOCK_BACK_MAX_MS - 86_400_000);
+    up(&mut session);
+    let second = answer(&mut session, Grade::Good);
+    // Its clock is believed: it sorts before everything the store held, so the live state cannot take it last and is built again.
+    let ledger = session.store().ledger().unwrap();
+    let place_of = |id: &str| {
+        ledger
+            .reviews
+            .iter()
+            .find(|review| review.event_id == id)
+            .unwrap()
+            .place
+    };
+    assert_eq!(place_of(&second.event_id), 0);
+    assert!(place_of(&first.event_id) > place_of(&second.event_id));
+    assert_eq!(session.live_verify().unwrap(), Vec::<String>::new());
+    assert_schedulable(&mut session);
+    up(&mut session);
+    answer(&mut session, Grade::Again);
+    assert_eq!(session.live_verify().unwrap(), Vec::<String>::new());
+}
+
+#[test]
 fn review_previous_shows_the_last_reviewed_card_again_until_a_restart() {
     let scene = SessionScene::new();
     let mut session = scene.session();

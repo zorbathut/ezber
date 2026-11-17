@@ -897,6 +897,13 @@ impl Store {
             let event = event_append(log, device_id, moment, event_id, &summary)?;
             Ok((event, summary))
         })?;
+        // The index applied the import last; if the fold puts another import after it (one from another device whose clock was ahead), the index is opened again on next use, and rebuilt in the fold's order. The import is recorded, so this cannot fail it: a log that cannot be read again drops the index too, and the next use that opens it reports why.
+        let last = self
+            .imports()
+            .map(|imports| imports.last().map(|(last, _)| last.event_id.clone()));
+        if !matches!(&last, Ok(Some(last)) if *last == event.event_id) {
+            self.index = None;
+        }
         Ok(AnkiImported {
             event,
             summary,

@@ -1,6 +1,6 @@
 //! The review session: an in-memory state machine over a `Store` that picks cards with the scheduler, takes the front end's steps through a review, and appends the review events.
 //!
-//! **Live state.** Built on first use from the log and the index: the model in use, the settings, the store's device id (which a card's confirmation-delay draw is made from), for every eligible card (see `deck_handover`) its history inputs, how its answer stands in its home deck in the latest import (`guessable::GuessableShare`), its memory state with the threshold crossing for the current threshold (cached, so a decision only evaluates each card's recall now), the failure whose lapse return is pending if it has one, where it stands in its first day, when it was last shown and its new-card order, the study that can still count against the day's target (`study::StudyLog`), the efficiency table for the model and settings in use as the index holds it (`efficiency`; read when the live state is built, so building one drops the live state), and the log's showings (`card_history::CardShowing`) since the earliest pending failure, from which each pending return's count of other showings is worked out at each decision (none are kept while no return is pending; a correction that makes an earlier failure pending reads them from the log again). A card whose history cannot be used is left out of decisions and reported (in each decision's `cards_excluded` and in `status`); it never stops the others. A review, correction or abandonment this session appends updates just that card and, for a showing, the list of showings; anything else this session appends (an import, a handover, settings, a model) drops the live state, which is rebuilt from the log on next use. The live state is only ever a cache of the log: `live_verify` compares it with a fresh build.
+//! **Live state.** Built on first use from the log and the index: the model in use, the settings, the store's device id (which a card's confirmation-delay draw is made from), for every eligible card (see `deck_handover`) its history inputs, how its answer stands in its home deck in the latest import (`guessable::GuessableShare`), its memory state with the threshold crossing for the current threshold (cached, so a decision only evaluates each card's recall now), the failure whose lapse return is pending if it has one, where it stands in its first day, when it was last shown and its new-card order, the study that can still count against the day's target (`study::StudyLog`), the efficiency table for the model and settings in use as the index holds it (`efficiency`; read when the live state is built, so building one drops the live state), and the log's showings (`card_history::CardShowing`) since the earliest pending failure, from which each pending return's count of other showings is worked out at each decision (none are kept while no return is pending; a correction that makes an earlier failure pending reads them from the log again). A card whose history cannot be used is left out of decisions and reported (in each decision's `cards_excluded` and in `status`); it never stops the others. A review, correction or abandonment this session appends updates just that card and, for a showing, the list of showings, when it sorts after everything the log held (`event_ledger::EventOrder::append`; otherwise the live state is dropped, as below); anything else this session appends (an import, a handover, settings, a model) drops the live state, which is rebuilt from the log on next use. The live state is only ever a cache of the log: `live_verify` compares it with a fresh build.
 //!
 //! **Steps.** `review_next` or `review_new` puts a card up (its question); then `review_shown` (the question frame has loaded), `review_reveal` (which gives the answer) and either `review_grade`, or, after a stuck press, `review_continue`. `review_abandon` takes a card down. A step out of order is `Error::SessionTransition`, and nothing is written for it. Each step that can carry focus lapses carries those since the previous step; nothing a step is given is dropped (a step that would have to drop something is refused).
 //!
@@ -8,7 +8,7 @@
 //!
 //! **Times.** The front end passes its own stamps (`shown_ms` and so on); the core adds its clock's reading when each step arrives. The scheduler and the model use the core's clock only (see `card_history` for how a clock stepping back is handled).
 //!
-//! **Corrections.** Any review's grade, guess mark or both can be corrected, by its event id, graded or stuck, at any time and in any state; the latest correction in the log wins. A stuck press is never a guess, so setting or clearing a mark needs a grade in force, given before or in the same correction. A correction that makes or unmakes a lapse of a card's last review starts or ends its pending return, counted from the review's place in the log. `review_last` gives the latest review this session wrote, and `review_previous` what is needed to show that card again for an undo; both are in memory only, so after a restart there is none.
+//! **Corrections.** Any review's grade, guess mark or both can be corrected, by its event id, graded or stuck, at any time and in any state; the latest correction in the fold wins. A stuck press is never a guess, so setting or clearing a mark needs a grade in force, given before or in the same correction. A correction that makes or unmakes a lapse of a card's last review starts or ends its pending return, counted from the review's place in the fold. `review_last` gives the latest review this session wrote, and `review_previous` what is needed to show that card again for an undo; both are in memory only, so after a restart there is none.
 //!
 //! **Changes while a card is up** (an import, a handover, settings, a model): allowed. The card stays up and can be finished; its review records the decision as it was made and the content as it was shown; the next decision uses the change.
 //!
@@ -1517,7 +1517,7 @@ pub struct SessionFitJob {
     runs: Vec<HistoryInstance>,
     items: ModelItems,
     in_use: Option<ModelInUse>,
-    /// The latest import when the job was taken.
+    /// Where the last import to arrive in the log before the job was taken arrived (`seq`): an import arriving after it is new to the job, wherever it sorts.
     import_seq: Option<i64>,
     /// The fingerprints' threshold, cards (the eligible cards' open runs) and moment: as when the job was taken.
     threshold: f32,
@@ -2013,7 +2013,12 @@ impl Session {
             runs,
             items,
             in_use: ModelInUse::latest(&collected.ledger),
-            import_seq: collected.ledger.import_latest().map(|import| import.seq),
+            import_seq: collected
+                .ledger
+                .imports
+                .iter()
+                .map(|import| import.seq)
+                .max(),
             threshold: Settings::current(&collected.ledger).recall_threshold,
             current: eligible_current(&eligibility, &collected.inputs.cards),
             now_ms,

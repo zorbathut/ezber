@@ -96,6 +96,8 @@ struct Reached {
     fits_adopted: u64,
     fits_card_up: u64,
     fits_out_of_date: u64,
+    /// Runs whose clock stepped back further than the fold's cap below the latest time it gave.
+    clock_back_beyond_cap: u64,
 }
 
 fn lapse_returns_pending(session: &mut Session) -> usize {
@@ -522,6 +524,26 @@ fn run(
         }
     }
     let events = session.store().events().unwrap();
+    // One store's own log folds in `seq` order unless its clock stepped back further than the cap below the latest time it gave; the walk above does now and then (back by up to two days a step, which can add up), and then the fold takes those events where their time puts them, which the checks above and below hold for too.
+    let (mut latest_ms, mut back_ms) = (i64::MIN, 0);
+    for event in &events {
+        back_ms = back_ms.max(latest_ms.saturating_sub(event.time_ms));
+        latest_ms = latest_ms.max(event.time_ms);
+    }
+    let fold: Vec<i64> = ezber_core::event_ledger::events_fold_order(&events)
+        .iter()
+        .map(|event| event.seq)
+        .collect();
+    let in_seq_order = fold.is_sorted();
+    if back_ms <= ezber_core::event_ledger::ORDER_CLOCK_BACK_MAX_MS {
+        assert!(in_seq_order, "seed {seed}: the fold is not in seq order");
+    } else {
+        reached.clock_back_beyond_cap += 1;
+        assert!(
+            !in_seq_order,
+            "seed {seed}: the clock stepped back beyond the cap and the fold kept seq order"
+        );
+    }
     let mut fresh = Session::new(
         session.into_store(),
         ezber_core::template::MediaBase::new(SESSION_MEDIA_BASE).unwrap(),
@@ -569,7 +591,12 @@ fn live_state_always_equals_a_fresh_build_from_the_log() {
         total.fits_adopted += reached.fits_adopted;
         total.fits_card_up += reached.fits_card_up;
         total.fits_out_of_date += reached.fits_out_of_date;
+        total.clock_back_beyond_cap += reached.clock_back_beyond_cap;
     }
+    eprintln!(
+        "{} of 40 runs stepped the clock back beyond the fold's cap",
+        total.clock_back_beyond_cap
+    );
     eprintln!(
         "fits: {} stored ({} adopted, {} while a card was up), {} out of date",
         total.fits, total.fits_adopted, total.fits_card_up, total.fits_out_of_date

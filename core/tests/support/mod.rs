@@ -1309,23 +1309,27 @@ fn record_rebuilt(
             EventLearningConfirm::Fixed1m => (SchedulerConfirmArm::Minute1, None),
             EventLearningConfirm::Fixed10m => (SchedulerConfirmArm::Minutes10, None),
             EventLearningConfirm::Randomised => {
-                let first = again.store().events().unwrap().iter().find_map(|event| {
-                    let scheduler = match event.body() {
-                        Ok(EventBody::Review(before)) if before.card_id == review.card_id => {
-                            before.scheduler
-                        }
-                        Ok(EventBody::ReviewAbandoned(before))
-                            if before.card_id == review.card_id =>
-                        {
-                            before.scheduler
-                        }
-                        _ => return None,
-                    };
-                    let assignment = scheduler.assignment?;
-                    (assignment.experiment == Some(EventAssignmentExperiment::LearningConfirmDelay))
+                let events = again.store().events().unwrap();
+                let first = ezber_core::event_ledger::events_fold_order(&events)
+                    .into_iter()
+                    .find_map(|event| {
+                        let scheduler = match event.body() {
+                            Ok(EventBody::Review(before)) if before.card_id == review.card_id => {
+                                before.scheduler
+                            }
+                            Ok(EventBody::ReviewAbandoned(before))
+                                if before.card_id == review.card_id =>
+                            {
+                                before.scheduler
+                            }
+                            _ => return None,
+                        };
+                        let assignment = scheduler.assignment?;
+                        (assignment.experiment
+                            == Some(EventAssignmentExperiment::LearningConfirmDelay))
                         .then_some(assignment.draw)
                         .flatten()
-                });
+                    });
                 let draw = first.unwrap_or_else(|| {
                     scheduler_confirm_draw(again.store().device_id(), &review.card_id)
                 });

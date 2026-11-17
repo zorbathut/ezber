@@ -103,28 +103,12 @@ impl AnswerTimes {
         }
         times.anki_recalled.sort_unstable();
         times.anki_not_recalled.sort_unstable();
-        // Reviews and corrections in fold order, so that the latest correction wins.
-        enum Step<'a> {
-            Review(&'a LedgerEntry<EventReview>),
-            Correction(&'a LedgerEntry<EventReviewCorrection>),
+        // Reviews, then corrections in fold order, so that a correction applies to its review wherever each sorts and the latest correction wins.
+        for entry in &ledger.reviews {
+            times.review_add(entry);
         }
-        let mut steps: Vec<(i64, Step)> = ledger
-            .reviews
-            .iter()
-            .map(|entry| (entry.place, Step::Review(entry)))
-            .chain(
-                ledger
-                    .corrections
-                    .iter()
-                    .map(|entry| (entry.place, Step::Correction(entry))),
-            )
-            .collect();
-        steps.sort_by_key(|(place, _)| *place);
-        for (_, step) in steps {
-            match step {
-                Step::Review(entry) => times.review_add(entry),
-                Step::Correction(entry) => times.correction_add(&entry.payload),
-            }
+        for entry in &ledger.corrections {
+            times.correction_add(&entry.payload);
         }
         for (card_id, inputs) in cards {
             times.card_update(*card_id, inputs);

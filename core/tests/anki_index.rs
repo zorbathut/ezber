@@ -250,14 +250,14 @@ fn index_rebuild_reports_an_import_whose_recorded_counts_disagree() {
     let mut store = store_open(&scene.data);
     let first = store.anki_import(&scene.collection).unwrap();
     drop(store);
-    // A second import of the same snapshot whose writer recorded counts the snapshots do not bear out.
+    // A second import of the same snapshot (after the first in the fold, by its time) whose writer recorded counts the snapshots do not bear out.
     let mut wrong: serde_json::Value = serde_json::from_str(&first.event.payload).unwrap();
     wrong["revlog_new"] = serde_json::json!(3);
     Connection::open(StorePaths::new(&scene.data).log)
         .unwrap()
         .execute(
-            "INSERT INTO event (event_id, device_id, format_version, time_ms, utc_offset_minutes, kind, payload) VALUES ('foreign', 'other', 1, 0, 0, 'import', ?1)",
-            [wrong.to_string()],
+            "INSERT INTO event (event_id, device_id, format_version, time_ms, utc_offset_minutes, kind, payload) VALUES ('foreign', 'other', 1, ?1, 0, 'import', ?2)",
+            rusqlite::params![first.event.time_ms + 1, wrong.to_string()],
         )
         .unwrap();
     let mut store = store_open(&scene.data);

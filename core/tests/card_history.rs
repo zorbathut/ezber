@@ -116,6 +116,20 @@ fn corrections_at_one_clock_reading_or_after_a_step_back_go_by_log_order() {
 }
 
 #[test]
+fn a_correction_sorting_before_its_review_still_applies() {
+    // Another device's correction, its clock far behind: it sorts before the review it corrects.
+    let review = graded(1, 10_000_000, 1);
+    let mut correction = correction(2, 1_000, 1, 4);
+    correction.device_id = "other".to_string();
+    correction.origin_seq = Some(1);
+    let events = [review, correction];
+    let ledger = EventLedger::read(&events);
+    assert!(ledger.corrections[0].place < ledger.reviews[0].place);
+    assert!(cards_inputs(&learned(), &[], &ledger).notices.is_empty());
+    assert_eq!(run(&events)[1], (10_000_000, Grade::Easy));
+}
+
+#[test]
 fn reviews_this_version_cannot_interpret_are_reported_and_left_out() {
     let mut unknown_button = graded(2, 20_000, 3);
     unknown_button.payload = unknown_button
