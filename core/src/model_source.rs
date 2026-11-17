@@ -793,6 +793,27 @@ pub fn reviews_after(inputs: &BTreeMap<i64, CardInputs>, cutoff_ms: Option<i64>)
         .sum()
 }
 
+/// The reviews a fit with data cutoff `cutoff_ms` did not see: those `reviews_after` counts, and each Ezber review in `arrived_after` (by event id: those that reached the store after the fit) however early its time.
+pub fn reviews_unseen(
+    inputs: &BTreeMap<i64, CardInputs>,
+    cutoff_ms: Option<i64>,
+    arrived_after: &std::collections::HashSet<String>,
+) -> u64 {
+    let cutoff = cutoff_ms.unwrap_or(i64::MIN);
+    let early_arrivals: u64 = inputs
+        .values()
+        .map(|card| {
+            card.reviews
+                .iter()
+                .filter(|review| {
+                    review.time_ms <= cutoff && arrived_after.contains(&review.review_id)
+                })
+                .count() as u64
+        })
+        .sum();
+    reviews_after(inputs, cutoff_ms) + early_arrivals
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

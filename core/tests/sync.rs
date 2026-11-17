@@ -938,32 +938,200 @@ fn the_automatic_refit_rule_is_satisfied_by_one_fit_while_a_later_stamped_model_
     b.clock.set(a.clock.peek() + HOUR_MS);
     b.session.model_default().unwrap();
     exchange_all(&mut mailbox, &mut [&mut b, &mut a], &[]);
-    let mut fits = 0;
-    for _ in 0..5 {
-        if !a.session.model_refit().unwrap().due.is_due() {
-            continue;
-        }
-        let job = a
-            .session
-            .model_fit_job(
-                &[1, 2],
-                ezber_core::model_source::ModelFitRequest::Automatic,
-            )
-            .unwrap();
-        let run = job
-            .run_with(std::num::NonZeroUsize::new(2).unwrap(), |_, seed| {
-                let mut parameters = ezber_core::model::MODEL_DEFAULT_PARAMETERS.to_vec();
-                parameters[0] *= 1.3 + seed as f32 / 10.0;
-                Ok(ezber_core::model::ModelFit {
-                    parameters,
-                    fallback: ezber_core::model::ModelFallback::None,
-                })
-            })
-            .unwrap();
-        a.session.model_fit_store(run).unwrap();
-        fits += 1;
-    }
+    let fits = fits_while_due(&mut a.session, 5);
     assert_eq!(fits, 1, "one fit, and then the rule is satisfied");
     let refit = a.session.model_refit().unwrap();
     assert!(refit.since.unwrap().fit);
+}
+
+/// Fits as the app's automatic check does, with a stand-in for the library's training: a job, run and stored.
+fn fit_automatic(session: &mut Session) {
+    let job = session
+        .model_fit_job(
+            &[1, 2],
+            ezber_core::model_source::ModelFitRequest::Automatic,
+        )
+        .unwrap();
+    let run = job
+        .run_with(std::num::NonZeroUsize::new(2).unwrap(), |_, seed| {
+            let mut parameters = ezber_core::model::MODEL_DEFAULT_PARAMETERS.to_vec();
+            parameters[0] *= 1.3 + seed as f32 / 10.0;
+            Ok(ezber_core::model::ModelFit {
+                parameters,
+                fallback: ezber_core::model::ModelFallback::None,
+            })
+        })
+        .unwrap();
+    session.model_fit_store(run).unwrap();
+}
+
+/// Runs the automatic check `rounds` times, fitting whenever it says a fit is due; how many fits it made.
+fn fits_while_due(session: &mut Session, rounds: usize) -> usize {
+    let mut fits = 0;
+    for _ in 0..rounds {
+        if session.model_refit().unwrap().due.is_due() {
+            fit_automatic(session);
+            fits += 1;
+        }
+    }
+    fits
+}
+
+/// The trainable collection with `rows` more Anki reviews of its first card, a day apart from `from_ms`: an import of it changes that many rows.
+fn trainable_with_rows(from_ms: i64, rows: i64) -> AnkiFixture {
+    let mut fixture = AnkiFixture::trainable();
+    let card_id = fixture.cards[0].id;
+    for index in 0..rows {
+        fixture.revlog.push(support::revlog_kind(
+            from_ms + index * DAY_MS,
+            card_id,
+            3,
+            1,
+        ));
+    }
+    fixture.revlog.sort_by_key(|row| row.id);
+    fixture
+}
+
+#[test]
+fn an_import_stamped_after_the_last_fit_is_counted_once_on_a_single_store() {
+    let scene = SessionScene::with_fixture(&AnkiFixture::trainable());
+    let mut a = SyncDevice::open(&scene.scene.data, SESSION_START_MS, 7);
+    a.session.anki_import(&scene.scene.collection).unwrap();
+    a.session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
+    a.session
+        .settings_set(&SettingsChange {
+            refit_after_reviews: Some(2),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(fits_while_due(&mut a.session, 3), 1, "the first fit");
+    // Anki's history changes and is imported; then the clock steps back an hour.
+    trainable_with_rows(1_799_000_000_000, 3).write(&scene.scene.collection);
+    a.session.anki_import(&scene.scene.collection).unwrap();
+    a.clock.advance(-HOUR_MS);
+    assert_eq!(
+        fits_while_due(&mut a.session, 5),
+        1,
+        "one refit for the import"
+    );
+}
+
+#[test]
+fn an_import_from_a_store_whose_clock_is_ahead_is_counted_once() {
+    let World {
+        scene,
+        mut mailbox,
+        mut a,
+        mut b,
+    } = world_of(&AnkiFixture::trainable());
+    a.session
+        .settings_set(&SettingsChange {
+            refit_after_reviews: Some(2),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(fits_while_due(&mut a.session, 3), 1, "the first fit");
+    exchange_all(&mut mailbox, &mut [&mut a, &mut b], &[]);
+    b.clock.set(a.clock.peek() + HOUR_MS);
+    trainable_with_rows(1_799_000_000_000, 3).write(&scene.scene.collection);
+    b.session.anki_import(&scene.scene.collection).unwrap();
+    let b_data = b.data.clone();
+    exchange_all(&mut mailbox, &mut [&mut b, &mut a], &[&b_data]);
+    assert_eq!(
+        fits_while_due(&mut a.session, 5),
+        1,
+        "one refit for the import"
+    );
+}
+
+#[test]
+fn reviews_a_fit_never_saw_count_toward_a_refit_wherever_their_clock_put_them() {
+    let World {
+        mut mailbox,
+        mut a,
+        mut b,
+        scene: _scene,
+    } = world_of(&wide_trainable());
+    a.session
+        .settings_set(&SettingsChange {
+            refit_after_reviews: Some(3),
+            ..Default::default()
+        })
+        .unwrap();
+    exchange_all(&mut mailbox, &mut [&mut a, &mut b], &[]);
+    // Offline, with its clock a day behind, the second store reviews four cards; the first reviews one, fits, and only then hears of them.
+    a.clock.advance(3 * 365 * DAY_MS);
+    b.clock.set(a.clock.peek() - DAY_MS);
+    for _ in 0..4 {
+        review(&mut b, Grade::Good);
+    }
+    review(&mut a, Grade::Good);
+    fit_automatic(&mut a.session);
+    let before = a.session.model_refit().unwrap();
+    assert_eq!(before.reviews_since, 0);
+    exchange_all(&mut mailbox, &mut [&mut b, &mut a], &[]);
+    let after = a.session.model_refit().unwrap();
+    assert_eq!(
+        after.reviews_since, 4,
+        "stamped before the fit's cutoff, never seen by it"
+    );
+    assert!(after.due.is_due(), "{:?}", after.due);
+    // On a store that only went forward the count is that of the reviews answered after the cutoff, as it always was.
+    review(&mut a, Grade::Good);
+    fit_automatic(&mut a.session);
+    review(&mut a, Grade::Good);
+    let refit = a.session.model_refit().unwrap();
+    let collected = ezber_core::card_history::collection_inputs(a.session.store()).unwrap();
+    assert_eq!(
+        refit.reviews_since,
+        ezber_core::model_source::reviews_after(
+            &collected.inputs.cards,
+            refit.since.unwrap().data_cutoff_ms
+        )
+    );
+    assert_eq!(refit.reviews_since, 1);
+}
+
+#[test]
+fn another_store_s_fit_arriving_after_a_later_stamped_load_does_not_stand_for_this_store_s() {
+    let World {
+        scene,
+        mut mailbox,
+        mut a,
+        mut b,
+    } = world_of(&AnkiFixture::trainable());
+    let mut c = device(&scene, "c", SESSION_START_MS, 9);
+    exchange_all(
+        &mut mailbox,
+        &mut [&mut a, &mut b, &mut c],
+        &[&scene.scene.data],
+    );
+    // The second store, an hour ahead, loads the defaults; the third fits with its own clock, before that load by time, and the first hears of the load before the fit.
+    b.clock.set(a.clock.peek() + HOUR_MS);
+    b.session.model_default().unwrap();
+    c.clock.set(a.clock.peek());
+    fit_automatic(&mut c.session);
+    exchange_all(&mut mailbox, &mut [&mut b, &mut a], &[]);
+    exchange_all(&mut mailbox, &mut [&mut c, &mut a], &[]);
+    let refit = a.session.model_refit().unwrap();
+    assert!(
+        !refit.since.as_ref().unwrap().fit,
+        "the load, not the third store's fit"
+    );
+    assert!(refit.due.is_due(), "{:?}", refit.due);
+}
+
+/// Twelve more learned cards, and the trainable collection's deleted cards' history: enough to fit, and cards enough to review.
+fn wide_trainable() -> AnkiFixture {
+    let mut fixture = AnkiFixture::review_deck_wide(12);
+    let known: std::collections::BTreeSet<i64> = fixture.revlog.iter().map(|row| row.id).collect();
+    fixture.revlog.extend(
+        AnkiFixture::trainable()
+            .revlog
+            .into_iter()
+            .filter(|row| !known.contains(&row.id)),
+    );
+    fixture.revlog.sort_by_key(|row| row.id);
+    fixture
 }

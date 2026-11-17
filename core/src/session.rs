@@ -14,7 +14,7 @@
 //!
 //! Nothing is written until a review ends or a card is abandoned: a process that ends with a card up writes nothing for it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
@@ -70,6 +70,7 @@ use crate::model_source::{
     ModelFitDecided, ModelFitEvent, ModelFitIncumbent, ModelFitRequest, ModelInUse, ModelRefitDue,
     ModelRefitInput, ModelRefitSince, import_rows_changed, model_default_event, model_fit_decide,
     model_fit_incumbent, model_fit_items, model_frozen_event, model_refit_due, reviews_after,
+    reviews_unseen,
 };
 use crate::scheduler::{
     SCHEDULER_AHEAD_RECALL_MAX, SCHEDULER_CONFIRM_ARM_PROBABILITY, SCHEDULER_LAPSE_RETURN_MS,
@@ -1648,18 +1649,25 @@ fn model_refit_of(
     let since = ModelRefitSince::latest(ledger, device_id);
     let (instances, _) = fit_instances(inputs);
     let (_, items) = model_fit_items(&instances);
-    let reviews_since = reviews_after(
+    // What the attempt did not see: reviews answered after its cutoff, and those that reached this store after it whatever their time (another store's, made offline); the imports that reached this store after it, as the attempt itself is chosen by when it arrived.
+    let arrived_since: HashSet<String> = match &since {
+        Some(since) => ledger
+            .reviews
+            .iter()
+            .filter(|review| review.seq > since.seq)
+            .map(|review| review.event_id.clone())
+            .collect(),
+        None => HashSet::new(),
+    };
+    let reviews_since = reviews_unseen(
         inputs,
         since.as_ref().and_then(|since| since.data_cutoff_ms),
+        &arrived_since,
     );
     let rows_changed_since = ledger
         .imports
         .iter()
-        .filter(|import| {
-            since
-                .as_ref()
-                .is_none_or(|since| import.place > since.place)
-        })
+        .filter(|import| since.as_ref().is_none_or(|since| import.seq > since.seq))
         .map(|import| import_rows_changed(&import.payload))
         .sum();
     let refit_after_reviews = Settings::current(ledger).refit_after_reviews;
