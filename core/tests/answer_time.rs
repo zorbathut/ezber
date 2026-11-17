@@ -94,6 +94,8 @@ fn review(
 ) -> LedgerEntry<EventReview> {
     LedgerEntry {
         seq,
+        place: seq,
+        device_id: "d".to_string(),
         event_id: format!("e{seq}"),
         time_ms: T0 + seq * 100_000 + active_ms,
         payload: event_payload_parse(
@@ -118,6 +120,8 @@ fn correction(
     }
     LedgerEntry {
         seq,
+        place: seq,
+        device_id: "d".to_string(),
         event_id: format!("e{seq}"),
         time_ms: T0,
         payload: event_payload_parse(&json.to_string()).unwrap(),

@@ -124,7 +124,7 @@ impl StudyShowing {
     }
 }
 
-/// Every non-scripted showing in the log, sorted by its end (ties in log order).
+/// Every non-scripted showing in the log, sorted by its end (ties in fold order).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StudyLog {
     showings: Vec<StudyShowing>,
@@ -136,20 +136,20 @@ impl StudyLog {
         showings: Vec::new(),
     };
 
-    /// Every showing in the log, in log order.
+    /// Every showing in the log, in fold order.
     pub fn from_ledger(ledger: &EventLedger) -> StudyLog {
         let mut showings: Vec<(i64, StudyShowing)> = ledger
             .reviews
             .iter()
-            .filter_map(|entry| Some((entry.seq, StudyShowing::of_review(entry)?)))
+            .filter_map(|entry| Some((entry.place, StudyShowing::of_review(entry)?)))
             .chain(
                 ledger
                     .abandoned
                     .iter()
-                    .filter_map(|entry| Some((entry.seq, StudyShowing::of_abandoned(entry)?))),
+                    .filter_map(|entry| Some((entry.place, StudyShowing::of_abandoned(entry)?))),
             )
             .collect();
-        showings.sort_by_key(|(seq, _)| *seq);
+        showings.sort_by_key(|(place, _)| *place);
         let mut log = StudyLog::default();
         for (_, showing) in showings {
             log.push(showing);
@@ -157,7 +157,7 @@ impl StudyLog {
         log
     }
 
-    /// Adds a showing that comes after every one already added in the log.
+    /// Adds a showing that comes after every one already added in the fold.
     pub fn push(&mut self, showing: StudyShowing) {
         let at = self
             .showings

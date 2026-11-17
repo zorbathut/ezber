@@ -19,7 +19,6 @@ use ezber_core::event::{
     EventModelFitKeptReason, EventModelFitRequest, EventModelKind, EventModelSource,
     EventRevealButton, EventSchedulerReason, card_id_anki,
 };
-use ezber_core::event_ledger::LedgerEntry;
 use ezber_core::guessable::{GUESSABLE_ANSWER_SHARE_MIN, GUESSABLE_DECK_CARDS_MIN};
 use ezber_core::history::Grade;
 use ezber_core::indicator::{
@@ -114,11 +113,10 @@ fn written(locked: &mut AppSession, written: SessionWritten) -> EventWritten {
     }
 }
 
-fn import_summary(entry: &LedgerEntry<EventImport>) -> ImportSummary {
-    let import = &entry.payload;
+fn import_summary(event_id: &str, time_ms: i64, import: &EventImport) -> ImportSummary {
     ImportSummary {
-        event_id: entry.event_id.clone(),
-        time_ms: entry.time_ms,
+        event_id: event_id.to_string(),
+        time_ms,
         source_path: import.source_path.clone(),
         snapshot_sha256: import.snapshot_sha256.clone(),
         rows_cards: import.rows_cards,
@@ -763,7 +761,10 @@ fn status_of(
         .filter(|conflict| conflict.kind == ConflictKind::Kept)
         .count() as u64;
     Ok(Status {
-        import_latest: status.import_latest.as_ref().map(import_summary),
+        import_latest: status
+            .import_latest
+            .as_ref()
+            .map(|entry| import_summary(&entry.event_id, entry.time_ms, &entry.payload)),
         media: status.media.map(|media| StatusMedia {
             files: media.present,
             bytes: media.present_bytes,
@@ -950,14 +951,12 @@ pub fn import_run(state: &AppState, request: ImportRunRequest) -> Result<ImportR
     drop(locked);
     // An import can make a fit due (a first one, or Anki's history changed enough); it lands at Home's next reading.
     state.model_fit_kick_automatic();
-    let entry = LedgerEntry {
-        seq: imported.event.seq,
-        event_id: imported.event.event_id.clone(),
-        time_ms: imported.event.time_ms,
-        payload: imported.summary,
-    };
     Ok(ImportRun {
-        summary: import_summary(&entry),
+        summary: import_summary(
+            &imported.event.event_id,
+            imported.event.time_ms,
+            &imported.summary,
+        ),
         snapshot: match imported.snapshot {
             SnapshotStored::New => ImportSnapshot::New,
             SnapshotStored::Existing => ImportSnapshot::Existing,

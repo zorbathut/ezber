@@ -46,6 +46,8 @@ fn graded(
 fn review(payload: serde_json::Value, seq: i64, time_ms: i64) -> LedgerEntry<EventReview> {
     LedgerEntry {
         seq,
+        place: seq,
+        device_id: "d".to_string(),
         event_id: format!("e{seq}"),
         time_ms,
         payload: event_payload_parse(&payload.to_string()).unwrap(),
@@ -55,6 +57,8 @@ fn review(payload: serde_json::Value, seq: i64, time_ms: i64) -> LedgerEntry<Eve
 fn abandoned(payload: serde_json::Value, seq: i64) -> LedgerEntry<EventReviewAbandoned> {
     LedgerEntry {
         seq,
+        place: seq,
+        device_id: "d".to_string(),
         event_id: format!("e{seq}"),
         time_ms: payload["abandoned_received_ms"].as_i64().unwrap(),
         payload: event_payload_parse(&payload.to_string()).unwrap(),

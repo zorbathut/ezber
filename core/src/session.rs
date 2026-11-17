@@ -49,7 +49,7 @@ use crate::event::{
     EventSchedulerNewCard, EventSchedulerOfferedCounts, EventSchedulerPick, EventSchedulerReason,
     EventSchedulerRecord, card_id_anki, card_id_anki_parse,
 };
-use crate::event_ledger::{EventLedger, LedgerEntry, LedgerUnreadable};
+use crate::event_ledger::{EventLedger, EventOrder, LedgerEntry, LedgerUnreadable};
 use crate::guessable::{GuessableRule, GuessableShare, guessable_first_sight, guessable_kind};
 use crate::history::{Grade, HistoryInForce, HistoryInstance, HistoryLearning};
 use crate::indicator::{
@@ -142,8 +142,8 @@ impl SchedulerEfficiency for EfficiencyCached<'_> {
 struct LiveMemory {
     cached: MemoryCached,
     last_review_ms: i64,
-    /// The place in the log of the card's last review, when that is a failure since a lapse whose return is pending (`history::HistoryCard::failure_since_lapse`).
-    failure_seq: Option<i64>,
+    /// The place in the fold of the card's last review, when that is a failure since a lapse whose return is pending (`history::HistoryCard::failure_since_lapse`).
+    failure_place: Option<i64>,
     /// Where the card stands in its first day, if it is in one.
     learning: Option<HistoryLearning>,
     /// When its open learning run began: when it was introduced, or introduced again after a reset.
@@ -175,7 +175,7 @@ struct Live {
     cards: BTreeMap<i64, LiveCard>,
     /// The card of every review event of an Anki card in the log, by review event id.
     review_cards: HashMap<String, i64>,
-    /// The showings in the log after the earliest pending return's failure (`Live::showings_after`), in log order; none while no return is pending. Only these can count towards a return.
+    /// The showings in the log after the earliest pending return's failure (`Live::showings_after`), in fold order; none while no return is pending. Only these can count towards a return.
     showings: Vec<CardShowing>,
     /// The study of the log, which counts against the day's target as `study_counted` says.
     study: StudyLog,
@@ -185,6 +185,8 @@ struct Live {
     guessable_rule: GuessableRule,
     /// Each card's first assignment to the confirmation-delay experiment in the log, its arm and draw (`card_assignments`).
     assignments: BTreeMap<i64, (SchedulerConfirmArm, f64)>,
+    /// Where the next event appended to the log will sort, so that one this session writes can be taken in place.
+    order: EventOrder,
     /// The owner's answer times, the expected answer seconds they give, and the indicator's reference rate under them over the cards' `crossing`s: worked out again after each change to a card or to the answer times, never at a decision (`Live::reference_refresh`).
     answer_times: AnswerTimes,
     answer: AnswerSeconds,
@@ -311,27 +313,27 @@ fn assignment_arm(record: &EventSchedulerRecord) -> Option<(SchedulerConfirmArm,
     (SchedulerConfirmArm::of_draw(draw) == arm).then_some((arm, draw))
 }
 
-/// Every card's first assignment to the confirmation-delay experiment, by place in the log, from reviews and abandonments alike.
+/// Every card's first assignment to the confirmation-delay experiment, by place in the fold, from reviews and abandonments alike.
 fn card_assignments(ledger: &EventLedger) -> BTreeMap<i64, (SchedulerConfirmArm, f64)> {
     let mut records: Vec<(i64, &str, &EventSchedulerRecord)> = ledger
         .reviews
         .iter()
         .map(|entry| {
             (
-                entry.seq,
+                entry.place,
                 entry.payload.card_id.as_str(),
                 &entry.payload.scheduler,
             )
         })
         .chain(ledger.abandoned.iter().map(|entry| {
             (
-                entry.seq,
+                entry.place,
                 entry.payload.card_id.as_str(),
                 &entry.payload.scheduler,
             )
         }))
         .collect();
-    records.sort_by_key(|(seq, _, _)| *seq);
+    records.sort_by_key(|(place, _, _)| *place);
     let mut assignments = BTreeMap::new();
     for (_, card_id, record) in records {
         if let (Ok(card_id), Some(arm)) = (card_id_anki_parse(card_id), assignment_arm(record)) {
@@ -382,7 +384,7 @@ fn memory_of(
     Ok(Some(LiveMemory {
         cached: MemoryCached::new(model, state, threshold),
         last_review_ms: instance.last_review_ms(),
-        failure_seq: history.failure_since_lapse().map(|failure| failure.seq),
+        failure_place: history.failure_since_lapse().map(|failure| failure.place),
         learning: history.learning(),
         first_review_ms: instance.reviews()[0].time_ms,
         first_sight: guessable_first_sight(instance),
@@ -426,9 +428,9 @@ fn crossing_of(
     .map_err(|error| format!("its value when it comes due cannot be worked out: {error}"))
 }
 
-/// Showings of cards other than `card_id` after the place `seq` in the log, counted up to the number that brings a lapse back.
-fn showings_since(showings: &[CardShowing], seq: i64, card_id: i64) -> u64 {
-    let start = showings.partition_point(|showing| showing.seq <= seq);
+/// Showings of cards other than `card_id` after the place `place` in the fold, counted up to the number that brings a lapse back.
+fn showings_since(showings: &[CardShowing], place: i64, card_id: i64) -> u64 {
+    let start = showings.partition_point(|showing| showing.place <= place);
     showings[start..]
         .iter()
         .filter(|showing| showing.card_id != Some(card_id))
@@ -507,6 +509,7 @@ impl Live {
             study_counted,
             guessable_rule,
             assignments: card_assignments(&collected.ledger),
+            order: collected.ledger.order.clone(),
             model,
             settings,
             scheduler,
@@ -733,18 +736,18 @@ impl Live {
         .map_err(|error| Error::Internal(format!("the indicator: {error}")))
     }
 
-    /// The place in the log after which showings count towards a pending return: the earliest pending return's failure; None while none is pending.
+    /// The place in the fold after which showings count towards a pending return: the earliest pending return's failure; None while none is pending.
     fn showings_after(&self) -> Option<i64> {
         self.cards
             .values()
-            .filter_map(|card| card.memory.as_ref().ok()?.as_ref()?.failure_seq)
+            .filter_map(|card| card.memory.as_ref().ok()?.as_ref()?.failure_place)
             .min()
     }
 
-    /// Keeps of `showings` (in log order) those that can count towards a pending return.
+    /// Keeps of `showings` (in fold order) those that can count towards a pending return.
     fn showings_keep(&mut self, mut showings: Vec<CardShowing>) {
         match self.showings_after() {
-            Some(after) => showings.retain(|showing| showing.seq > after),
+            Some(after) => showings.retain(|showing| showing.place > after),
             None => showings.clear(),
         }
         self.showings = showings;
@@ -786,9 +789,9 @@ impl Live {
                         card.answer_share.as_ref(),
                         self.guessable_rule,
                     ),
-                    phase: match (memory.failure_seq, memory.learning) {
-                        (Some(seq), _) => SchedulerPhase::LapseReturn {
-                            showings_since: showings_since(&self.showings, seq, *card_id),
+                    phase: match (memory.failure_place, memory.learning) {
+                        (Some(place), _) => SchedulerPhase::LapseReturn {
+                            showings_since: showings_since(&self.showings, place, *card_id),
                         },
                         (None, Some(HistoryLearning::Unrecalled)) => SchedulerPhase::Learning,
                         (None, Some(HistoryLearning::Confirming { recalled_ms })) => {
@@ -1644,7 +1647,11 @@ fn model_refit_of(ledger: &EventLedger, inputs: &BTreeMap<i64, CardInputs>) -> S
     let rows_changed_since = ledger
         .imports
         .iter()
-        .filter(|import| since.as_ref().is_none_or(|since| import.seq > since.seq))
+        .filter(|import| {
+            since
+                .as_ref()
+                .is_none_or(|since| import.place > since.place)
+        })
         .map(|import| import_rows_changed(&import.payload))
         .sum();
     let refit_after_reviews = Settings::current(ledger).refit_after_reviews;
@@ -1820,6 +1827,12 @@ impl Session {
         }
         if live.device_id != fresh.device_id {
             differences.push("device id".to_string());
+        }
+        if live.order != fresh.order {
+            differences.push(format!(
+                "order: live {:?}, from the log {:?}",
+                live.order, fresh.order
+            ));
         }
         if live.answer_times != fresh.answer_times || live.answer != fresh.answer {
             differences.push(format!(
@@ -2239,14 +2252,14 @@ impl Session {
                 .iter()
                 .rev()
                 .find(|kept| {
-                    kept.seq > model.entry.seq
+                    kept.place > model.entry.place
                         && kept.payload.model_fit_event_id == model.entry.event_id
                 })
                 .cloned()
         });
         let replaced = model
             .as_ref()
-            .and_then(|model| ModelInUse::latest_before(ledger, model.entry.seq));
+            .and_then(|model| ModelInUse::latest_before(ledger, model.entry.place));
         let efficiency = match &model {
             Some(model) => {
                 let key = efficiency_key(model, &settings, &self.efficiency_recipe);
@@ -2597,30 +2610,52 @@ impl Session {
             grade: end.answered.map(|answered| answered.grade),
             guessed: end.answered.is_some_and(|answered| answered.guessed),
         });
-        let entry = LedgerEntry::from_record(&event, review);
-        let refresh_problem = self.live_update(
-            showing.card_id,
-            event.seq,
-            Some(&event.event_id),
-            Written {
-                showing: Some(CardShowing::of_review(&entry)),
-                study: StudyShowing::of_review(&entry),
-                assignment: assignment_arm(&entry.payload.scheduler),
-                answer: WrittenAnswer::Review(Box::new(entry.clone())),
-            },
-            |inputs| inputs.review_add(&entry),
-        );
+        let refresh_problem = match self.live_place(&event) {
+            Err(problem) => Some(problem),
+            Ok(None) => None,
+            Ok(Some(place)) => {
+                let entry = LedgerEntry::from_record(&event, place, review);
+                self.live_update(
+                    showing.card_id,
+                    place,
+                    Some(&event.event_id),
+                    Written {
+                        showing: Some(CardShowing::of_review(&entry)),
+                        study: StudyShowing::of_review(&entry),
+                        assignment: assignment_arm(&entry.payload.scheduler),
+                        answer: WrittenAnswer::Review(Box::new(entry.clone())),
+                    },
+                    |inputs| inputs.review_add(&entry),
+                )
+            }
+        };
         Ok(SessionWritten {
             event,
             refresh_problem,
         })
     }
 
-    /// Brings one card of the live state, the showings and the study, up to date after the event at `event_seq` about it was written. Never fails: a problem drops the live state (rebuilt from the log on next use) and is returned.
+    /// The place in the fold of an event this session has just written, for the live state to take it in place; None, the live state dropped (to be rebuilt from the log on next use), when there is none or the event does not sort after everything it holds. Never fails: an error is a problem with the update, the live state dropped, returned.
+    fn live_place(&mut self, event: &EventRecord) -> Result<Option<i64>, String> {
+        if std::mem::take(&mut self.fault_refresh) {
+            self.live = None;
+            return Err("the live state was not updated (injected for a test)".to_string());
+        }
+        let Some(live) = self.live.as_mut() else {
+            return Ok(None);
+        };
+        let place = live.order.append(event);
+        if place.is_none() {
+            self.live = None;
+        }
+        Ok(place)
+    }
+
+    /// Brings one card of the live state, the showings and the study, up to date after the event at the place `event_place` (`live_place`) about it was written. Never fails: a problem drops the live state (rebuilt from the log on next use) and is returned.
     fn live_update(
         &mut self,
         card_id: i64,
-        event_seq: i64,
+        event_place: i64,
         review_event_id: Option<&str>,
         written: Written,
         update: impl FnOnce(&mut CardInputs) -> Result<(), String>,
@@ -2631,10 +2666,6 @@ impl Session {
             assignment,
             answer,
         } = written;
-        if std::mem::take(&mut self.fault_refresh) {
-            self.live = None;
-            return Some("the live state was not updated (injected for a test)".to_string());
-        }
         let live = self.live.as_mut()?;
         // Whether an answer counts among the answer times needs the card's history, which the live state keeps only for eligible cards; one that left while it was up (an import or a handover meanwhile) is expected, and the live state is built again from the log on next use.
         if !matches!(answer, WrittenAnswer::None) && !live.cards.contains_key(&card_id) {
@@ -2673,7 +2704,7 @@ impl Session {
         let showings = match (after_before, live.showings_after()) {
             // A failure earlier than every one pending before is pending now: a correction made it one, and the showings since it are the log's. (A review just written that is one has none after it.)
             (before, Some(after))
-                if before.is_none_or(|before| after < before) && after != event_seq =>
+                if before.is_none_or(|before| after < before) && after != event_place =>
             {
                 match self.store.ledger() {
                     Ok(ledger) => card_showings(&ledger),
@@ -2770,22 +2801,28 @@ impl Session {
         };
         let (event, abandoned) = self.store.event_append(&abandoned)?;
         self.showing = None;
-        let entry = LedgerEntry::from_record(&event, abandoned);
-        let refresh_problem = self.live_update(
-            showing.card_id,
-            event.seq,
-            None,
-            Written {
-                showing: CardShowing::of_abandoned(&entry),
-                study: StudyShowing::of_abandoned(&entry),
-                assignment: assignment_arm(&entry.payload.scheduler),
-                answer: WrittenAnswer::None,
-            },
-            |inputs| {
-                inputs.abandoned_add(entry.payload.shown_received_ms);
-                Ok(())
-            },
-        );
+        let refresh_problem = match self.live_place(&event) {
+            Err(problem) => Some(problem),
+            Ok(None) => None,
+            Ok(Some(place)) => {
+                let entry = LedgerEntry::from_record(&event, place, abandoned);
+                self.live_update(
+                    showing.card_id,
+                    place,
+                    None,
+                    Written {
+                        showing: CardShowing::of_abandoned(&entry),
+                        study: StudyShowing::of_abandoned(&entry),
+                        assignment: assignment_arm(&entry.payload.scheduler),
+                        answer: WrittenAnswer::None,
+                    },
+                    |inputs| {
+                        inputs.abandoned_add(entry.payload.shown_received_ms);
+                        Ok(())
+                    },
+                )
+            }
+        };
         Ok(Some(SessionWritten {
             event,
             refresh_problem,
@@ -2841,19 +2878,24 @@ impl Session {
                 previous.guessed = guessed;
             }
         }
-        let seq = event.seq;
-        let written = Written {
-            answer: WrittenAnswer::Correction(correction.clone()),
-            ..Written::default()
+        let refresh_problem = match self.live_place(&event) {
+            Err(problem) => Some(problem),
+            Ok(None) => None,
+            Ok(Some(place)) => {
+                let written = Written {
+                    answer: WrittenAnswer::Correction(correction.clone()),
+                    ..Written::default()
+                };
+                self.live_update(card_id, place, None, written, |inputs| {
+                    inputs.correction_add(
+                        place,
+                        &correction.review_event_id,
+                        correction.grade,
+                        correction.guessed,
+                    )
+                })
+            }
         };
-        let refresh_problem = self.live_update(card_id, seq, None, written, |inputs| {
-            inputs.correction_add(
-                seq,
-                &correction.review_event_id,
-                correction.grade,
-                correction.guessed,
-            )
-        });
         Ok(SessionWritten {
             event,
             refresh_problem,
@@ -2961,7 +3003,9 @@ mod tests {
             model: Model::new(&MODEL_DEFAULT_PARAMETERS).unwrap(),
             entry: LedgerEntry {
                 seq: 1,
+                place: 0,
                 event_id: "m".to_string(),
+                device_id: "device".to_string(),
                 time_ms: 0,
                 payload: crate::model_source::model_default_event(),
             },
@@ -2978,6 +3022,7 @@ mod tests {
             study_counted: StudyCounted::ExceptEarly,
             guessable_rule: GuessableRule::FirstSightCommonAnswer,
             assignments: BTreeMap::new(),
+            order: EventOrder::default(),
             answer_times: AnswerTimes::default(),
             answer: AnswerTimes::default().seconds(),
             reference: IndicatorReference::Unknown {

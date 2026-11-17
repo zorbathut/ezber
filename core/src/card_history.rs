@@ -115,7 +115,7 @@ impl CardInputs {
         self.last_shown_ms = self.last_shown_ms.max(Some(time_ms));
     }
 
-    /// Adds a review, which must come after every review already added in the log. Returns why it is left out of the history, if it is.
+    /// Adds a review, which must come after every review already added in the fold. Returns why it is left out of the history, if it is.
     pub(crate) fn review_add(&mut self, entry: &LedgerEntry<EventReview>) -> Result<(), String> {
         self.shown_at(entry.payload.shown_received_ms);
         let (received_ms, response) = review_interpret(&entry.payload)?;
@@ -125,7 +125,7 @@ impl CardInputs {
             .map_or(received_ms, |previous| previous.time_ms.max(received_ms));
         self.reviews.push(HistoryEzberReview {
             review_id: entry.event_id.clone(),
-            seq: entry.seq,
+            place: entry.place,
             time_ms,
             response,
             guessed: entry.payload.guessed == Some(true),
@@ -136,7 +136,7 @@ impl CardInputs {
     /// Adds a correction of one of this card's reviews. Returns why it is left out, if it is.
     pub(crate) fn correction_add(
         &mut self,
-        seq: i64,
+        place: i64,
         review_event_id: &str,
         grade: Option<u8>,
         guessed: Option<bool>,
@@ -161,7 +161,7 @@ impl CardInputs {
         }
         self.corrections.push(HistoryCorrection {
             review_id: review_event_id.to_string(),
-            seq,
+            place,
             grade,
             guessed,
         });
@@ -175,10 +175,10 @@ impl CardInputs {
     }
 }
 
-/// A card put in front of the user: every review, and every abandonment of a card reported shown. A lapse returns after enough showings of other cards (`scheduler::SCHEDULER_LAPSE_RETURN_SHOWINGS`), counted by place in the log so that the count never depends on a clock.
+/// A card put in front of the user: every review, and every abandonment of a card reported shown. A lapse returns after enough showings of other cards (`scheduler::SCHEDULER_LAPSE_RETURN_SHOWINGS`), counted by place in the fold.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CardShowing {
-    pub seq: i64,
+    pub place: i64,
     /// The Anki card shown; None for a card id that is not an Anki card's (from another writer), still a showing of some other card.
     pub card_id: Option<i64>,
 }
@@ -186,7 +186,7 @@ pub struct CardShowing {
 impl CardShowing {
     pub fn of_review(entry: &LedgerEntry<EventReview>) -> CardShowing {
         CardShowing {
-            seq: entry.seq,
+            place: entry.place,
             card_id: card_id_anki_parse(&entry.payload.card_id).ok(),
         }
     }
@@ -194,13 +194,13 @@ impl CardShowing {
     /// None for a card taken down before it was reported shown.
     pub fn of_abandoned(entry: &LedgerEntry<EventReviewAbandoned>) -> Option<CardShowing> {
         entry.payload.shown_received_ms.map(|_| CardShowing {
-            seq: entry.seq,
+            place: entry.place,
             card_id: card_id_anki_parse(&entry.payload.card_id).ok(),
         })
     }
 }
 
-/// Every showing in the log, in log order.
+/// Every showing in the log, in fold order.
 pub fn card_showings(ledger: &EventLedger) -> Vec<CardShowing> {
     let mut showings: Vec<CardShowing> = ledger
         .reviews
@@ -213,7 +213,7 @@ pub fn card_showings(ledger: &EventLedger) -> Vec<CardShowing> {
                 .filter_map(CardShowing::of_abandoned),
         )
         .collect();
-    showings.sort_by_key(|showing| showing.seq);
+    showings.sort_by_key(|showing| showing.place);
     showings
 }
 
@@ -260,7 +260,7 @@ pub fn cards_inputs(
             });
     }
     let review_cards = reviews_card(ledger);
-    // Reviews, corrections and abandonments, merged in log order.
+    // Reviews, corrections and abandonments, merged in fold order.
     enum Step<'a> {
         Review(&'a LedgerEntry<EventReview>),
         Correction(&'a LedgerEntry<crate::event::EventReviewCorrection>),
@@ -271,21 +271,21 @@ pub fn cards_inputs(
         ledger
             .reviews
             .iter()
-            .map(|entry| (entry.seq, Step::Review(entry))),
+            .map(|entry| (entry.place, Step::Review(entry))),
     );
     steps.extend(
         ledger
             .corrections
             .iter()
-            .map(|entry| (entry.seq, Step::Correction(entry))),
+            .map(|entry| (entry.place, Step::Correction(entry))),
     );
     steps.extend(
         ledger
             .abandoned
             .iter()
-            .map(|entry| (entry.seq, Step::Abandoned(entry))),
+            .map(|entry| (entry.place, Step::Abandoned(entry))),
     );
-    steps.sort_by_key(|(seq, _)| *seq);
+    steps.sort_by_key(|(place, _)| *place);
     for (_, step) in steps {
         let (card_id, event_id, outcome) = match step {
             Step::Review(entry) => match card_id_anki_parse(&entry.payload.card_id) {
@@ -303,7 +303,7 @@ pub fn cards_inputs(
                         Some(card_id),
                         &entry.event_id,
                         inputs.cards.entry(card_id).or_default().correction_add(
-                            entry.seq,
+                            entry.place,
                             review_id,
                             entry.payload.grade,
                             entry.payload.guessed,

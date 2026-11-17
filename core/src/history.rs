@@ -79,9 +79,9 @@ pub enum HistoryResponse {
 pub struct HistoryEzberReview {
     /// Identifies the review for corrections (the review event's id).
     pub review_id: String,
-    /// The review event's place in the log (`seq`): Ezber's own events are ordered by it, never by their times.
-    pub seq: i64,
-    /// When the answer was given. Among one card's Ezber reviews, times must not decrease in `seq` order; the caller sees to that (`card_history` does).
+    /// The review event's place in the fold (`event_ledger::LedgerEntry::place`): Ezber's own events are ordered by it.
+    pub place: i64,
+    /// When the answer was given. Among one card's Ezber reviews, times must not decrease in `place` order; the caller sees to that (`card_history` does).
     pub time_ms: i64,
     pub response: HistoryResponse,
     /// Whether the user marked the grade as a guess.
@@ -92,8 +92,8 @@ pub struct HistoryEzberReview {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryCorrection {
     pub review_id: String,
-    /// The correction event's place in the log; of several corrections of one review, the latest in the log wins, whatever the clock said when each was made.
-    pub seq: i64,
+    /// The correction event's place in the fold; of several corrections of one review, the latest in the fold wins.
+    pub place: i64,
     pub grade: Option<Grade>,
     pub guessed: Option<bool>,
 }
@@ -203,8 +203,8 @@ impl<'a> HistoryRun<'a> {
 pub struct HistoryFailure {
     /// As the history has it (`HistoryEzberReview::time_ms`).
     pub time_ms: i64,
-    /// The review's place in the log.
-    pub seq: i64,
+    /// The review's place in the fold.
+    pub place: i64,
 }
 
 /// Where a card's open run stands in its first day (`HistoryCard::learning`). Times are as the history has them.
@@ -253,12 +253,12 @@ pub struct HistoryCard {
     lapses: usize,
     failure_since_lapse: Option<HistoryFailure>,
     learning: Option<HistoryLearning>,
-    /// The places in the log (`seq`) of the Ezber reviews made with a run open and its first day over, in log order.
+    /// The places in the fold of the Ezber reviews made with a run open and its first day over, in fold order.
     ezber_past_first_day: Vec<i64>,
 }
 
 impl HistoryCard {
-    /// The places in the log (`seq`) of the Ezber reviews made of the card past its first day: with a run open whose first day was over before the review. Never a first exposure, nor a review of a first day, the one that ends it included.
+    /// The places in the fold of the Ezber reviews made of the card past its first day: with a run open whose first day was over before the review. Never a first exposure, nor a review of a first day, the one that ends it included.
     pub fn ezber_past_first_day(&self) -> &[i64] {
         &self.ezber_past_first_day
     }
@@ -302,7 +302,7 @@ impl HistoryCard {
     ///
     /// A review marked as a guess counts as not recalled: Again, whatever grade was pressed and wherever it falls in its run, so a guess on a run's first showing is a first exposure (see `HistoryInForce::model_grade`).
     ///
-    /// Rows and reviews are merged by answer time. At one millisecond, Anki rows come first (Anki's history precedes a card's handover), and Ezber reviews follow in log order (`seq`).
+    /// Rows and reviews are merged by answer time. At one millisecond, Anki rows come first (Anki's history precedes a card's handover), and Ezber reviews follow in fold order (`place`).
     pub fn from_reviews(
         anki_rows: &[HistoryAnkiRow],
         ezber_reviews: &[HistoryEzberReview],
@@ -322,7 +322,7 @@ impl HistoryCard {
         for (review, in_force) in ezber_reviews.iter().zip(in_force) {
             entries.push(Entry::Ezber {
                 time_ms: review.time_ms,
-                seq: review.seq,
+                place: review.place,
                 grade: in_force.model_grade(),
             });
         }
@@ -395,11 +395,11 @@ impl HistoryCard {
                 }
                 Entry::Ezber {
                     time_ms,
-                    seq,
+                    place,
                     grade,
                 } => {
                     if open && learning.is_none() {
-                        ezber_past_first_day.push(seq);
+                        ezber_past_first_day.push(place);
                     }
                     if open {
                         let run = &instance_last(&mut instances).reviews;
@@ -429,7 +429,7 @@ impl HistoryCard {
                         lapsed = false;
                     }
                     failure_since_lapse = (lapsed && grade == Grade::Again)
-                        .then_some(HistoryFailure { time_ms, seq });
+                        .then_some(HistoryFailure { time_ms, place });
                     learning_continues = true;
                 }
             }
@@ -507,7 +507,7 @@ enum Entry {
     Anki(HistoryAnkiRow),
     Ezber {
         time_ms: i64,
-        seq: i64,
+        place: i64,
         /// As the model counts it (`HistoryInForce::model_grade`).
         grade: Grade,
     },
@@ -516,7 +516,7 @@ enum Entry {
 fn entry_key(entry: &Entry) -> (i64, u8, i64) {
     match *entry {
         Entry::Anki(row) => (row.time_ms, 0, 0),
-        Entry::Ezber { time_ms, seq, .. } => (time_ms, 1, seq),
+        Entry::Ezber { time_ms, place, .. } => (time_ms, 1, place),
     }
 }
 
@@ -544,7 +544,7 @@ impl HistoryInForce {
     }
 }
 
-/// Each Ezber review's grade and guess mark after corrections, in the reviews' order: for each of the two, the latest correction in the log that carries it wins.
+/// Each Ezber review's grade and guess mark after corrections, in the reviews' order: for each of the two, the latest correction in the fold that carries it wins.
 pub fn ezber_in_force(
     reviews: &[HistoryEzberReview],
     corrections: &[HistoryCorrection],
@@ -567,17 +567,17 @@ pub fn ezber_in_force(
             guessed: review.guessed,
         })
         .collect();
-    let mut seqs: Vec<i64> = reviews
+    let mut places: Vec<i64> = reviews
         .iter()
-        .map(|review| review.seq)
-        .chain(corrections.iter().map(|correction| correction.seq))
+        .map(|review| review.place)
+        .chain(corrections.iter().map(|correction| correction.place))
         .collect();
-    seqs.sort_unstable();
-    if let Some(pair) = seqs.windows(2).find(|pair| pair[0] == pair[1]) {
-        return Err(HistoryError::EzberSeqDuplicate { seq: pair[0] });
+    places.sort_unstable();
+    if let Some(pair) = places.windows(2).find(|pair| pair[0] == pair[1]) {
+        return Err(HistoryError::EzberPlaceDuplicate { place: pair[0] });
     }
     let mut ordered: Vec<&HistoryCorrection> = corrections.iter().collect();
-    ordered.sort_by_key(|correction| correction.seq);
+    ordered.sort_by_key(|correction| correction.place);
     for correction in ordered {
         let Some(&index) = index_of.get(correction.review_id.as_str()) else {
             return Err(HistoryError::CorrectionUnknown {
@@ -604,8 +604,8 @@ pub enum HistoryError {
     EzberDuplicate { review_id: String },
     #[error("a correction refers to review {review_id:?}, which is not a review of this card")]
     CorrectionUnknown { review_id: String },
-    #[error("two Ezber events of one card have the log position {seq}")]
-    EzberSeqDuplicate { seq: i64 },
+    #[error("two Ezber events of one card have the place {place} in the fold")]
+    EzberPlaceDuplicate { place: i64 },
     #[error("a review at {time_ms} cannot follow one at {last_review_ms}")]
     ReviewBeforeLast { time_ms: i64, last_review_ms: i64 },
 }

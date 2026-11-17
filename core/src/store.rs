@@ -35,7 +35,7 @@ use crate::deck_handover::{
 use crate::env::{Clock, Moment, Random, random_id};
 use crate::error::io_error;
 use crate::event::{EventBody, EventClient, EventExtra, EventImport, EventPayload};
-use crate::event_ledger::EventLedger;
+use crate::event_ledger::{EventLedger, events_fold_order};
 use crate::media::{MediaImported, media_blob_path, media_dir_of, media_import};
 use crate::store_event::{EVENT_SCHEMA, EventRecord, event_append, event_read_all, event_seq_max};
 use crate::{Error, ErrorUser};
@@ -701,15 +701,16 @@ impl Store {
         event_read_all(&self.log)
     }
 
-    /// The import events this version can read, in log order. Only import events are parsed, so no other event can stop the index; an unreadable import is left out here (its snapshot cannot be known) and reported by the ledger.
+    /// The import events this version can read, in fold order (`event_ledger::events_fold_order`), the order the index applies them in. Only import events are parsed, so no other event can stop the index; an unreadable import is left out here (its snapshot cannot be known) and reported by the ledger.
     fn imports(&self) -> Result<Vec<(EventRecord, EventImport)>, Error> {
+        let events = self.events()?;
         let mut imports = Vec::new();
-        for event in self.events()? {
+        for event in events_fold_order(&events) {
             if event.kind != EventImport::KIND {
                 continue;
             }
             if let Ok(EventBody::Import(import)) = event.body() {
-                imports.push((event, import));
+                imports.push((event.clone(), import));
             }
         }
         Ok(imports)

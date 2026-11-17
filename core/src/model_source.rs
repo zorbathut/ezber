@@ -227,13 +227,13 @@ impl ModelInUse {
         })
     }
 
-    /// The model of the latest usable `model-fit` event before `seq` in the log: the one an event at `seq` replaced.
-    pub fn latest_before(ledger: &EventLedger, seq: i64) -> Option<ModelInUse> {
+    /// The model of the latest usable `model-fit` event before the place `place` in the fold: the one an event there replaced.
+    pub fn latest_before(ledger: &EventLedger, place: i64) -> Option<ModelInUse> {
         ledger
             .model_fits
             .iter()
             .rev()
-            .filter(|entry| entry.seq < seq)
+            .filter(|entry| entry.place < place)
             .find_map(|entry| {
                 ModelInUse::usable(&entry.payload)
                     .ok()
@@ -661,11 +661,12 @@ pub(crate) fn model_default_event() -> EventModelFit {
     }
 }
 
-/// The latest fit attempt or model load in the log: the `model-fit` (of any source) or `model-fit-kept` event latest in it. The refit rule counts what it has not seen from there.
+/// The latest fit attempt or model load in the log: the `model-fit` (of any source) or `model-fit-kept` event latest in it in fold order. The refit rule counts what it has not seen from there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelRefitSince {
     pub event_id: String,
-    pub seq: i64,
+    /// Its place in the fold.
+    pub place: i64,
     pub time_ms: i64,
     /// Whether it was a fit attempt (a fit adopted or kept), not a frozen file or the defaults loaded.
     pub fit: bool,
@@ -677,19 +678,19 @@ impl ModelRefitSince {
     pub fn latest(ledger: &EventLedger) -> Option<ModelRefitSince> {
         let fits = ledger.model_fits.iter().map(|entry| ModelRefitSince {
             event_id: entry.event_id.clone(),
-            seq: entry.seq,
+            place: entry.place,
             time_ms: entry.time_ms,
             fit: entry.payload.source == EventModelSource::Fit,
             data_cutoff_ms: entry.payload.data_cutoff_ms,
         });
         let kept = ledger.model_fits_kept.iter().map(|entry| ModelRefitSince {
             event_id: entry.event_id.clone(),
-            seq: entry.seq,
+            place: entry.place,
             time_ms: entry.time_ms,
             fit: true,
             data_cutoff_ms: Some(entry.payload.data_cutoff_ms),
         });
-        fits.chain(kept).max_by_key(|since| since.seq)
+        fits.chain(kept).max_by_key(|since| since.place)
     }
 }
 

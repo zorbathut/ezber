@@ -1456,7 +1456,7 @@ fn card_real(
         .enumerate()
         .map(|(index, &(time_ms, grade))| HistoryEzberReview {
             review_id: format!("{card_id}-{index}"),
-            seq: index as i64,
+            place: index as i64,
             time_ms,
             response: HistoryResponse::Graded(grade),
             guessed: false,

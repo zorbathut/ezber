@@ -549,9 +549,10 @@ fn merged_anki_and_ezber_histories_match_the_rule_applied_by_hand() {
     ];
     let ezber: Vec<HistoryEzberReview> = answered
         .iter()
+        // A store's own log with no clock stepping back folds in `seq` order: each event's place is its `seq` less one.
         .map(|(review_id, seq, time_ms, response)| HistoryEzberReview {
             review_id: review_id.clone(),
-            seq: *seq,
+            place: *seq - 1,
             time_ms: *time_ms,
             response: *response,
             guessed: false,
@@ -559,7 +560,7 @@ fn merged_anki_and_ezber_histories_match_the_rule_applied_by_hand() {
         .collect();
     let corrections = [HistoryCorrection {
         review_id: answered[0].0.clone(),
-        seq: correction.seq,
+        place: correction.seq - 1,
         grade: Some(Grade::Easy),
         guessed: None,
     }];

@@ -62,7 +62,7 @@ fn ezber(review_id: &str, time_ms: i64, grade: Grade) -> HistoryEzberReview {
 fn ezber_at(review_id: &str, seq: i64, time_ms: i64, grade: Grade) -> HistoryEzberReview {
     HistoryEzberReview {
         review_id: review_id.to_string(),
-        seq,
+        place: seq,
         time_ms,
         response: HistoryResponse::Graded(grade),
         guessed: false,
@@ -444,7 +444,7 @@ fn a_stuck_press_counts_as_again() {
         &[learn(0)],
         &[HistoryEzberReview {
             review_id: "a".to_string(),
-            seq: 0,
+            place: 0,
             time_ms: DAY_MS,
             response: HistoryResponse::Stuck,
             guessed: false,
@@ -458,7 +458,7 @@ fn a_stuck_press_counts_as_again() {
 fn correction(review_id: &str, seq: i64, grade: Grade) -> HistoryCorrection {
     HistoryCorrection {
         review_id: review_id.to_string(),
-        seq,
+        place: seq,
         grade: Some(grade),
         guessed: None,
     }
@@ -520,7 +520,7 @@ fn ezber_entries_sharing_a_place_in_the_log_are_refused() {
             &[ezber_at("a", 4, 0, Grade::Good)],
             &[correction("a", 4, Grade::Hard)]
         ),
-        Err(HistoryError::EzberSeqDuplicate { seq: 4 })
+        Err(HistoryError::EzberPlaceDuplicate { place: 4 })
     ));
 }
 
@@ -530,7 +530,7 @@ fn a_correction_can_grade_a_stuck_press() {
         &[],
         &[HistoryEzberReview {
             review_id: "a".to_string(),
-            seq: 0,
+            place: 0,
             time_ms: 0,
             response: HistoryResponse::Stuck,
             guessed: false,
@@ -745,7 +745,7 @@ fn stuck(review_id: &str, time_ms: i64) -> HistoryEzberReview {
 fn mark(review_id: &str, seq: i64, guessed: bool) -> HistoryCorrection {
     HistoryCorrection {
         review_id: review_id.to_string(),
-        seq,
+        place: seq,
         grade: None,
         guessed: Some(guessed),
     }
@@ -965,7 +965,7 @@ fn a_failure_since_a_lapse_is_the_latest_until_the_card_is_recalled() {
         ),
         Some(HistoryFailure {
             time_ms: gap,
-            seq: 7
+            place: 7
         })
     );
     // Failed again soon after (no lapse of its own, being within the gap): still not recalled since the lapse, so the latest failure.
@@ -983,7 +983,7 @@ fn a_failure_since_a_lapse_is_the_latest_until_the_card_is_recalled() {
         ),
         Some(HistoryFailure {
             time_ms: gap + 10 * MINUTE_MS,
-            seq: 8
+            place: 8
         })
     );
     let stuck_again = stuck("c", gap + 10 * MINUTE_MS);
@@ -1080,12 +1080,12 @@ fn a_failure_since_a_lapse_is_the_latest_until_the_card_is_recalled() {
         ),
         Some(HistoryFailure {
             time_ms: gap,
-            seq: gap
+            place: gap
         })
     );
     let correction = |grade| HistoryCorrection {
         review_id: "b".to_string(),
-        seq: 20,
+        place: 20,
         grade: Some(grade),
         guessed: None,
     };
@@ -1115,13 +1115,13 @@ fn a_failure_since_a_lapse_is_the_latest_until_the_card_is_recalled() {
         ),
         Some(HistoryFailure {
             time_ms: gap,
-            seq: 7
+            place: 7
         })
     );
     // A correction of the confirmation to a failure puts the card back in its first day, where a failure is learning: no lapse.
     let unrecalled = HistoryCorrection {
         review_id: "a".to_string(),
-        seq: 20,
+        place: 20,
         grade: Some(Grade::Again),
         guessed: None,
     };

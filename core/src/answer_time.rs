@@ -103,7 +103,7 @@ impl AnswerTimes {
         }
         times.anki_recalled.sort_unstable();
         times.anki_not_recalled.sort_unstable();
-        // Reviews and corrections in log order, so that the latest correction wins.
+        // Reviews and corrections in fold order, so that the latest correction wins.
         enum Step<'a> {
             Review(&'a LedgerEntry<EventReview>),
             Correction(&'a LedgerEntry<EventReviewCorrection>),
@@ -111,15 +111,15 @@ impl AnswerTimes {
         let mut steps: Vec<(i64, Step)> = ledger
             .reviews
             .iter()
-            .map(|entry| (entry.seq, Step::Review(entry)))
+            .map(|entry| (entry.place, Step::Review(entry)))
             .chain(
                 ledger
                     .corrections
                     .iter()
-                    .map(|entry| (entry.seq, Step::Correction(entry))),
+                    .map(|entry| (entry.place, Step::Correction(entry))),
             )
             .collect();
-        steps.sort_by_key(|(seq, _)| *seq);
+        steps.sort_by_key(|(place, _)| *place);
         for (_, step) in steps {
             match step {
                 Step::Review(entry) => times.review_add(entry),
@@ -137,11 +137,12 @@ impl AnswerTimes {
         // A history that cannot be built leaves its reviews' phases unknown, so none counts; an eligible card's is reported among the excluded cards.
         let past: BTreeSet<String> = match inputs.history(card_id) {
             Ok(history) => {
-                let seqs: BTreeSet<i64> = history.ezber_past_first_day().iter().copied().collect();
+                let places: BTreeSet<i64> =
+                    history.ezber_past_first_day().iter().copied().collect();
                 inputs
                     .reviews
                     .iter()
-                    .filter(|review| seqs.contains(&review.seq))
+                    .filter(|review| places.contains(&review.place))
                     .map(|review| review.review_id.clone())
                     .collect()
             }

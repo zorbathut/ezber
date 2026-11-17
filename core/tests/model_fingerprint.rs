@@ -24,7 +24,7 @@ fn instance(entries: &[(i64, Grade)]) -> HistoryInstance {
         .enumerate()
         .map(|(index, &(time_ms, grade))| HistoryEzberReview {
             review_id: format!("r{index}"),
-            seq: index as i64,
+            place: index as i64,
             time_ms,
             response: HistoryResponse::Graded(grade),
             guessed: false,
