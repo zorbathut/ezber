@@ -4,6 +4,7 @@ use ezber_core::ErrorUser;
 use ezber_core::anki_index::RevlogClassification;
 use ezber_core::anki_index::{AnkiIndex, IndexRebuildReason};
 use ezber_core::anki_snapshot::snapshot_path;
+use ezber_core::efficiency::EfficiencyStored;
 use ezber_core::event::{EventBody, EventImport};
 use ezber_core::store::{Store, StoreOpenMode, StorePaths};
 use ezber_core::store_event::event_export_jsonl;
@@ -260,9 +261,10 @@ fn index_rebuild_reports_an_import_whose_recorded_counts_disagree() {
             rusqlite::params![first.event.time_ms + 1, wrong.to_string()],
         )
         .unwrap();
+    // The index then lags the log by that import, which it applies on opening.
     let mut store = store_open(&scene.data);
     let inconsistencies = store.index_inconsistencies().unwrap();
-    assert_eq!(store.index_rebuilt(), Some(&IndexRebuildReason::Imports));
+    assert_eq!(store.index_rebuilt(), None);
     assert_eq!(inconsistencies.len(), 1);
     assert_eq!(inconsistencies[0].seq, 2);
     assert_eq!(
@@ -415,22 +417,94 @@ fn index_fresh_index_is_reused() {
     assert_eq!(store.index_rebuilt(), None);
 }
 
+/// A table as the index stores it, made up: the index keeps whatever it is given.
+fn efficiency_planted() -> EfficiencyStored {
+    EfficiencyStored {
+        key: "test-key".to_string(),
+        entries: "test-entries".to_string(),
+    }
+}
+
 #[test]
-fn index_missing_an_import_is_rebuilt() {
+fn index_missing_the_latest_imports_applies_them() {
     let scene = Scene::new();
     let mut store = store_open(&scene.data);
     store.anki_import(&scene.collection).unwrap();
+    store
+        .index()
+        .unwrap()
+        .efficiency_table_write(&efficiency_planted())
+        .unwrap();
     drop(store);
     let index_path = StorePaths::new(&scene.data).index;
     let stale = scene.root.path().join("stale-index.db");
     std::fs::copy(&index_path, &stale).unwrap();
-    let mut store = store_open(&scene.data);
+    // Another random seed, so that the event ids drawn differ from the first opening's; a clock a day on.
+    let mut store =
+        support::store_open_at(&scene.data, support::FAKE_CLOCK_START_MS + 86_400_000, 2);
+    store.anki_import(&scene.collection).unwrap();
     store.anki_import(&scene.collection).unwrap();
     let before = answers(store.index().unwrap());
+    let imports = store.index().unwrap().imports().unwrap();
     drop(store);
-    // An index that has not seen the latest import, as after a crash between appending the event and committing the index.
+    // An index that has not seen the latest imports, as after a crash between appending an event and committing the index, or after imports arrived from another store.
     std::fs::copy(&stale, &index_path).unwrap();
     let mut store = store_open(&scene.data);
     assert_eq!(answers(store.index().unwrap()), before);
+    assert_eq!(store.index().unwrap().imports().unwrap(), imports);
+    assert_eq!(
+        store.index_rebuilt(),
+        None,
+        "brought up to date, not rebuilt"
+    );
+    assert_eq!(
+        store.index().unwrap().efficiency_table_read().unwrap(),
+        Some(efficiency_planted())
+    );
+}
+
+#[test]
+fn index_whose_imports_are_not_a_start_of_the_log_s_is_rebuilt_keeping_its_efficiency_table() {
+    let scene = Scene::new();
+    let mut store = store_open(&scene.data);
+    let first = store.anki_import(&scene.collection).unwrap();
+    let second = store.anki_import(&scene.collection).unwrap();
+    store
+        .index()
+        .unwrap()
+        .efficiency_table_write(&efficiency_planted())
+        .unwrap();
+    drop(store);
+    // An import from another store stamped between the two: the fold puts it second, where the index applied this store's second import.
+    Connection::open(StorePaths::new(&scene.data).log)
+        .unwrap()
+        .execute(
+            "INSERT INTO event (event_id, device_id, format_version, time_ms, utc_offset_minutes, kind, payload) VALUES ('foreign', 'other', 1, ?1, 0, 'import', ?2)",
+            rusqlite::params![first.event.time_ms, first.event.payload],
+        )
+        .unwrap();
+    assert!(first.event.time_ms < second.event.time_ms);
+    let mut store = store_open(&scene.data);
+    let imports: Vec<String> = store
+        .index()
+        .unwrap()
+        .imports()
+        .unwrap()
+        .into_iter()
+        .map(|import| import.event_id)
+        .collect();
     assert_eq!(store.index_rebuilt(), Some(&IndexRebuildReason::Imports));
+    assert_eq!(
+        imports,
+        [
+            first.event.event_id.as_str(),
+            "foreign",
+            second.event.event_id.as_str()
+        ]
+    );
+    assert_eq!(
+        store.index().unwrap().efficiency_table_read().unwrap(),
+        Some(efficiency_planted()),
+        "the table depends on no import"
+    );
 }

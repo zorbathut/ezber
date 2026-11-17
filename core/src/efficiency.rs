@@ -522,7 +522,7 @@ struct EfficiencyStoredEntry {
 /// Why there is no table for a key.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EfficiencyNotReady {
-    /// None has been built (or the index was rebuilt since).
+    /// None has been built (or the index was rebuilt since, missing, unreadable or of another version).
     Absent,
     /// The one there was built for another key: the parts that differ, in field order of their names.
     Stale { changes: Vec<EfficiencyKeyPart> },

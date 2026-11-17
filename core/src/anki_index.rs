@@ -1,10 +1,10 @@
 //! The index (`index.db`): a cache derived from the snapshots, for fast queries.
 //!
-//! It is not a persisted format. It can be deleted at any time, and is rebuilt from the snapshots in the order the import events give whenever it is missing, unreadable, built by a different `INDEX_VERSION`, or has not seen exactly the imports the log records. An import updates it with the same step a rebuild repeats per import, so the two agree by construction. Each import's classification as recomputed by that step is kept (`revlog_classifications`), so a rebuild can be checked against the counts the import events recorded (`Store::index_inconsistencies`).
+//! It is not a persisted format. It can be deleted at any time. When it has applied the start of the imports the log records (in fold order), it applies the rest; it is rebuilt from the snapshots in that order whenever it is missing, unreadable, built by a different `INDEX_VERSION`, or has applied imports that are not the start of the log's. An import updates it with the same step a rebuild repeats per import, so the two agree by construction. Each import's classification as recomputed by that step is kept (`revlog_classifications`), so a rebuild can be checked against the counts the import events recorded (`Store::index_inconsistencies`).
 //!
 //! Revlog rows are kept for every id ever seen, each in the latest version seen, with the import at which it was first seen, last changed (ignoring `usn`) and last seen. The current revlog is the rows of the latest snapshot; a row last seen earlier has vanished (undone or deleted in Anki), and is current again if it reappears. Cards, notes, decks and note types are those of the latest snapshot.
 //!
-//! It also caches the efficiency table (`efficiency`), which depends on no import: it is kept across imports, and a rebuild leaves it to be built again.
+//! It also caches the efficiency table (`efficiency`), which depends on no import: it is kept across imports and across a rebuild for the imports; a rebuild of an index that is missing, unreadable or of another version leaves it to be built again.
 //!
 //! Also derived per import: which cards of its snapshot cannot be rendered (and why), how each card's answer stands in its home deck (`anki_render::anki_answer_shares`), and, from its media manifest, which media names stood for which blob, which were missing and which folder entries were skipped; these too are the latest import's. For every card and every deck it has had as its home deck, the import in which it was first seen there and whether Anki had it suspended then.
 
@@ -255,14 +255,14 @@ pub struct AnkiIndex {
 }
 
 impl AnkiIndex {
-    /// Opens the index, rebuilding it from the snapshots unless it is exactly the one `imports` (in fold order) produce. Returns why it was rebuilt, if it was.
+    /// Opens the index for the imports `imports` (in fold order). One rule covers an import made here, one that arrived from another store and an index left behind by a crash: an index that applied the start of `imports` applies the rest; any other is rebuilt from the snapshots, keeping its efficiency table, which depends on no import. Returns why it was rebuilt, if it was.
     pub(crate) fn open(
         paths: &StorePaths,
         imports: &[IndexImport],
     ) -> Result<(AnkiIndex, Option<IndexRebuildReason>), Error> {
-        let reason = match AnkiIndex::open_existing(paths)? {
-            Err(reason) => reason,
-            Ok(index) => {
+        let (reason, efficiency) = match AnkiIndex::open_existing(paths)? {
+            Err(reason) => (reason, None),
+            Ok(mut index) => {
                 let version: Option<i64> = index
                     .connection
                     .query_row(
@@ -272,24 +272,45 @@ impl AnkiIndex {
                     )
                     .optional()?;
                 match version {
-                    None => IndexRebuildReason::Unreadable {
-                        detail: "it records no index version".to_string(),
-                    },
-                    Some(found) if found != INDEX_VERSION => IndexRebuildReason::Version {
-                        found,
-                        expected: INDEX_VERSION,
-                    },
-                    Some(_) => match index.table_missing()? {
-                        Some(table) => IndexRebuildReason::Unreadable {
-                            detail: format!("it has no {table} table"),
+                    None => (
+                        IndexRebuildReason::Unreadable {
+                            detail: "it records no index version".to_string(),
                         },
-                        None if index.imports()? != imports => IndexRebuildReason::Imports,
-                        None => return Ok((index, None)),
+                        None,
+                    ),
+                    Some(found) if found != INDEX_VERSION => (
+                        IndexRebuildReason::Version {
+                            found,
+                            expected: INDEX_VERSION,
+                        },
+                        None,
+                    ),
+                    Some(_) => match index.table_missing()? {
+                        Some(table) => (
+                            IndexRebuildReason::Unreadable {
+                                detail: format!("it has no {table} table"),
+                            },
+                            None,
+                        ),
+                        None => {
+                            let applied = index.imports()?;
+                            if let Some(remaining) = imports.strip_prefix(applied.as_slice()) {
+                                for import in remaining {
+                                    index.apply_rebuilt(paths, import)?;
+                                }
+                                return Ok((index, None));
+                            }
+                            (IndexRebuildReason::Imports, index.efficiency_table_read()?)
+                        }
                     },
                 }
             }
         };
-        Ok((AnkiIndex::rebuild(paths, imports)?, Some(reason)))
+        let index = AnkiIndex::rebuild(paths, imports)?;
+        if let Some(efficiency) = efficiency {
+            index.efficiency_table_write(&efficiency)?;
+        }
+        Ok((index, Some(reason)))
     }
 
     fn open_existing(paths: &StorePaths) -> Result<Result<AnkiIndex, IndexRebuildReason>, Error> {
@@ -345,7 +366,7 @@ impl AnkiIndex {
         Ok(connection)
     }
 
-    /// Builds a fresh index in a temporary file, applying every import in order, and moves it into place. A failure (such as a missing snapshot) leaves any existing index file as it was.
+    /// Builds a fresh index in a temporary file, applying every import in order, and moves it into place. A failure (such as a missing snapshot) leaves any existing index file as it was. The efficiency table is left to the caller.
     fn rebuild(paths: &StorePaths, imports: &[IndexImport]) -> Result<AnkiIndex, Error> {
         let temp = file_temp(paths, "index-", ".db")?.into_temp_path();
         {
@@ -357,10 +378,7 @@ impl AnkiIndex {
             )?;
             let mut index = AnkiIndex { connection };
             for import in imports {
-                let snapshot = snapshot_open(paths, &import.snapshot_sha256)?;
-                let content = snapshot.collection().content()?;
-                let derived = IndexDerived::rebuilt(paths, import, &content)?;
-                index.apply(import, &content, &derived, |_| Ok(()))?;
+                index.apply_rebuilt(paths, import)?;
             }
             index.connection.close().map_err(|(_, error)| error)?;
         }
@@ -368,6 +386,14 @@ impl AnkiIndex {
         Ok(AnkiIndex {
             connection: AnkiIndex::connection_open(&paths.index)?,
         })
+    }
+
+    /// Applies an import recorded in the log from its stored snapshot and manifest, as a rebuild does.
+    fn apply_rebuilt(&mut self, paths: &StorePaths, import: &IndexImport) -> Result<(), Error> {
+        let snapshot = snapshot_open(paths, &import.snapshot_sha256)?;
+        let content = snapshot.collection().content()?;
+        let derived = IndexDerived::rebuilt(paths, import, &content)?;
+        self.apply(import, &content, &derived, |_| Ok(()))
     }
 
     fn position_latest(connection: &Connection) -> Result<i64, Error> {
