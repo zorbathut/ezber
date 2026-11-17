@@ -25,9 +25,15 @@ The following files are part of these instructions; read and follow them:
 - `app/` — the desktop app: `src-tauri/` (Tauri shell over the core) and `src/` (Svelte and TypeScript front end). A development build refuses to start without `EZBER_DATA_DIR`, so it cannot touch real data.
 - Running the app or its self-drive after tests: `cargo test` leaves `target/debug/ezber-app` without its front end, so build them with their own target dir as `app/src-tauri/src/selfdrive.rs` documents (`CARGO_TARGET_DIR=../../target/selfdrive npx tauri build --debug --no-bundle` in `app/`: tauri runs cargo from `app/src-tauri`) and run `target/selfdrive/debug/ezber-app` from the repository root.
 - `scripts/` — shell scripts for the Android build (see "Android" below).
+- `sync/` — `ezber-sync`: one round of sync with a server (`round.rs`), written once against a small remote interface (`remote.rs`), with its HTTP client (`http.rs`), the protocol's types (`protocol.rs`) and a device's settings (`config.rs`).
+- `server/` — `ezber-server`, the sync server: a mailbox numbering events as they arrive and a store of files by name, for one user's devices. `server/README.md` has how to deploy it.
 - `research/` — the Python backtest package, its Rust FSRS driver, and the frozen model parameters used by the forward check.
 - `corpus/` — our own indexes of the reference material: `README.md`, `projects.md` (survey of open-source Anki alternatives and related projects), `data/README.md` (datasets and how to get them), and `papers/<topic>/README.md` (paper summaries, DOIs and which have local copies). These are our writing and are versioned here. The files they describe are not; see below.
 - `inbox/` — drop directory for files to be filed into the reference tree. Ignored by git.
+
+### Sync
+
+DESIGN.md section 18 is the design. The core merges events by id and folds them by time; the files an import names (`core/src/store_file.rs`) travel by kind and name, each checked against its name before it is written, and an import is merged only once its files are here. A device is set up with `ezber-cli sync-setup --data-dir D --server URL --token-file F` (writes `sync.json` beside the store, mode 600; creates the store for a device joining with nothing) and syncs with `ezber-cli sync --data-dir D`. The server takes `https://`, or `http://` only to this machine. Tests run the server on loopback ports only.
 
 Reference material is kept outside this repository, in the sibling directory `../ezber-reference/`. It is not checked in anywhere: it is large, third-party, or private. A checkout on another machine will not have it.
 
