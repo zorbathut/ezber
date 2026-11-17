@@ -12,31 +12,9 @@ use ezber_core::media::{
 };
 use ezber_core::store::{StoreOpenMode, StorePaths};
 use support::{
-    AnkiFixture, FIXTURE_CARD_FILTERED, Scene, dir_names, dir_state, error_user, sha256_hex,
-    store_open, store_open_mode,
+    AnkiFixture, FIXTURE_CARD_FILTERED, MEDIA_HOUSE, Scene, dir_names, dir_state, error_user,
+    sha256_hex, store_open, store_open_mode,
 };
-
-const HOUSE: &[u8] = b"house image bytes";
-
-/// The standard fixture with more media references: a sound on note 1's back, a missing image on note 1's front, and an image in the Basic note type's CSS.
-fn fixture_media() -> AnkiFixture {
-    let mut fixture = AnkiFixture::standard();
-    fixture.notes[0].fields = vec![
-        "kitap <img src=\"gone.png\">".to_string(),
-        "book [sound:kitap.mp3]".to_string(),
-    ];
-    fixture.notetypes[0].css = ".card { background: url(\"paper.jpg\"); }".to_string();
-    fixture
-}
-
-fn scene_media() -> Scene {
-    let scene = Scene::with_fixture(&fixture_media());
-    scene.media_put("house.jpg", HOUSE);
-    scene.media_put("kitap.mp3", b"sound");
-    scene.media_put("paper.jpg", b"paper");
-    scene.media_put("unreferenced.jpg", b"never referenced");
-    scene
-}
 
 fn entry(name: &str, bytes: &[u8]) -> MediaManifestEntry {
     MediaManifestEntry {
@@ -48,7 +26,7 @@ fn entry(name: &str, bytes: &[u8]) -> MediaManifestEntry {
 
 #[test]
 fn media_import_stores_every_file_and_records_the_referenced_and_missing() {
-    let scene = scene_media();
+    let scene = Scene::with_media();
     let source_before = dir_state(&scene.media_dir());
     let mut store = store_open(&scene.data);
     let imported = store.anki_import(&scene.collection).unwrap();
@@ -70,7 +48,7 @@ fn media_import_stores_every_file_and_records_the_referenced_and_missing() {
         MediaManifest {
             format_version: MEDIA_MANIFEST_FORMAT_VERSION,
             media: vec![
-                entry("house.jpg", HOUSE),
+                entry("house.jpg", MEDIA_HOUSE),
                 entry("kitap.mp3", b"sound"),
                 entry("paper.jpg", b"paper"),
                 entry("unreferenced.jpg", b"never referenced"),
@@ -87,7 +65,7 @@ fn media_import_stores_every_file_and_records_the_referenced_and_missing() {
     );
     let paths = StorePaths::new(&scene.data);
     let mut blobs = vec![
-        sha256_hex(HOUSE),
+        sha256_hex(MEDIA_HOUSE),
         sha256_hex(b"sound"),
         sha256_hex(b"paper"),
         sha256_hex(b"never referenced"),
@@ -95,8 +73,8 @@ fn media_import_stores_every_file_and_records_the_referenced_and_missing() {
     blobs.sort();
     assert_eq!(dir_names(&paths.media), blobs);
     assert_eq!(
-        std::fs::read(paths.media.join(sha256_hex(HOUSE))).unwrap(),
-        HOUSE
+        std::fs::read(paths.media.join(sha256_hex(MEDIA_HOUSE))).unwrap(),
+        MEDIA_HOUSE
     );
     assert_eq!(
         summary.media_manifest_sha256.as_deref(),
@@ -112,7 +90,7 @@ fn media_import_stores_every_file_and_records_the_referenced_and_missing() {
 
 #[test]
 fn media_unchanged_is_stored_once_across_imports() {
-    let scene = scene_media();
+    let scene = Scene::with_media();
     let mut store = store_open(&scene.data);
     let first = store.anki_import(&scene.collection).unwrap();
     let paths = StorePaths::new(&scene.data);
@@ -130,7 +108,7 @@ fn media_unchanged_is_stored_once_across_imports() {
 
 #[test]
 fn media_changed_file_under_the_same_name_is_a_new_blob_and_manifest() {
-    let scene = scene_media();
+    let scene = Scene::with_media();
     let mut store = store_open(&scene.data);
     let first = store.anki_import(&scene.collection).unwrap();
     scene.media_put("house.jpg", b"a different house");
@@ -149,19 +127,21 @@ fn media_changed_file_under_the_same_name_is_a_new_blob_and_manifest() {
 
 #[test]
 fn media_blob_of_the_wrong_size_is_replaced() {
-    let scene = scene_media();
+    let scene = Scene::with_media();
     let mut store = store_open(&scene.data);
     store.anki_import(&scene.collection).unwrap();
-    let blob = StorePaths::new(&scene.data).media.join(sha256_hex(HOUSE));
+    let blob = StorePaths::new(&scene.data)
+        .media
+        .join(sha256_hex(MEDIA_HOUSE));
     std::fs::write(&blob, b"truncat").unwrap();
     let again = store.anki_import(&scene.collection).unwrap();
     assert_eq!(again.summary.media_stored_new, Some(1));
-    assert_eq!(std::fs::read(&blob).unwrap(), HOUSE);
+    assert_eq!(std::fs::read(&blob).unwrap(), MEDIA_HOUSE);
 }
 
 #[test]
 fn media_folder_absent_makes_every_name_missing_without_failing() {
-    let scene = Scene::with_fixture(&fixture_media());
+    let scene = Scene::with_fixture(&AnkiFixture::media());
     assert!(!scene.media_dir().exists());
     let mut store = store_open(&scene.data);
     let imported = store.anki_import(&scene.collection).unwrap();
@@ -180,7 +160,7 @@ fn media_folder_absent_makes_every_name_missing_without_failing() {
 
 #[test]
 fn media_folder_that_is_a_file_is_refused() {
-    let scene = Scene::with_fixture(&fixture_media());
+    let scene = Scene::with_fixture(&AnkiFixture::media());
     std::fs::write(scene.media_dir(), b"not a folder").unwrap();
     let mut store = store_open(&scene.data);
     assert!(matches!(
@@ -191,14 +171,14 @@ fn media_folder_that_is_a_file_is_refused() {
 
 #[test]
 fn media_lookup_by_name() {
-    let scene = scene_media();
+    let scene = Scene::with_media();
     let mut store = store_open(&scene.data);
     store.anki_import(&scene.collection).unwrap();
     let path = store
         .media_path("house.jpg")
         .unwrap()
         .expect("house.jpg is stored");
-    assert_eq!(std::fs::read(path).unwrap(), HOUSE);
+    assert_eq!(std::fs::read(path).unwrap(), MEDIA_HOUSE);
     assert_eq!(store.media_path("gone.png").unwrap(), None);
     assert!(
         store.media_path("unreferenced.jpg").unwrap().is_some(),
@@ -208,7 +188,7 @@ fn media_lookup_by_name() {
 
 #[test]
 fn media_symbolic_links_and_other_entries_are_skipped_reported_and_never_followed() {
-    let scene = scene_media();
+    let scene = Scene::with_media();
     let outside = scene.root.path().join("outside.jpg");
     std::fs::write(&outside, b"private file outside the media folder").unwrap();
     std::os::unix::fs::symlink(&outside, scene.media_dir().join("link.jpg")).unwrap();
@@ -251,7 +231,7 @@ fn media_symbolic_links_and_other_entries_are_skipped_reported_and_never_followe
 
 #[test]
 fn media_folder_that_is_a_symbolic_link_is_not_followed() {
-    let scene = scene_media();
+    let scene = Scene::with_media();
     let real = scene.root.path().join("real media");
     std::fs::rename(scene.media_dir(), &real).unwrap();
     std::os::unix::fs::symlink(&real, scene.media_dir()).unwrap();
@@ -274,7 +254,7 @@ fn manifest_sha256(store: &mut ezber_core::store::Store) -> String {
 
 #[test]
 fn media_manifest_round_trips_and_is_checked_against_its_name() {
-    let scene = scene_media();
+    let scene = Scene::with_media();
     let mut store = store_open(&scene.data);
     let imported = store.anki_import(&scene.collection).unwrap();
     let paths = StorePaths::new(&scene.data);
@@ -345,7 +325,7 @@ fn derived(
 
 #[test]
 fn media_and_unsupported_lists_are_rebuilt_from_snapshot_and_manifest() {
-    let scene = scene_media();
+    let scene = Scene::with_media();
     let mut store = store_open(&scene.data);
     store.anki_import(&scene.collection).unwrap();
     let before = derived(&mut store);

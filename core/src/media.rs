@@ -345,9 +345,14 @@ pub fn media_manifest_read(paths: &StorePaths, sha256: &str) -> Result<MediaMani
     if found != sha256 {
         return Err(corrupt(format!("its content hashes to {found}")));
     }
+    media_manifest_parse(&bytes).map_err(corrupt)
+}
+
+/// Reads a manifest's bytes as the reader takes them; what is wrong, otherwise.
+pub(crate) fn media_manifest_parse(bytes: &[u8]) -> Result<MediaManifest, String> {
     let manifest: MediaManifest =
-        serde_json::from_slice(&bytes).map_err(|error| corrupt(error.to_string()))?;
-    manifest.check().map_err(corrupt)?;
+        serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    manifest.check()?;
     Ok(manifest)
 }
 

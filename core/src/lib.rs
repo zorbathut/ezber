@@ -26,6 +26,7 @@ pub mod session;
 pub mod settings;
 pub mod store;
 pub mod store_event;
+pub mod store_file;
 pub mod study;
 pub mod template;
 

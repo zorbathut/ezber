@@ -43,6 +43,7 @@ use crate::store_event::{
     EVENT_SCHEMA, EVENT_SCHEMA_ORIGIN_ADD, EventRecord, EventWire, event_append, event_by_id,
     event_insert_received, event_read_all, event_read_written_after, event_seq_max,
 };
+use crate::store_file::{FileRef, file_name_valid, import_files};
 use crate::{Error, ErrorUser};
 
 /// The format version of `ezber.db` this program writes and the newest it reads. A database with a newer version is refused. Version 2 added `event.origin_seq` (see `store_event::EVENT_SCHEMA`). A store of version 1 is read and written as it is, so that a store that never syncs can still be opened by a build of version 1; it is brought to version 2 by its first merge, after a backup (`log_migrate`).
@@ -246,6 +247,15 @@ pub struct EventsMerged {
     pub marker: Option<EventRecord>,
 }
 
+/// The files a store's events name (`Store::files_needed`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilesNeeded {
+    /// Every import's snapshot and media manifest.
+    pub required: std::collections::BTreeSet<FileRef>,
+    /// The latest import's media manifest; None when there is no import or it has none (it was made before media was imported).
+    pub manifest_latest: Option<String>,
+}
+
 /// An import whose event records a different revlog classification from the one recomputed from its snapshot when the index was built.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IndexInconsistency {
@@ -325,12 +335,7 @@ fn dir_is_empty(dir: &Path) -> Result<bool, Error> {
 
 /// Whether `name` is one this program gives the files of the store's directory `dir_name` (`snapshots`, `media`, …).
 fn file_name_ours(dir_name: &str, name: &str) -> bool {
-    let hash = |text: &str| {
-        text.len() == 64
-            && text
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    };
+    let hash = file_name_valid;
     match dir_name {
         "snapshots" => name.strip_suffix(".anki2.zst").is_some_and(hash),
         "media" => hash(name),
@@ -933,6 +938,20 @@ impl Store {
             self.index = None;
         }
         Ok(EventsMerged { arrived, marker })
+    }
+
+    /// The files the store's events name (`store_file`): what it must hold for every import, and the media manifest of the latest import (in fold order), whose referenced media it wants (`store_file::media_wanted`).
+    pub fn files_needed(&self) -> Result<FilesNeeded, Error> {
+        let imports = self.imports()?;
+        Ok(FilesNeeded {
+            required: imports
+                .iter()
+                .flat_map(|(_, import)| import_files(import))
+                .collect(),
+            manifest_latest: imports
+                .last()
+                .and_then(|(_, import)| import.media_manifest_sha256.clone()),
+        })
     }
 
     /// The import events this version can read, in fold order (`event_ledger::events_fold_order`), the order the index applies them in. Only import events are parsed, so no other event can stop the index; an unreadable import is left out here (its snapshot cannot be known) and reported by the ledger.

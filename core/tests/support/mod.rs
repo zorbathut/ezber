@@ -878,6 +878,34 @@ impl Scene {
     }
 }
 
+/// The bytes of `house.jpg` in `Scene::with_media`.
+pub const MEDIA_HOUSE: &[u8] = b"house image bytes";
+
+impl AnkiFixture {
+    /// The standard fixture with more media references: a sound on note 1's back, a missing image on note 1's front, and an image in the Basic note type's CSS.
+    pub fn media() -> AnkiFixture {
+        let mut fixture = AnkiFixture::standard();
+        fixture.notes[0].fields = vec![
+            "kitap <img src=\"gone.png\">".to_string(),
+            "book [sound:kitap.mp3]".to_string(),
+        ];
+        fixture.notetypes[0].css = ".card { background: url(\"paper.jpg\"); }".to_string();
+        fixture
+    }
+}
+
+impl Scene {
+    /// `AnkiFixture::media` with a media folder holding three of the files it references (`gone.png` is missing) and one no card references, `unreferenced.jpg`.
+    pub fn with_media() -> Scene {
+        let scene = Scene::with_fixture(&AnkiFixture::media());
+        scene.media_put("house.jpg", MEDIA_HOUSE);
+        scene.media_put("kitap.mp3", b"sound");
+        scene.media_put("paper.jpg", b"paper");
+        scene.media_put("unreferenced.jpg", b"never referenced");
+        scene
+    }
+}
+
 /// Cards of `AnkiFixture::review_deck`, all with the Turkish deck as home.
 pub const REVIEW_CARD_LEARNED: i64 = 1_710_000_000_001;
 /// A new card, second in Anki's new-card order.

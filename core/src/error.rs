@@ -145,6 +145,19 @@ pub enum ErrorUser {
         held: String,
         received: String,
     },
+    #[error("{kind} {name} is not one a store can take: {detail}")]
+    FileInvalid {
+        kind: crate::store_file::FileKind,
+        name: String,
+        detail: String,
+    },
+    #[error(
+        "{kind} {path} is missing; this store needs it. Sync with a server that holds it, or copy it from another store's directory"
+    )]
+    StoreFileMissing {
+        kind: crate::store_file::FileKind,
+        path: PathBuf,
+    },
     #[error(
         "the mailbox {mailbox_id} numbered a batch of events in a way no working mailbox does, so nothing was merged: {detail}"
     )]
@@ -191,6 +204,8 @@ impl ErrorUser {
             ErrorUser::GuessStuck { .. } => "guess-stuck",
             ErrorUser::SyncEventConflict { .. } => "sync-event-conflict",
             ErrorUser::SyncMailboxNumbers { .. } => "sync-mailbox-numbers",
+            ErrorUser::FileInvalid { .. } => "file-invalid",
+            ErrorUser::StoreFileMissing { .. } => "store-file-missing",
         }
     }
 }
