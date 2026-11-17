@@ -493,6 +493,9 @@ fn import_run(data: &DataDir, collection: &Path) -> Result<(), Failure> {
     };
     let mut out = String::new();
     import_summary_text(&mut out, &imported.event, &imported.summary, snapshot);
+    if let Some(later) = &imported.not_in_force {
+        out_line!(out, "  {later}");
+    }
     eprintln!("import took {:.2} s", started.elapsed().as_secs_f64());
     stdout_write(&out)
 }
@@ -1154,6 +1157,7 @@ fn handover_run(data: &DataDir, deck: i64) -> Result<(), Failure> {
     let refresh = session.store().ledger()?.handovers.contains_key(&deck);
     let written = session.deck_handover(deck)?;
     refresh_report(&written);
+    not_in_force_write(&written)?;
     let event = written.event;
     let EventBody::DeckHandover(handover) = event.body()? else {
         return Err(Failure::Bug(Error::Internal(
@@ -1182,9 +1186,19 @@ fn settings_run(data: &DataDir, change: &SettingsChange) -> Result<(), Failure> 
         return stdout_write(&format!("settings: {}\n", settings_text(&settings)));
     }
     let mut session = session_open(data, StoreOpenMode::Existing)?;
-    session.settings_set(change)?;
+    let written = session.settings_set(change)?;
+    refresh_report(&written);
+    not_in_force_write(&written)?;
     let settings = session.settings()?;
     stdout_write(&format!("settings now: {}\n", settings_text(&settings)))
+}
+
+/// Says that an event was written but is not in force, and which held event sorts after it, when that is so.
+fn not_in_force_write(written: &SessionWritten) -> Result<(), Failure> {
+    match &written.not_in_force {
+        Some(later) => stdout_write(&format!("event {}: {later}\n", written.event.event_id)),
+        None => Ok(()),
+    }
 }
 
 /// Reports on stderr that an event was written but the session's in-memory state could not follow.
@@ -1236,13 +1250,17 @@ fn model_print(event: &EventRecord) -> Result<(), Failure> {
 fn model_load_run(data: &DataDir, frozen: &Path) -> Result<(), Failure> {
     let mut session = session_open(data, StoreOpenMode::Existing)?;
     let written = session.model_load_frozen(frozen)?;
-    model_print(&written.event)
+    refresh_report(&written);
+    model_print(&written.event)?;
+    not_in_force_write(&written)
 }
 
 fn model_default_run(data: &DataDir) -> Result<(), Failure> {
     let mut session = session_open(data, StoreOpenMode::Existing)?;
     let written = session.model_default()?;
-    model_print(&written.event)
+    refresh_report(&written);
+    model_print(&written.event)?;
+    not_in_force_write(&written)
 }
 
 /// What follows a command that changes the model or the settings: the efficiency table built for those in use (`efficiency_follow`), when there is a model.
@@ -1316,6 +1334,8 @@ fn fit_run(data: &DataDir, seeds: u64) -> Result<(), Failure> {
     if fitted.adopted {
         model_print(&fitted.written.event)?;
     }
+    refresh_report(&fitted.written);
+    not_in_force_write(&fitted.written)?;
     let status = session.status()?;
     let mut out = String::new();
     match &status.model {

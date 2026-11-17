@@ -883,3 +883,86 @@ fn a_local_import_sorting_before_one_held_leaves_the_held_one_latest() {
     exchange_all(&mut mailbox, &mut [&mut a, &mut b], &[]);
     assert_alike(&mut [&mut a, &mut b]);
 }
+
+#[test]
+fn a_change_written_while_a_later_stamped_one_of_its_kind_is_held_says_it_is_not_in_force() {
+    let World {
+        scene,
+        mut mailbox,
+        mut a,
+        mut b,
+    } = world();
+    // The second device, its clock an hour ahead, changes the settings, loads a model, hands the deck over again and imports.
+    b.clock.set(a.clock.peek() + HOUR_MS);
+    let settings = b
+        .session
+        .settings_set(&support::settings_scheduler(Some(0.8), None))
+        .unwrap();
+    let model = b.session.model_default().unwrap();
+    let handover = b.session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
+    let import = b.session.anki_import(&scene.scene.collection).unwrap();
+    for written in [&settings, &model, &handover] {
+        assert_eq!(written.not_in_force, None, "in force where it was written");
+    }
+    assert_eq!(import.not_in_force, None);
+    exchange_all(&mut mailbox, &mut [&mut b, &mut a], &[]);
+    let later = |written: &ezber_core::session::SessionWritten| {
+        written.not_in_force.clone().expect("not in force")
+    };
+    let mine = a
+        .session
+        .settings_set(&support::settings_scheduler(Some(0.9), None))
+        .unwrap();
+    assert_eq!(later(&mine).event_id, settings.event.event_id);
+    assert_eq!(later(&mine).device_id, b.session.store().device_id());
+    assert_eq!(later(&mine).time_ms, settings.event.time_ms);
+    assert!(later(&mine).to_string().contains("not in force"));
+    assert_eq!(a.session.settings().unwrap().recall_threshold, 0.8);
+    let mine = a.session.model_load_frozen(&scene.frozen).unwrap();
+    assert_eq!(later(&mine).event_id, model.event.event_id);
+    let mine = a.session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
+    assert_eq!(later(&mine).event_id, handover.event.event_id);
+    let mine = a.session.anki_import(&scene.scene.collection).unwrap();
+    assert_eq!(mine.not_in_force.unwrap().event_id, import.event.event_id);
+}
+
+#[test]
+fn the_automatic_refit_rule_is_satisfied_by_one_fit_while_a_later_stamped_model_load_is_held() {
+    let World {
+        mut mailbox,
+        mut a,
+        mut b,
+        scene: _scene,
+    } = world_of(&AnkiFixture::trainable());
+    b.clock.set(a.clock.peek() + HOUR_MS);
+    b.session.model_default().unwrap();
+    exchange_all(&mut mailbox, &mut [&mut b, &mut a], &[]);
+    let mut fits = 0;
+    for _ in 0..5 {
+        if !a.session.model_refit().unwrap().due.is_due() {
+            continue;
+        }
+        let job = a
+            .session
+            .model_fit_job(
+                &[1, 2],
+                ezber_core::model_source::ModelFitRequest::Automatic,
+            )
+            .unwrap();
+        let run = job
+            .run_with(std::num::NonZeroUsize::new(2).unwrap(), |_, seed| {
+                let mut parameters = ezber_core::model::MODEL_DEFAULT_PARAMETERS.to_vec();
+                parameters[0] *= 1.3 + seed as f32 / 10.0;
+                Ok(ezber_core::model::ModelFit {
+                    parameters,
+                    fallback: ezber_core::model::ModelFallback::None,
+                })
+            })
+            .unwrap();
+        a.session.model_fit_store(run).unwrap();
+        fits += 1;
+    }
+    assert_eq!(fits, 1, "one fit, and then the rule is satisfied");
+    let refit = a.session.model_refit().unwrap();
+    assert!(refit.since.unwrap().fit);
+}

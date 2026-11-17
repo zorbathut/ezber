@@ -104,6 +104,36 @@ impl EventOrder {
     }
 }
 
+/// An event that sorts after one just written of the same kind, stamped later by its writer's clock than this store's clock said: the one written is recorded but not in force while it is held.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventLater {
+    pub event_id: String,
+    pub device_id: String,
+    pub time_ms: i64,
+}
+
+impl std::fmt::Display for EventLater {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "written, not in force: event {} of device {}, stamped {} (ms since the epoch), sorts later",
+            self.event_id, self.device_id, self.time_ms
+        )
+    }
+}
+
+/// The last of `entries` (one kind, in fold order) when it is not `event_id`.
+pub(crate) fn event_later<P>(entries: &[LedgerEntry<P>], event_id: &str) -> Option<EventLater> {
+    entries
+        .last()
+        .filter(|last| last.event_id != event_id)
+        .map(|last| EventLater {
+            event_id: last.event_id.clone(),
+            device_id: last.device_id.clone(),
+            time_ms: last.time_ms,
+        })
+}
+
 /// An event of a known kind whose payload this version cannot read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LedgerUnreadable {

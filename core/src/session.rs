@@ -49,7 +49,9 @@ use crate::event::{
     EventSchedulerNewCard, EventSchedulerOfferedCounts, EventSchedulerPick, EventSchedulerReason,
     EventSchedulerRecord, card_id_anki, card_id_anki_parse,
 };
-use crate::event_ledger::{EventLedger, EventOrder, LedgerEntry, LedgerUnreadable};
+use crate::event_ledger::{
+    EventLater, EventLedger, EventOrder, LedgerEntry, LedgerUnreadable, event_later,
+};
 use crate::guessable::{GuessableRule, GuessableShare, guessable_first_sight, guessable_kind};
 use crate::history::{Grade, HistoryInForce, HistoryInstance, HistoryLearning};
 use crate::indicator::{
@@ -1270,6 +1272,8 @@ struct Showing {
 pub struct SessionWritten {
     pub event: EventRecord,
     pub refresh_problem: Option<String>,
+    /// For a settings event, a model, a fit or a handover: the event of its kind (of that deck, for a handover) that sorts after it, when one is held, so that it is not in force (`EventLater`).
+    pub not_in_force: Option<EventLater>,
 }
 
 /// A fit made: what was written, every seed's fit, the model in use it was weighed against, and the cards whose history could not be used and were left out of it.
@@ -1636,8 +1640,12 @@ pub struct SessionModelRefit {
 }
 
 /// The refit rule over `ledger` and the cards' history inputs.
-fn model_refit_of(ledger: &EventLedger, inputs: &BTreeMap<i64, CardInputs>) -> SessionModelRefit {
-    let since = ModelRefitSince::latest(ledger);
+fn model_refit_of(
+    ledger: &EventLedger,
+    inputs: &BTreeMap<i64, CardInputs>,
+    device_id: &str,
+) -> SessionModelRefit {
+    let since = ModelRefitSince::latest(ledger, device_id);
     let (instances, _) = fit_instances(inputs);
     let (_, items) = model_fit_items(&instances);
     let reviews_since = reviews_after(
@@ -1817,13 +1825,25 @@ impl Session {
         ))
     }
 
-    /// Appends an event that changes what the live state is built from, and drops the live state.
-    fn append_rebuilding<P: EventPayload>(&mut self, payload: &P) -> Result<SessionWritten, Error> {
+    /// Appends an event that changes what the live state is built from, and drops the live state; `in_force_among` picks, from the ledger, the events of its kind that the latest of is in force. The log is read again to tell (the next live state reads the same ledger); if it cannot be, the event stands and the reading's failure is the refresh problem.
+    fn append_rebuilding<P: EventPayload>(
+        &mut self,
+        payload: &P,
+        in_force_among: impl Fn(&EventLedger, &str) -> Option<EventLater>,
+    ) -> Result<SessionWritten, Error> {
         let (event, _) = self.store.event_append(payload)?;
         self.live = None;
+        let (not_in_force, refresh_problem) = match self.store.ledger() {
+            Ok(ledger) => (in_force_among(&ledger, &event.event_id), None),
+            Err(error) => (
+                None,
+                Some(format!("the log could not be read again: {error}")),
+            ),
+        };
         Ok(SessionWritten {
             event,
-            refresh_problem: None,
+            refresh_problem,
+            not_in_force,
         })
     }
 
@@ -1882,7 +1902,9 @@ impl Session {
     /// Hands a deck of the latest import over to Ezber, or, for a deck already handed over, refreshes which of its cards Anki has suspended.
     pub fn deck_handover(&mut self, deck_id: i64) -> Result<SessionWritten, Error> {
         let event = deck_handover_event(self.store.index()?, deck_id)?;
-        self.append_rebuilding(&event)
+        self.append_rebuilding(&event, |ledger, event_id| {
+            event_later(ledger.handovers.get(&deck_id)?, event_id)
+        })
     }
 
     pub fn settings(&mut self) -> Result<Settings, Error> {
@@ -1901,13 +1923,17 @@ impl Session {
         settings
             .write_check()
             .map_err(|detail| ErrorUser::SettingsInvalid { detail })?;
-        self.append_rebuilding(&settings.event())
+        self.append_rebuilding(&settings.event(), |ledger, event_id| {
+            event_later(&ledger.settings, event_id)
+        })
     }
 
     /// Makes condition C4 of a research frozen file the model in use.
     pub fn model_load_frozen(&mut self, path: &Path) -> Result<SessionWritten, Error> {
         let event = model_frozen_event(path)?;
-        self.append_rebuilding(&event)
+        self.append_rebuilding(&event, |ledger, event_id| {
+            event_later(&ledger.model_fits, event_id)
+        })
     }
 
     /// Fits the model to every usable card history (Anki's and Ezber's) with each of `seeds`, on up to `threads` threads, and makes the best fit the model in use unless the model in use does as well on the same reviews (see `model_source::model_fit_decide`); that outcome is recorded too. Refused, writing nothing, when every seed falls back to the library's defaults (`ErrorUser::FitFallback`). A fit asked for: `model_fit_job`, `SessionFitJob::run` and `model_fit_store` in one call.
@@ -1985,8 +2011,18 @@ impl Session {
             ));
         }
         let (written, adopted) = match &run.decided.event {
-            ModelFitEvent::Adopted(event) => (self.append_rebuilding(event)?, true),
-            ModelFitEvent::Kept(event) => (self.append_rebuilding(event)?, false),
+            ModelFitEvent::Adopted(event) => (
+                self.append_rebuilding(event, |ledger, event_id| {
+                    event_later(&ledger.model_fits, event_id)
+                })?,
+                true,
+            ),
+            ModelFitEvent::Kept(event) => (
+                self.append_rebuilding(event, |ledger, event_id| {
+                    event_later(&ledger.model_fits_kept, event_id)
+                })?,
+                false,
+            ),
         };
         Ok(SessionFitStored::Written(Box::new(SessionFitted {
             written,
@@ -2003,12 +2039,18 @@ impl Session {
     /// Where the model stands against the rule for fitting it automatically (`model_source::model_refit_due`), with what the rule read.
     pub fn model_refit(&mut self) -> Result<SessionModelRefit, Error> {
         let collected = collection_inputs(&mut self.store)?;
-        Ok(model_refit_of(&collected.ledger, &collected.inputs.cards))
+        Ok(model_refit_of(
+            &collected.ledger,
+            &collected.inputs.cards,
+            self.store.device_id(),
+        ))
     }
 
     /// Makes the library's default FSRS-7 parameters the model in use, for a collection with too little data to fit.
     pub fn model_default(&mut self) -> Result<SessionWritten, Error> {
-        self.append_rebuilding(&model_default_event())
+        self.append_rebuilding(&model_default_event(), |ledger, event_id| {
+            event_later(&ledger.model_fits, event_id)
+        })
     }
 
     // The efficiency table.
@@ -2296,7 +2338,7 @@ impl Session {
                 .sum(),
             events_unknown: ledger.unknown,
             events_unreadable: ledger.unreadable.clone(),
-            refit: model_refit_of(ledger, &collected.inputs.cards),
+            refit: model_refit_of(ledger, &collected.inputs.cards, self.store.device_id()),
             conflicts: collected.conflicts,
             efficiency,
         })
@@ -2576,6 +2618,7 @@ impl Session {
         Ok(SessionWritten {
             event,
             refresh_problem,
+            not_in_force: None,
         })
     }
 
@@ -2770,6 +2813,7 @@ impl Session {
         Ok(Some(SessionWritten {
             event,
             refresh_problem,
+            not_in_force: None,
         }))
     }
 
@@ -2843,6 +2887,7 @@ impl Session {
         Ok(SessionWritten {
             event,
             refresh_problem,
+            not_in_force: None,
         })
     }
 }

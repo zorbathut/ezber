@@ -661,12 +661,15 @@ pub(crate) fn model_default_event() -> EventModelFit {
     }
 }
 
-/// The latest fit attempt or model load in the log: the `model-fit` (of any source) or `model-fit-kept` event latest in it in fold order. The refit rule counts what it has not seen from there.
+/// The latest fit attempt or model load in the log: the `model-fit` (of any source) or `model-fit-kept` event latest in it in fold order, unless this device has attempted a fit since that event arrived here, when it is the latest such attempt. The refit rule counts what it has not seen from there. Without that exception a load from another device stamped later than this device's clock would stay the latest for as long as the clocks disagree, and every fit attempted meanwhile would leave the refit due.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelRefitSince {
     pub event_id: String,
     /// Its place in the fold.
     pub place: i64,
+    /// Where it arrived in this store's log, and who wrote it.
+    pub seq: i64,
+    pub device_id: String,
     pub time_ms: i64,
     /// Whether it was a fit attempt (a fit adopted or kept), not a frozen file or the defaults loaded.
     pub fit: bool,
@@ -675,10 +678,13 @@ pub struct ModelRefitSince {
 }
 
 impl ModelRefitSince {
-    pub fn latest(ledger: &EventLedger) -> Option<ModelRefitSince> {
+    /// `device_id` is this store's.
+    pub fn latest(ledger: &EventLedger, device_id: &str) -> Option<ModelRefitSince> {
         let fits = ledger.model_fits.iter().map(|entry| ModelRefitSince {
             event_id: entry.event_id.clone(),
             place: entry.place,
+            seq: entry.seq,
+            device_id: entry.device_id.clone(),
             time_ms: entry.time_ms,
             fit: entry.payload.source == EventModelSource::Fit,
             data_cutoff_ms: entry.payload.data_cutoff_ms,
@@ -686,11 +692,19 @@ impl ModelRefitSince {
         let kept = ledger.model_fits_kept.iter().map(|entry| ModelRefitSince {
             event_id: entry.event_id.clone(),
             place: entry.place,
+            seq: entry.seq,
+            device_id: entry.device_id.clone(),
             time_ms: entry.time_ms,
             fit: true,
             data_cutoff_ms: Some(entry.payload.data_cutoff_ms),
         });
-        fits.chain(kept).max_by_key(|since| since.place)
+        let all: Vec<ModelRefitSince> = fits.chain(kept).collect();
+        let latest = all.iter().max_by_key(|since| since.place)?;
+        let own_since = all
+            .iter()
+            .filter(|since| since.fit && since.device_id == device_id && since.seq > latest.seq)
+            .max_by_key(|since| since.seq);
+        Some(own_since.unwrap_or(latest).clone())
     }
 }
 

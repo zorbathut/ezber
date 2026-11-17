@@ -37,7 +37,7 @@ use crate::error::io_error;
 use crate::event::{
     EventBody, EventClient, EventExtra, EventImport, EventPayload, EventSyncMerged,
 };
-use crate::event_ledger::{EventLedger, events_fold_order};
+use crate::event_ledger::{EventLater, EventLedger, events_fold_order};
 use crate::media::{MediaImported, media_blob_path, media_dir_of, media_import};
 use crate::store_event::{
     EVENT_SCHEMA, EVENT_SCHEMA_ORIGIN_ADD, EventRecord, EventWire, event_append, event_by_id,
@@ -200,6 +200,8 @@ pub struct StoreOpened {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnkiImported {
     pub event: EventRecord,
+    /// The import that sorts after this one, when one is held (`event_ledger::EventLater`): the latest import, which the index and the session use, is that one.
+    pub not_in_force: Option<EventLater>,
     pub summary: EventImport,
     pub snapshot: SnapshotStored,
     pub media: MediaImported,
@@ -1035,12 +1037,25 @@ impl Store {
         // The index applied the import last; if the fold puts another import after it (one from another device whose clock was ahead), the index is opened again on next use, and rebuilt in the fold's order. The import is recorded, so this cannot fail it: a log that cannot be read again drops the index too, and the next use that opens it reports why.
         let last = self
             .imports()
-            .map(|imports| imports.last().map(|(last, _)| last.event_id.clone()));
-        if !matches!(&last, Ok(Some(last)) if *last == event.event_id) {
-            self.index = None;
-        }
+            .map(|imports| imports.last().map(|(last, _)| last.clone()));
+        let not_in_force = match &last {
+            Ok(Some(last)) if last.event_id == event.event_id => None,
+            Ok(Some(last)) => {
+                self.index = None;
+                Some(EventLater {
+                    event_id: last.event_id.clone(),
+                    device_id: last.device_id.clone(),
+                    time_ms: last.time_ms,
+                })
+            }
+            _ => {
+                self.index = None;
+                None
+            }
+        };
         Ok(AnkiImported {
             event,
+            not_in_force,
             summary,
             snapshot,
             media,

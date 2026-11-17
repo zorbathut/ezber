@@ -104,6 +104,7 @@ fn grade(rating: u8) -> Result<Grade, ErrorReport> {
 /// An appended event as the front end sees it, after counting it towards the next backup.
 fn written(locked: &mut AppSession, written: SessionWritten) -> EventWritten {
     let mut warnings: Vec<String> = written.refresh_problem.into_iter().collect();
+    warnings.extend(written.not_in_force.map(|later| later.to_string()));
     warnings.extend(locked.written_count());
     EventWritten {
         event_id: written.event.event_id,
@@ -943,7 +944,12 @@ pub fn import_run(state: &AppState, request: ImportRunRequest) -> Result<ImportR
     let prepared = anki_import_prepare(state.paths(), Path::new(&request.collection_path))?;
     let mut locked = state.lock()?;
     let imported = locked.session.anki_import_commit(prepared)?;
-    let mut warnings: Vec<String> = locked.written_count().into_iter().collect();
+    let mut warnings: Vec<String> = imported
+        .not_in_force
+        .iter()
+        .map(|later| later.to_string())
+        .collect();
+    warnings.extend(locked.written_count());
     match locked.session.media_resolver() {
         Ok(resolver) => state.media_resolver_set(resolver),
         Err(error) => warnings.push(format!("the import was recorded, but its media cannot be served until the app restarts: {error}")),
