@@ -14,16 +14,17 @@ use ezber_core::store_file::{
     FileKind, FileRef, file_read, file_write, files_held, files_required, media_wanted,
 };
 
+use crate::protocol::PROTOCOL_EVENTS_BODY_MAX;
 use crate::remote::{SyncError, SyncRemote};
 
 /// How far the server's clock and this device's may differ before a round warns: further apart than a phone's clock drifts between network time checks, near enough that the order of reviews made minutes apart on two devices is still right. **[guess]**
 pub const SYNC_CLOCK_SKEW_WARN_MS: i64 = 2 * 60_000;
 
-/// How many events a round sends or asks for at once.
+/// How many events a round sends or asks for at once; a server gives at most `PROTOCOL_EVENTS_LIMIT_MAX`.
 const SYNC_EVENTS_PAGE: usize = 500;
 
-/// The most payload text a round sends at once, well under the largest request a server takes (`ezber-server`'s events body limit, 32 MiB), so that a page of unusually large events still fits.
-const SYNC_EVENTS_PAGE_BYTES: usize = 8 << 20;
+/// The most payload text a round sends at once: a quarter of the largest request a server takes, leaving room for the rest of each event and for escaping, so that a page of unusually large events still fits.
+const SYNC_EVENTS_PAGE_BYTES: usize = PROTOCOL_EVENTS_BODY_MAX / 4;
 
 /// The session, for the round's short local steps. The command line holds the session throughout; an app holding it behind a lock takes the lock for each step, so that reviewing goes on while the round waits on the server.
 pub trait SyncLocal {

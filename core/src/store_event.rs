@@ -7,7 +7,7 @@
 use std::io::Write;
 
 use rusqlite::Connection;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use crate::env::Moment;
@@ -111,8 +111,9 @@ pub(crate) fn event_append<P: EventPayload>(
     })
 }
 
-/// An event as it travels between stores: every column but where it arrived in a store's log, with `number`, its writer's `seq` for it (`EventRecord::origin_seq` for an event received, `seq` for one written here), which every store gives it alike.
-#[derive(Clone, Debug, PartialEq)]
+/// An event as it travels between stores: every column but where it arrived in a store's log, with `number`, its writer's `seq` for it (`EventRecord::origin_seq` for an event received, `seq` for one written here), which every store gives it alike. As JSON, its fields by name, `payload` a string holding the stored text exactly, never parsed or written again.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EventWire {
     pub number: i64,
     pub event_id: String,
