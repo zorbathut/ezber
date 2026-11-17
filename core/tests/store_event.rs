@@ -282,7 +282,7 @@ fn event_ids_are_unique_and_rows_carry_writer_identity() {
         assert_eq!(event.device_id, store.device_id());
         assert_eq!(
             event.format_version,
-            ezber_core::store::STORE_FORMAT_VERSION
+            ezber_core::store_event::EVENT_FORMAT_VERSION
         );
         assert_eq!(
             event.utc_offset_minutes,
@@ -291,4 +291,22 @@ fn event_ids_are_unique_and_rows_carry_writer_identity() {
     }
     assert!(events[0].seq < events[1].seq);
     assert!(events[0].time_ms < events[1].time_ms);
+}
+
+#[test]
+fn event_export_states_an_origin_only_for_an_event_received_from_another_store() {
+    let scene = scene_with_one_import();
+    let store = store_open(&scene.data);
+    let own = store.events().unwrap().remove(0);
+    let received = EventRecord {
+        origin_seq: Some(41),
+        ..own.clone()
+    };
+    let lines = export(&[own, received]);
+    let lines: Vec<serde_json::Value> = lines
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(lines[0].get("origin_seq").is_none(), "{}", lines[0]);
+    assert_eq!(lines[1]["origin_seq"], 41);
 }

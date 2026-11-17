@@ -20,6 +20,7 @@ fn record(seq: i64, kind: &str, time_ms: i64, payload: Value) -> EventRecord {
         utc_offset_minutes: 0,
         kind: kind.to_string(),
         payload: payload.to_string(),
+        origin_seq: None,
     }
 }
 

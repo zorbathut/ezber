@@ -37,11 +37,13 @@ use crate::error::io_error;
 use crate::event::{EventBody, EventClient, EventExtra, EventImport, EventPayload};
 use crate::event_ledger::{EventLedger, events_fold_order};
 use crate::media::{MediaImported, media_blob_path, media_dir_of, media_import};
-use crate::store_event::{EVENT_SCHEMA, EventRecord, event_append, event_read_all, event_seq_max};
+use crate::store_event::{
+    EVENT_SCHEMA, EVENT_SCHEMA_ORIGIN_ADD, EventRecord, event_append, event_read_all, event_seq_max,
+};
 use crate::{Error, ErrorUser};
 
-/// The format version of `ezber.db` this program writes and the newest it reads. A database with a newer version is refused.
-pub const STORE_FORMAT_VERSION: i64 = 1;
+/// The format version of `ezber.db` this program writes and the newest it reads. A database with a newer version is refused. Version 2 added `event.origin_seq` (see `store_event::EVENT_SCHEMA`); a store of version 1 is read as it is when opened read-only, and brought to version 2 when opened for writing, after a backup (`log_migrate`).
+pub const STORE_FORMAT_VERSION: i64 = 2;
 
 /// Part of the persisted format. The device id is fixed when the database is created; the triggers keep it so.
 const META_SCHEMA: &str = "
@@ -213,6 +215,8 @@ pub struct Store {
     paths: StorePaths,
     mode: StoreOpenMode,
     log: Connection,
+    /// The format version of `ezber.db` as opened: `STORE_FORMAT_VERSION` but for a version 1 store opened read-only.
+    log_format: i64,
     index: Option<AnkiIndex>,
     index_rebuilt: Option<IndexRebuildReason>,
     device_id: String,
@@ -326,8 +330,8 @@ fn log_create(paths: &StorePaths, random: &mut dyn Random) -> Result<(), Error> 
     file_persist(temp, &paths.log, false)
 }
 
-/// Reads and checks `meta`; returns the device id.
-fn meta_read(log: &Connection, paths: &StorePaths) -> Result<String, Error> {
+/// Reads and checks `meta`; returns the device id and the format version.
+fn meta_read(log: &Connection, paths: &StorePaths) -> Result<(String, i64), Error> {
     let invalid = |detail: String| -> Error {
         ErrorUser::StoreInvalid {
             path: paths.log.clone(),
@@ -370,9 +374,21 @@ fn meta_read(log: &Connection, paths: &StorePaths) -> Result<String, Error> {
         return Err(invalid(format!("its format_version is {format_version}")));
     }
     match value("device_id")? {
-        Some(rusqlite::types::Value::Text(device_id)) => Ok(device_id),
+        Some(rusqlite::types::Value::Text(device_id)) => Ok((device_id, format_version)),
         other => Err(invalid(format!("its device_id is {other:?}"))),
     }
+}
+
+/// Brings a log of store format 1 to format 2, in one transaction: the `origin_seq` column added (no row rewritten) and the version raised. Done only after a backup of the log as it was (`backup_write`), so that a build of format 1 can still be given the log it knew.
+fn log_migrate(log: &mut Connection) -> Result<(), Error> {
+    let transaction = log.transaction()?;
+    transaction.execute_batch(EVENT_SCHEMA_ORIGIN_ADD)?;
+    transaction.execute(
+        "UPDATE meta SET value = ?1 WHERE key = 'format_version'",
+        [STORE_FORMAT_VERSION],
+    )?;
+    transaction.commit()?;
+    Ok(())
 }
 
 /// Removes our scratch files left in `tmp/` (regular files named with `TMP_PREFIX`); only ever called under the lock, when no scratch file of ours is in use. Anything else there is left alone.
@@ -428,16 +444,21 @@ fn backup_seq_latest(backups: &Path) -> Result<i64, Error> {
     Ok(latest)
 }
 
-/// Writes an online backup of the log if it has grown since the last backup, named by the UTC time and the highest `seq` it holds.
+/// Writes an online backup of the log if it has grown since the last backup (`backup_write`).
 fn backup_if_grown(
     log: &Connection,
     paths: &StorePaths,
     moment: Moment,
 ) -> Result<Option<PathBuf>, Error> {
-    let seq = event_seq_max(log)?;
-    if seq <= backup_seq_latest(&paths.backups)? {
+    if event_seq_max(log)? <= backup_seq_latest(&paths.backups)? {
         return Ok(None);
     }
+    backup_write(log, paths, moment).map(Some)
+}
+
+/// Writes an online backup of the log, named by the UTC time and the highest `seq` it holds.
+fn backup_write(log: &Connection, paths: &StorePaths, moment: Moment) -> Result<PathBuf, Error> {
+    let seq = event_seq_max(log)?;
     let time = chrono::DateTime::from_timestamp_millis(moment.time_ms).ok_or_else(|| {
         Error::Internal(format!(
             "clock reading {} ms is out of range",
@@ -466,7 +487,7 @@ fn backup_if_grown(
     }
     temp.as_file().sync_all().map_err(io_error(temp.path()))?;
     file_persist(temp.into_temp_path(), &target, false)?;
-    Ok(Some(target))
+    Ok(target)
 }
 
 impl Store {
@@ -510,11 +531,17 @@ impl Store {
             }
             .into());
         };
-        let log = log_open(&paths.log, mode)?;
-        let device_id = meta_read(&log, &paths)?;
+        let mut log = log_open(&paths.log, mode)?;
+        let (device_id, mut log_format) = meta_read(&log, &paths)?;
         let tmp_swept = tmp_sweep(&paths)?;
         let backup = if mode == StoreOpenMode::ReadOnly {
             StoreBackup::Skipped
+        } else if log_format < STORE_FORMAT_VERSION {
+            // A failed backup fails the open: the log is not changed without one. It can still be opened read-only.
+            let backup = backup_write(&log, &paths, clock.now())?;
+            log_migrate(&mut log)?;
+            log_format = STORE_FORMAT_VERSION;
+            StoreBackup::Written(backup)
         } else {
             match backup_if_grown(&log, &paths, clock.now()) {
                 Ok(Some(path)) => StoreBackup::Written(path),
@@ -526,6 +553,7 @@ impl Store {
             paths,
             mode,
             log,
+            log_format,
             index: None,
             index_rebuilt: None,
             device_id,
@@ -698,7 +726,7 @@ impl Store {
 
     /// Every event, in `seq` order. Never touches the index or the snapshots.
     pub fn events(&self) -> Result<Vec<EventRecord>, Error> {
-        event_read_all(&self.log)
+        event_read_all(&self.log, self.log_format >= 2)
     }
 
     /// The import events this version can read, in fold order (`event_ledger::events_fold_order`), the order the index applies them in. Only import events are parsed, so no other event can stop the index; an unreadable import is left out here (its snapshot cannot be known) and reported by the ledger.

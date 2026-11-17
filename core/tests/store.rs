@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use ezber_core::ErrorUser;
 use ezber_core::event::EventBody;
 use ezber_core::store::{STORE_FORMAT_VERSION, Store, StoreBackup, StoreOpenMode, StorePaths};
-use ezber_core::store_event::event_export_jsonl;
+use ezber_core::store_event::{EVENT_FORMAT_VERSION, event_export_jsonl};
 use rusqlite::Connection;
 use support::{
     ClockFake, RandomFake, Scene, dir_names, error_user, store_open, store_open_at, store_open_mode,
@@ -89,6 +89,29 @@ fn store_create_writes_format_version_and_device_id() {
         )
         .unwrap();
     assert_eq!(device, store.device_id());
+    let origin: Option<i64> = connection
+        .query_row(
+            "SELECT count(*) FROM pragma_table_info('event') WHERE name = 'origin_seq' AND \"notnull\" = 0",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        origin,
+        Some(1),
+        "a new store has the nullable origin_seq column"
+    );
+}
+
+#[test]
+fn store_events_written_here_have_no_origin_and_the_event_format_version() {
+    let scene = Scene::new();
+    let mut store = store_open(&scene.data);
+    let imported = store.anki_import(&scene.collection).unwrap();
+    assert_eq!(imported.event.origin_seq, None);
+    assert_eq!(imported.event.format_version, EVENT_FORMAT_VERSION);
+    assert_eq!(EVENT_FORMAT_VERSION, 1, "the event format has not changed");
+    assert_eq!(store.events().unwrap(), vec![imported.event]);
 }
 
 #[test]
@@ -558,4 +581,116 @@ fn store_ledger_kept_is_the_log_s_after_each_append_and_after_a_write_past_the_s
     let outside = session.store().ledger().unwrap();
     assert_ne!(*outside, *after);
     assert_eq!(*outside, fresh(&mut session));
+}
+
+/// Every column of every event as SQLite holds it, each value quoted, so that a byte changed anywhere shows.
+fn event_rows_quoted(log: &Path) -> Vec<String> {
+    let connection = Connection::open(log).unwrap();
+    let mut statement = connection
+        .prepare("SELECT quote(seq) || '|' || quote(event_id) || '|' || quote(device_id) || '|' || quote(format_version) || '|' || quote(time_ms) || '|' || quote(utc_offset_minutes) || '|' || quote(kind) || '|' || quote(CAST(payload AS BLOB)) FROM event ORDER BY seq")
+        .unwrap();
+    statement
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<String>>>()
+        .unwrap()
+}
+
+fn log_format_version(log: &Path) -> i64 {
+    Connection::open(log)
+        .unwrap()
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'format_version'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+fn log_has_origin_seq(log: &Path) -> bool {
+    Connection::open(log)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM pragma_table_info('event') WHERE name = 'origin_seq'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+        == 1
+}
+
+#[test]
+fn store_v1_opened_read_only_is_read_and_left_as_it_was() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    copy_dir(&fixture_dir().join("data"), &data);
+    let log = StorePaths::new(&data).log;
+    let before = std::fs::read(&log).unwrap();
+    let store =
+        store_open_mode(&data, StoreOpenMode::ReadOnly).expect("a v1 store opens read-only");
+    let events = store.events().unwrap();
+    assert_eq!(events.len(), 2);
+    assert!(events.iter().all(|event| event.origin_seq.is_none()));
+    assert_eq!(store.ledger().unwrap().imports.len(), 2);
+    drop(store);
+    assert_eq!(std::fs::read(&log).unwrap(), before, "nothing written");
+    assert!(!StorePaths::new(&data).backups.exists());
+}
+
+#[test]
+fn store_v1_opened_writable_is_migrated_after_a_backup_its_events_untouched() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    copy_dir(&fixture_dir().join("data"), &data);
+    let log = StorePaths::new(&data).log;
+    let rows = event_rows_quoted(&log);
+    assert_eq!(log_format_version(&log), 1);
+    assert!(!log_has_origin_seq(&log));
+    let mut store = store_open_mode(&data, StoreOpenMode::Existing).expect("a v1 store opens");
+    let StoreBackup::Written(backup) = &store.opened().backup else {
+        panic!(
+            "migrating writes a backup first: {:?}",
+            store.opened().backup
+        )
+    };
+    let backup = backup.clone();
+    // The backup is the store as it was: format 1, its events.
+    assert_eq!(log_format_version(&backup), 1);
+    assert!(!log_has_origin_seq(&backup));
+    assert_eq!(event_rows_quoted(&backup), rows);
+    // The store is format 2, every event as it was, none with an origin.
+    assert_eq!(log_format_version(&log), STORE_FORMAT_VERSION);
+    assert!(log_has_origin_seq(&log));
+    assert_eq!(event_rows_quoted(&log), rows, "no event changed");
+    let events = store.events().unwrap();
+    assert!(events.iter().all(|event| event.origin_seq.is_none()));
+    let scene = Scene::new();
+    let imported = store.anki_import(&scene.collection).unwrap();
+    assert_eq!(imported.event.format_version, EVENT_FORMAT_VERSION);
+    drop(store);
+    // Migrated once: opened again, it is a format 2 store like any other.
+    let store = store_open_mode(&data, StoreOpenMode::Existing).unwrap();
+    assert!(
+        matches!(store.opened().backup, StoreBackup::Written(_)),
+        "the log grew by the import"
+    );
+    assert_eq!(store.events().unwrap().len(), 3);
+    assert_eq!(dir_names(&StorePaths::new(&data).backups).len(), 2);
+}
+
+#[test]
+fn store_v1_is_not_migrated_without_its_backup() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    copy_dir(&fixture_dir().join("data"), &data);
+    let log = StorePaths::new(&data).log;
+    let before = std::fs::read(&log).unwrap();
+    // A file where the backups directory should be makes the backup fail.
+    std::fs::write(StorePaths::new(&data).backups, b"in the way").unwrap();
+    assert!(store_open_mode(&data, StoreOpenMode::Existing).is_err());
+    assert_eq!(std::fs::read(&log).unwrap(), before, "left at format 1");
+    assert!(
+        store_open_mode(&data, StoreOpenMode::ReadOnly).is_ok(),
+        "and still readable"
+    );
 }

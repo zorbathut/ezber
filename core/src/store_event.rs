@@ -12,10 +12,14 @@ use serde_json::value::RawValue;
 
 use crate::env::Moment;
 use crate::event::{EventBody, EventPayload, event_payload_write};
-use crate::store::STORE_FORMAT_VERSION;
 use crate::{Error, ErrorUser};
 
-/// Part of the persisted format: the table and its guards. Columns are never removed or retyped; a column added later must be nullable or have a default.
+/// The format version of the events this program writes, stated in each event's `format_version`: the envelope and the payloads' rules (see `event`). The store's own format (`store::STORE_FORMAT_VERSION`) is another matter: a store of a later format still holds events of this one.
+pub const EVENT_FORMAT_VERSION: i64 = 1;
+
+/// Part of the persisted format: the table and its guards. Columns are never removed or retyped; a column added later must be nullable or have a default, and comes last, as `ALTER TABLE` puts it (`EVENT_SCHEMA_ORIGIN_ADD`).
+///
+/// `seq` is where the event arrived in this store's log. `origin_seq` is NULL for an event written by this store and, for one received from another store, its writer's `seq` for it, so that every store numbers a device's events alike (`event_ledger::events_fold_order`).
 pub(crate) const EVENT_SCHEMA: &str = "
 CREATE TABLE event (
     seq INTEGER PRIMARY KEY,
@@ -25,7 +29,8 @@ CREATE TABLE event (
     time_ms INTEGER NOT NULL,
     utc_offset_minutes INTEGER NOT NULL,
     kind TEXT NOT NULL,
-    payload TEXT NOT NULL CHECK (json_valid(payload) AND json_type(payload) = 'object')
+    payload TEXT NOT NULL CHECK (json_valid(payload) AND json_type(payload) = 'object'),
+    origin_seq INTEGER
 ) STRICT;
 CREATE TRIGGER event_append_only_update BEFORE UPDATE ON event BEGIN SELECT RAISE(ABORT, 'the event log is append-only'); END;
 CREATE TRIGGER event_append_only_delete BEFORE DELETE ON event BEGIN SELECT RAISE(ABORT, 'the event log is append-only'); END;
@@ -33,9 +38,13 @@ CREATE TRIGGER event_append_only_delete BEFORE DELETE ON event BEGIN SELECT RAIS
 CREATE TRIGGER event_append_only_replace BEFORE INSERT ON event WHEN EXISTS (SELECT 1 FROM event WHERE seq = NEW.seq OR event_id = NEW.event_id) BEGIN SELECT RAISE(ABORT, 'the event log is append-only'); END;
 ";
 
+/// Brings an `event` table of store format 1 to the shape `EVENT_SCHEMA` creates. Adding a nullable column rewrites no row.
+pub(crate) const EVENT_SCHEMA_ORIGIN_ADD: &str = "ALTER TABLE event ADD COLUMN origin_seq INTEGER";
+
 /// An event row exactly as stored; `payload` is the stored JSON text, untouched.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EventRecord {
+    /// Where the event arrived in this store's log.
     pub seq: i64,
     pub event_id: String,
     pub device_id: String,
@@ -45,6 +54,8 @@ pub struct EventRecord {
     pub utc_offset_minutes: i64,
     pub kind: String,
     pub payload: String,
+    /// None for an event this store wrote; for one received from another store, its number in its writer's log (see `EVENT_SCHEMA`).
+    pub origin_seq: Option<i64>,
 }
 
 impl EventRecord {
@@ -85,23 +96,32 @@ pub(crate) fn event_append<P: EventPayload>(
     }
     connection.execute(
         "INSERT INTO event (event_id, device_id, format_version, time_ms, utc_offset_minutes, kind, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        rusqlite::params![event_id, device_id, STORE_FORMAT_VERSION, moment.time_ms, moment.utc_offset_minutes, P::KIND, payload],
+        rusqlite::params![event_id, device_id, EVENT_FORMAT_VERSION, moment.time_ms, moment.utc_offset_minutes, P::KIND, payload],
     )?;
     Ok(EventRecord {
         seq: connection.last_insert_rowid(),
         event_id,
         device_id: device_id.to_string(),
-        format_version: STORE_FORMAT_VERSION,
+        format_version: EVENT_FORMAT_VERSION,
         time_ms: moment.time_ms,
         utc_offset_minutes: moment.utc_offset_minutes.into(),
         kind: P::KIND.to_string(),
         payload,
+        origin_seq: None,
     })
 }
 
-/// Every event, in `seq` order.
-pub(crate) fn event_read_all(connection: &Connection) -> Result<Vec<EventRecord>, Error> {
-    let mut statement = connection.prepare("SELECT seq, event_id, device_id, format_version, time_ms, utc_offset_minutes, kind, payload FROM event ORDER BY seq")?;
+/// Every event, in `seq` order. A table of store format 1 (`has_origin` false, read-only, as a writable open brings it to format 2) has no `origin_seq`: every event in it was written there or copied in whole.
+pub(crate) fn event_read_all(
+    connection: &Connection,
+    has_origin: bool,
+) -> Result<Vec<EventRecord>, Error> {
+    let origin = if has_origin {
+        "origin_seq"
+    } else {
+        "NULL AS origin_seq"
+    };
+    let mut statement = connection.prepare(&format!("SELECT seq, event_id, device_id, format_version, time_ms, utc_offset_minutes, kind, payload, {origin} FROM event ORDER BY seq"))?;
     let events = statement
         .query_map([], |row| {
             Ok(EventRecord {
@@ -113,6 +133,7 @@ pub(crate) fn event_read_all(connection: &Connection) -> Result<Vec<EventRecord>
                 utc_offset_minutes: row.get(5)?,
                 kind: row.get(6)?,
                 payload: row.get(7)?,
+                origin_seq: row.get(8)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -138,9 +159,12 @@ struct EventLine<'a> {
     utc_offset_minutes: i64,
     kind: &'a str,
     payload: &'a RawValue,
+    /// Absent for an event written by the store exported, as every event of a store before format 2 was, so that such an export reads as it always has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin_seq: Option<i64>,
 }
 
-/// Writes the events as JSON lines, one object per event with the row's columns by name and `payload` embedded as the stored JSON text. The only change made to that text is that line breaks become spaces: in valid JSON they can only be whitespace between tokens (a string cannot hold a raw control character), so this changes no value and keeps one event per line. Whitespace around the outermost value is also dropped.
+/// Writes the events as JSON lines, one object per event with the row's columns by name (`origin_seq` only when set) and `payload` embedded as the stored JSON text. The only change made to that text is that line breaks become spaces: in valid JSON they can only be whitespace between tokens (a string cannot hold a raw control character), so this changes no value and keeps one event per line. Whitespace around the outermost value is also dropped.
 pub fn event_export_jsonl(events: &[EventRecord], out: &mut dyn Write) -> Result<(), Error> {
     for event in events {
         // Validated before the line breaks are touched, so that one inside a string (which would make the text invalid) is never turned into a valid space.
@@ -156,6 +180,7 @@ pub fn event_export_jsonl(events: &[EventRecord], out: &mut dyn Write) -> Result
             utc_offset_minutes: event.utc_offset_minutes,
             kind: &event.kind,
             payload,
+            origin_seq: event.origin_seq,
         };
         let mut text = serde_json::to_string(&line)?;
         text.push('\n');
