@@ -90,6 +90,13 @@ fn exchange_all(mailbox: &mut Mailbox, devices: &mut [&mut SyncDevice], files_fr
 fn assert_alike(devices: &mut [&mut SyncDevice]) {
     let (first, rest) = devices.split_first_mut().unwrap();
     let ids = first.fold_ids();
+    // The fold is in time order: every event keeps the time its writer stamped.
+    let events = first.session.store().events().unwrap();
+    let times: Vec<i64> = ezber_core::event_ledger::events_fold_order(&events)
+        .iter()
+        .map(|event| event.time_ms)
+        .collect();
+    assert!(times.is_sorted());
     assert_eq!(first.session.live_verify().unwrap(), Vec::<String>::new());
     for other in rest.iter_mut() {
         assert_eq!(other.fold_ids(), ids, "the same events in the same order");
@@ -290,7 +297,7 @@ fn clocks_an_hour_ahead_and_behind_fold_alike_everywhere() {
 }
 
 #[test]
-fn a_clock_a_year_ahead_and_then_put_right_does_not_hold_back_its_later_events() {
+fn a_clock_a_year_ahead_puts_what_it_wrote_then_last_on_every_store_until_real_time_passes_it() {
     let World {
         mut mailbox,
         mut a,
@@ -298,10 +305,14 @@ fn a_clock_a_year_ahead_and_then_put_right_does_not_hold_back_its_later_events()
         scene: _scene,
     } = world();
     let now_ms = a.clock.peek();
+    // A year ahead, the second device reviews and changes a setting.
     b.clock.set(now_ms + 365 * DAY_MS);
-    review(&mut b, Grade::Good);
+    let (ahead, _) = review(&mut b, Grade::Good);
+    b.session
+        .settings_set(&support::settings_scheduler(Some(0.7), None))
+        .unwrap();
+    // Put right, it changes the setting again; then the first device changes it, later still.
     b.clock.set(now_ms + 60_000);
-    // Put right, the second device changes a setting; then the first changes it again, later.
     b.session
         .settings_set(&support::settings_scheduler(Some(0.9), None))
         .unwrap();
@@ -313,7 +324,10 @@ fn a_clock_a_year_ahead_and_then_put_right_does_not_hold_back_its_later_events()
     exchange_all(&mut mailbox, &mut [&mut a, &mut b], &[]);
     assert_alike(&mut [&mut a, &mut b]);
     for device in [&mut a, &mut b] {
-        assert_eq!(device.session.settings().unwrap().recall_threshold, 0.8);
+        // The change stamped a year ahead stays in force on both stores, whatever was changed since by the clock.
+        assert_eq!(device.session.settings().unwrap().recall_threshold, 0.7);
+        let ledger = device.session.store().ledger().unwrap();
+        assert_eq!(ledger.reviews.last().unwrap().event_id, ahead.event_id);
         let status = device.session.status().unwrap();
         assert!(
             status.cards_excluded.is_empty(),
@@ -322,6 +336,55 @@ fn a_clock_a_year_ahead_and_then_put_right_does_not_hold_back_its_later_events()
         );
         assert!(device.session.review_next().is_ok());
         device.session.review_abandon(None, vec![]).unwrap();
+    }
+    // Once real time passes it, a change takes effect again.
+    a.clock.set(now_ms + 366 * DAY_MS);
+    a.session
+        .settings_set(&support::settings_scheduler(Some(0.85), None))
+        .unwrap();
+    exchange_all(&mut mailbox, &mut [&mut a, &mut b], &[]);
+    assert_alike(&mut [&mut a, &mut b]);
+    assert_eq!(b.session.settings().unwrap().recall_threshold, 0.85);
+    assert_records_rebuilt(vec![a, b]);
+}
+
+#[test]
+fn reviews_lost_by_a_restore_and_a_later_one_on_the_restored_store_end_on_the_later_one() {
+    let World {
+        mut mailbox,
+        mut a,
+        mut b,
+        scene: _scene,
+    } = world();
+    let backup = a.session.store().backup_if_grown().unwrap().unwrap();
+    a.clock.advance(3 * 365 * DAY_MS);
+    let mut failed = Vec::new();
+    for _ in 0..3 {
+        failed.push(review(&mut a, Grade::Again).1);
+    }
+    assert_eq!(failed[0], card_id_anki(REVIEW_CARD_LEARNED));
+    exchange_all(&mut mailbox, &mut [&mut a, &mut b], &[]);
+    // Restored from the backup, which knew none of the three; a day later, before it syncs, the card is passed.
+    let SyncDevice {
+        data,
+        clock,
+        session,
+    } = a;
+    drop(session);
+    std::fs::copy(&backup, data.join("ezber.db")).unwrap();
+    let mut a = SyncDevice::open(&data, clock.peek() + DAY_MS, 57);
+    let (good, card) = review(&mut a, Grade::Good);
+    assert_eq!(card, card_id_anki(REVIEW_CARD_LEARNED));
+    exchange_all(&mut mailbox, &mut [&mut a, &mut b], &[]);
+    assert_alike(&mut [&mut a, &mut b]);
+    for device in [&mut a, &mut b] {
+        let collected =
+            ezber_core::card_history::collection_inputs(device.session.store()).unwrap();
+        let inputs = &collected.inputs.cards[&REVIEW_CARD_LEARNED];
+        assert_eq!(inputs.reviews.last().unwrap().review_id, good.event_id);
+        let history = inputs.history(REVIEW_CARD_LEARNED).unwrap();
+        let last = *history.current().unwrap().reviews().last().unwrap();
+        assert_eq!(last.grade, Grade::Good, "the card ends on the Good");
     }
     assert_records_rebuilt(vec![a, b]);
 }
@@ -396,20 +459,47 @@ fn a_copied_store_and_its_original_diverge_and_merge_alike_with_a_third() {
     drop(session);
     dir_copy(&data, &copy_dir);
     // Each reopened with a seed of its own: reopened with the first's, either would issue ids already in its log again.
-    let mut a = SyncDevice::open(&data, clock.peek(), 27);
-    let mut copy = SyncDevice::open(&copy_dir, clock.peek() + 30_000, 37);
+    // The original reviews a day on; the copy later, though its clock says a day earlier and its numbers continue the original's from where they were copied.
+    let mut a = SyncDevice::open(&data, clock.peek() + DAY_MS, 27);
+    let mut copy = SyncDevice::open(&copy_dir, clock.peek(), 37);
     assert_eq!(
         a.session.store().device_id(),
         copy.session.store().device_id()
     );
+    let mut original = Vec::new();
     for grade in [Grade::Good, Grade::Again] {
-        review(&mut a, grade);
-        review(&mut copy, grade);
+        original.push(review(&mut a, grade).0);
+        b.clock.set(a.clock.peek());
         review(&mut b, grade);
+    }
+    for grade in [Grade::Good, Grade::Again] {
+        review(&mut copy, grade);
     }
     exchange_all(&mut mailbox, &mut [&mut a, &mut copy, &mut b], &[]);
     assert_alike(&mut [&mut a, &mut copy, &mut b]);
     assert_eq!(a.session.status().unwrap().reviews, 6);
+    // The original's reviews keep their own times: they sort after the copy's, not dragged anywhere by them.
+    let ledger = a.session.store().ledger().unwrap();
+    let places: Vec<i64> = ledger.reviews.iter().map(|review| review.place).collect();
+    let originals: Vec<i64> = ledger
+        .reviews
+        .iter()
+        .filter(|review| {
+            original
+                .iter()
+                .any(|event| event.event_id == review.event_id)
+        })
+        .map(|review| review.time_ms)
+        .collect();
+    assert_eq!(
+        originals,
+        original
+            .iter()
+            .map(|event| event.time_ms)
+            .collect::<Vec<_>>()
+    );
+    assert!(places.is_sorted());
+    drop(ledger);
     assert_records_rebuilt(vec![a, copy, b]);
 }
 

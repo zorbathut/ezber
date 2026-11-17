@@ -1,8 +1,8 @@
-//! The fold order: each device's events in the order its own log has them, placed by the time its clock gave them, never held back for long by a clock that ran far ahead; the same on every store holding the same events, whatever order they arrived in.
+//! The fold order: by the time each event's writer stamped it, then device, then the event's number in its writer's log; the same on every store holding the same events, whatever order they arrived in.
 
 mod support;
 
-use ezber_core::event_ledger::{EventLedger, ORDER_CLOCK_BACK_MAX_MS, events_fold_order};
+use ezber_core::event_ledger::{EventLedger, events_fold_order};
 use ezber_core::store_event::EventRecord;
 
 const HOUR_MS: i64 = 3_600_000;
@@ -31,23 +31,6 @@ fn order(events: &[EventRecord]) -> Vec<&str> {
         .collect()
 }
 
-#[test]
-fn one_store_s_own_events_fold_in_seq_order_while_its_clock_steps_back_within_the_cap() {
-    let back = ORDER_CLOCK_BACK_MAX_MS;
-    let events = [
-        event("a", "d", 1, None, NOW_MS),
-        event("b", "d", 2, None, NOW_MS - HOUR_MS),
-        event("c", "d", 3, None, NOW_MS),
-        event("e", "d", 4, None, NOW_MS - back),
-        event("f", "d", 5, None, NOW_MS + 1),
-    ];
-    assert_eq!(order(&events), ["a", "b", "c", "e", "f"]);
-    assert_eq!(
-        ledger_places(&events),
-        places(&[("a", 0), ("b", 1), ("c", 2), ("e", 3), ("f", 4)])
-    );
-}
-
 /// The ledger's entries, in its list's order, with their places.
 fn ledger_places(events: &[EventRecord]) -> Vec<(String, i64)> {
     EventLedger::read(events)
@@ -65,6 +48,30 @@ fn places(expected: &[(&str, i64)]) -> Vec<(String, i64)> {
 }
 
 #[test]
+fn one_store_s_own_events_fold_by_time_and_by_write_order_at_one_time() {
+    // The clock stepped back an hour for b, and stood still for a, c and e.
+    let events = [
+        event("a", "d", 1, None, NOW_MS),
+        event("b", "d", 2, None, NOW_MS - HOUR_MS),
+        event("c", "d", 3, None, NOW_MS),
+        event("e", "d", 4, None, NOW_MS),
+        event("f", "d", 5, None, NOW_MS + 1),
+    ];
+    assert_eq!(order(&events), ["b", "a", "c", "e", "f"]);
+    assert_eq!(
+        ledger_places(&events),
+        places(&[("b", 0), ("a", 1), ("c", 2), ("e", 3), ("f", 4)])
+    );
+    // A clock that never stepped back folds in `seq` order.
+    let forward = [
+        event("a", "d", 1, None, NOW_MS),
+        event("b", "d", 2, None, NOW_MS),
+        event("c", "d", 3, None, NOW_MS + 1),
+    ];
+    assert_eq!(order(&forward), ["a", "b", "c"]);
+}
+
+#[test]
 fn a_device_s_events_are_placed_by_its_clock_among_another_s() {
     // The second device's clock stood between the first's readings.
     let events = [
@@ -77,34 +84,40 @@ fn a_device_s_events_are_placed_by_its_clock_among_another_s() {
 }
 
 #[test]
-fn a_clock_stepping_back_a_little_keeps_its_device_s_order_and_the_others_go_by_the_latest_reading()
-{
-    // The first device stepped back an hour after a2; the second device's event at half an hour back comes before both a2 and a3, which keeps a2's time.
+fn a_clock_stepping_back_puts_its_later_events_where_its_clock_said() {
+    // The first device stepped back an hour after a2: a3 comes before a2, and the second device's event between them by time.
     let events = [
         event("a1", "a", 1, None, NOW_MS - 2 * HOUR_MS),
         event("a2", "a", 2, None, NOW_MS),
         event("a3", "a", 3, None, NOW_MS - HOUR_MS),
         event("b1", "b", 4, Some(1), NOW_MS - HOUR_MS / 2),
     ];
-    assert_eq!(order(&events), ["a1", "b1", "a2", "a3"]);
+    assert_eq!(order(&events), ["a1", "a3", "b1", "a2"]);
 }
 
 #[test]
-fn a_clock_put_right_after_running_far_ahead_is_believed_again() {
+fn a_clock_far_ahead_puts_what_it_wrote_then_last_until_real_time_passes_it() {
     let year_ms = 365 * DAY_MS;
     let events = [
         event("a1", "a", 1, None, NOW_MS + year_ms),
         event("a2", "a", 2, None, NOW_MS + year_ms + 1),
-        // Put right: more than the cap below what it said before.
+        // Put right.
         event("a3", "a", 3, None, NOW_MS),
         event("b1", "b", 4, Some(1), NOW_MS + 10),
         event("a4", "a", 5, None, NOW_MS + 20),
+        event("b2", "b", 6, Some(2), NOW_MS + year_ms + 2),
     ];
-    // What it wrote while ahead stays where it said; what it wrote after is not held back behind it.
-    assert_eq!(order(&events), ["a3", "b1", "a4", "a1", "a2"]);
+    assert_eq!(order(&events), ["a3", "b1", "a4", "a1", "a2", "b2"]);
     assert_eq!(
         ledger_places(&events),
-        places(&[("a3", 0), ("b1", 1), ("a4", 2), ("a1", 3), ("a2", 4)])
+        places(&[
+            ("a3", 0),
+            ("b1", 1),
+            ("a4", 2),
+            ("a1", 3),
+            ("a2", 4),
+            ("b2", 5)
+        ])
     );
 }
 
@@ -119,21 +132,44 @@ fn equal_times_go_by_device_then_by_the_writer_s_number() {
 }
 
 #[test]
+fn at_one_time_a_device_s_events_go_by_its_number_not_by_where_they_arrived() {
+    // Written at one clock reading on a; received on b in the reverse order, so that b's own `seq` says the opposite of a's.
+    let on_a = [
+        event("first", "a", 1, None, NOW_MS),
+        event("second", "a", 2, None, NOW_MS),
+        event("third", "a", 3, None, NOW_MS),
+    ];
+    let on_b = [
+        event("third", "a", 1, Some(3), NOW_MS),
+        event("second", "a", 2, Some(2), NOW_MS),
+        event("first", "a", 3, Some(1), NOW_MS),
+    ];
+    assert_eq!(order(&on_a), ["first", "second", "third"]);
+    assert_eq!(order(&on_b), order(&on_a));
+    // And the number of one device is never weighed against another's.
+    let mixed = [
+        event("b-late-number", "b", 1, Some(900), NOW_MS),
+        event("a-early-number", "a", 2, Some(5), NOW_MS + 1),
+    ];
+    assert_eq!(order(&mixed), ["b-late-number", "a-early-number"]);
+}
+
+#[test]
 fn a_received_event_is_numbered_by_its_writer_whatever_order_it_arrived_in() {
     // Two stores holding the same events, each its own and the other's, received in another order.
     let on_a = [
         event("a1", "a", 1, None, NOW_MS),
-        event("a2", "a", 2, None, NOW_MS - HOUR_MS),
+        event("a2", "a", 2, None, NOW_MS),
         event("b2", "b", 3, Some(2), NOW_MS - 2 * HOUR_MS),
         event("a3", "a", 4, None, NOW_MS),
-        event("b1", "b", 5, Some(1), NOW_MS - DAY_MS),
+        event("b1", "b", 5, Some(1), NOW_MS - 2 * HOUR_MS),
     ];
     let on_b = [
-        event("b1", "b", 1, None, NOW_MS - DAY_MS),
+        event("b1", "b", 1, None, NOW_MS - 2 * HOUR_MS),
         event("a3", "a", 2, Some(4), NOW_MS),
         event("b2", "b", 3, None, NOW_MS - 2 * HOUR_MS),
         event("a1", "a", 4, Some(1), NOW_MS),
-        event("a2", "a", 5, Some(2), NOW_MS - HOUR_MS),
+        event("a2", "a", 5, Some(2), NOW_MS),
     ];
     assert_eq!(order(&on_a), ["b1", "b2", "a1", "a2", "a3"]);
     assert_eq!(order(&on_a), order(&on_b));
@@ -161,32 +197,28 @@ fn an_event_appended_takes_the_next_place_only_when_it_sorts_after_everything_he
         order.append(&event("a3", "a", 4, None, NOW_MS + 3 * HOUR_MS)),
         Some(3)
     );
+    // At the time of the last held, of a device that sorts after it: last.
+    let mut order = ledger.order.clone();
+    assert_eq!(
+        order.append(&event("c1", "c", 3, None, NOW_MS + HOUR_MS)),
+        Some(2)
+    );
+    // At that time, of a device that sorts before it: not last.
+    let mut order = ledger.order.clone();
+    assert_eq!(
+        order.append(&event("a2", "a", 3, None, NOW_MS + HOUR_MS)),
+        None
+    );
     // Before b1, stamped later by the other device's clock: not last.
     let mut order = ledger.order.clone();
     assert_eq!(
         order.append(&event("a2", "a", 3, None, NOW_MS + HOUR_MS / 2)),
         None
     );
-    // A clock put back further than the cap: its time is believed, before everything held.
+    // Its own clock put back: not last.
     let mut order = ledger.order.clone();
     assert_eq!(
-        order.append(&event(
-            "b2",
-            "b",
-            3,
-            None,
-            NOW_MS - ORDER_CLOCK_BACK_MAX_MS - DAY_MS
-        )),
-        None
-    );
-    // Numbered below an event of its own device already held (a copied store writing on): not last in its device's order.
-    let copied = [
-        event("a1", "a", 1, None, NOW_MS),
-        event("a9", "a", 2, Some(9), NOW_MS + HOUR_MS),
-    ];
-    let mut order = EventLedger::read(&copied).order;
-    assert_eq!(
-        order.append(&event("a3", "a", 3, None, NOW_MS + 2 * HOUR_MS)),
+        order.append(&event("b2", "b", 3, None, NOW_MS - DAY_MS)),
         None
     );
 }
@@ -205,7 +237,7 @@ fn dir_copy(from: &std::path::Path, to: &std::path::Path) {
 }
 
 #[test]
-fn every_committed_fixture_folds_in_seq_order() {
+fn every_committed_fixture_folds_in_seq_order_but_where_its_clock_stepped_back() {
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let mut checked = 0;
     for entry in std::fs::read_dir(&fixtures).unwrap() {
@@ -224,8 +256,13 @@ fn every_committed_fixture_folds_in_seq_order() {
             .iter()
             .map(|event| event.seq)
             .collect();
-        assert!(seqs.is_sorted(), "{}", data.display());
-        assert_eq!(seqs.len(), events.len());
+        // One fixture's clock stepped back: its review at seq 11 was stamped two seconds before the one at seq 10, so the two fold the other way round. Every other fixture's clock only went forward.
+        let mut expected: Vec<i64> = events.iter().map(|event| event.seq).collect();
+        if data.ends_with("store-v1-session6/data") {
+            assert_eq!(events[10].time_ms + 2_000, events[9].time_ms);
+            expected.swap(9, 10);
+        }
+        assert_eq!(seqs, expected, "{}", data.display());
         checked += 1;
     }
     assert_eq!(checked, 15, "every fixture with a store");

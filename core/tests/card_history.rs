@@ -1,4 +1,4 @@
-//! The adapter from the log to model histories: Ezber's own events in log order whatever the clock said, and every event the log may hold (from this writer or a later one) either used or reported, never a failure.
+//! The adapter from the log to model histories: Ezber's own events in fold order (by time, at one clock reading by write order), and every event the log may hold (from this writer or a later one) either used or reported, never a failure.
 
 mod support;
 
@@ -87,8 +87,8 @@ fn run(events: &[EventRecord]) -> Vec<(i64, Grade)> {
 }
 
 #[test]
-fn a_clock_stepping_back_neither_reorders_nor_invalidates_the_history() {
-    // The second review reached the core with the clock an hour behind the first.
+fn a_clock_stepping_back_puts_the_late_review_where_its_clock_said_and_the_history_stays_valid() {
+    // The second review reached the core with the clock an hour behind the first: it is taken an hour before it.
     let events = [
         graded(1, 10_000_000, 3),
         graded(2, 10_000_000 - 3_600_000, 1),
@@ -97,22 +97,35 @@ fn a_clock_stepping_back_neither_reorders_nor_invalidates_the_history() {
         run(&events),
         vec![
             (1_000, Grade::Good),
-            (10_000_000, Grade::Good),
-            (10_000_000, Grade::Again)
+            (10_000_000 - 3_600_000, Grade::Again),
+            (10_000_000, Grade::Good)
         ],
-        "log order is kept, and the late review takes the latest time before it"
     );
 }
 
 #[test]
-fn corrections_at_one_clock_reading_or_after_a_step_back_go_by_log_order() {
+fn a_card_s_reviews_at_one_clock_reading_go_by_write_order() {
+    let events = [graded(1, 10_000_000, 1), graded(2, 10_000_000, 3)];
+    assert_eq!(
+        run(&events),
+        vec![
+            (1_000, Grade::Good),
+            (10_000_000, Grade::Again),
+            (10_000_000, Grade::Good)
+        ],
+    );
+}
+
+#[test]
+fn corrections_go_by_time_and_at_one_clock_reading_by_write_order() {
     let events = [
         graded(1, 10_000, 1),
         correction(2, 20_000, 1, 4),
         correction(3, 20_000, 1, 2),
         correction(4, 5_000, 1, 3),
     ];
-    assert_eq!(run(&events)[1], (10_000, Grade::Good));
+    // The Good at 5 000 sorts first; of the Easy and the Hard at 20 000, the Hard was written later.
+    assert_eq!(run(&events)[1], (10_000, Grade::Hard));
 }
 
 #[test]

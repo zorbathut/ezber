@@ -35,13 +35,9 @@ impl<P> LedgerEntry<P> {
     }
 }
 
-/// **[guess]** How far below the latest time its device gave before an event's own time may lie and still be placed at that latest time (`events_fold_order`). Beyond it the device's clock is believed again: one that ran far ahead and was put right holds its device's later events back for no more than this.
-pub const ORDER_CLOCK_BACK_MAX_MS: i64 = 7 * 86_400_000;
-
 /// Where an event sorts in the fold.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct EventKey {
-    /// The time its device's events give it (`time_after`).
     time_ms: i64,
     device_id: String,
     /// Its number in its writer's log (`EventRecord::origin_seq`, or `seq` for one written here).
@@ -49,78 +45,34 @@ struct EventKey {
     event_id: String,
 }
 
-/// The last event, in its device's order, of one device's events.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct EventDeviceTail {
-    number: i64,
-    event_id: String,
-    time_ms: i64,
-}
-
-/// The time an event of its device's own time `time_ms` is placed at, after one placed at `before_ms`: the later of the two, so that a clock standing still or stepping back keeps its device's order, unless it lies more than `ORDER_CLOCK_BACK_MAX_MS` below, when it is believed.
-fn time_after(before_ms: i64, time_ms: i64) -> i64 {
-    if before_ms.saturating_sub(time_ms) > ORDER_CLOCK_BACK_MAX_MS {
-        time_ms
-    } else {
-        before_ms.max(time_ms)
+impl EventKey {
+    fn of(event: &EventRecord) -> EventKey {
+        EventKey {
+            time_ms: event.time_ms,
+            device_id: event.device_id.clone(),
+            number: event.origin_seq.unwrap_or(event.seq),
+            event_id: event.event_id.clone(),
+        }
     }
-}
-
-/// The number an event has in its writer's log.
-fn event_number(event: &EventRecord) -> i64 {
-    event.origin_seq.unwrap_or(event.seq)
 }
 
 /// The log's events, each with its key, sorted by it, and the order an event appended next is placed by.
 fn events_keyed(events: &[EventRecord]) -> (Vec<(EventKey, &EventRecord)>, EventOrder) {
-    let mut by_device: BTreeMap<&str, Vec<&EventRecord>> = BTreeMap::new();
-    for event in events {
-        by_device.entry(&event.device_id).or_default().push(event);
-    }
-    let mut keyed = Vec::with_capacity(events.len());
-    let mut tails = BTreeMap::new();
-    for (device_id, mut device_events) in by_device {
-        device_events
-            .sort_by(|a, b| (event_number(a), &a.event_id).cmp(&(event_number(b), &b.event_id)));
-        let mut before_ms = None;
-        for event in device_events {
-            let time_ms = before_ms.map_or(event.time_ms, |before_ms| {
-                time_after(before_ms, event.time_ms)
-            });
-            before_ms = Some(time_ms);
-            keyed.push((
-                EventKey {
-                    time_ms,
-                    device_id: device_id.to_string(),
-                    number: event_number(event),
-                    event_id: event.event_id.clone(),
-                },
-                event,
-            ));
-            tails.insert(
-                device_id.to_string(),
-                EventDeviceTail {
-                    number: event_number(event),
-                    event_id: event.event_id.clone(),
-                    time_ms,
-                },
-            );
-        }
-    }
+    let mut keyed: Vec<(EventKey, &EventRecord)> = events
+        .iter()
+        .map(|event| (EventKey::of(event), event))
+        .collect();
     keyed.sort_by(|(a, _), (b, _)| a.cmp(b));
     let order = EventOrder {
         count: keyed.len() as i64,
         last: keyed.last().map(|(key, _)| key.clone()),
-        tails,
     };
     (keyed, order)
 }
 
-/// The log's events in the order the fold takes them, the same on every store that holds them, however they arrived.
+/// The log's events in the order the fold takes them, the same on every store that holds them, however they arrived: by the envelope's `time_ms`, then device id, then the event's number in its writer's log (`EventRecord::origin_seq`, or `seq` for one written here), then event id.
 ///
-/// Each device's events are taken in its own order: by their number in its writer's log (`EventRecord::origin_seq`, or `seq` for one written here), then event id. Each is placed at the latest time its device's clock had given up to it (`time_after`), so that a clock standing still or stepping back a little never reorders a device's events, and one that was far ahead and was put right is believed again. Events are ordered by that time, then device id, number and event id. A log of one store's own events whose clock never stepped back further than `ORDER_CLOCK_BACK_MAX_MS` folds in `seq` order.
-///
-/// The order never compares numbers of different devices, which every store gives from 1, nor the times in a payload.
+/// A clock that is wrong puts its device's events where it said they happened, for as long as it is wrong; a clock that stood still keeps its device's events in the order they were written, as the number breaks the tie. A store's own log whose clock never stepped back folds in `seq` order. The number of one device is never compared with another's, which every store gives from 1, and no time in a payload orders anything.
 pub fn events_fold_order(events: &[EventRecord]) -> Vec<&EventRecord> {
     events_keyed(events)
         .0
@@ -136,38 +88,15 @@ pub struct EventOrder {
     count: i64,
     /// The key of the last in fold order.
     last: Option<EventKey>,
-    /// Each device's last event in its own order.
-    tails: BTreeMap<String, EventDeviceTail>,
 }
 
 impl EventOrder {
-    /// The place of `event`, just appended to the log this order was read from (and to every event given here since); None when it does not sort after all of them, so a state folded from the log must be folded again: when another device stamped an event held later than this one's clock, or this one's clock was put back beyond `ORDER_CLOCK_BACK_MAX_MS`, or its device's own order puts it before an event held (a copy of a store writing on). Nothing changes then.
+    /// The place of `event`, just appended to the log this order was read from (and to every event given here since); None when it does not sort after all of them (an event held is stamped later than this one's clock), so a state folded from the log must be folded again. Nothing changes then.
     pub fn append(&mut self, event: &EventRecord) -> Option<i64> {
-        let number = event_number(event);
-        let time_ms = match self.tails.get(&event.device_id) {
-            Some(tail) if (number, &event.event_id) <= (tail.number, &tail.event_id) => {
-                return None;
-            }
-            Some(tail) => time_after(tail.time_ms, event.time_ms),
-            None => event.time_ms,
-        };
-        let key = EventKey {
-            time_ms,
-            device_id: event.device_id.clone(),
-            number,
-            event_id: event.event_id.clone(),
-        };
+        let key = EventKey::of(event);
         if self.last.as_ref().is_some_and(|last| key <= *last) {
             return None;
         }
-        self.tails.insert(
-            event.device_id.clone(),
-            EventDeviceTail {
-                number,
-                event_id: event.event_id.clone(),
-                time_ms,
-            },
-        );
         self.last = Some(key);
         let place = self.count;
         self.count += 1;

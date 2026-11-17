@@ -577,7 +577,7 @@ fn a_correction_replaces_the_grade_the_card_is_scheduled_by() {
 }
 
 #[test]
-fn corrections_at_one_clock_reading_or_after_a_step_back_never_stop_scheduling() {
+fn corrections_go_by_time_and_by_write_order_at_one_clock_reading_and_never_stop_scheduling() {
     let scene = SessionScene::new();
     let mut session = scene.session();
     up(&mut session);
@@ -608,26 +608,14 @@ fn corrections_at_one_clock_reading_or_after_a_step_back_never_stop_scheduling()
     fresh
         .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
         .unwrap();
-    // The last correction in the log counts, though the clock said it came first.
-    let review_good = fresh.predict(REVIEW_CARD_LEARNED).unwrap();
-    let scene_good = SessionScene::new();
-    let mut graded_good = scene_good.session();
-    up(&mut graded_good);
-    graded_good
-        .review_reveal(EventRevealButton::Show, 2, vec![])
+    // The corrections go by time: the Good, written with the clock an hour back, sorts first; of the Hard and the Easy, at one clock reading, the one written later counts.
+    let collected = ezber_core::card_history::collection_inputs(fresh.store()).unwrap();
+    let in_force = collected.inputs.cards[&REVIEW_CARD_LEARNED]
+        .review_in_force(&review.event_id)
+        .unwrap()
         .unwrap();
-    graded_good
-        .review_grade(Grade::Good, false, 3, 4, vec![])
-        .unwrap();
-    assert_eq!(
-        review_good.memory.unwrap().stability,
-        graded_good
-            .predict(REVIEW_CARD_LEARNED)
-            .unwrap()
-            .memory
-            .unwrap()
-            .stability
-    );
+    assert_eq!(in_force.grade, Some(Grade::Easy));
+    assert_schedulable(&mut fresh);
 }
 
 #[test]
@@ -662,17 +650,15 @@ fn a_clock_stepping_back_between_reviews_of_one_card_keeps_it_schedulable() {
 }
 
 #[test]
-fn a_review_written_with_the_clock_put_back_beyond_the_cap_is_folded_where_it_sorts() {
+fn a_review_written_with_the_clock_put_back_is_folded_where_its_clock_puts_it() {
     let scene = SessionScene::new();
     let mut session = scene.session();
     up(&mut session);
     let first = answer(&mut session, Grade::Good);
-    scene
-        .clock
-        .advance(-ezber_core::event_ledger::ORDER_CLOCK_BACK_MAX_MS - 86_400_000);
+    scene.clock.advance(-8 * 86_400_000);
     up(&mut session);
     let second = answer(&mut session, Grade::Good);
-    // Its clock is believed: it sorts before everything the store held, so the live state cannot take it last and is built again.
+    // It sorts by its time, before everything the store held, so the live state cannot take it last and is built again.
     let ledger = session.store().ledger().unwrap();
     let place_of = |id: &str| {
         ledger
