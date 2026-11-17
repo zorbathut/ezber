@@ -1029,11 +1029,21 @@ pub enum ModelFitRun {
     Failed {
         message: String,
     },
-    /// The last fit was recorded at `time_ms`.
+    /// The last fit was recorded at `time_ms`. An adopted fit not in use, because a model held from another store sorts after it, names that model (`in_use_instead`).
     Done {
         outcome: ModelFitOutcome,
         time_ms: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        in_use_instead: Option<ModelFitInUseInstead>,
     },
+}
+
+/// The model in use in place of an adopted fit: its event, and when its writer's clock stamped it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ModelFitInUseInstead {
+    pub event_id: String,
+    pub time_ms: i64,
 }
 
 /// The app's building of the efficiency table for the model and settings in use, which it starts by itself whenever the table is missing, stale or unreadable (`efficiency_build`).

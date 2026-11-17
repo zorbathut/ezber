@@ -37,7 +37,7 @@ use crate::error::io_error;
 use crate::event::{
     EventBody, EventClient, EventExtra, EventImport, EventPayload, EventSyncMerged,
 };
-use crate::event_ledger::{EventLater, EventLedger, events_fold_order};
+use crate::event_ledger::{EventLater, EventLedger, EventNotInForce, events_fold_order};
 use crate::media::{MediaImported, media_blob_path, media_dir_of, media_import};
 use crate::store_event::{
     EVENT_SCHEMA, EVENT_SCHEMA_ORIGIN_ADD, EventRecord, EventWire, event_append, event_by_id,
@@ -200,8 +200,8 @@ pub struct StoreOpened {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnkiImported {
     pub event: EventRecord,
-    /// The import that sorts after this one, when one is held (`event_ledger::EventLater`): the latest import, which the index and the session use, is that one.
-    pub not_in_force: Option<EventLater>,
+    /// When an import that sorts after this one is held, that one: the latest import, which the index and the session use.
+    pub not_in_force: Option<EventNotInForce>,
     pub summary: EventImport,
     pub snapshot: SnapshotStored,
     pub media: MediaImported,
@@ -1042,10 +1042,13 @@ impl Store {
             Ok(Some(last)) if last.event_id == event.event_id => None,
             Ok(Some(last)) => {
                 self.index = None;
-                Some(EventLater {
-                    event_id: last.event_id.clone(),
-                    device_id: last.device_id.clone(),
-                    time_ms: last.time_ms,
+                Some(EventNotInForce {
+                    part: "the latest import".to_string(),
+                    in_force: EventLater {
+                        event_id: last.event_id.clone(),
+                        device_id: last.device_id.clone(),
+                        time_ms: last.time_ms,
+                    },
                 })
             }
             _ => {

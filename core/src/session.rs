@@ -50,7 +50,7 @@ use crate::event::{
     EventSchedulerRecord, card_id_anki, card_id_anki_parse,
 };
 use crate::event_ledger::{
-    EventLater, EventLedger, EventOrder, LedgerEntry, LedgerUnreadable, event_later,
+    EventLater, EventLedger, EventNotInForce, EventOrder, LedgerEntry, LedgerUnreadable,
 };
 use crate::guessable::{GuessableRule, GuessableShare, guessable_first_sight, guessable_kind};
 use crate::history::{Grade, HistoryInForce, HistoryInstance, HistoryLearning};
@@ -1273,8 +1273,64 @@ struct Showing {
 pub struct SessionWritten {
     pub event: EventRecord,
     pub refresh_problem: Option<String>,
-    /// For a settings event, a model, a fit or a handover: the event of its kind (of that deck, for a handover) that sorts after it, when one is held, so that it is not in force (`EventLater`).
-    pub not_in_force: Option<EventLater>,
+    /// For a settings event, a model, an adopted fit or a handover: each part of what is in force it did not become, as that part's resolver decides after the write (`Settings::current` per group, `ModelInUse::latest`, the deck's latest handover); empty when it is in force. A kept fit changes nothing in force, and is not reported.
+    pub not_in_force: Vec<EventNotInForce>,
+}
+
+/// The groups of settings the settings event `event_id` is not in force for.
+fn settings_not_in_force(ledger: &EventLedger, event_id: &str) -> Vec<EventNotInForce> {
+    let current = Settings::current(ledger);
+    [
+        ("the scheduler's settings", &current.scheduler_event_id),
+        ("the indicator's settings", &current.indicator_event_id),
+    ]
+    .into_iter()
+    .filter_map(|(part, in_force)| {
+        let in_force = in_force.as_deref()?;
+        if in_force == event_id {
+            return None;
+        }
+        let entry = ledger
+            .settings
+            .iter()
+            .find(|entry| entry.event_id == in_force)?;
+        Some(EventNotInForce {
+            part: part.to_string(),
+            in_force: EventLater::of(entry),
+        })
+    })
+    .collect()
+}
+
+/// Whether the model-fit event `event_id` is the model in use.
+fn model_not_in_force(ledger: &EventLedger, event_id: &str) -> Vec<EventNotInForce> {
+    ModelInUse::latest(ledger)
+        .filter(|in_use| in_use.entry.event_id != event_id)
+        .map(|in_use| EventNotInForce {
+            part: "the model in use".to_string(),
+            in_force: EventLater::of(&in_use.entry),
+        })
+        .into_iter()
+        .collect()
+}
+
+/// Whether the handover `event_id` of deck `deck_id` is the deck's latest, which decides which of its cards were suspended.
+fn handover_not_in_force(
+    ledger: &EventLedger,
+    deck_id: i64,
+    event_id: &str,
+) -> Vec<EventNotInForce> {
+    ledger
+        .handovers
+        .get(&deck_id)
+        .and_then(|handovers| handovers.last())
+        .filter(|last| last.event_id != event_id)
+        .map(|last| EventNotInForce {
+            part: format!("deck {deck_id}'s latest handover"),
+            in_force: EventLater::of(last),
+        })
+        .into_iter()
+        .collect()
 }
 
 /// A fit made: what was written, every seed's fit, the model in use it was weighed against, and the cards whose history could not be used and were left out of it.
@@ -1837,14 +1893,14 @@ impl Session {
     fn append_rebuilding<P: EventPayload>(
         &mut self,
         payload: &P,
-        in_force_among: impl Fn(&EventLedger, &str) -> Option<EventLater>,
+        in_force_among: impl Fn(&EventLedger, &str) -> Vec<EventNotInForce>,
     ) -> Result<SessionWritten, Error> {
         let (event, _) = self.store.event_append(payload)?;
         self.live = None;
         let (not_in_force, refresh_problem) = match self.store.ledger() {
             Ok(ledger) => (in_force_among(&ledger, &event.event_id), None),
             Err(error) => (
-                None,
+                Vec::new(),
                 Some(format!("the log could not be read again: {error}")),
             ),
         };
@@ -1911,7 +1967,7 @@ impl Session {
     pub fn deck_handover(&mut self, deck_id: i64) -> Result<SessionWritten, Error> {
         let event = deck_handover_event(self.store.index()?, deck_id)?;
         self.append_rebuilding(&event, |ledger, event_id| {
-            event_later(ledger.handovers.get(&deck_id)?, event_id)
+            handover_not_in_force(ledger, deck_id, event_id)
         })
     }
 
@@ -1932,7 +1988,7 @@ impl Session {
             .write_check()
             .map_err(|detail| ErrorUser::SettingsInvalid { detail })?;
         self.append_rebuilding(&settings.event(), |ledger, event_id| {
-            event_later(&ledger.settings, event_id)
+            settings_not_in_force(ledger, event_id)
         })
     }
 
@@ -1940,7 +1996,7 @@ impl Session {
     pub fn model_load_frozen(&mut self, path: &Path) -> Result<SessionWritten, Error> {
         let event = model_frozen_event(path)?;
         self.append_rebuilding(&event, |ledger, event_id| {
-            event_later(&ledger.model_fits, event_id)
+            model_not_in_force(ledger, event_id)
         })
     }
 
@@ -2021,16 +2077,13 @@ impl Session {
         let (written, adopted) = match &run.decided.event {
             ModelFitEvent::Adopted(event) => (
                 self.append_rebuilding(event, |ledger, event_id| {
-                    event_later(&ledger.model_fits, event_id)
+                    model_not_in_force(ledger, event_id)
                 })?,
                 true,
             ),
-            ModelFitEvent::Kept(event) => (
-                self.append_rebuilding(event, |ledger, event_id| {
-                    event_later(&ledger.model_fits_kept, event_id)
-                })?,
-                false,
-            ),
+            ModelFitEvent::Kept(event) => {
+                (self.append_rebuilding(event, |_, _| Vec::new())?, false)
+            }
         };
         Ok(SessionFitStored::Written(Box::new(SessionFitted {
             written,
@@ -2057,7 +2110,7 @@ impl Session {
     /// Makes the library's default FSRS-7 parameters the model in use, for a collection with too little data to fit.
     pub fn model_default(&mut self) -> Result<SessionWritten, Error> {
         self.append_rebuilding(&model_default_event(), |ledger, event_id| {
-            event_later(&ledger.model_fits, event_id)
+            model_not_in_force(ledger, event_id)
         })
     }
 
@@ -2626,7 +2679,7 @@ impl Session {
         Ok(SessionWritten {
             event,
             refresh_problem,
-            not_in_force: None,
+            not_in_force: Vec::new(),
         })
     }
 
@@ -2821,7 +2874,7 @@ impl Session {
         Ok(Some(SessionWritten {
             event,
             refresh_problem,
-            not_in_force: None,
+            not_in_force: Vec::new(),
         }))
     }
 
@@ -2895,7 +2948,7 @@ impl Session {
         Ok(SessionWritten {
             event,
             refresh_problem,
-            not_in_force: None,
+            not_in_force: Vec::new(),
         })
     }
 }

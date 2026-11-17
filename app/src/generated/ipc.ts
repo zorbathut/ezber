@@ -259,6 +259,11 @@ export type ModelDue = { "kind": "already-below" } | { "kind": "after", elapsed_
 export type ModelFitDue = { "kind": "first" } | { "kind": "reviews" } | { "kind": "imported" } | { "kind": "not-due" } | { "kind": "off" } | { "kind": "too-little", detail: string, };
 
 /**
+ * The model in use in place of an adopted fit: its event, and when its writer's clock stamped it.
+ */
+export type ModelFitInUseInstead = { event_id: string, time_ms: number, };
+
+/**
  * What a recorded fit did: made a new fit the model in use, or kept it, because no fit was better by the margin, or because an automatic refit does not switch to the kind whose recall levels off.
  */
 export type ModelFitOutcome = "adopted" | "kept-margin" | "kept-kind-guard";
@@ -266,7 +271,7 @@ export type ModelFitOutcome = "adopted" | "kept-margin" | "kept-kind-guard";
 /**
  * The app's fitting of the model (`model_fit_run`), since it started: in memory only, so after a restart it is idle whatever the last fit did (the log's own record of it is in `StatusModel`).
  */
-export type ModelFitRun = { "kind": "idle" } | { "kind": "running", request: ModelFitRunRequest, seeds_done?: number, seeds_total?: number, } | { "kind": "failed", message: string, } | { "kind": "done", outcome: ModelFitOutcome, time_ms: number, };
+export type ModelFitRun = { "kind": "idle" } | { "kind": "running", request: ModelFitRunRequest, seeds_done?: number, seeds_total?: number, } | { "kind": "failed", message: string, } | { "kind": "done", outcome: ModelFitOutcome, time_ms: number, in_use_instead?: ModelFitInUseInstead, };
 
 /**
  * Who asked for a fit.

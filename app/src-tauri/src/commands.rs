@@ -104,7 +104,7 @@ fn grade(rating: u8) -> Result<Grade, ErrorReport> {
 /// An appended event as the front end sees it, after counting it towards the next backup.
 fn written(locked: &mut AppSession, written: SessionWritten) -> EventWritten {
     let mut warnings: Vec<String> = written.refresh_problem.into_iter().collect();
-    warnings.extend(written.not_in_force.map(|later| later.to_string()));
+    warnings.extend(written.not_in_force.iter().map(|part| part.to_string()));
     warnings.extend(locked.written_count());
     EventWritten {
         event_id: written.event.event_id,

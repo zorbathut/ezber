@@ -15,13 +15,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ezber_core::Error;
 use ezber_core::event::{EventBody, EventModelFitKeptReason};
+use ezber_core::event_ledger::EventLater;
 use ezber_core::model::{MODEL_FIT_THREADS_PER_FIT, model_fit_threads};
 use ezber_core::model_source::{ModelFitKeptReason, ModelFitRequest};
 use ezber_core::session::{SessionFitJob, SessionFitRun, SessionFitStored, SessionModelRefit};
 
 use crate::background::background_compute;
 use crate::commands::panic_text;
-use crate::dto::{ErrorReport, ModelFitOutcome, ModelFitRun, ModelFitRunRequest};
+use crate::dto::{
+    ErrorReport, ModelFitInUseInstead, ModelFitOutcome, ModelFitRun, ModelFitRunRequest,
+};
 
 /// How many processors a fit leaves to the window and to a review sitting, when there are enough for one fit beside them.
 pub const MODEL_FIT_PROCESSORS_SPARED: usize = 2;
@@ -113,11 +116,12 @@ pub enum ModelFitState {
     Failed {
         message: String,
     },
-    /// The last fit was recorded at `time_ms`.
+    /// The last fit was recorded at `time_ms`; an adopted one that is not in use, with the model that is (`ModelFitStoredSummary::in_use_instead`).
     Done {
         adopted: bool,
         kept_reason: Option<ModelFitKeptReason>,
         time_ms: i64,
+        in_use_instead: Option<EventLater>,
     },
 }
 
@@ -148,7 +152,12 @@ impl ModelFitState {
                 adopted,
                 kept_reason,
                 time_ms,
+                in_use_instead,
             } => ModelFitRun::Done {
+                in_use_instead: in_use_instead.as_ref().map(|event| ModelFitInUseInstead {
+                    event_id: event.event_id.clone(),
+                    time_ms: event.time_ms,
+                }),
                 outcome: match (adopted, kept_reason) {
                     (true, _) => ModelFitOutcome::Adopted,
                     (false, Some(ModelFitKeptReason::AutomaticKindGuard)) => {
@@ -299,6 +308,7 @@ impl ModelFitControl {
             adopted: stored.adopted,
             kept_reason: stored.kept_reason,
             time_ms: stored.time_ms,
+            in_use_instead: stored.in_use_instead,
         };
         self.latch_pending = None;
         self.latch = None;
@@ -351,6 +361,8 @@ pub struct ModelFitStoredSummary {
     pub adopted: bool,
     pub kept_reason: Option<ModelFitKeptReason>,
     pub time_ms: i64,
+    /// For an adopted fit that is not in use: the model that is, held from another store and stamped later.
+    pub in_use_instead: Option<EventLater>,
 }
 
 /// The summary of what `Session::model_fit_store` gave back, or that it was out of date.
@@ -376,6 +388,11 @@ pub fn model_fit_stored_summary(
                 adopted: fitted.adopted,
                 kept_reason,
                 time_ms: fitted.written.event.time_ms,
+                in_use_instead: fitted
+                    .written
+                    .not_in_force
+                    .first()
+                    .map(|part| part.in_force.clone()),
             })
         }
     })
@@ -490,6 +507,7 @@ mod tests {
             adopted,
             kept_reason: (!adopted).then_some(ModelFitKeptReason::Margin),
             time_ms: 7,
+            in_use_instead: None,
         }
     }
 
@@ -552,7 +570,8 @@ mod tests {
             control.state.dto(),
             ModelFitRun::Done {
                 outcome: ModelFitOutcome::Adopted,
-                time_ms: 7
+                time_ms: 7,
+                in_use_instead: None,
             }
         ));
     }
@@ -563,6 +582,7 @@ mod tests {
             adopted,
             kept_reason,
             time_ms: 0,
+            in_use_instead: None,
         })
         .dto()
         {

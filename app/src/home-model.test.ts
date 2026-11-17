@@ -651,6 +651,16 @@ describe("fitting the model", () => {
     expect(modelFitRunText(failed, 0)).toContain("test-failure");
   });
 
+  it("does not call an adopted fit in use when another model held from another device is", () => {
+    const notInUse = modelFitFixture({
+      run: { kind: "done", outcome: "adopted", time_ms: 0, in_use_instead: { event_id: "test-model-in-use", time_ms: 3_600_000 } },
+    });
+    const text = modelFitRunText(notInUse, 0);
+    expect(text?.length ?? 0).toBeGreaterThan(0);
+    expect(text).not.toBe(modelFitRunText(done("adopted"), 0));
+    expect(text).not.toContain("Adopted");
+  });
+
   it("offers the button except while a fit runs or when one could not train", () => {
     expect(modelFitOffered(modelFitFixture())).toBe(true);
     expect(modelFitOffered(done("adopted"))).toBe(true);

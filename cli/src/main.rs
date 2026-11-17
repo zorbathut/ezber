@@ -20,6 +20,7 @@ use ezber_core::event::{
     EventModelFitKeptReason, EventModelFitRequest, EventModelSource, EventRevealButton,
     EventSchedulerReason, card_id_anki, card_id_anki_parse,
 };
+use ezber_core::event_ledger::EventNotInForce;
 use ezber_core::guessable::{GUESSABLE_ANSWER_SHARE_MIN, GUESSABLE_DECK_CARDS_MIN};
 use ezber_core::history::{Grade, HISTORY_LAPSE_GAP_MIN_MS};
 use ezber_core::indicator::{
@@ -1157,7 +1158,8 @@ fn handover_run(data: &DataDir, deck: i64) -> Result<(), Failure> {
     let refresh = session.store().ledger()?.handovers.contains_key(&deck);
     let written = session.deck_handover(deck)?;
     refresh_report(&written);
-    not_in_force_write(&written)?;
+    let mut out = String::new();
+    not_in_force_text(&mut out, &written.not_in_force);
     let event = written.event;
     let EventBody::DeckHandover(handover) = event.body()? else {
         return Err(Failure::Bug(Error::Internal(
@@ -1166,7 +1168,7 @@ fn handover_run(data: &DataDir, deck: i64) -> Result<(), Failure> {
     };
     let suspended = handover.cards.iter().filter(|card| card.suspended).count();
     stdout_write(&format!(
-        "{} deck {} {} (event {}): {}, {suspended} of them suspended in Anki and so not scheduled\n",
+        "{} deck {} {} (event {}): {}, {suspended} of them suspended in Anki{}\n{out}",
         if refresh {
             "refreshed the suspensions of already handed-over"
         } else {
@@ -1175,7 +1177,12 @@ fn handover_run(data: &DataDir, deck: i64) -> Result<(), Failure> {
         handover.deck_id,
         handover.deck_name,
         event.event_id,
-        cards_text(handover.cards.len())
+        cards_text(handover.cards.len()),
+        if out.is_empty() {
+            " and so not scheduled"
+        } else {
+            " when written; it does not decide which are scheduled:"
+        }
     ))
 }
 
@@ -1188,16 +1195,31 @@ fn settings_run(data: &DataDir, change: &SettingsChange) -> Result<(), Failure> 
     let mut session = session_open(data, StoreOpenMode::Existing)?;
     let written = session.settings_set(change)?;
     refresh_report(&written);
-    not_in_force_write(&written)?;
     let settings = session.settings()?;
-    stdout_write(&format!("settings now: {}\n", settings_text(&settings)))
+    let mut out = String::new();
+    settings_written_text(&mut out, &written, &settings);
+    stdout_write(&out)
 }
 
-/// Says that an event was written but is not in force, and which held event sorts after it, when that is so.
-fn not_in_force_write(written: &SessionWritten) -> Result<(), Failure> {
-    match &written.not_in_force {
-        Some(later) => stdout_write(&format!("event {}: {later}\n", written.event.event_id)),
-        None => Ok(()),
+/// The settings written and those in force after: one line when the written are in force; otherwise what was written, which parts are not in force and why, and what is.
+fn settings_written_text(out: &mut String, written: &SessionWritten, settings: &Settings) {
+    if written.not_in_force.is_empty() {
+        out_line!(out, "settings now: {}", settings_text(settings));
+        return;
+    }
+    out_line!(
+        out,
+        "settings written as event {}, not all in force:",
+        written.event.event_id
+    );
+    not_in_force_text(out, &written.not_in_force);
+    out_line!(out, "settings in force: {}", settings_text(settings));
+}
+
+/// For each part of what is in force a written event did not become, that and what is in force instead.
+fn not_in_force_text(out: &mut String, not_in_force: &[EventNotInForce]) {
+    for part in not_in_force {
+        out_line!(out, "  {part}");
     }
 }
 
@@ -1211,16 +1233,33 @@ fn refresh_report(written: &SessionWritten) {
     }
 }
 
-fn model_print(event: &EventRecord) -> Result<(), Failure> {
+/// A model written: in use, or, when another held one stays in use, written and not in use, with why.
+fn model_written_print(written: &SessionWritten) -> Result<(), Failure> {
+    let mut out = String::new();
+    model_written_text(&mut out, written)?;
+    stdout_write(&out)
+}
+
+fn model_written_text(out: &mut String, written: &SessionWritten) -> Result<(), Failure> {
+    let heading = if written.not_in_force.is_empty() {
+        "model in use"
+    } else {
+        "model written, not in use"
+    };
+    model_text(out, &written.event, heading)?;
+    not_in_force_text(out, &written.not_in_force);
+    Ok(())
+}
+
+fn model_text(out: &mut String, event: &EventRecord, heading: &str) -> Result<(), Failure> {
     let EventBody::ModelFit(fit) = event.body()? else {
         return Err(Failure::Bug(Error::Internal(
             "a model step appended something else".to_string(),
         )));
     };
-    let mut out = String::new();
     out_line!(
         out,
-        "model in use: event {} ({}), seed {}, training targets {}, instances {}, data cutoff {}{}",
+        "{heading}: event {} ({}), seed {}, training targets {}, instances {}, data cutoff {}{}",
         event.event_id,
         fit.source.as_str(),
         fit.seed.map_or("none".to_string(), |seed| seed.to_string()),
@@ -1244,23 +1283,21 @@ fn model_print(event: &EventRecord) -> Result<(), Failure> {
             .collect::<Vec<_>>()
             .join(", ")
     );
-    stdout_write(&out)
+    Ok(())
 }
 
 fn model_load_run(data: &DataDir, frozen: &Path) -> Result<(), Failure> {
     let mut session = session_open(data, StoreOpenMode::Existing)?;
     let written = session.model_load_frozen(frozen)?;
     refresh_report(&written);
-    model_print(&written.event)?;
-    not_in_force_write(&written)
+    model_written_print(&written)
 }
 
 fn model_default_run(data: &DataDir) -> Result<(), Failure> {
     let mut session = session_open(data, StoreOpenMode::Existing)?;
     let written = session.model_default()?;
     refresh_report(&written);
-    model_print(&written.event)?;
-    not_in_force_write(&written)
+    model_written_print(&written)
 }
 
 /// What follows a command that changes the model or the settings: the efficiency table built for those in use (`efficiency_follow`), when there is a model.
@@ -1332,10 +1369,9 @@ fn fit_run(data: &DataDir, seeds: u64) -> Result<(), Failure> {
     fit_outcome_text(&mut out, &fitted)?;
     stdout_write(&out)?;
     if fitted.adopted {
-        model_print(&fitted.written.event)?;
+        model_written_print(&fitted.written)?;
     }
     refresh_report(&fitted.written);
-    not_in_force_write(&fitted.written)?;
     let status = session.status()?;
     let mut out = String::new();
     match &status.model {
@@ -1347,6 +1383,23 @@ fn fit_run(data: &DataDir, seeds: u64) -> Result<(), Failure> {
         }
     }
     stdout_write(&out)
+}
+
+/// A fit that beat the model it was weighed against and is recorded, but is not in use: another held model sorts after it.
+fn fit_not_in_use_text(
+    out: &mut String,
+    seed: Option<u64>,
+    written: &SessionWritten,
+    loss_shown: &str,
+    kind: &str,
+) {
+    out_line!(
+        out,
+        "seed {} beat the model it was weighed against and is recorded as event {} (log loss {loss_shown}, {kind}), but is not in use:",
+        seed.map_or("?".to_string(), |seed| seed.to_string()),
+        written.event.event_id
+    );
+    not_in_force_text(out, &written.not_in_force);
 }
 
 /// Every seed's outcome, the best fit, what it was weighed against and by which margin, and what changes.
@@ -1437,7 +1490,7 @@ fn fit_outcome_text(out: &mut String, fitted: &SessionFitted) -> Result<(), Fail
         (Some(loss), None) => format!("{loss:.6}"),
         _ => "unknown".to_string(),
     };
-    if fitted.adopted {
+    if fitted.adopted && fitted.written.not_in_force.is_empty() {
         out_line!(
             out,
             "adopted seed {} as the model in use (event {}): log loss {loss_shown}, {}",
@@ -1445,6 +1498,8 @@ fn fit_outcome_text(out: &mut String, fitted: &SessionFitted) -> Result<(), Fail
             fitted.written.event.event_id,
             kind_text(fit.kind)
         );
+    } else if fitted.adopted {
+        fit_not_in_use_text(out, seed, &fitted.written, &loss_shown, kind_text(fit.kind));
     } else {
         out_line!(
             out,
@@ -1454,8 +1509,10 @@ fn fit_outcome_text(out: &mut String, fitted: &SessionFitted) -> Result<(), Fail
             fitted.written.event.event_id
         );
     }
-    let label = if fitted.adopted {
+    let label = if fitted.adopted && fitted.written.not_in_force.is_empty() {
         "the new model"
+    } else if fitted.adopted {
+        "the fit written"
     } else {
         "the best fit"
     };
@@ -2815,6 +2872,81 @@ mod tests {
             Failure::from(Error::Internal("x".to_string())),
             Failure::Bug(_)
         ));
+    }
+
+    /// A written event of `kind` with `payload`, and the parts of what is in force it did not become.
+    fn written(kind: &str, payload: String, not_in_force: usize) -> SessionWritten {
+        let part = |index: usize| ezber_core::event_ledger::EventNotInForce {
+            part: format!("test-part-{index}"),
+            in_force: ezber_core::event_ledger::EventLater {
+                event_id: format!("test-in-force-{index}"),
+                device_id: "test-device".to_string(),
+                time_ms: 1_800_000_000_000,
+            },
+        };
+        SessionWritten {
+            event: EventRecord {
+                seq: 1,
+                event_id: "test-written".to_string(),
+                device_id: "test-here".to_string(),
+                format_version: 1,
+                time_ms: 1_700_000_000_000,
+                utc_offset_minutes: 0,
+                kind: kind.to_string(),
+                payload,
+                origin_seq: None,
+            },
+            refresh_problem: None,
+            not_in_force: (0..not_in_force).map(part).collect(),
+        }
+    }
+
+    #[test]
+    fn a_model_written_is_called_in_use_only_when_it_is() {
+        // A model-fit event as a store wrote it.
+        let events = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../core/tests/fixtures/store-v1-session3/events.jsonl"),
+        )
+        .unwrap();
+        let line: serde_json::Value = events
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|line| line["kind"] == "model-fit")
+            .unwrap();
+        let payload = line["payload"].to_string();
+        let text = |not_in_force| {
+            let mut out = String::new();
+            let written = written("model-fit", payload.clone(), not_in_force);
+            assert!(model_written_text(&mut out, &written).is_ok());
+            out
+        };
+        let (in_use, not_in_use) = (text(0), text(1));
+        assert!(in_use.contains("in use") && in_use.contains("test-written"));
+        assert!(!not_in_use.contains("model in use"), "{not_in_use}");
+        assert!(not_in_use.contains("test-written") && not_in_use.contains("test-in-force-0"));
+        assert!(not_in_use.contains("test-part-0"));
+    }
+
+    #[test]
+    fn settings_written_name_each_part_not_in_force_and_what_is() {
+        let settings = Settings::defaults();
+        let text = |not_in_force| {
+            let mut out = String::new();
+            settings_written_text(
+                &mut out,
+                &written("settings", "{}".to_string(), not_in_force),
+                &settings,
+            );
+            out
+        };
+        let (in_force, half, none) = (text(0), text(1), text(2));
+        assert_eq!(in_force.lines().count(), 1);
+        assert_ne!(in_force, half);
+        for text in [&half, &none] {
+            assert!(text.contains("test-written") && text.contains("test-in-force-0"));
+        }
+        assert!(none.contains("test-part-1") && !half.contains("test-part-1"));
     }
 
     #[test]

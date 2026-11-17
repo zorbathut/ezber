@@ -104,7 +104,7 @@ impl EventOrder {
     }
 }
 
-/// An event that sorts after one just written of the same kind, stamped later by its writer's clock than this store's clock said: the one written is recorded but not in force while it is held.
+/// An event, by id, its writer and its stamp: one in force in place of another just written.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EventLater {
     pub event_id: String,
@@ -112,26 +112,32 @@ pub struct EventLater {
     pub time_ms: i64,
 }
 
-impl std::fmt::Display for EventLater {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "written, not in force: event {} of device {}, stamped {} (ms since the epoch), sorts later",
-            self.event_id, self.device_id, self.time_ms
-        )
+impl EventLater {
+    pub(crate) fn of<P>(entry: &LedgerEntry<P>) -> EventLater {
+        EventLater {
+            event_id: entry.event_id.clone(),
+            device_id: entry.device_id.clone(),
+            time_ms: entry.time_ms,
+        }
     }
 }
 
-/// The last of `entries` (one kind, in fold order) when it is not `event_id`.
-pub(crate) fn event_later<P>(entries: &[LedgerEntry<P>], event_id: &str) -> Option<EventLater> {
-    entries
-        .last()
-        .filter(|last| last.event_id != event_id)
-        .map(|last| EventLater {
-            event_id: last.event_id.clone(),
-            device_id: last.device_id.clone(),
-            time_ms: last.time_ms,
-        })
+/// A part of what is in force that an event just written did not become, because another event is (one held, stamped later by its writer's clock than this store's clock said), as the resolver of that part decides.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventNotInForce {
+    /// What it is not in force for, in words: "the scheduler's settings", "the model in use", ….
+    pub part: String,
+    pub in_force: EventLater,
+}
+
+impl std::fmt::Display for EventNotInForce {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "written, not in force for {}: event {} of device {}, stamped {} (ms since the epoch), sorts later and is in force instead",
+            self.part, self.in_force.event_id, self.in_force.device_id, self.in_force.time_ms
+        )
+    }
 }
 
 /// An event of a known kind whose payload this version cannot read.

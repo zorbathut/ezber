@@ -634,7 +634,9 @@ export function modelFitRunText(fit: StatusModelFit, nowMs: number): string | un
       const when = timeLocalText(run.time_ms, nowMs);
       switch (run.outcome) {
         case "adopted":
-          return `Adopted a new fit at ${when}.`;
+          return run.in_use_instead === undefined
+            ? `Adopted a new fit at ${when}.`
+            : `Recorded a new fit at ${when}, but it is not in use: a model from another device, stamped ${timeLocalText(run.in_use_instead.time_ms, nowMs)}, sorts after it and stays in use.`;
         case "kept-margin":
           return `Kept the fit in use at ${when}: the new one was not better by enough.`;
         case "kept-kind-guard":

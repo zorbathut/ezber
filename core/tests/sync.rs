@@ -903,28 +903,156 @@ fn a_change_written_while_a_later_stamped_one_of_its_kind_is_held_says_it_is_not
     let handover = b.session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
     let import = b.session.anki_import(&scene.scene.collection).unwrap();
     for written in [&settings, &model, &handover] {
-        assert_eq!(written.not_in_force, None, "in force where it was written");
+        assert!(
+            written.not_in_force.is_empty(),
+            "in force where it was written"
+        );
     }
-    assert_eq!(import.not_in_force, None);
+    assert!(import.not_in_force.is_none());
     exchange_all(&mut mailbox, &mut [&mut b, &mut a], &[]);
     let later = |written: &ezber_core::session::SessionWritten| {
-        written.not_in_force.clone().expect("not in force")
+        assert_eq!(written.not_in_force.len(), 1, "{:?}", written.not_in_force);
+        written.not_in_force[0].in_force.clone()
     };
     let mine = a
         .session
         .settings_set(&support::settings_scheduler(Some(0.9), None))
         .unwrap();
-    assert_eq!(later(&mine).event_id, settings.event.event_id);
-    assert_eq!(later(&mine).device_id, b.session.store().device_id());
-    assert_eq!(later(&mine).time_ms, settings.event.time_ms);
-    assert!(later(&mine).to_string().contains("not in force"));
+    // The other store's settings are in force, for both groups: the scheduler's, which this one changed, and the indicator's, which it stated as they were.
+    assert_eq!(mine.not_in_force.len(), 2);
+    for part in &mine.not_in_force {
+        assert_eq!(part.in_force.event_id, settings.event.event_id);
+        assert_eq!(part.in_force.device_id, b.session.store().device_id());
+        assert_eq!(part.in_force.time_ms, settings.event.time_ms);
+        assert!(part.to_string().contains("not in force"));
+    }
+    assert_ne!(mine.not_in_force[0].part, mine.not_in_force[1].part);
     assert_eq!(a.session.settings().unwrap().recall_threshold, 0.8);
     let mine = a.session.model_load_frozen(&scene.frozen).unwrap();
     assert_eq!(later(&mine).event_id, model.event.event_id);
     let mine = a.session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
     assert_eq!(later(&mine).event_id, handover.event.event_id);
     let mine = a.session.anki_import(&scene.scene.collection).unwrap();
-    assert_eq!(mine.not_in_force.unwrap().event_id, import.event.event_id);
+    assert_eq!(
+        mine.not_in_force.unwrap().in_force.event_id,
+        import.event.event_id
+    );
+}
+
+/// An event of `kind` and `payload` from another device, stamped `time_ms`, merged into `device` as its mailbox would give it.
+fn merge_crafted(device: &mut SyncDevice, kind: &str, payload: serde_json::Value, time_ms: i64) {
+    let event = EventWire {
+        number: 1,
+        event_id: format!("crafted-{kind}-{time_ms}"),
+        device_id: "crafted-device".to_string(),
+        format_version: 1,
+        time_ms,
+        utc_offset_minutes: 0,
+        kind: kind.to_string(),
+        payload: payload.to_string(),
+    };
+    device
+        .session
+        .events_merge(&[event], "crafted-mailbox", time_ms)
+        .unwrap();
+}
+
+/// The payload of the latest event of `kind` in `device`'s log.
+fn payload_latest(device: &mut SyncDevice, kind: &str) -> serde_json::Value {
+    let event = device
+        .session
+        .store()
+        .events()
+        .unwrap()
+        .into_iter()
+        .rev()
+        .find(|event| event.kind == kind)
+        .unwrap();
+    serde_json::from_str(&event.payload).unwrap()
+}
+
+#[test]
+fn a_write_is_in_force_unless_what_is_in_force_is_another_event() {
+    let World {
+        mut a,
+        scene: _scene,
+        ..
+    } = world();
+    let later_ms = a.clock.peek() + HOUR_MS;
+    // A model-fit stamped later that this build cannot run: the model a loads now is the one in use, and is not reported otherwise.
+    let mut unusable = payload_latest(&mut a, "model-fit");
+    unusable["model"] = "fsrs-99".into();
+    merge_crafted(&mut a, "model-fit", unusable, later_ms);
+    let loaded = a.session.model_default().unwrap();
+    assert!(loaded.not_in_force.is_empty(), "{:?}", loaded.not_in_force);
+    assert_eq!(
+        a.session.status().unwrap().model.unwrap().entry.event_id,
+        loaded.event.event_id
+    );
+    // Settings stamped later whose indicator values this build cannot use: only the scheduler's group of a's change is not in force, and the report says so.
+    let mut settings = support::settings_scheduler(Some(0.9), None);
+    a.session.settings_set(&settings).unwrap();
+    let mut half = payload_latest(&mut a, "settings");
+    half["recall_threshold"] = 0.7.into();
+    half["daily_target_minutes"] = (-5.0).into();
+    merge_crafted(&mut a, "settings", half, later_ms + 1);
+    settings.daily_target_minutes = Some(25.0);
+    let written = a.session.settings_set(&settings).unwrap();
+    assert_eq!(written.not_in_force.len(), 1, "{:?}", written.not_in_force);
+    assert!(written.not_in_force[0].part.contains("scheduler"));
+    assert_eq!(
+        written.not_in_force[0].in_force.event_id,
+        format!("crafted-settings-{}", later_ms + 1)
+    );
+    let in_force = a.session.settings().unwrap();
+    assert_eq!(
+        (in_force.recall_threshold, in_force.daily_target_minutes),
+        (0.7, 25.0)
+    );
+}
+
+#[test]
+fn a_kept_fit_is_not_reported_out_of_force() {
+    let World {
+        mut mailbox,
+        mut a,
+        mut b,
+        scene: _scene,
+    } = world_of(&AnkiFixture::trainable());
+    // A fit kept by the other store, an hour ahead, is held; a fit this store keeps changes nothing in force either way.
+    b.clock.set(a.clock.peek() + HOUR_MS);
+    fit_automatic(&mut b.session);
+    exchange_all(&mut mailbox, &mut [&mut b, &mut a], &[]);
+    let job = a
+        .session
+        .model_fit_job(&[1], ezber_core::model_source::ModelFitRequest::Asked)
+        .unwrap();
+    // Parameters equal to the model in use's cannot beat it: the fit is kept.
+    let in_use = a
+        .session
+        .status()
+        .unwrap()
+        .model
+        .unwrap()
+        .entry
+        .payload
+        .parameters
+        .clone();
+    let run = job
+        .run_with(std::num::NonZeroUsize::new(1).unwrap(), |_, _| {
+            Ok(ezber_core::model::ModelFit {
+                parameters: in_use.clone(),
+                fallback: ezber_core::model::ModelFallback::None,
+            })
+        })
+        .unwrap();
+    let ezber_core::session::SessionFitStored::Written(fitted) =
+        a.session.model_fit_store(run).unwrap()
+    else {
+        panic!("stored")
+    };
+    assert!(!fitted.adopted);
+    assert!(fitted.written.not_in_force.is_empty());
 }
 
 #[test]
