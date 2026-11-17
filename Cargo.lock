@@ -1004,6 +1004,8 @@ dependencies = [
  "chrono",
  "clap",
  "ezber-core",
+ "ezber-server",
+ "ezber-sync",
  "getrandom 0.4.3",
  "serde_json",
  "tempfile",
@@ -1059,7 +1061,10 @@ version = "0.1.0"
 dependencies = [
  "ezber-core",
  "serde",
+ "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
+ "ureq",
 ]
 
 [[package]]

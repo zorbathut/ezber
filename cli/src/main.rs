@@ -1,4 +1,4 @@
-//! `ezber-cli`: import an Anki collection, hand decks over, set up the model, review without a UI, and report on the store.
+//! `ezber-cli`: import an Anki collection, hand decks over, set up the model, review without a UI, report on the store, and sync it with a server.
 //!
 //! Every command needs `--data-dir`; there is no default location. Every time printed is UTC. A mistake the user can fix is printed as one line with a non-zero exit; anything else is a bug and panics. Commands that only report open the store read-only; those that append take the store's lock for writing.
 
@@ -54,7 +54,11 @@ use ezber_core::session::{
 use ezber_core::settings::{Settings, SettingsChange};
 use ezber_core::store::{Store, StoreBackup, StoreOpenMode};
 use ezber_core::store_event::{EventRecord, event_export_jsonl};
+use ezber_core::store_file::{FileKind, FileRef};
 use ezber_core::template::MediaBase;
+use ezber_sync::config::{SyncConfig, sync_config_read, sync_config_write};
+use ezber_sync::http::HttpRemote;
+use ezber_sync::{SyncEnd, SyncError, SyncRound, SyncWarning, sync_round};
 
 /// The CLI shows no card frames; media URLs in what it renders only need to be well-formed.
 const CLI_MEDIA_BASE: &str = "ezbermedia://localhost/";
@@ -178,6 +182,20 @@ enum Command {
         #[arg(long)]
         guessed: bool,
     },
+    /// Set up sync with a server: its URL (https://, or http:// to this machine) and the file holding this device's token, as `ezber-server token add` printed it. Creates the store if the directory is new or empty, for a device joining with nothing yet.
+    SyncSetup {
+        #[command(flatten)]
+        data: DataDir,
+        #[arg(long)]
+        server: String,
+        #[arg(long)]
+        token_file: PathBuf,
+    },
+    /// Sync once with the server set up: send this store's events and the files they need, take in the server's, and fetch the media the cards reference.
+    Sync {
+        #[command(flatten)]
+        data: DataDir,
+    },
     /// Replace the grade of a review, its guess mark, or both, by its event id; at least one is needed.
     Correct {
         #[command(flatten)]
@@ -283,6 +301,15 @@ impl Random for RandomSystem {
 enum Failure {
     User(String),
     Bug(Error),
+}
+
+impl From<SyncError> for Failure {
+    fn from(error: SyncError) -> Failure {
+        match error {
+            SyncError::Core(error) => Failure::from(error),
+            other => Failure::User(other.to_string()),
+        }
+    }
 }
 
 impl From<Error> for Failure {
@@ -499,6 +526,127 @@ fn import_run(data: &DataDir, collection: &Path) -> Result<(), Failure> {
     }
     eprintln!("import took {:.2} s", started.elapsed().as_secs_f64());
     stdout_write(&out)
+}
+
+fn sync_setup_run(data: &DataDir, server: &str, token_file: &Path) -> Result<(), Failure> {
+    let token = std::fs::read_to_string(token_file).map_err(|error| {
+        Failure::User(format!(
+            "reading the token file {}: {error}",
+            token_file.display()
+        ))
+    })?;
+    // Checked before the store is created, so a mistyped URL leaves nothing behind.
+    let config = SyncConfig::new(server, &token)?;
+    let store = store_open(data, StoreOpenMode::CreateIfMissing)?;
+    sync_config_write(store.paths(), &config)?;
+    stdout_write(&format!(
+        "sync set up with {}; run `ezber-cli sync` to sync\n",
+        config.server_url
+    ))
+}
+
+fn sync_run(data: &DataDir) -> Result<(), Failure> {
+    let mut session = session_open(data, StoreOpenMode::Existing)?;
+    let config = sync_config_read(session.store().paths())?;
+    let mut remote = HttpRemote::new(&config.server_url, &config.token)?;
+    let round = sync_round(&mut remote, &mut session)?;
+    stdout_write(&sync_text(&round))?;
+    match round.end {
+        SyncEnd::Finished { media: Err(error) } => Err(error.into()),
+        _ => Ok(()),
+    }
+}
+
+/// What a sync round did, for people.
+fn sync_text(round: &SyncRound) -> String {
+    let mut out = String::new();
+    let pushed = &round.pushed;
+    out_line!(out, "server mailbox {}", pushed.mailbox_id);
+    for warning in &pushed.warnings {
+        match warning {
+            SyncWarning::ClockSkew {
+                local_ms,
+                server_ms,
+            } => out_line!(
+                out,
+                "warning: this device's clock reads {}, the server's {} ({} apart); what is written here is put where this device's clock says",
+                time_text(*local_ms),
+                time_text(*server_ms),
+                duration_text((local_ms - server_ms).unsigned_abs())
+            ),
+        }
+    }
+    let kinds = |files: &[FileRef]| {
+        let count = |kind: FileKind| files.iter().filter(|file| file.kind == kind).count();
+        format!(
+            "{} snapshots, {} media manifests, {} media files",
+            count(FileKind::Snapshot),
+            count(FileKind::Manifest),
+            count(FileKind::Media)
+        )
+    };
+    out_line!(
+        out,
+        "uploaded {} files: {}",
+        pushed.files.up.len(),
+        kinds(&pushed.files.up)
+    );
+    for (file, size) in &pushed.files.too_large {
+        out_line!(
+            out,
+            "not uploaded, larger than a server takes ({} bytes): {} {}",
+            size,
+            file.kind,
+            file.name
+        );
+    }
+    for file in &pushed.files.lacking {
+        out_line!(
+            out,
+            "warning: {} {} is needed by an import but is neither here nor on the server; no store can use that import until one that has the file syncs",
+            file.kind,
+            file.name
+        );
+    }
+    out_line!(out, "sent {} events", pushed.sent);
+    let mut down = pushed.files.down.clone();
+    down.extend(round.files_down.iter().cloned());
+    out_line!(out, "fetched {} files: {}", down.len(), kinds(&down));
+    let arrived: usize = round.merged.iter().map(|merged| merged.arrived.len()).sum();
+    out_line!(
+        out,
+        "received {arrived} events new to this store, in {} batches",
+        round.merged.len()
+    );
+    match &round.end {
+        SyncEnd::Interrupted => out_line!(
+            out,
+            "interrupted: a card is up; what was received is kept, and the next sync resumes"
+        ),
+        SyncEnd::Finished { media } => {
+            out_line!(out, "finished: this store holds everything the server held");
+            match media {
+                Ok(media) => {
+                    out_line!(
+                        out,
+                        "media: {} of {} media files here ({} fetched now)",
+                        media.here,
+                        media.wanted,
+                        media.fetched
+                    );
+                    if !media.absent.is_empty() {
+                        out_line!(
+                            out,
+                            "  {} not on the server yet; the device that imported them uploads them when it next syncs",
+                            media.absent.len()
+                        );
+                    }
+                }
+                Err(error) => out_line!(out, "media: fetching stopped: {error}"),
+            }
+        }
+    }
+    out
 }
 
 fn settings_text(settings: &Settings) -> String {
@@ -2833,6 +2981,12 @@ fn run(command: &Command) -> Result<(), Failure> {
             grade,
             guessed,
         } => correct_run(data, review, *grade, *guessed),
+        Command::SyncSetup {
+            data,
+            server,
+            token_file,
+        } => sync_setup_run(data, server, token_file),
+        Command::Sync { data } => sync_run(data),
     }
 }
 
