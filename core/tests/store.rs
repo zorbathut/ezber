@@ -651,12 +651,12 @@ fn log_schema(log: &Path) -> Vec<String> {
 }
 
 /// A store of format 2 with one import, and the events it has to send.
-fn store_sender() -> (Scene, Vec<ezber_core::store_event::EventWire>) {
+fn store_sender() -> (Scene, Vec<(i64, ezber_core::store_event::EventWire)>) {
     let scene = Scene::new();
     let mut store = support::store_open_at(&scene.data, 1_800_000_000_000, 41);
     store.anki_import(&scene.collection).unwrap();
     let unsent = store.events_unsent("m").unwrap();
-    (scene, unsent)
+    (scene, (1..).zip(unsent).collect())
 }
 
 #[test]
@@ -721,7 +721,7 @@ fn store_v1_is_brought_to_v2_by_its_first_merge_after_a_backup() {
     assert_eq!(event_rows_quoted(&log)[..2], rows[..], "no event changed");
     let events = session.store().events().unwrap();
     assert!(events[..2].iter().all(|event| event.origin_seq.is_none()));
-    assert_eq!(events[2].origin_seq, Some(batch[0].number));
+    assert_eq!(events[2].origin_seq, Some(batch[0].1.number));
 }
 
 #[test]
@@ -779,7 +779,7 @@ fn store_v1_merging_nothing_or_a_conflict_is_left_at_format_1_byte_for_byte() {
     let mut altered = ezber_core::store_event::EventWire::of_record(&held);
     altered.time_ms += 1;
     let (_sender, mut batch) = store_sender();
-    batch.push(altered);
+    batch.push((2, altered));
     assert!(matches!(
         error_user(session.events_merge(&batch, "m", 2)),
         ErrorUser::SyncEventConflict { .. }

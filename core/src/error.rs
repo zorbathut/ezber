@@ -145,6 +145,10 @@ pub enum ErrorUser {
         held: String,
         received: String,
     },
+    #[error(
+        "the mailbox {mailbox_id} numbered a batch of events in a way no working mailbox does, so nothing was merged: {detail}"
+    )]
+    SyncMailboxNumbers { mailbox_id: String, detail: String },
 }
 
 impl ErrorUser {
@@ -186,6 +190,7 @@ impl ErrorUser {
             ErrorUser::CorrectionEmpty => "correction-empty",
             ErrorUser::GuessStuck { .. } => "guess-stuck",
             ErrorUser::SyncEventConflict { .. } => "sync-event-conflict",
+            ErrorUser::SyncMailboxNumbers { .. } => "sync-mailbox-numbers",
         }
     }
 }

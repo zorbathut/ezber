@@ -1836,11 +1836,9 @@ pub fn mailbox_receive(
     let batch: Vec<(i64, ezber_core::store_event::EventWire)> =
         mailbox.after(after).into_iter().take(limit).collect();
     let through = batch.last()?.0;
-    let events: Vec<ezber_core::store_event::EventWire> =
-        batch.into_iter().map(|(_, event)| event).collect();
     Some(
         session
-            .events_merge(&events, &mailbox.id, through)
+            .events_merge(&batch, &mailbox.id, through)
             .expect("merge"),
     )
 }

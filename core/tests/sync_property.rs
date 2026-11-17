@@ -216,8 +216,7 @@ fn run(seed: u64, stores: usize, steps: usize, fixture: &AnkiFixture) -> Reached
                     .received_through;
                 let batch: Vec<_> = mailbox.after(after).into_iter().take(limit).collect();
                 if let Some(&(through, _)) = batch.last() {
-                    let events: Vec<_> = batch.into_iter().map(|(_, event)| event).collect();
-                    let result = device.session.events_merge(&events, &mailbox.id, through);
+                    let result = device.session.events_merge(&batch, &mailbox.id, through);
                     if up {
                         assert!(
                             matches!(result, Err(Error::SessionTransition { .. })),

@@ -542,6 +542,41 @@ fn backup_write(log: &Connection, paths: &StorePaths, moment: Moment) -> Result<
     Ok(target)
 }
 
+/// Checks the mailbox's numbers of a batch (`Store::events_merge`): consecutive, starting at most one past `received_through`, ending at `mailbox_through`. A mailbox numbers its events from 1 as they arrive and never reuses a number, so an honest one gives nothing else; what is wrong, otherwise.
+fn mailbox_numbers_check(
+    batch: &[(i64, EventWire)],
+    received_through: i64,
+    mailbox_through: i64,
+) -> Result<(), String> {
+    let (Some((first, _)), Some((last, _))) = (batch.first(), batch.last()) else {
+        return Ok(());
+    };
+    if *first < 1 {
+        return Err(format!("it numbered an event {first}; numbers start at 1"));
+    }
+    if *first > received_through + 1 {
+        return Err(format!(
+            "the batch starts at number {first}, but this store holds the mailbox only up to {received_through}: events {} to {} are missing",
+            received_through + 1,
+            first - 1
+        ));
+    }
+    if let Some(pair) = batch.windows(2).find(|pair| pair[1].0 != pair[0].0 + 1) {
+        return Err(format!(
+            "number {} is followed by {}, not by {}",
+            pair[0].0,
+            pair[1].0,
+            pair[0].0 + 1
+        ));
+    }
+    if *last != mailbox_through {
+        return Err(format!(
+            "the batch ends at number {last} but was given as ending at {mailbox_through}"
+        ));
+    }
+    Ok(())
+}
+
 impl Store {
     /// Opens the store in `dir`; events appended through it name `client` as their writer.
     pub fn open(
@@ -810,10 +845,10 @@ impl Store {
         )
     }
 
-    /// Merges a batch the mailbox `mailbox_id` gave, its events in the mailbox's order up to its number `mailbox_through`, in one transaction (a store of format 1 first backed up and brought to format 2): each event this store does not hold is stored verbatim (`store_event::event_insert_received`); one it holds alike (its own sent and given back, or one that came another way) is passed over, and one it holds with other content refuses the whole batch. Then, if any event arrived but merge markers, a marker of this merge is appended (`event::EventSyncMerged`), and the cursor is raised to `mailbox_through`. An import arriving drops the index, which is rebuilt in the fold's order on next use. `session::Session::events_merge` is the way in: the live state must follow.
+    /// Merges a batch the mailbox `mailbox_id` gave: its events with the mailbox's numbers for them, in the mailbox's order, up to its number `mailbox_through`, in one transaction (a store of format 1 first backed up and brought to format 2). The numbers must run on without a gap, the first at most one past the last number merged from the mailbox (an earlier one is a stale repeat, harmless) and the last `mailbox_through`; a batch breaking that is refused whole. Each event this store does not hold is stored verbatim (`store_event::event_insert_received`); one it holds alike (its own sent and given back, or one that came another way) is passed over, and one it holds with other content refuses the whole batch. Then, if any event arrived but merge markers, a marker of this merge is appended (`event::EventSyncMerged`), and the cursor is raised to `mailbox_through`. An import arriving drops the index, which is brought up to date in the fold's order on next use. `session::Session::events_merge` is the way in: the live state must follow.
     pub(crate) fn events_merge(
         &mut self,
-        batch: &[EventWire],
+        batch: &[(i64, EventWire)],
         mailbox_id: &str,
         mailbox_through: i64,
     ) -> Result<EventsMerged, Error> {
@@ -825,9 +860,16 @@ impl Store {
                 marker: None,
             });
         }
+        let received_through = self.mailbox_cursors(mailbox_id)?.received_through;
+        mailbox_numbers_check(batch, received_through, mailbox_through).map_err(|detail| {
+            ErrorUser::SyncMailboxNumbers {
+                mailbox_id: mailbox_id.to_string(),
+                detail,
+            }
+        })?;
         // The batch is checked before anything is written: an event held with other content refuses it, and a store of format 1 is migrated only when an event will arrive.
         let mut new: Vec<&EventWire> = Vec::new();
-        for event in batch {
+        for (_, event) in batch {
             let held = match event_by_id(&self.log, self.log_format >= 2, &event.event_id)? {
                 Some(held) => Some(EventWire::of_record(&held)),
                 None => new

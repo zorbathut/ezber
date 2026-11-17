@@ -589,11 +589,7 @@ fn merging_a_batch_again_changes_nothing() {
         .mailbox_cursors(&mailbox.id)
         .unwrap()
         .received_through;
-    let batch: Vec<EventWire> = mailbox
-        .after(after)
-        .into_iter()
-        .map(|(_, event)| event)
-        .collect();
+    let batch = mailbox.after(after);
     let through = mailbox.count() as i64;
     let first = b
         .session
@@ -617,7 +613,10 @@ fn merging_a_batch_again_changes_nothing() {
         through
     );
     // A batch fetched before, merged after: the cursor stays where it is.
-    b.session.events_merge(&batch, &mailbox.id, after).unwrap();
+    let stale = mailbox.after(after - 1);
+    b.session
+        .events_merge(&stale[..1], &mailbox.id, after)
+        .unwrap();
     assert_eq!(
         b.session
             .store()
@@ -670,19 +669,16 @@ fn an_event_held_arriving_with_other_content_refuses_the_batch() {
     } = world();
     review(&mut a, Grade::Good);
     mailbox_send(&mut a.session, &mut mailbox, usize::MAX);
-    let mut batch: Vec<EventWire> = mailbox
-        .after(0)
-        .into_iter()
-        .map(|(_, event)| event)
-        .collect();
-    let new = batch.pop().unwrap();
-    let mut altered = batch[0].clone();
-    altered.time_ms += 1;
+    let mut batch = mailbox.after(0);
+    // The event held, altered, in the batch before the new one.
+    let held = batch.len() - 2;
+    batch[held].1.time_ms += 1;
+    let batch = &batch[held..];
     let events = b.session.store().events().unwrap();
     let cursors = b.session.store().mailbox_cursors(&mailbox.id).unwrap();
     let result = b
         .session
-        .events_merge(&[new, altered], &mailbox.id, mailbox.count() as i64);
+        .events_merge(batch, &mailbox.id, mailbox.count() as i64);
     assert!(matches!(
         support::error_user(result),
         ErrorUser::SyncEventConflict { .. }
@@ -698,6 +694,67 @@ fn an_event_held_arriving_with_other_content_refuses_the_batch() {
     );
 }
 
+/// A batch the mailbox numbered with a gap inside it, starting past what the store holds, or ending elsewhere than it says, is refused whole: nothing merged, the cursor where it was.
+#[test]
+fn a_batch_numbered_out_of_step_with_the_mailbox_is_refused() {
+    let World {
+        mut mailbox,
+        mut a,
+        mut b,
+        scene: _scene,
+    } = world();
+    review(&mut a, Grade::Good);
+    review(&mut a, Grade::Good);
+    mailbox_send(&mut a.session, &mut mailbox, usize::MAX);
+    let received = b
+        .session
+        .store()
+        .mailbox_cursors(&mailbox.id)
+        .unwrap()
+        .received_through;
+    let fresh = mailbox.after(received);
+    assert_eq!(fresh.len(), 2);
+    let events = b.session.store().events().unwrap();
+    let cursors = b.session.store().mailbox_cursors(&mailbox.id).unwrap();
+    let mut gapped = fresh.clone();
+    gapped[1].0 += 1;
+    let refused = [
+        // A gap inside the batch.
+        (gapped.clone(), gapped[1].0),
+        // The first number past the one after the last merged: events in between are missing.
+        (fresh[1..].to_vec(), fresh[1].0),
+        // Said to end elsewhere than its last number.
+        (fresh.clone(), fresh[1].0 + 1),
+        (fresh.clone(), fresh[0].0),
+    ];
+    for (batch, through) in refused {
+        assert!(
+            matches!(
+                support::error_user(b.session.events_merge(&batch, &mailbox.id, through)),
+                ErrorUser::SyncMailboxNumbers { .. }
+            ),
+            "{:?} through {through}",
+            batch.iter().map(|(number, _)| *number).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            b.session.store().events().unwrap(),
+            events,
+            "nothing merged"
+        );
+        assert_eq!(
+            b.session.store().mailbox_cursors(&mailbox.id).unwrap(),
+            cursors
+        );
+    }
+    // A stale repeat that runs on into what is new is taken: the part held is passed over.
+    let overlapping = mailbox.after(received - 1);
+    let merged = b
+        .session
+        .events_merge(&overlapping, &mailbox.id, mailbox.count() as i64)
+        .unwrap();
+    assert_eq!(merged.arrived.len(), 2);
+}
+
 #[test]
 fn merging_is_refused_while_a_card_is_up() {
     let World {
@@ -708,11 +765,7 @@ fn merging_is_refused_while_a_card_is_up() {
     } = world();
     review(&mut a, Grade::Good);
     mailbox_send(&mut a.session, &mut mailbox, usize::MAX);
-    let batch: Vec<EventWire> = mailbox
-        .after(0)
-        .into_iter()
-        .map(|(_, event)| event)
-        .collect();
+    let batch = mailbox.after(0);
     assert!(matches!(
         b.session.review_next().unwrap(),
         SessionNext::Presented(_)
@@ -951,9 +1004,16 @@ fn merge_crafted(device: &mut SyncDevice, kind: &str, payload: serde_json::Value
         kind: kind.to_string(),
         payload: payload.to_string(),
     };
+    let number = device
+        .session
+        .store()
+        .mailbox_cursors("crafted-mailbox")
+        .unwrap()
+        .received_through
+        + 1;
     device
         .session
-        .events_merge(&[event], "crafted-mailbox", time_ms)
+        .events_merge(&[(number, event)], "crafted-mailbox", number)
         .unwrap();
 }
 

@@ -85,8 +85,9 @@ fn sync_measure_a_merged_log_of_100k_events() {
         .collect();
     let mailbox = Mailbox::new("measure");
     let start = Instant::now();
+    let numbered: Vec<(i64, EventWire)> = (1..).zip(batch.iter().cloned()).collect();
     a.session
-        .events_merge(&batch, &mailbox.id, EVENTS as i64)
+        .events_merge(&numbered, &mailbox.id, EVENTS as i64)
         .unwrap();
     let merge_ms = start.elapsed().as_millis();
     let events_count = a.session.store().events().unwrap().len();
@@ -121,7 +122,11 @@ fn sync_measure_a_merged_log_of_100k_events() {
     ahead.number = EVENTS as i64 + 1;
     ahead.time_ms = a.clock.peek() + DAY_MS;
     a.session
-        .events_merge(&[ahead], &mailbox.id, EVENTS as i64 + 1)
+        .events_merge(
+            &[(EVENTS as i64 + 1, ahead)],
+            &mailbox.id,
+            EVENTS as i64 + 1,
+        )
         .unwrap();
     peek(&mut a.session);
     let rebuilt_ms = answers_ms(&mut a.session);
