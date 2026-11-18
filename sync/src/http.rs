@@ -146,8 +146,11 @@ impl HttpRemote {
         let said = serde_json::from_slice::<ProtocolError>(bytes)
             .map(|error| error.error)
             .unwrap_or_else(|_| String::from_utf8_lossy(bytes).chars().take(200).collect());
-        SyncError::Remote {
-            detail: format!("{method} {path}: HTTP {status}: {said}"),
+        let detail = format!("{method} {path}: HTTP {status}: {said}");
+        if (400..500).contains(&status) {
+            SyncError::Refused { detail }
+        } else {
+            SyncError::Remote { detail }
         }
     }
 

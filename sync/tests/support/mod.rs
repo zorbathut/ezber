@@ -239,7 +239,7 @@ impl SyncRemote for RemoteFaulty<'_> {
         self.faults.run(
             "file_put",
             || {
-                file_check(kind, name, bytes).map_err(|detail| SyncError::Remote { detail })?;
+                file_check(kind, name, bytes).map_err(|detail| SyncError::Refused { detail })?;
                 remote
                     .files
                     .entry((kind, name.to_string()))

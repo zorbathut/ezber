@@ -11,7 +11,8 @@ use ezber_core::session::Session;
 use ezber_core::store::{EventsMerged, StorePaths};
 use ezber_core::store_event::EventWire;
 use ezber_core::store_file::{
-    FileKind, FileRef, file_read, file_write, files_held, files_required, media_wanted,
+    FileKind, FileRef, file_check, file_path, file_read, file_write, files_held, files_required,
+    media_wanted,
 };
 
 use crate::protocol::PROTOCOL_EVENTS_BODY_MAX;
@@ -55,8 +56,12 @@ pub enum SyncWarning {
 pub struct SyncFilesMoved {
     pub up: Vec<FileRef>,
     pub down: Vec<FileRef>,
-    /// Media files too large for a server to take, with their sizes: never uploaded, so other devices go without them.
+    /// Files too large for a server to take, with their sizes: never uploaded, so other devices go without them.
     pub too_large: Vec<(FileRef, u64)>,
+    /// Files this store holds that are not what their names name (damaged on its disk), with what is wrong: not uploaded.
+    pub damaged: Vec<(FileRef, String)>,
+    /// Files the server refused, with what it said.
+    pub refused: Vec<(FileRef, String)>,
     /// Files the store's imports need that neither it nor the server holds: a store that does must sync before any store can use those imports.
     pub lacking: Vec<FileRef>,
 }
@@ -272,22 +277,30 @@ fn files_upload(
         {
             continue;
         }
-        let bytes = file_read(paths, file.kind, &file.name)?;
-        let size = bytes.len() as u64;
+        // A file that cannot go is reported and passed over, so that it never keeps the events from being sent.
+        let path = file_path(paths, file.kind, &file.name);
+        let size = std::fs::metadata(&path)
+            .map_err(|error| {
+                SyncError::Core(ezber_core::Error::Io {
+                    path,
+                    source: error,
+                })
+            })?
+            .len();
         if size > file.kind.size_max() {
-            if file.kind == FileKind::Media {
-                moved.too_large.push((file, size));
-                continue;
-            }
-            return Err(SyncError::FileTooLarge {
-                kind: file.kind,
-                name: file.name,
-                size,
-                max: file.kind.size_max(),
-            });
+            moved.too_large.push((file, size));
+            continue;
         }
-        remote.file_put(file.kind, &file.name, &bytes)?;
-        moved.up.push(file);
+        let bytes = file_read(paths, file.kind, &file.name)?;
+        if let Err(detail) = file_check(file.kind, &file.name, &bytes) {
+            moved.damaged.push((file, detail));
+            continue;
+        }
+        match remote.file_put(file.kind, &file.name, &bytes) {
+            Ok(()) => moved.up.push(file),
+            Err(SyncError::Refused { detail }) => moved.refused.push((file, detail)),
+            Err(error) => return Err(error),
+        }
     }
     Ok(moved)
 }

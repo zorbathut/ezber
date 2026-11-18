@@ -70,15 +70,9 @@ pub enum SyncError {
         kind: FileKind,
         name: String,
     },
-    #[error(
-        "{kind} {name} is {size} bytes, more than a sync server takes ({max}), so the import that names it cannot be shared"
-    )]
-    FileTooLarge {
-        kind: FileKind,
-        name: String,
-        size: u64,
-        max: u64,
-    },
+    /// The server refused a request as one it does not take (a file it found damaged, a body too large): this request failed, the next may not.
+    #[error("the sync server refused it: {detail}")]
+    Refused { detail: String },
     /// The device's sync settings are missing or unusable.
     #[error("{detail}")]
     Config { detail: String },

@@ -503,6 +503,66 @@ fn an_import_whose_files_exist_nowhere_stops_receiving_at_it_and_says_so() {
     );
 }
 
+/// A file the store holds damaged, or too large for a server, is not uploaded and is reported; the events are sent all the same.
+#[test]
+fn a_file_that_cannot_be_uploaded_is_reported_and_the_events_still_go() {
+    let World {
+        scene: _scene,
+        mut remote,
+        mut a,
+        ..
+    } = world();
+    let paths = a.session.store().paths().clone();
+    let needed = a.session.store().files_needed().unwrap();
+    let damaged = media_wanted_first(&paths, &needed);
+    std::fs::write(
+        ezber_core::store_file::file_path(&paths, FileKind::Media, &damaged),
+        b"bit rot",
+    )
+    .unwrap();
+    let snapshot = needed
+        .required
+        .iter()
+        .find(|file| file.kind == FileKind::Snapshot)
+        .unwrap()
+        .clone();
+    let large = ezber_core::store_file::FILE_SNAPSHOT_SIZE_MAX + 1;
+    std::fs::File::options()
+        .write(true)
+        .open(ezber_core::store_file::file_path(
+            &paths,
+            FileKind::Snapshot,
+            &snapshot.name,
+        ))
+        .unwrap()
+        .set_len(large)
+        .unwrap();
+    let pushed = round(&mut remote, &mut a).pushed;
+    assert_eq!(pushed.sent, a.session.store().events().unwrap().len());
+    assert_eq!(pushed.files.too_large, [(snapshot, large)]);
+    assert_eq!(pushed.files.damaged.len(), 1);
+    assert_eq!(pushed.files.damaged[0].0.name, damaged);
+    assert_eq!(
+        pushed.files.up.len(),
+        3,
+        "the manifest and the two media files that are sound"
+    );
+    assert_eq!(remote.mailbox.count(), pushed.sent);
+}
+
+/// A media file the latest import wants, by name.
+fn media_wanted_first(
+    paths: &ezber_core::store::StorePaths,
+    needed: &ezber_core::store::FilesNeeded,
+) -> String {
+    let manifest = needed.manifest_latest.as_ref().unwrap();
+    ezber_core::store_file::media_wanted(paths, manifest)
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap()
+}
+
 #[test]
 fn a_server_restored_from_a_backup_and_started_again_loses_nothing() {
     let World {

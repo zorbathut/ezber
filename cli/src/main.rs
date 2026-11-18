@@ -611,6 +611,22 @@ fn sync_text(round: &SyncRound) -> String {
             file.name
         );
     }
+    for (file, detail) in &pushed.files.damaged {
+        out_line!(
+            out,
+            "warning: not uploaded, damaged on this device ({detail}): {} {}",
+            file.kind,
+            file.name
+        );
+    }
+    for (file, detail) in &pushed.files.refused {
+        out_line!(
+            out,
+            "warning: the server refused {} {}: {detail}",
+            file.kind,
+            file.name
+        );
+    }
     for file in &pushed.files.lacking {
         out_line!(
             out,
