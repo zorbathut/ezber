@@ -12,12 +12,14 @@
 //
 // Script `autofit`: the app's first fit by itself, on a scratch copy of a store with that history imported and no model (the same scene, imported and handed over, no model loaded). Home saying the model is being fitted for the first time (on the scene's small history the fit may land before Home's first reading, and the script says so); Home once it has landed, with a model and the outcome; a failed first fit fails the script at once, as the app does not try it again by itself. That an automatic fit lands only at Home's reading, never in a sitting, is not shown here: only a reading of the status can tell, and that reading is what stores it; `app/src-tauri/tests/model_fit.rs` checks it. It is the one script under which the app fits by itself (`fits_automatic_on` in `app/src-tauri/src/lib.rs`).
 //
+// Script `sync:port=<p>`: Home's Sync block in each state, against a server on 127.0.0.1:<p>, run by `scripts/selfdrive-sync.sh`, which starts that server with a user of its own and changes it as the script goes on, on a fresh store: not set up; set up through the form (the password typed is never logged) and synced; after the shell script has put an event of a kind this version does not know on the server, the warning that a newer version wrote some of the history; after it has stopped the server, a failed round. Each state is reached by pressing Sync now until it shows.
+//
 // Script `home`: Home as the store has it, and nothing else: the script waits for Home, snapshots it, logs its level, why it is that level, and the cards left unfinished, and closes the window. Opening the app may still write to the store (a backup at close, say), so run it on a scratch copy all the same.
 //
 // The scene: the collection `selfdrive_scene_write` writes (`app/src-tauri/tests/selfdrive_scene.rs`), its Turkish deck handed over and a model loaded. Where the script needs the next question at once, after a guessed card, a card never shown must be on offer, since a failed card comes back only after its re-show gap and a lapse later still; the script checks that before it relies on it.
 
 import type { AppModel } from "./app-model.svelte";
-import type { Status } from "./generated/ipc";
+import type { Status, SyncState } from "./generated/ipc";
 import type { CommandRun } from "./ipc";
 import { type ReviewState, reviewStateLive } from "./review-screen";
 
@@ -41,6 +43,14 @@ const FIT_WAIT_MS = 20 * 60_000;
 /** How long `learn=yes` waits for a learner or a confirmation to come back: longer than the longer confirmation delay. */
 const LEARNER_WAIT_MS = 12 * 60_000;
 
+/** The user the `sync` script signs in as, which `scripts/selfdrive-sync.sh` adds on its server. */
+export const SELFDRIVE_SYNC_USER = "selfdrive";
+
+/** The throwaway password of that user on a throwaway server on loopback, made from its port as the shell script makes it. */
+export function selfdriveSyncPassword(port: number): string {
+  return `selfdrive-sync-password-${port}`;
+}
+
 function log(line: string): void {
   console.log(`[selfdrive] ${line}`);
 }
@@ -50,7 +60,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 export type SelfdriveScript = {
-  readonly name: "stage4" | "indicator" | "efficiency" | "frame" | "fit" | "autofit" | "home";
+  readonly name: "stage4" | "indicator" | "efficiency" | "frame" | "fit" | "autofit" | "home" | "sync";
   readonly threshold: string | undefined;
   readonly handover: string | undefined;
   readonly hold: boolean;
@@ -59,13 +69,24 @@ export type SelfdriveScript = {
   readonly import: string | undefined;
   /** How many cards the `frame` script reviews at most. */
   readonly cards: number;
+  /** The loopback port of the server the `sync` script sets sync up with. */
+  readonly port: number | undefined;
 };
 
 const FRAME_CARDS_DEFAULT = 10;
 
 export function selfdriveScriptParse(text: string): SelfdriveScript {
   const [name, ...options] = text.split(":");
-  if (name !== "stage4" && name !== "indicator" && name !== "efficiency" && name !== "frame" && name !== "fit" && name !== "autofit" && name !== "home") {
+  if (
+    name !== "stage4" &&
+    name !== "indicator" &&
+    name !== "efficiency" &&
+    name !== "frame" &&
+    name !== "fit" &&
+    name !== "autofit" &&
+    name !== "home" &&
+    name !== "sync"
+  ) {
     throw new Error(`unknown self-drive script ${name}`);
   }
   const values = new Map<string, string>();
@@ -75,7 +96,7 @@ export function selfdriveScriptParse(text: string): SelfdriveScript {
       throw new Error(`self-drive option ${option} is not name=value`);
     }
     const key = option.slice(0, equals);
-    if (key !== "threshold" && key !== "handover" && key !== "hold" && key !== "learn" && key !== "import" && key !== "cards") {
+    if (key !== "threshold" && key !== "handover" && key !== "hold" && key !== "learn" && key !== "import" && key !== "cards" && key !== "port") {
       throw new Error(`unknown self-drive option ${key}`);
     }
     values.set(key, option.slice(equals + 1));
@@ -89,8 +110,17 @@ export function selfdriveScriptParse(text: string): SelfdriveScript {
   if (!Number.isInteger(cards) || cards < 1) {
     throw new Error(`self-drive option cards=${cardsText}: give a whole number of cards, at least 1`);
   }
+  const portText = values.get("port");
+  const port = portText === undefined ? undefined : Number(portText);
+  if (port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65_535)) {
+    throw new Error(`self-drive option port=${portText}: give a port number`);
+  }
+  if (name === "sync" && port === undefined) {
+    throw new Error("the sync script needs port=<the server's loopback port>");
+  }
   return {
     name,
+    port,
     threshold: values.get("threshold"),
     handover: values.get("handover"),
     hold: values.get("hold") === "yes",
@@ -306,6 +336,17 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     input.dispatchEvent(new Event("input", { bubbles: true }));
   }
 
+  /** `fill` for a field whose value is not logged. */
+  function fillQuiet(field: string, value: string): void {
+    const input = element(`[data-field="${field}"]`);
+    if (!(input instanceof HTMLInputElement)) {
+      throw new Error(`${field} is not an input`);
+    }
+    log(`fill ${field} (not logged)`);
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
   function away(simulated: boolean | undefined): void {
     log(`window ${simulated === undefined ? "real again" : simulated ? "away (simulated)" : "back (simulated)"}`);
     app.awaySimulate(simulated, deps.now());
@@ -463,6 +504,56 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
       default:
         throw new Error(`unhandled level ${JSON.stringify(target satisfies never)}`);
     }
+  }
+
+  /** Where syncing stands, as Home shows it. */
+  const syncText = () => document.querySelector("[data-sync]")?.textContent?.replace(/\s+/g, " ").trim() ?? "(no Sync block)";
+  const syncIdle = () => {
+    const sync = app.model.sync;
+    return homeReady() && sync !== undefined && sync.round === undefined && !sync.pushing;
+  };
+
+  /** Presses Sync now until a round has ended with `done` true of where syncing stands, for the shell script outside to change the server meanwhile. */
+  async function syncUntil(what: string, done: (sync: SyncState) => boolean): Promise<void> {
+    const start = deps.now();
+    for (;;) {
+      await waitFor("syncing to be idle", syncIdle);
+      const sync = app.model.sync;
+      if (sync !== undefined && done(sync)) {
+        return;
+      }
+      if (deps.now() - start > WAIT_TIMEOUT_MS) {
+        throw new Error(`timed out waiting for ${what}; Sync shows: ${syncText()}`);
+      }
+      await sleep(500);
+      await click("sync-now");
+      await waitFor("the round to start or end", () => app.model.sync?.round !== undefined || syncIdle());
+    }
+  }
+
+  async function syncScriptRun(port: number): Promise<void> {
+    await waitFor("the Sync block", () => homeReady() && app.model.sync !== undefined);
+    element("[data-sync]").scrollIntoView();
+    log(`sync: ${syncText()}`);
+    if (app.model.sync?.config.kind !== "none") {
+      throw new Error("the sync script needs a store with sync not set up");
+    }
+    await snap("sync-not-set-up");
+    fill("sync-server-url", `http://127.0.0.1:${port}`);
+    fill("sync-user", SELFDRIVE_SYNC_USER);
+    fillQuiet("sync-password", selfdriveSyncPassword(port));
+    await click("sync-setup");
+    await syncUntil("a finished round", (sync) => sync.last?.kind === "finished");
+    log(`sync: ${syncText()}`);
+    await snap("sync-synced");
+    // The shell script now puts an event of a kind this version does not know on the server.
+    await syncUntil("the warning of events a newer version wrote", (sync) => sync.events_unknown > 0);
+    log(`sync: ${syncText()}`);
+    await snap("sync-warning");
+    // The shell script now stops the server.
+    await syncUntil("a failed round", (sync) => sync.last?.kind === "failed");
+    log(`sync: ${syncText()}`);
+    await snap("sync-failed");
   }
 
   async function indicatorRun(): Promise<void> {
@@ -726,6 +817,12 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     }
     if (script.name === "fit" || script.name === "autofit") {
       await (script.name === "fit" ? fitRunScript() : autofitRun());
+      log(`done; closing the window with ${describe()}`);
+      await deps.run("selfdrive_close", { failed: false });
+      return;
+    }
+    if (script.name === "sync" && script.port !== undefined) {
+      await syncScriptRun(script.port);
       log(`done; closing the window with ${describe()}`);
       await deps.run("selfdrive_close", { failed: false });
       return;

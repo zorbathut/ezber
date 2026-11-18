@@ -13,6 +13,7 @@ describe("the self-drive script", () => {
       learn: false,
       import: undefined,
       cards: 10,
+      port: undefined,
     });
     expect(selfdriveScriptParse("stage4:learn=yes").learn).toBe(true);
     expect(selfdriveScriptParse("indicator").name).toBe("indicator");
@@ -26,6 +27,13 @@ describe("the self-drive script", () => {
     expect(selfdriveScriptParse("frame").cards).toBe(10);
     expect(selfdriveScriptParse("frame:cards=3").cards).toBe(3);
     for (const refused of ["frame:cards=0", "frame:cards=two", "frame:cards=1.5", "frame:cards="]) {
+      expect(() => selfdriveScriptParse(refused), refused).toThrow();
+    }
+  });
+
+  it("takes the sync script's server port, which it needs", () => {
+    expect(selfdriveScriptParse("sync:port=8470").port).toBe(8470);
+    for (const refused of ["sync", "sync:port=0", "sync:port=70000", "sync:port=http://x", "sync:port="]) {
       expect(() => selfdriveScriptParse(refused), refused).toThrow();
     }
   });
