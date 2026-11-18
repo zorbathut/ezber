@@ -9,7 +9,7 @@ use std::time::Duration;
 use ezber_app::app_state::{AppState, BACKUP_EVERY_WRITES};
 use ezber_app::commands;
 use ezber_app::dto::{
-    DeckHandoverRequest, ErrorKind, ErrorReport, ImportRunRequest, RevealButton,
+    DeckHandoverRequest, ErrorKind, ErrorReport, ImportRunRequest, ModelFitRun, RevealButton,
     ReviewGradeRequest, ReviewNext, ReviewRevealRequest, ReviewShownRequest, SyncConfigState,
     SyncLast, SyncRoundPhase, SyncSetupRequest, SyncState,
 };
@@ -578,6 +578,120 @@ fn a_round_interrupted_by_a_card_going_up_is_not_a_failure_and_the_next_resumes(
     match last(&phone) {
         SyncLast::Finished { counts, .. } => assert!(counts.received > 0, "{counts:?}"),
         other => panic!("a finished round: {other:?}"),
+    }
+}
+
+/// A runner that logs "fit" in `log` and fails, which ends the fit as failed and records nothing.
+fn fit_runner_logged(log: Arc<Mutex<Vec<&'static str>>>) -> ModelFitRunner {
+    Arc::new(move |_| {
+        log.lock().unwrap().push("fit");
+        Err(ErrorReport::internal("test-fit"))
+    })
+}
+
+/// Imported, from a collection with history enough to fit, and the deck handed over, with no model: a first automatic fit is due.
+fn fit_due(state: &AppState, scene: &SessionScene) {
+    commands::import_run(
+        state,
+        ImportRunRequest {
+            collection_path: scene.scene.collection.to_str().unwrap().to_string(),
+        },
+    )
+    .unwrap();
+    commands::deck_handover(
+        state,
+        DeckHandoverRequest {
+            deck_id: FIXTURE_DECK_TURKISH,
+        },
+    )
+    .unwrap();
+}
+
+/// A loopback URL nothing listens at.
+fn base_closed() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    format!("http://{address}")
+}
+
+#[test]
+fn with_sync_set_up_an_automatic_fit_waits_for_a_round_and_a_fit_asked_for_does_not() {
+    let scene = SessionScene::with_fixture(&AnkiFixture::trainable());
+    let base = server_start(&scene.scene.root.path().join("server"));
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let gate = Gate::default();
+    let state = state_open_in(
+        &scene.scene.data,
+        &scene,
+        11,
+        fit_runner_logged(Arc::clone(&log)),
+        true,
+        remote_open_hooked(gate.hook(), Arc::new(AtomicUsize::new(0))),
+    );
+    setup(&state, &base);
+    fit_due(&state, &scene);
+    let status = commands::status(&state).unwrap();
+    assert_eq!(
+        status.model_fit.run,
+        ModelFitRun::Idle,
+        "held while the round waits"
+    );
+    assert_eq!(*log.lock().unwrap(), Vec::<&str>::new());
+    // The round takes the events in: Home's next reading starts the fit.
+    gate.open();
+    state.sync().join();
+    assert!(finished(&state));
+    commands::status(&state).unwrap();
+    state.model_fit_join();
+    assert_eq!(*log.lock().unwrap(), ["fit"]);
+    // A fit asked for is never held: on another store, with its round waiting.
+    let other = scene.scene.root.path().join("other");
+    let gate = Gate::default();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let state = state_open_in(
+        &other,
+        &scene,
+        12,
+        fit_runner_logged(Arc::clone(&log)),
+        false,
+        remote_open_hooked(gate.hook(), Arc::new(AtomicUsize::new(0))),
+    );
+    setup(&state, &base);
+    fit_due(&state, &scene);
+    commands::model_fit_start(&state).unwrap();
+    state.model_fit_join();
+    assert_eq!(*log.lock().unwrap(), ["fit"]);
+    gate.open();
+    state.sync().join();
+}
+
+#[test]
+fn a_failed_round_lets_an_automatic_fit_go_and_without_sync_none_waits() {
+    for set_up in [true, false] {
+        let scene = SessionScene::with_fixture(&AnkiFixture::trainable());
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let state = state_open_in(
+            &scene.scene.data,
+            &scene,
+            11,
+            fit_runner_logged(Arc::clone(&log)),
+            true,
+            remote_open_hooked(hook_none(), Arc::new(AtomicUsize::new(0))),
+        );
+        if set_up {
+            setup(&state, &base_closed());
+            state.sync().join();
+            assert!(
+                matches!(last(&state), SyncLast::Failed { .. }),
+                "{:?}",
+                last(&state)
+            );
+        }
+        fit_due(&state, &scene);
+        commands::status(&state).unwrap();
+        state.model_fit_join();
+        assert_eq!(*log.lock().unwrap(), ["fit"], "set up: {set_up}");
     }
 }
 

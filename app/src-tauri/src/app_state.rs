@@ -323,6 +323,9 @@ impl AppState {
         if !self.fit_automatic || self.session.is_poisoned() {
             return;
         }
+        if self.model_fit_waits_for_sync() {
+            return;
+        }
         let rule = ModelFitRule::of(refit);
         let mut control = self.fit_control();
         if control.automatic_wanted(&rule) {
@@ -331,9 +334,14 @@ impl AppState {
         }
     }
 
+    /// While sync is set up, an automatic fit waits until a round since start has taken the server's events in, or failed, so that it fits what the other devices did too and does not race a fit one of them made (DESIGN.md section 18, "Refits"). Home's next reading after that starts it: the round's end makes Home read the status again.
+    fn model_fit_waits_for_sync(&self) -> bool {
+        self.sync.configured() && !self.sync.control().settled()
+    }
+
     /// `model_fit_kick` after reading the rule, which reads the whole log under the session's lock, so it is called off the window's thread: at start-up and after an import.
     pub fn model_fit_kick_automatic(&self) {
-        if !self.fit_automatic {
+        if !self.fit_automatic || self.model_fit_waits_for_sync() {
             return;
         }
         let refit = match self.lock() {
