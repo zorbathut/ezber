@@ -10,7 +10,7 @@ It speaks plain HTTP. Put an HTTPS proxy in front of it, as for any small web se
 ezber-server serve --data-dir /srv/ezber
 ```
 
-`--data-dir` must be an absolute path; the directory is created if it is missing, and made its owner's alone (mode 700, tightened if it was open to others). Run the server under a service manager (a systemd unit, say) as a user of its own that owns the data directory. One server serves a data directory at a time; a second refuses to start. A data directory written before devices encrypted what they send (format 1) is refused: move it away and add the users again.
+`--data-dir` must be an absolute path; the directory is created if it is missing, and made its owner's alone (mode 700, tightened if it was open to others). Run the server under a service manager (a systemd unit, say) as a user of its own that owns the data directory. One server serves a data directory at a time; a second refuses to start. A data directory written before devices encrypted what they send (format 1) is refused rather than loaded: nothing of the old kind was deployed, and its passwords and plaintext events cannot be carried over; move it away and add the users again. A device's `sync.json` of that time (which held the password) is likewise refused, with a message to set sync up again.
 
 It listens on `127.0.0.1:8470`, this machine only, for the proxy to reach. `--listen ADDRESS:PORT` chooses another address; one beyond this machine is served unencrypted, and the server says so when it starts.
 
@@ -20,7 +20,7 @@ It listens on `127.0.0.1:8470`, this machine only, for the proxy to reach. `--li
 ezber-server user add --data-dir /srv/ezber owner
 ```
 
-A name is 1 to 32 lowercase letters, digits, `-` and `_`. `user add` prints a **setup code** (26 letters and digits in groups of four) on its first line: give it to the user. Their first device sets the account up with it and with the password they choose there; the code is used up then. No command takes or shows a password, and the server never receives one: a device stretches the password itself and signs in with a secret derived from it (`auth`). The server keeps only hashes of the setup code and of `auth`.
+A name is 1 to 32 lowercase letters, digits, `-` and `_`. `user add` prints a **setup code** (26 letters and digits in groups of four) on its first line: give it to the user. Their first device sets the account up with it and with the password they choose there; the code is used up then. No command takes or shows a password, and the server never receives one: a device stretches the password itself (argon2id, with the user name and a random salt the account's first device drew, which the server gives anyone before signing in) and signs in with a secret derived from it (`auth`). The server keeps only hashes of the setup code and of `auth`, and the salt.
 
 On the devices:
 
@@ -34,13 +34,18 @@ All of one person's devices use the same user. `ezber-cli sync-password --data-d
 
 `user list` lists the users, each `new` (waiting for its first device) or `ready`. `user remove` removes a user and deletes their data. **`user reset`** deletes a user's data and prints a new setup code: every device is refused until the first device sets the account up again (with a new key, so a device that still holds the old one is told to join again rather than sending what no one could read); the devices hold every event and file, and send them all again. Use it for a forgotten password, or after losing a device, since a device holds the account's key.
 
-**Guessing.** The setup code and `auth` are random and long (128 and 256 bits), so the server keeps them as fast hashes and nothing limits sign-ins. The password's strength matters against whoever holds a copy of the server's data, which holds the account's key wrapped under the password: they can try passwords at the device's stretching pace (argon2id, 64 MiB). A device takes a password of at least 12 characters; use a long random one, such as `openssl rand -base64 18` gives.
+**Guessing.** The setup code is random (128 bits). `auth` is not: it holds no more than the password's own strength, made slow to guess by the stretching. So:
+
+- anyone who can reach the server and knows a user name can guess **online**: fetch the account's salt, stretch each guess (argon2id, 64 MiB and three passes, at their own cost) and try the `auth` it gives. The server does not limit sign-ins; a rate limit in the proxy in front helps;
+- anyone who sees an `auth` (a proxy's log of the `Authorization` header, plain `http://`) or holds a copy of the server's data (its hash of `auth`, and the account's key wrapped under the password) can guess **offline**, at the stretching's pace on their own machines.
+
+The password's strength is what holds against both. A device takes one of at least 12 characters; use a long passphrase, or a random one such as `openssl rand -base64 18` gives. The salt is drawn anew for each account (and each password change), so a dictionary made ahead of time for a common user name is no use, and the same name and password on two servers give two different `auth`s.
 
 ## What the server and its operator can see and do
 
 The data is unreadable without the account's key. What the server, and whoever runs it or holds its data, can still see or do:
 
-- **See**: user names; for each user, how many records there are, each record's size in steps of 256 bytes, the order they arrived in, and when the user's devices were active (when requests come, from which address); every blob's size, the day it was created and the day it was last used (with few users, these days largely tell which blobs belong to whom); live, which blob ids a user asks about. Each event id travels in clear (a random UUID, telling nothing of its content).
+- **See**: user names, and when a user's password changes (a new `auth` and salt); for each user, how many records there are, each record's size in steps of 256 bytes, the order they arrived in, and when the user's devices were active (when requests come, from which address, with each client's User-Agent; roughly how many devices, by their pattern); how many links the user holds (one per distinct file), their ids, stable for as long as the account, and when one is replaced; every blob's exact size (the file's own size and 16 bytes, so a known media file is recognised by its size), the day it was created and the day it was last used. A link is put right after its blob, and a round asks about the blobs its user's links name, so which blobs belong to whom can be inferred from the timing as well as from the days. Each event id travels in clear (a random UUID, telling nothing of its content).
 - **Media are encrypted convergently**: the same file gives the same blob for every user, so that two users' copies of a picture are stored once. The cost: anyone who holds a media file's exact bytes (a picture from a shared deck, say) can compute its blob id and learn that *some* user of this server has it.
 - **Do**: delete, withhold, reorder or roll back records and blobs. A device detects a record or blob it cannot read (it is skipped and counted, `N records could not be read`) but **does not detect omissions**, and the order in which devices saw events is not protected against a malicious operator. A record skipped is passed over for good under the mailbox id of that start; it is offered again only after the server next starts (a new mailbox id).
 - **Any authenticated user can fill the disk**: blobs are shared and not attributed to users. The server prints each user's total uploaded bytes per day on its error output, by name only.
@@ -50,7 +55,8 @@ The data is unreadable without the account's key. What the server, and whoever r
 
 - **A stolen device** gives whoever holds it everything it held, and its `auth` and the account's key: they can sign in, read everything on the server, and write to it.
 - **Changing the password** (`sync-password`, or Home) cuts off server access with the old `auth` at once; every other device then says "enter your password again". It keeps the account's key: someone holding the old key material (a stolen device) *and* a copy of the server's data can still read later records. `auth` alone is enough to change the password, so a thief can lock the owner out the same way.
-- **A reset** (`user reset`) is the remedy for both: the first device to give the new code sets the account up with a **new** key, and every other device signs in again; each then sends everything it holds again.
+- **A reset** (`user reset`) is the remedy for both: the first device to give the new code sets the account up with a **new** salt and key, so old sign-in values (an old device's `sync.json`) stop working even if the same password is chosen again; every other device signs in again, and each sends everything it holds again. After losing a device, still choose a new password: the device holds `auth`, from which the old password can be guessed offline.
+- **A lost answer** to changing the password: the device tries the new password once before saying it was not changed.
 - **A forgotten password** also means a reset: nothing on the server can be read without it, and the devices re-upload what they hold.
 
 ## HTTPS in front
@@ -105,11 +111,11 @@ sync.example.org {
 
 ## Limits and memory
 
-The server refuses larger bodies with HTTP 413, and a body that does not arrive in 30 minutes with 408. It serves at most 128 connections at once, closes one whose request head has not arrived (or that has waited for its next request) for 30 seconds, and ends any connection after an hour. Blobs are held whole in memory while they are received, checked or sent, on the server and on the device. Allow the server some hundreds of megabytes beyond its own use, more if several devices upload large files at once.
+A user holds at most 100,000 links (one per file; a put beyond that is refused, saying why), so that their listing, which every round reads, stays within what a device takes as an answer (64 MiB). The server refuses larger bodies with HTTP 413, and a body that does not arrive in 30 minutes with 408. It serves at most 128 connections at once, closes one whose request head has not arrived (or that has waited for its next request) for 30 seconds, and ends any connection after an hour. Blobs are held whole in memory while they are received, checked or sent, on the server and on the device. Allow the server some hundreds of megabytes beyond its own use, more if several devices upload large files at once.
 
 ## What to back up
 
-The whole data directory: `server.db` (the users, the hashes of their secrets and each account's wrapped key), `users/<name>/<generation>/mailbox.db` (each user's records and links) and `blobs/` (every user's sealed files). `tmp/` holds only blobs being received; `lock` is the running server's. Back up with the server stopped and no `user` command running: a copy of `server.db` and the mailboxes taken at different moments may name a generation the copy lacks, whose account then fails on every device until restored properly. If it must run, use SQLite's own backup (`sqlite3 FILE ".backup COPY"`) of each `mailbox.db` first and of `server.db` last, with no `user reset` meanwhile; never copy a database while it is written. A copy holds only ciphertext, but whoever holds it can try passwords against the wrapped keys (see Guessing).
+The whole data directory: `server.db` (the users, the hashes of their secrets, each account's salt and wrapped key, and the secret of the stand-in salts), `users/<name>/<generation>/mailbox.db` with its `-wal` and `-shm` files (each user's records and links) and `blobs/` (every user's sealed files). `tmp/` holds only blobs being received; `lock` is the running server's. Back up with the server stopped and no `user` command running: a copy of `server.db` and the mailboxes taken at different moments may name a generation the copy lacks, whose account then fails on every device until restored properly. If it must run, use SQLite's own backup (`sqlite3 FILE ".backup COPY"`) of each `mailbox.db` first and of `server.db` last, with no `user reset` meanwhile; never copy a database while it is written. A copy holds only ciphertext, but whoever holds it can try passwords against the wrapped keys (see Guessing).
 
 The devices hold every event too; the files are on the server and on the device that imported them.
 
