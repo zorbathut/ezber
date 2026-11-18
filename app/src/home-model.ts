@@ -814,9 +814,10 @@ export function homeWakeAtMs(outlook: StatusOutlook): number | undefined {
   }
 }
 
-/** What the import field starts with: the collection imported last, or the default install's. */
+/** What the import field starts with: the collection imported last on this device, or the default install's. */
 export function importPathInitial(status: Status | undefined, info: AppInfo | undefined): string {
-  return status?.import_latest?.source_path ?? info?.collection_path_default ?? "";
+  const latest = status?.import_latest;
+  return (latest?.made_here === true ? latest.source_path : undefined) ?? info?.collection_path_default ?? "";
 }
 
 /** A moment as local time: the time alone if it is today, else with the date. */

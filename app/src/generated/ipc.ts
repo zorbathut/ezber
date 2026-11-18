@@ -97,7 +97,11 @@ export type ImportSnapshot = "new" | "existing" | "replaced";
 /**
  * One import as its event recorded it. The media and later fields are absent from imports made by versions that did not record them.
  */
-export type ImportSummary = { event_id: string, time_ms: number, source_path: string, snapshot_sha256: string, rows_cards: number, rows_notes: number, rows_revlog: number, revlog_new: number, revlog_changed: number, revlog_vanished: number, revlog_reappeared: number, media_dir?: string, media_dir_present?: boolean, media_files?: number, media_referenced?: number, media_missing?: number, media_skipped?: number, media_stored_new?: number, cards_unsupported?: number, conflicts_kept?: number, conflicts_dropped?: number, handover_cards_left?: number, handover_decks_missing?: number, };
+export type ImportSummary = { event_id: string, 
+/**
+ * Whether this device made the import; one made on another device names a collection path of that device.
+ */
+made_here: boolean, time_ms: number, source_path: string, snapshot_sha256: string, rows_cards: number, rows_notes: number, rows_revlog: number, revlog_new: number, revlog_changed: number, revlog_vanished: number, revlog_reappeared: number, media_dir?: string, media_dir_present?: boolean, media_files?: number, media_referenced?: number, media_missing?: number, media_skipped?: number, media_stored_new?: number, cards_unsupported?: number, conflicts_kept?: number, conflicts_dropped?: number, handover_cards_left?: number, handover_decks_missing?: number, };
 
 /**
  * What the usefulness indicator says for the scheduler's own choice now (`ezber_core::indicator::Indicator`), with the numbers behind it. Minutes are of work at the expected minutes per card; rates are card-days per minute.

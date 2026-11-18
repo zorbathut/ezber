@@ -118,9 +118,15 @@ fn written(locked: &mut AppSession, written: SessionWritten) -> EventWritten {
     }
 }
 
-fn import_summary(event_id: &str, time_ms: i64, import: &EventImport) -> ImportSummary {
+fn import_summary(
+    event_id: &str,
+    time_ms: i64,
+    import: &EventImport,
+    made_here: bool,
+) -> ImportSummary {
     ImportSummary {
         event_id: event_id.to_string(),
+        made_here,
         time_ms,
         source_path: import.source_path.clone(),
         snapshot_sha256: import.snapshot_sha256.clone(),
@@ -755,6 +761,7 @@ fn status_of(
     outlook_now: Result<(SessionOutlook, u64), Error>,
     efficiency_build: EfficiencyBuild,
     model_fit_run: ModelFitRun,
+    device_id: &str,
 ) -> Result<Status, ErrorReport> {
     let mut unsupported: BTreeMap<String, u64> = BTreeMap::new();
     for (_, reason) in &status.unsupported {
@@ -766,10 +773,14 @@ fn status_of(
         .filter(|conflict| conflict.kind == ConflictKind::Kept)
         .count() as u64;
     Ok(Status {
-        import_latest: status
-            .import_latest
-            .as_ref()
-            .map(|entry| import_summary(&entry.event_id, entry.time_ms, &entry.payload)),
+        import_latest: status.import_latest.as_ref().map(|entry| {
+            import_summary(
+                &entry.event_id,
+                entry.time_ms,
+                &entry.payload,
+                entry.device_id == device_id,
+            )
+        }),
         media: status.media.map(|media| StatusMedia {
             files: media.present,
             bytes: media.present_bytes,
@@ -926,6 +937,7 @@ pub fn status(state: &AppState) -> Result<Status, ErrorReport> {
     state.model_fit_finished_store();
     let mut locked = state.lock_recovered();
     let status = locked.session.status()?;
+    let device_id = locked.session.store().device_id().to_string();
     let outlook = locked
         .session
         .peek(SchedulerAsk::Next, CoreMinimum::Setting)
@@ -939,7 +951,7 @@ pub fn status(state: &AppState) -> Result<Status, ErrorReport> {
             .as_ref()
             .map(|model| (model.entry.event_id.as_str(), model.entry.time_ms)),
     );
-    status_of(status, outlook, efficiency_build, model_fit_run)
+    status_of(status, outlook, efficiency_build, model_fit_run, &device_id)
 }
 
 /// Starts fitting the model on a worker thread, as asked for (`AppState::model_fit_start`); returns where the fitting stands. Home follows it by reading the status.
@@ -971,6 +983,7 @@ pub fn import_run(state: &AppState, request: ImportRunRequest) -> Result<ImportR
             &imported.event.event_id,
             imported.event.time_ms,
             &imported.summary,
+            true,
         ),
         snapshot: match imported.snapshot {
             SnapshotStored::New => ImportSnapshot::New,

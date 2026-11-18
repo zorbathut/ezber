@@ -371,6 +371,16 @@ fn two_app_states_sync_through_the_server_and_the_one_joining_serves_the_media_a
         .unwrap();
     let response = media_respond(&resolver, phone.media_base(), &request);
     assert_eq!(response.status(), StatusCode::OK);
+    // The import names the desktop's collection, which Home does not offer on the phone.
+    let made_here = |state: &AppState| {
+        commands::status(state)
+            .unwrap()
+            .import_latest
+            .unwrap()
+            .made_here
+    };
+    assert!(made_here(&desktop));
+    assert!(!made_here(&phone));
     // The phone reviews; both sync until neither has anything new, and end with the same events in the same order.
     review_one(&phone);
     phone.sync().join();

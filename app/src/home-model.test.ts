@@ -149,12 +149,25 @@ describe("the settings form", () => {
 });
 
 describe("the home screen's figures", () => {
-  it("suggests the collection imported last, else the default one", () => {
+  it("suggests the collection imported last on this device, else the default one", () => {
     const info = { version: "0", data_dir: "/d", debug: true, warnings: [], collection_path_default: "/home/u/collection.anki2" };
     expect(importPathInitial(undefined, info)).toBe("/home/u/collection.anki2");
-    const imported = { event_id: "e", time_ms: 0, source_path: "/elsewhere/c.anki2", snapshot_sha256: "s", rows_cards: 0, rows_notes: 0, rows_revlog: 0 };
+    const imported = {
+      event_id: "e",
+      made_here: true,
+      time_ms: 0,
+      source_path: "/elsewhere/c.anki2",
+      snapshot_sha256: "s",
+      rows_cards: 0,
+      rows_notes: 0,
+      rows_revlog: 0,
+    };
     const withImport = { ...STATUS, import_latest: { ...imported, revlog_new: 0, revlog_changed: 0, revlog_vanished: 0, revlog_reappeared: 0 } };
     expect(importPathInitial(withImport, info)).toBe("/elsewhere/c.anki2");
+    // Another device's collection path means nothing here.
+    const fromElsewhere = { ...withImport, import_latest: { ...withImport.import_latest, made_here: false } };
+    expect(importPathInitial(fromElsewhere, info)).toBe("/home/u/collection.anki2");
+    expect(importPathInitial(fromElsewhere, { ...info, collection_path_default: undefined })).toBe("");
     expect(importPathInitial(undefined, { ...info, collection_path_default: undefined })).toBe("");
   });
 

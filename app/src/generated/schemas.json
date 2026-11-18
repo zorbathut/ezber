@@ -149,6 +149,10 @@
               "minimum": 0,
               "type": "integer"
             },
+            "made_here": {
+              "description": "Whether this device made the import; one made on another device names a collection path of that device.",
+              "type": "boolean"
+            },
             "media_dir": {
               "type": "string"
             },
@@ -228,6 +232,7 @@
           },
           "required": [
             "event_id",
+            "made_here",
             "time_ms",
             "source_path",
             "snapshot_sha256",
@@ -3654,6 +3659,10 @@
               "minimum": 0,
               "type": "integer"
             },
+            "made_here": {
+              "description": "Whether this device made the import; one made on another device names a collection path of that device.",
+              "type": "boolean"
+            },
             "media_dir": {
               "type": "string"
             },
@@ -3733,6 +3742,7 @@
           },
           "required": [
             "event_id",
+            "made_here",
             "time_ms",
             "source_path",
             "snapshot_sha256",

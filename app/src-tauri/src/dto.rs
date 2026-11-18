@@ -125,6 +125,8 @@ pub struct ImportRunRequest {
 #[ts(optional_fields)]
 pub struct ImportSummary {
     pub event_id: String,
+    /// Whether this device made the import; one made on another device names a collection path of that device.
+    pub made_here: bool,
     pub time_ms: i64,
     pub source_path: String,
     pub snapshot_sha256: String,
