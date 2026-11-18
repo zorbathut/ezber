@@ -771,6 +771,26 @@ fn the_sync_state_never_holds_the_password_and_setting_up_checks_as_the_command_
     ));
     commands::sync_forget(&state).unwrap();
     state.sync().join();
+    // A password typed into the URL is never repeated: not in a refusal, nor for settings edited by hand.
+    let in_url = "https://owner:test-secret-in-url@sync.example.org";
+    let refused = commands::sync_setup(
+        &state,
+        SyncSetupRequest {
+            server_url: in_url.to_string(),
+            user: USER.to_string(),
+            password: PASSWORD.to_string(),
+        },
+    )
+    .unwrap_err();
+    assert!(!refused.message.contains("test-secret-in-url"));
+    std::fs::write(
+        sync_config_path(state.paths()),
+        format!("{{\"server_url\":\"{in_url}\",\"user\":\"owner\",\"password\":\"x\"}}"),
+    )
+    .unwrap();
+    let shown = commands::sync_state(&state).unwrap();
+    assert!(matches!(shown.config, SyncConfigState::Unusable { .. }));
+    assert!(!format!("{:?}", shown.config).contains("test-secret-in-url"));
 }
 
 #[test]

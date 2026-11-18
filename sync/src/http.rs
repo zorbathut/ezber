@@ -39,25 +39,35 @@ pub struct ServerUrl {
     pub unencrypted: bool,
 }
 
+/// A URL as it may be shown: anything before an `@` after the scheme (a user name and password typed into it) left out, so that a refusal never repeats a password.
+fn url_shown(url: &str) -> String {
+    let start = url.find("://").map_or(0, |scheme| scheme + 3);
+    match url[start..].rfind('@') {
+        Some(at) => format!("{}…@{}", &url[..start], &url[start + at + 1..]),
+        None => url.to_string(),
+    }
+}
+
 /// Checks a server's URL: `https://`, or `http://` (taken, but `unencrypted` unless the host is this machine), with a host; no user name or password, query or fragment. What is wrong, otherwise.
 pub fn server_url_check(url: &str) -> Result<ServerUrl, String> {
+    let shown = url_shown(url);
     let uri: Uri = url
         .parse()
-        .map_err(|error| format!("{url:?} is not a URL: {error}"))?;
+        .map_err(|error| format!("{shown:?} is not a URL: {error}"))?;
     let scheme = uri
         .scheme_str()
-        .ok_or_else(|| format!("{url:?} does not say https://"))?;
+        .ok_or_else(|| format!("{shown:?} does not say https://"))?;
     let authority = uri
         .authority()
-        .ok_or_else(|| format!("{url:?} names no host"))?;
+        .ok_or_else(|| format!("{shown:?} names no host"))?;
     if authority.as_str().contains('@') {
         return Err(format!(
-            "{url:?} holds a user name or password; give them apart from the URL"
+            "{shown:?} holds a user name or password; give them apart from the URL"
         ));
     }
     if uri.query().is_some() || url.contains('#') {
         return Err(format!(
-            "{url:?} has a query or fragment; give only the server's address"
+            "{shown:?} has a query or fragment; give only the server's address"
         ));
     }
     let host = authority
@@ -67,7 +77,7 @@ pub fn server_url_check(url: &str) -> Result<ServerUrl, String> {
     let unencrypted = match scheme {
         "https" => false,
         "http" => !host_is_loopback(host),
-        other => return Err(format!("{url:?} is {other}://, not https://")),
+        other => return Err(format!("{shown:?} is {other}://, not https://")),
     };
     Ok(ServerUrl {
         base: format!(
@@ -261,6 +271,21 @@ impl SyncRemote for HttpRemote {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_password_in_a_refused_url_is_never_repeated() {
+        for url in [
+            "https://owner:test-secret-pw@sync.example.org",
+            "ftp://owner:test-secret-pw@sync.example.org",
+            "https://owner:test-secret-pw@sync.example.org/?x=1",
+            "https://owner:test-secret-pw@",
+            "owner:test-secret-pw@sync.example.org",
+            "https://owner:test-secret-pw@exa mple.org",
+        ] {
+            let refused = server_url_check(url).unwrap_err();
+            assert!(!refused.contains("test-secret-pw"), "{refused}");
+        }
+    }
 
     #[test]
     fn a_server_url_is_checked_and_plain_http_to_another_machine_is_marked() {
