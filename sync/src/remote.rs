@@ -55,7 +55,7 @@ pub trait SyncRemote {
     /// Up to `limit` of the records after the mailbox's number `after`, in arrival order, each the event it holds or passed over as unusable; possibly fewer than `limit` though more follow, and none when there are none after `after`.
     fn events_after(&mut self, after: i64, limit: usize) -> Result<RemotePage, SyncError>;
 
-    /// Appends the events the mailbox does not hold (by event id), passing over those it holds alike; all or nothing: one held with other content refuses the whole batch (`SyncError::Conflict`).
+    /// Appends the events the mailbox does not hold (by event id), in as many requests as the server's limits need, passing over those it holds, whatever they hold: the receiving device's merge refuses one held with other content.
     fn events_append(&mut self, events: &[EventWire]) -> Result<(), SyncError>;
 
     /// The names of the files of `kind` the server holds.
@@ -76,10 +76,11 @@ pub enum SyncError {
     /// The server could not be reached, or answered with a failure or with something no working server sends.
     #[error("the sync server: {detail}")]
     Remote { detail: String },
+    /// The server refused this device's credentials: the password was changed or the account reset on another device, or the user removed.
     #[error(
-        "the sync server holds event {event_id} with other content than this device sent, so it appended none of them"
+        "the sync server did not accept this device's credentials: the password was changed or the account set up again elsewhere, or the user removed. Enter the password again"
     )]
-    Conflict { event_id: String },
+    CredentialsRefused,
     #[error(
         "the server holds fewer events ({server_through}) than this device has seen from its mailbox ({received_through}) under the same mailbox id: its data was replaced while it ran. Restart it; after a restart every device exchanges everything once, and nothing is lost"
     )]

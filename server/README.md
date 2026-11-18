@@ -1,8 +1,8 @@
 # ezber-server
 
-The sync server for Ezber: for each user, a mailbox that numbers the events their devices send as they arrive and gives them back in that order, and a store of the files the events name (Anki snapshots, media manifests, media), each checked against its name before it is kept. It relays and keeps what the devices send; it does not interpret the events. Devices sign in with a user name and password (HTTP Basic); each user's data is their own.
+The sync server for Ezber: for each user, a mailbox that numbers the records their devices send as they arrive and gives them back in that order, and the links from their files to blobs; for all users together, the blobs. Everything it keeps was sealed on a device under the account's key: it never sees a password, an event, a file or a file's name. It checks only shapes and, for a blob, that its bytes hash to its id. Each user's data is their own; a blob is shared by the users who send the same bytes (the same media file, sealed under a key made from its content).
 
-It speaks plain HTTP. Put an HTTPS proxy in front of it, as for any small web service. A device takes a plain `http://` address, but warns at every sync that the password and the data travel in the clear (except to its own machine).
+It speaks plain HTTP. Put an HTTPS proxy in front of it, as for any small web service. A device takes a plain `http://` address, but warns at every sync that its traffic travels in the clear (except to its own machine): the data is sealed, but the secret it signs in with is not.
 
 ## Running it
 
@@ -17,30 +17,31 @@ It listens on `127.0.0.1:8470`, this machine only, for the proxy to reach. `--li
 ## Users
 
 ```sh
-ezber-server user add --data-dir /srv/ezber owner --password-file owner.password
+ezber-server user add --data-dir /srv/ezber owner
 ```
 
-A name is 1 to 32 lowercase letters, digits, `-` and `_`. The password comes from `--password-file` (one line; the line break at its end is not part of it) or, without it, from standard input, where at a terminal it is asked for (and shows as it is typed); never from the command line, where it would stay in the shell's history. It must be at least 12 characters. `user password` changes it, `user list` lists the users, and `user remove` removes one: their data stays in `users/<name>/`, comes back if the name is added again, and is deleted by deleting that directory with the server stopped.
+A name is 1 to 32 lowercase letters, digits, `-` and `_`. `user add` prints a **setup code** (26 letters and digits in groups of four) on its first line: give it to the user. Their first device sets the account up with it and with the password they choose there; the code is used up then. No command takes or shows a password, and the server never receives one: a device stretches the password itself and signs in with a secret derived from it (`auth`). The server keeps only hashes of the setup code and of `auth`.
 
-**The password is the only secret.** Anyone who can reach the server and knows the user name can try passwords, at about 160 a second at most (the server hashes two at a time, for everyone together **[measured]**). Use a long random one, such as `openssl rand -base64 18` gives: at that pace it would take far longer than the universe has existed. A proxy in front can add rate limiting of its own. Many refused sign-ins for one name are reported on the server's output (`10 refused sign-ins for user 'owner' in the last minute`), by name only.
-
-On a device:
+On the devices:
 
 ```sh
-ezber-cli sync-setup --data-dir D --server https://sync.example.org --user owner --password-file owner.password
+ezber-cli sync-setup --data-dir D --server https://sync.example.org --user owner --password-file owner.password --setup-code-file owner.code   # the first device
+ezber-cli sync-setup --data-dir D --server https://sync.example.org --user owner --password-file owner.password                               # every other
 ezber-cli sync --data-dir D
 ```
 
-All of one person's devices use the same user. **After losing a device**, give the user a new password (`user password`) and set the other devices up again with it: the old password is refused from the next request on.
+All of one person's devices use the same user. `ezber-cli sync-password --data-dir D --new-password-file new.password` changes the password; every other device is refused until it is set up again with the new one.
 
-**Passwords** are kept only as argon2id hashes (19 MiB, 2 passes, 1 lane). A device's credentials are hashed once per server start, not on every request; a device signed in waits on no one else's sign-in. Every refusal reads alike, whether the user is unknown or the password wrong.
+`user list` lists the users, each `new` (waiting for its first device) or `ready`. `user remove` removes a user and deletes their data. **`user reset`** deletes a user's data and prints a new setup code: every device is refused until the first device sets the account up again (with a new key, so a device that still holds the old one is told to join again rather than sending what no one could read); the devices hold every event and file, and send them all again. Use it for a forgotten password, or after losing a device, since a device holds the account's key.
+
+**Guessing.** The setup code and `auth` are random and long (128 and 256 bits), so the server keeps them as fast hashes and nothing limits sign-ins. The password's strength matters against whoever holds a copy of the server's data, which holds the account's key wrapped under the password: they can try passwords at the device's stretching pace (argon2id, 64 MiB). A device takes a password of at least 12 characters; use a long random one, such as `openssl rand -base64 18` gives.
 
 ## HTTPS in front
 
 Any proxy that terminates HTTPS and passes requests to `127.0.0.1:8470` will do. It must let through:
 
-- request bodies up to 256 MiB (the largest snapshot; media files are up to 128 MiB, event batches up to 32 MiB). A proxy's default limit is far smaller (nginx: 1 MB), and then the first sync fails: `ezber-cli sync` reports files refused by "the server or a proxy in front of it" and, for a large batch of events, "the server or a proxy in front of it refused the request as too large (HTTP 413)";
-- a request taking up to 30 minutes to send or receive its body (a large file over a slow phone connection), and up to 2 minutes for the server's first byte of answer (it checks a snapshot before it answers);
+- request bodies up to 256 MiB (the largest snapshot, sealed; media files are up to 128 MiB, event batches up to 32 MiB). A proxy's default limit is far smaller (nginx: 1 MB), and then the first sync fails: `ezber-cli sync` reports files refused by "the server or a proxy in front of it" and, for a large batch of events, "the server or a proxy in front of it refused the request as too large (HTTP 413)";
+- a request taking up to 30 minutes to send or receive its body (a large file over a slow phone connection), and up to 2 minutes for the server's first byte of answer (it hashes a blob before it answers);
 - keep-alive: the server closes a connection idle for 30 seconds. A proxy that keeps connections to it open must close them sooner, or it may reuse one the server is closing and answer 502.
 
 nginx, with a certificate obtained elsewhere (certbot, say); checked with nginx on loopback:
@@ -81,20 +82,22 @@ sync.example.org {
 }
 ```
 
-**Logging.** `ezber-server` logs no request: it prints where it listens, a warning if that is beyond this machine, and internal errors, never credentials, payloads or file contents. A proxy's access log must not record the `Authorization` header (it carries the password, merely base64-encoded) or bodies. Caddy writes no access log without a `log` directive, and is documented to redact `Authorization` in it unless `log_credentials` is set (unverified). nginx's default access log format records no headers or bodies but does record the user name of Basic sign-ins (`$remote_user`), not the password. Check yours.
+**Logging.** `ezber-server` logs no request: it prints where it listens, a warning if that is beyond this machine, how many blobs it deleted at a start if any, internal errors (never credentials or anything a device sent), and once a day, shortly after UTC midnight, the bytes each user uploaded the day before (lost if the server stops before then) (`ezber-server: uploads on 2026-11-18: owner sent 1234 bytes`). A proxy's access log must not record the `Authorization` header (it carries `auth`, or the setup code, merely base64-encoded: either lets its holder read and write the account's mailbox, though not open what is in it) or bodies. Caddy writes no access log without a `log` directive, and is documented to redact `Authorization` in it unless `log_credentials` is set (unverified). nginx's default access log format records no headers or bodies but does record the user name of Basic sign-ins (`$remote_user`). Check yours.
 
 ## Limits and memory
 
-The server refuses larger bodies with HTTP 413, and a body that does not arrive in 30 minutes with 408. It serves at most 128 connections at once, closes one whose request head has not arrived (or that has waited for its next request) for 30 seconds, and ends any connection after an hour. Files are held whole in memory while they are received, checked or sent, on the server and on the device. Hashing passwords takes at most about 40 MiB (two at a time), however many sign-ins arrive. Allow the server some hundreds of megabytes beyond its own use, more if several devices upload large files at once.
+The server refuses larger bodies with HTTP 413, and a body that does not arrive in 30 minutes with 408. It serves at most 128 connections at once, closes one whose request head has not arrived (or that has waited for its next request) for 30 seconds, and ends any connection after an hour. Blobs are held whole in memory while they are received, checked or sent, on the server and on the device. Allow the server some hundreds of megabytes beyond its own use, more if several devices upload large files at once.
 
 ## What to back up
 
-The whole data directory: `server.db` (the users and their password hashes) and `users/` (each user's `mailbox.db` and files). `tmp/` holds only files being received; `lock` is the running server's. Back up with the server stopped, or `server.db` and each `mailbox.db` with SQLite's own backup (`sqlite3 FILE ".backup COPY"`), not by copying a database while it is written.
+The whole data directory: `server.db` (the users, the hashes of their secrets and each account's wrapped key), `users/<name>/<generation>/mailbox.db` (each user's records and links) and `blobs/` (every user's sealed files). `tmp/` holds only blobs being received; `lock` is the running server's. Back up with the server stopped and no `user` command running: a copy of `server.db` and the mailboxes taken at different moments may name a generation the copy lacks, whose account then fails on every device until restored properly. If it must run, use SQLite's own backup (`sqlite3 FILE ".backup COPY"`) of each `mailbox.db` first and of `server.db` last, with no `user reset` meanwhile; never copy a database while it is written. A copy holds only ciphertext, but whoever holds it can try passwords against the wrapped keys (see Guessing).
 
 The devices hold every event too; the files are on the server and on the device that imported them.
 
+**Blobs unused for long are deleted when the server starts.** A blob's modification time is the day it was last stored, asked after or fetched (a UTC midnight, so it tells days only). At each start, before it listens, the server deletes the blobs last used more than 365 days before the newest use of any blob (or before today, should a blob be dated in the future), counted from that newest use rather than from today, so that a start after a long outage, or on a restored copy, does not delete everything. Every device sends at each sync every file its events need, so a blob in use stays; one deleted that a device still needs is sent again at its next sync. Nothing is deleted while the server runs. At a start the server also removes, saying so, what a `user remove` or `user reset` left behind if it stopped short. It refuses to start on a data directory whose `server.db` is missing beside users' data, rather than making a new one that names no user.
+
 ## Restarts and restores
 
-Each user's mailbox id is drawn anew each time the server starts. A device keeps its place in the mailbox by that id, so at its first sync after a start it sends every event it holds and takes in every event the server holds, passing over what it already has: one whole exchange per start (about 1.4 s a device at 20,000 events, measured on loopback). **[measured]**
+Each user's mailbox id is drawn anew each time the server starts, and when the account is reset. A device keeps its place in the mailbox by that id, so at its first sync after a start it sends every event it holds and takes in every event the server holds, passing over what it already has: one whole exchange per start (about 9 s a device at 20,000 events, measured on loopback with a debug build, `measure_the_exchange_after_a_start_at_20000_events`). **[measured]**
 
 That makes a restore safe. To restore: **stop the server, restore the data directory, start it.** Events the copy lacks come back from whichever device still holds them, its own or those it received from others. Never replace a database or the directory under a running server: a device that has seen more than the replaced data holds stops with an error saying the server should be restarted, but one that has seen less would not notice. Moving or copying the data directory to another machine is a restore too: stop, copy, start.

@@ -1315,16 +1315,20 @@ pub struct ReviewCorrectRequest {
 
 // Sync
 
-/// The settings to sync with a server, as the user typed them; checked as `ezber-cli sync-setup` checks them (`ezber_sync::config::SyncConfig::new`).
+/// The settings to sync with a server, as the user typed them; checked and used as `ezber-cli sync-setup` uses them (`ezber_sync::account::account_join`).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
 pub struct SyncSetupRequest {
     pub server_url: String,
     pub user: String,
     pub password: String,
+    /// The account's setup code, which only its first device gives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_code: Option<String>,
 }
 
-// Never shows the password, so that a debug print or a log cannot leak it.
+// Never shows the password or the setup code, so that a debug print or a log cannot leak them.
 impl std::fmt::Debug for SyncSetupRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SyncSetupRequest")

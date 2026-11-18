@@ -15,17 +15,13 @@ use ezber_core::store_file::{
     media_wanted,
 };
 
-use crate::protocol::PROTOCOL_EVENTS_BODY_MAX;
 use crate::remote::{RecordUnusable, SyncError, SyncRemote};
 
 /// How far the server's clock and this device's may differ before a round warns: further apart than a phone's clock drifts between network time checks, near enough that the order of reviews made minutes apart on two devices is still right. **[guess]**
 pub const SYNC_CLOCK_SKEW_WARN_MS: i64 = 2 * 60_000;
 
-/// How many events a round sends or asks for at once; a server gives at most `PROTOCOL_EVENTS_LIMIT_MAX`.
+/// How many records a round asks for at once; a server gives at most `PROTOCOL_EVENTS_LIMIT_MAX`.
 const SYNC_EVENTS_PAGE: usize = 500;
-
-/// The most payload text a round sends at once: a quarter of the largest request a server takes, leaving room for the rest of each event and for escaping, so that a page of unusually large events still fits.
-const SYNC_EVENTS_PAGE_BYTES: usize = PROTOCOL_EVENTS_BODY_MAX / 4;
 
 /// The session, for the round's short local steps. The command line holds the session throughout; an app holding it behind a lock takes the lock for each step, so that reviewing goes on while the round waits on the server.
 pub trait SyncLocal {
@@ -364,27 +360,17 @@ fn files_upload(
     Ok(moved)
 }
 
-/// Sends the store's outgoing events (`ezber_core::store::Store::events_outgoing`) in pages, and records them sent once the server holds them all: recorded after a page, an interrupted first send to a mailbox under a new id would leave the other stores' events in later pages unsent for good. How many were sent.
+/// Sends the store's outgoing events (`ezber_core::store::Store::events_outgoing`), which the remote sends in pages, and records them sent once the server holds them all: recorded after a page, an interrupted first send to a mailbox under a new id would leave the other stores' events in later pages unsent for good. How many were sent.
 fn events_send(
     remote: &mut impl SyncRemote,
     local: &mut impl SyncLocal,
     mailbox_id: &str,
 ) -> Result<usize, SyncError> {
     let outgoing = local.with_session(|session| session.store().events_outgoing(mailbox_id))?;
-    let mut start = 0;
-    while start < outgoing.events.len() {
-        let mut end = start;
-        let mut bytes = 0;
-        while end < outgoing.events.len() && end - start < SYNC_EVENTS_PAGE {
-            bytes += outgoing.events[end].payload.len();
-            if end > start && bytes > SYNC_EVENTS_PAGE_BYTES {
-                break;
-            }
-            end += 1;
-        }
-        remote.events_append(&outgoing.events[start..end])?;
-        start = end;
+    if outgoing.events.is_empty() {
+        return Ok(0);
     }
+    remote.events_append(&outgoing.events)?;
     if let Some(through_seq) = outgoing.through_seq {
         local
             .with_session(|session| session.store().events_sent_record(mailbox_id, through_seq))?;

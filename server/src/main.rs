@@ -1,17 +1,15 @@
 //! `ezber-server`: serve a data directory, and manage its users. See `server/README.md` for running it behind an HTTPS proxy.
 
-use std::io::{IsTerminal as _, Read as _, Write as _};
+use std::io::Write as _;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand};
 use ezber_server::{
-    SERVER_LISTEN_DEFAULT, ServerError, ServerLimits, ServerPaths, ServerStats,
-    USER_PASSWORD_LEN_MIN, serve, user_add, user_names, user_password, user_remove,
+    SERVER_LISTEN_DEFAULT, ServerError, ServerLimits, ServerPaths, serve, user_add, user_list,
+    user_remove, user_reset,
 };
-use ezber_sync::protocol::protocol_password_from_file;
 
 #[derive(Parser)]
 #[command(name = "ezber-server", about = "The Ezber sync server")]
@@ -25,14 +23,6 @@ struct DataDir {
     /// Absolute path of the server's data directory.
     #[arg(long)]
     data_dir: PathBuf,
-}
-
-/// Where a password comes from: never the command line, where it would stay in the shell's history and show in the process list.
-#[derive(Args)]
-struct PasswordFrom {
-    /// A file holding the password (one line); without it, the password is read from standard input.
-    #[arg(long)]
-    password_file: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -54,29 +44,25 @@ enum Command {
 
 #[derive(Subcommand)]
 enum UserCommand {
-    /// Add a user: 1 to 32 lowercase letters, digits, - and _.
+    /// Add a user (1 to 32 lowercase letters, digits, - and _), and print the setup code their first device sets the account up with.
     Add {
         #[command(flatten)]
         data: DataDir,
         name: String,
-        #[command(flatten)]
-        password: PasswordFrom,
     },
-    /// Give a user a new password; the old one is refused at once, on every device.
-    Password {
+    /// Delete a user's data and print a new setup code: every device is refused until the account is set up again, with a new key, and the devices join it again (for a forgotten password, or a lost device).
+    Reset {
         #[command(flatten)]
         data: DataDir,
         name: String,
-        #[command(flatten)]
-        password: PasswordFrom,
     },
-    /// Remove a user; their data stays in the data directory.
+    /// Remove a user and delete their data.
     Remove {
         #[command(flatten)]
         data: DataDir,
         name: String,
     },
-    /// List the users.
+    /// List the users and whether each account is set up.
     List {
         #[command(flatten)]
         data: DataDir,
@@ -93,56 +79,25 @@ fn paths(data: &DataDir) -> Result<ServerPaths, ServerError> {
     Ok(ServerPaths::new(&data.data_dir))
 }
 
-fn password_read(from: &PasswordFrom) -> Result<String, ServerError> {
-    let text = match &from.password_file {
-        Some(path) => std::fs::read_to_string(path).map_err(|source| ServerError::Io {
-            path: path.clone(),
-            source,
-        })?,
-        None => {
-            let mut text = String::new();
-            // Asked for when a person is at the terminal; it shows as it is typed (hiding it would need a terminal library).
-            if std::io::stdin().is_terminal() {
-                eprint!(
-                    "password (shown as you type; at least {USER_PASSWORD_LEN_MIN} characters): "
-                );
-                std::io::stdin()
-                    .read_line(&mut text)
-                    .map_err(|source| ServerError::Io {
-                        path: Path::new("standard input").to_path_buf(),
-                        source,
-                    })?;
-                return protocol_password_from_file(&text)
-                    .ok_or_else(|| ServerError::User("the password is empty".to_string()));
-            }
-            std::io::stdin()
-                .read_to_string(&mut text)
-                .map_err(|source| ServerError::Io {
-                    path: Path::new("standard input").to_path_buf(),
-                    source,
-                })?;
-            text
-        }
-    };
-    protocol_password_from_file(&text)
-        .ok_or_else(|| ServerError::User("the password is empty".to_string()))
-}
-
 /// What to say when listening on `address`: a warning unless it is this machine's only.
 fn listen_warning(address: SocketAddr) -> Option<&'static str> {
     (!address.ip().is_loopback()).then_some(
-        "warning: listening beyond this machine; connections are unencrypted, passwords and data included, unless a proxy in front provides HTTPS",
+        "warning: listening beyond this machine; connections are unencrypted unless a proxy in front provides HTTPS (the data is sealed on the devices, but the secret a device signs in with is not)",
     )
+}
+
+/// Prints a setup code alone on its first line, for a script to read, and what to do with it.
+fn setup_code_print(name: &str, code: &str) {
+    println!("{code}");
+    println!(
+        "Give this setup code to {name}: their first device sets the account up with it and the password they choose there, and it is used up then."
+    );
 }
 
 fn run(command: &Command) -> Result<(), ServerError> {
     match command {
-        Command::Serve { data, listen } => serve(
-            paths(data)?,
-            listen,
-            ServerLimits::DEFAULT,
-            Arc::new(ServerStats::default()),
-            |address| {
+        Command::Serve { data, listen } => {
+            serve(paths(data)?, listen, ServerLimits::DEFAULT, |address| {
                 println!("ezber-server: listening on http://{address}");
                 if let Some(warning) = listen_warning(address) {
                     eprintln!("ezber-server: {warning}");
@@ -151,31 +106,21 @@ fn run(command: &Command) -> Result<(), ServerError> {
                 if let Err(error) = std::io::stdout().flush() {
                     eprintln!("ezber-server: writing to stdout: {error}");
                 }
-            },
-        ),
+            })
+        }
         Command::User { command } => match command {
-            UserCommand::Add {
-                data,
-                name,
-                password,
-            } => user_add(&paths(data)?, name, &password_read(password)?),
-            UserCommand::Password {
-                data,
-                name,
-                password,
-            } => user_password(&paths(data)?, name, &password_read(password)?),
-            UserCommand::Remove { data, name } => {
-                let paths = paths(data)?;
-                user_remove(&paths, name)?;
-                println!(
-                    "removed {name}; their data is kept in {} (adding {name} again gives it back; delete that directory, with the server stopped, to delete it)",
-                    paths.user(name).dir.display()
-                );
+            UserCommand::Add { data, name } => {
+                setup_code_print(name, &user_add(&paths(data)?, name)?);
                 Ok(())
             }
+            UserCommand::Reset { data, name } => {
+                setup_code_print(name, &user_reset(&paths(data)?, name)?);
+                Ok(())
+            }
+            UserCommand::Remove { data, name } => user_remove(&paths(data)?, name),
             UserCommand::List { data } => {
-                for name in user_names(&paths(data)?)? {
-                    println!("{name}");
+                for user in user_list(&paths(data)?)? {
+                    println!("{} {}", user.name, user.state.word());
                 }
                 Ok(())
             }
@@ -191,6 +136,13 @@ fn main() -> ExitCode {
         // The data directory unusable is the machine's state, which the operator can fix.
         Err(error @ (ServerError::User(_) | ServerError::Io { .. })) => {
             eprintln!("ezber-server: {error}");
+            ExitCode::FAILURE
+        }
+        // Another process (a running server, a backup) holding server.db for longer than a command waits: try again.
+        Err(ServerError::Sqlite(rusqlite::Error::SqliteFailure(error, _)))
+            if error.code == rusqlite::ErrorCode::DatabaseBusy =>
+        {
+            eprintln!("ezber-server: server.db is busy: another process holds it; try again");
             ExitCode::FAILURE
         }
         Err(error) => panic!("internal error: {error:?}"),

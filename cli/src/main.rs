@@ -56,8 +56,12 @@ use ezber_core::store::{Store, StoreBackup, StoreOpenMode};
 use ezber_core::store_event::{EventRecord, event_export_jsonl};
 use ezber_core::store_file::{FileKind, FileRef};
 use ezber_core::template::MediaBase;
-use ezber_sync::config::{SyncConfig, sync_config_read, sync_config_write};
-use ezber_sync::http::{HttpRemote, server_url_check};
+use ezber_sync::account::{AccountJoined, account_join, account_password_change};
+use ezber_sync::config::{
+    sync_config_read, sync_config_write, sync_server_url_check, sync_user_check,
+};
+use ezber_sync::http::server_url_check;
+use ezber_sync::protocol::protocol_password_from_file;
 use ezber_sync::{SyncEnd, SyncError, SyncRemote, SyncRound, SyncWarning, sync_round};
 
 /// The CLI shows no card frames; media URLs in what it renders only need to be well-formed.
@@ -182,7 +186,7 @@ enum Command {
         #[arg(long)]
         guessed: bool,
     },
-    /// Set up sync with a server: its URL (https://; http:// is taken with a warning, unless to this machine), the user name, and a file holding the password (never the command line). Creates the store if the directory is new or empty, for a device joining with nothing yet.
+    /// Set up sync with a server: its URL (https://; http:// is taken with a warning, unless to this machine), the user name, and a file holding the password (never the command line). The first device of an account also gives the setup code the server's operator printed, and chooses the password (at least 12 characters); every other device gives the password only. Creates the store if the directory is new or empty, for a device joining with nothing yet.
     SyncSetup {
         #[command(flatten)]
         data: DataDir,
@@ -192,6 +196,16 @@ enum Command {
         user: String,
         #[arg(long)]
         password_file: PathBuf,
+        /// A file holding the account's setup code: for the first device only.
+        #[arg(long)]
+        setup_code_file: Option<PathBuf>,
+    },
+    /// Give the account a new password (at least 12 characters), from a file. Every other device stops syncing until it is set up again with the new password.
+    SyncPassword {
+        #[command(flatten)]
+        data: DataDir,
+        #[arg(long)]
+        new_password_file: PathBuf,
     },
     /// Sync once with the server set up: send this store's events and the files they need, take in the server's, and fetch the media the cards reference.
     Sync {
@@ -530,39 +544,76 @@ fn import_run(data: &DataDir, collection: &Path) -> Result<(), Failure> {
     stdout_write(&out)
 }
 
+/// The text of a file holding a password or a setup code, without one line break at its end; refused when empty.
+fn secret_file_read(path: &Path, what: &str) -> Result<zeroize::Zeroizing<String>, Failure> {
+    let text = zeroize::Zeroizing::new(std::fs::read_to_string(path).map_err(|error| {
+        Failure::User(format!(
+            "reading the {what} file {}: {error}",
+            path.display()
+        ))
+    })?);
+    protocol_password_from_file(&text)
+        .map(zeroize::Zeroizing::new)
+        .ok_or_else(|| Failure::User(format!("the {what} file {} is empty", path.display())))
+}
+
 fn sync_setup_run(
     data: &DataDir,
     server: &str,
     user: &str,
     password_file: &Path,
+    setup_code_file: Option<&Path>,
 ) -> Result<(), Failure> {
-    let password = std::fs::read_to_string(password_file).map_err(|error| {
-        Failure::User(format!(
-            "reading the password file {}: {error}",
-            password_file.display()
-        ))
-    })?;
-    // Checked before the store is created, so a mistyped URL leaves nothing behind.
-    let config = SyncConfig::new(server, user, &password)?;
-    let store = store_open(data, StoreOpenMode::CreateIfMissing)?;
-    sync_config_write(store.paths(), &config)?;
-    let mut out = format!(
-        "sync set up with {}; run `ezber-cli sync` to sync\n",
-        config.server_url
-    );
-    if server_url_check(&config.server_url).is_ok_and(|url| url.unencrypted) {
-        out_line!(out, "{UNENCRYPTED_TEXT}");
+    let password = secret_file_read(password_file, "password")?;
+    let setup_code = setup_code_file
+        .map(|path| secret_file_read(path, "setup code"))
+        .transpose()?;
+    // Checked before the store is created, so a mistyped URL or name leaves nothing behind.
+    let server_url = sync_server_url_check(server)?;
+    sync_user_check(user)?;
+    // Said before anything is sent, so that it stands even if setting up then fails.
+    if server_url_check(&server_url).is_ok_and(|url| url.unencrypted) {
+        eprintln!("ezber-cli: {UNENCRYPTED_TEXT}");
     }
-    stdout_write(&out)
+    let store = store_open(data, StoreOpenMode::CreateIfMissing)?;
+    let (config, joined) = account_join(
+        &server_url,
+        user,
+        &password,
+        setup_code.as_ref().map(|code| code.as_str()),
+    )?;
+    sync_config_write(store.paths(), &config)?;
+    let done = match joined {
+        AccountJoined::SetUp => "set the account up on the server, with this device as its first",
+        AccountJoined::SignedIn => "signed in to the account",
+        AccountJoined::SignedInCodeRefused => {
+            "the setup code was not taken (it was used already, by another device or by an earlier attempt from this one), and the password signed in"
+        }
+    };
+    stdout_write(&format!(
+        "{done}; sync set up with {}; run `ezber-cli sync` to sync\n",
+        config.server_url
+    ))
+}
+
+fn sync_password_run(data: &DataDir, new_password_file: &Path) -> Result<(), Failure> {
+    let password = secret_file_read(new_password_file, "new password")?;
+    let store = store_open(data, StoreOpenMode::Existing)?;
+    let config = sync_config_read(store.paths())?;
+    let changed = account_password_change(&config, &password)?;
+    sync_config_write(store.paths(), &changed)?;
+    stdout_write(
+        "password changed; every other device stops syncing until it is set up again with the new password (`ezber-cli sync-setup` without a setup code)\n",
+    )
 }
 
 /// The warning for a server reached over plain HTTP on another machine.
-const UNENCRYPTED_TEXT: &str = "warning: this connection is not encrypted: the password and your data are sent in the clear; use an https:// address";
+const UNENCRYPTED_TEXT: &str = "warning: this connection is not encrypted: the server's address, your user name, what lets this device sign in, and when and how much it syncs are sent in the clear (the data itself is encrypted on the device); use an https:// address";
 
 fn sync_run(data: &DataDir) -> Result<(), Failure> {
     let mut session = session_open(data, StoreOpenMode::Existing)?;
     let config = sync_config_read(session.store().paths())?;
-    let mut remote = HttpRemote::new(&config.server_url, &config.user, &config.password)?;
+    let mut remote = config.remote()?;
     // Said before anything is sent, so that it stands even if the round then fails.
     if remote.unencrypted() {
         eprintln!("ezber-cli: {UNENCRYPTED_TEXT}");
@@ -665,6 +716,21 @@ fn sync_text(round: &SyncRound) -> String {
         "received {arrived} events new to this store, in {} batches",
         round.merged.len()
     );
+    // Passed over for good under this mailbox id: they are offered again only after the server starts again.
+    if round.skipped_unreadable > 0 {
+        out_line!(
+            out,
+            "warning: {} records on the server could not be read (damaged, or not written with this account's key) and were passed over",
+            round.skipped_unreadable
+        );
+    }
+    if round.skipped_newer > 0 {
+        out_line!(
+            out,
+            "warning: {} records were written by a newer version of Ezber and were passed over: update this device (it takes them in at its first sync after the server next starts)",
+            round.skipped_newer
+        );
+    }
     match &round.end {
         SyncEnd::Interrupted => out_line!(
             out,
@@ -3040,7 +3106,18 @@ fn run(command: &Command) -> Result<(), Failure> {
             server,
             user,
             password_file,
-        } => sync_setup_run(data, server, user, password_file),
+            setup_code_file,
+        } => sync_setup_run(
+            data,
+            server,
+            user,
+            password_file,
+            setup_code_file.as_deref(),
+        ),
+        Command::SyncPassword {
+            data,
+            new_password_file,
+        } => sync_password_run(data, new_password_file),
         Command::Sync { data } => sync_run(data),
     }
 }

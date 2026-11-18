@@ -6,26 +6,35 @@ use ezber_sync::SyncError;
 use ezber_sync::config::{
     SyncConfig, sync_config_path, sync_config_read, sync_config_remove, sync_config_write,
 };
+use ezber_sync::crypt::{MasterKey, PasswordKeys};
+
+/// Keys as a sign-in gives them, made without stretching a password.
+fn keys() -> (PasswordKeys, MasterKey) {
+    (
+        PasswordKeys::of_stretched(&[3; 64]),
+        MasterKey::from_bytes([0xab; 32]),
+    )
+}
+
+fn config(server_url: &str, user: &str) -> Result<SyncConfig, SyncError> {
+    let (keys, master_key) = keys();
+    SyncConfig::new(server_url, user, &keys, &master_key)
+}
 
 #[test]
 fn settings_are_written_beside_the_store_for_its_owner_only_and_read_back() {
     let root = tempfile::tempdir().unwrap();
     let data = root.path().join("data");
     let paths = StorePaths::new(&data);
-    let config = SyncConfig::new(
-        "https://sync.example.org/",
-        "phone",
-        " test password: with spaces \n",
-    )
-    .unwrap();
+    let config = config("https://sync.example.org/", "phone").unwrap();
     assert_eq!(config.server_url, "https://sync.example.org");
     assert_eq!(config.user, "phone");
-    assert_eq!(
-        config.password, " test password: with spaces ",
-        "only the line break at the end goes"
-    );
+    let (keys, master_key) = keys();
+    assert_eq!(*config.auth, *keys.auth_text());
+    assert_eq!(config.master_key().bytes(), master_key.bytes());
+    let shown = format!("{config:?}");
     assert!(
-        !format!("{config:?}").contains("test password"),
+        !shown.contains(config.auth.as_str()) && !shown.contains(config.master_key.as_str()),
         "never in a debug print"
     );
     assert!(
@@ -49,23 +58,34 @@ fn settings_are_written_beside_the_store_for_its_owner_only_and_read_back() {
         assert_eq!(mode & 0o777, 0o600);
     }
     let log = std::fs::read(&paths.log).unwrap();
-    assert!(
-        !log.windows(config.password.len())
-            .any(|window| window == config.password.as_bytes())
-    );
+    for secret in [config.auth.as_str(), config.master_key.as_str()] {
+        assert!(
+            !log.windows(secret.len())
+                .any(|window| window == secret.as_bytes())
+        );
+    }
     assert!(
         std::fs::read_dir(&paths.tmp).unwrap().next().is_none(),
         "nothing left in tmp"
     );
-    // Edited by hand: a key nothing reads, a URL no server has, a name no user has, or no password, is refused when read.
+    // Edited by hand: a key nothing reads, a URL no server has, a name no user has, keys not written as keys, or a field missing, is refused when read.
+    let written = std::fs::read_to_string(sync_config_path(&paths)).unwrap();
+    let edited = |from: &str, to: &str| {
+        assert!(written.contains(from), "{from}");
+        written.replace(from, to)
+    };
     for text in [
-        r#"{"server_url": "https://sync.example.org", "user": "phone", "password": "x", "pasword": "x"}"#,
-        r#"{"server_url": "ftp://sync.example.org", "user": "phone", "password": "x"}"#,
-        r#"{"server_url": "https://sync.example.org", "user": "Phone", "password": "x"}"#,
-        r#"{"server_url": "https://sync.example.org", "user": "phone", "password": ""}"#,
-        r#"{"server_url": "https://sync.example.org", "user": "phone"}"#,
+        edited(r#""user": "phone","#, r#""user": "phone", "usr": "phone","#),
+        edited("https://sync.example.org", "ftp://sync.example.org"),
+        edited(r#""user": "phone""#, r#""user": "Phone""#),
+        edited(config.auth.as_str(), "abc"),
+        edited(
+            config.master_key.as_str(),
+            &config.master_key.to_uppercase(),
+        ),
+        edited(r#""user": "phone","#, ""),
     ] {
-        std::fs::write(sync_config_path(&paths), text).unwrap();
+        std::fs::write(sync_config_path(&paths), &text).unwrap();
         assert!(
             matches!(sync_config_read(&paths), Err(SyncError::Config { .. })),
             "{text}"
@@ -78,21 +98,55 @@ fn settings_are_written_beside_the_store_for_its_owner_only_and_read_back() {
     ));
 }
 
+/// A `sync.json` an older version wrote, holding the password, is refused with a message that says so and what to do, whatever else it holds.
 #[test]
-fn a_user_name_and_a_password_are_checked_when_given() {
-    for (user, password) in [
-        ("", "x"),
-        ("a:b", "x"),
-        ("Phone", "x"),
-        ("phone", ""),
-        ("phone", "\n"),
+fn settings_an_older_version_wrote_are_refused_as_such() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    let paths = StorePaths::new(&data);
+    drop(store_open(&data));
+    let fresh = config("https://sync.example.org", "phone").unwrap();
+    sync_config_write(&paths, &fresh).unwrap();
+    let current = sync_config_read(&paths).unwrap();
+    assert_eq!(current, fresh);
+    let mut messages = Vec::new();
+    for text in [
+        r#"{"server_url": "https://sync.example.org", "user": "phone", "password": "test-password"}"#,
+        r#"{"format": 1, "server_url": "https://sync.example.org", "user": "phone", "password": "test-password"}"#,
+    ] {
+        std::fs::write(sync_config_path(&paths), text).unwrap();
+        let Err(SyncError::Config { detail }) = sync_config_read(&paths) else {
+            panic!("{text}")
+        };
+        assert!(!detail.contains("test-password"), "{detail}");
+        messages.push(detail);
+    }
+    assert_eq!(messages[0], messages[1], "told alike");
+    std::fs::write(
+        sync_config_path(&paths),
+        r#"{"format": 2, "user": "phone"}"#,
+    )
+    .unwrap();
+    let Err(SyncError::Config { detail }) = sync_config_read(&paths) else {
+        panic!()
+    };
+    assert_ne!(
+        detail, messages[0],
+        "a damaged file of this version is told apart"
+    );
+}
+
+#[test]
+fn a_server_url_and_a_user_name_are_checked_when_given() {
+    for (url, user) in [
+        ("https://sync.example.org", ""),
+        ("https://sync.example.org", "a:b"),
+        ("https://sync.example.org", "Phone"),
+        ("ftp://sync.example.org", "phone"),
     ] {
         assert!(
-            matches!(
-                SyncConfig::new("https://sync.example.org", user, password),
-                Err(SyncError::Config { .. })
-            ),
-            "{user:?} {password:?}"
+            matches!(config(url, user), Err(SyncError::Config { .. })),
+            "{url} {user:?}"
         );
     }
 }
@@ -103,8 +157,11 @@ fn removing_the_settings_leaves_the_store_and_says_whether_there_were_any() {
     let data = root.path().join("data");
     let paths = StorePaths::new(&data);
     drop(store_open(&data));
-    let config = SyncConfig::new("https://sync.example.org", "phone", "test-password").unwrap();
-    sync_config_write(&paths, &config).unwrap();
+    sync_config_write(
+        &paths,
+        &config("https://sync.example.org", "phone").unwrap(),
+    )
+    .unwrap();
     assert!(sync_config_remove(&paths).unwrap());
     assert!(!sync_config_path(&paths).exists());
     assert!(paths.log.exists());

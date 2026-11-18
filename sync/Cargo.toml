@@ -24,7 +24,7 @@ tempfile = "3.27.0"
 thiserror = "2.0.21"
 # Blocking HTTP with rustls and the Mozilla roots built in (its default features): nothing asked of the platform, so the same client runs on Android.
 ureq = "3.4.2"
-zeroize = "1.9.1"
+zeroize = { version = "1.9.1", features = ["serde"] }
 
 [dev-dependencies]
 ezber-core = { version = "0.1.0", path = "../core", features = ["test-support"] }

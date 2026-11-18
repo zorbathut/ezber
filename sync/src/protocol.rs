@@ -1,61 +1,148 @@
-//! What the client and the server send each other: JSON under `/v1`, a user's name and password (HTTP Basic) on every request.
+//! What the client and the server send each other: JSON under `/v1` (records, keys and blobs sealed on the device, `crypt`), and HTTP Basic on every request: the user's name and a secret, which is `auth` in lowercase hexadecimal (`crypt::PasswordKeys::auth_text`) for an account set up, or the setup code (`protocol_setup_code_canonical`) for the one request that sets an account up. The server keeps only each secret's hash (`protocol_secret_hash`). Binary values in JSON are standard base64 with padding.
 //!
+//! - `PUT /v1/account` with `ProtocolAccountSetup`, under the setup code: sets the account up, once (204); 409 when another request set it up first, 401 when the code is not the account's (wrong, or used already).
+//! - `GET /v1/account` → `ProtocolAccount`: the account's key, wrapped, for a device signing in.
+//! - `POST /v1/password` with `ProtocolPasswordChange`: the new password's `auth` hash and the key wrapped anew (204); 409 when the account changed since the request's credentials were checked.
 //! - `GET /v1/info` → `ProtocolInfo`.
-//! - `GET /v1/events?after=N&limit=M` → `[ProtocolEvent]`, in arrival order, at most `PROTOCOL_EVENTS_LIMIT_MAX` and, past the first, `PROTOCOL_EVENTS_PAGE_BYTES` of payload.
-//! - `POST /v1/events` with `[EventWire]` → `ProtocolAppended`; 409 with `ProtocolError` naming the event when one is held with other content, and then nothing is appended.
-//! - `GET /v1/files/<kind>` → the names held, sorted. `HEAD`, `GET`, `PUT /v1/files/<kind>/<name>`: the kind one of `ezber_core::store_file::FileKind`'s words, the name 64 lowercase hexadecimal digits; a file is taken only once it checks out against its name, at most `FileKind::size_max` bytes.
+//! - `GET /v1/events?after=N&limit=M` → `[ProtocolRecord]`, in arrival order, at most `PROTOCOL_EVENTS_LIMIT_MAX` and, past the first, `PROTOCOL_EVENTS_PAGE_BYTES` of records.
+//! - `POST /v1/events` with `[ProtocolRecordNew]` → `ProtocolAppended`: the records whose event ids the mailbox does not hold are appended in order, the others passed over whatever they hold.
+//! - `POST /v1/blobs/held` with `[id]` (at most `PROTOCOL_HELD_IDS_MAX`) → the ids of those the server holds, sorted; each is marked used.
+//! - `GET /v1/blobs/<id>` → the blob, to any user (404 when there is none), marked used; `PUT /v1/blobs/<id>` with the blob: taken only when it hashes to its id (`crypt::blob_id`), at most `PROTOCOL_BLOB_SIZE_MAX` bytes (201, or 204 when held already).
+//! - `GET /v1/links` → `[ProtocolLink]`, the user's, by id; `PUT /v1/links/<id>` with the sealed link, at most `PROTOCOL_LINK_SIZE_MAX` bytes: stored unless the user holds one of that id (201, or 204 when held already).
 //!
-//! A failure is a status with a `ProtocolError` body.
+//! A failure is a status with a `ProtocolError` body: 400 for a request no device sends (an id or a body of the wrong shape), 401 for credentials not taken, 404 for no such route or blob, 408 for a body that did not arrive in time, 409 as above, 413 for a body over its limit, 422 for a blob that does not hash to its id.
 
-use ezber_core::store_event::EventWire;
+use ezber_core::store_file::FILE_SNAPSHOT_SIZE_MAX;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 /// The largest body of `POST /v1/events` a server takes.
 pub const PROTOCOL_EVENTS_BODY_MAX: usize = 32 << 20;
 
-/// The most events `GET /v1/events` gives at once, whatever `limit` asks.
+/// The most records `GET /v1/events` gives at once, whatever `limit` asks.
 pub const PROTOCOL_EVENTS_LIMIT_MAX: usize = 1000;
 
-/// The most payload text `GET /v1/events` gives at once, beyond the first event: a page of unusually large events stays small enough to hold.
+/// The most record bytes `GET /v1/events` gives at once, beyond the first record: a page of unusually large records stays small enough to hold.
 pub const PROTOCOL_EVENTS_PAGE_BYTES: usize = 8 << 20;
+
+/// The most blob ids `POST /v1/blobs/held` takes at once.
+pub const PROTOCOL_HELD_IDS_MAX: usize = 1000;
+
+/// The largest blob a server takes: the largest file a device sends (a snapshot), sealed (its tag).
+pub const PROTOCOL_BLOB_SIZE_MAX: u64 = FILE_SNAPSHOT_SIZE_MAX + 16;
+
+/// The largest sealed link a server takes: a link is one block of a record (`crypt::record_seal`) with room to spare.
+pub const PROTOCOL_LINK_SIZE_MAX: usize = 4096;
+
+/// The longest event id a server takes; a store's are UUIDs.
+pub const PROTOCOL_EVENT_ID_LEN_MAX: usize = 128;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProtocolInfo {
     pub mailbox_id: String,
     pub time_ms: i64,
-    /// The highest number the mailbox has given an event; 0 when it holds none.
+    /// The highest number the mailbox has given a record; 0 when it holds none.
     pub through: i64,
+    /// The account's key-check value (`crypt::AccountKeys::check`), hexadecimal.
+    pub key_check: String,
 }
 
-/// An event with the number the mailbox gave it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A record as the mailbox gives it: the number it gave it, the event's id in clear, and the event sealed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ProtocolEvent {
-    pub mailbox_number: i64,
-    pub event: EventWire,
+pub struct ProtocolRecord {
+    pub number: i64,
+    pub event_id: String,
+    /// Base64.
+    pub record: String,
+}
+
+/// A record as a device sends it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProtocolRecordNew {
+    pub event_id: String,
+    /// Base64.
+    pub record: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProtocolAppended {
-    /// Events appended; the rest were held alike.
+    /// Records appended; the rest were passed over.
     pub appended: u64,
+}
+
+/// A link as the server gives it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProtocolLink {
+    pub id: String,
+    /// Base64.
+    pub record: String,
+}
+
+/// What the first device sends to set an account up.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProtocolAccountSetup {
+    /// `protocol_secret_hash` of the secret the account's devices will sign in with.
+    pub auth_hash: String,
+    /// The account's key wrapped under the password's key (`crypt::MasterKey::wrap`), base64.
+    pub wrapped_mk: String,
+    /// The account's key-check value, hexadecimal.
+    pub key_check: String,
+}
+
+/// What a device signing in is given.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProtocolAccount {
+    /// Base64.
+    pub wrapped_mk: String,
+    /// Hexadecimal.
+    pub key_check: String,
+}
+
+/// A new password, as a device sends it: the same account key, wrapped under the new password's key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProtocolPasswordChange {
+    pub auth_hash: String,
+    /// Base64.
+    pub wrapped_mk: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProtocolError {
     pub error: String,
-    /// The event held with other content, on a conflict.
+    /// The event a refusal is about, when it is about one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_id: Option<String>,
 }
 
-/// The most blob ids `POST /v1/blobs/held` takes at once.
-pub const PROTOCOL_HELD_IDS_MAX: usize = 1000;
+/// The hash by which the server knows a secret (`auth` as sent, or a setup code canonical): SHA-256 of its text, hexadecimal. The secrets are random and long, so a fast hash is enough: nobody can guess one from its hash.
+pub fn protocol_secret_hash(secret: &str) -> String {
+    hex::encode(Sha256::digest(secret.as_bytes()))
+}
 
-/// The length of the body of `POST /v1/events` carrying `records`, as JSON (`ProtocolRecordNew`), by which a device keeps a request within `PROTOCOL_EVENTS_BODY_MAX`.
+/// A setup code as it is compared: its letters and digits, lowercase, so that one typed with the dashes it was printed with, or without them, or in capitals, is the same code.
+pub fn protocol_setup_code_canonical(code: &str) -> String {
+    code.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// Whether `event_id` is one a server takes: 1 to `PROTOCOL_EVENT_ID_LEN_MAX` visible ASCII characters.
+pub fn protocol_event_id_valid(event_id: &str) -> bool {
+    (1..=PROTOCOL_EVENT_ID_LEN_MAX).contains(&event_id.len())
+        && event_id.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// The length of the body of `POST /v1/events` carrying `records` as JSON (`ProtocolRecordNew`), by which a device keeps a request within `PROTOCOL_EVENTS_BODY_MAX`.
 pub fn protocol_records_body_len(records: &[crate::transport::RecordSealed]) -> usize {
     // `[`, `]`, the commas, and each `{"event_id":…,"record":"…"}`: the id as JSON says it, the record in padded base64.
     let items: usize = records

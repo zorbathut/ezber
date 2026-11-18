@@ -1,4 +1,4 @@
-//! Two stores syncing through a real server on a loopback port, driven through `ezber-cli` as a user would: they end holding the same events in the same order, the files with them.
+//! Two stores syncing through a real server on a loopback port, driven through `ezber-cli` as a user would: the first sets the account up with its setup code, the second signs in; they end holding the same events in the same order, the files with them; a password changed on one is asked for again on the other.
 
 use std::path::Path;
 use std::process::Command;
@@ -10,6 +10,7 @@ use ezber_core::test_support::{
     AnkiFixture, FIXTURE_DECK_TURKISH, Scene, sha256_hex, store_open_mode,
 };
 use ezber_server::{ServerPaths, serve, user_add};
+use ezber_sync::crypt::{blob_id, blob_key_media, blob_seal};
 
 const CLI: &str = env!("CARGO_BIN_EXE_ezber-cli");
 
@@ -39,7 +40,6 @@ fn server_start(dir: &Path) -> String {
             paths,
             "127.0.0.1:0",
             ezber_server::ServerLimits::DEFAULT,
-            std::sync::Arc::new(ezber_server::ServerStats::default()),
             move |address| sender.send(address).unwrap(),
         )
         .unwrap();
@@ -61,13 +61,10 @@ fn two_stores_sync_through_the_server_and_end_alike() {
     let root = tempfile::tempdir().unwrap();
     let server_dir = root.path().join("server");
     let base = server_start(&server_dir);
-    // One user for both devices; the password in a file as an editor leaves it.
-    user_add(
-        &ServerPaths::new(&server_dir),
-        "owner",
-        "test-password with spaces",
-    )
-    .unwrap();
+    // One user for both devices, added on the server with a setup code; the password, chosen by the first device, in a file as an editor leaves it.
+    let code = user_add(&ServerPaths::new(&server_dir), "owner").unwrap();
+    let code_file = root.path().join("owner.code");
+    std::fs::write(&code_file, format!("{}\n", code.to_uppercase())).unwrap();
     let password_file = root.path().join("owner.password");
     std::fs::write(&password_file, "test-password with spaces\n").unwrap();
     // A collection whose cards reference a media file larger than the HTTP libraries' default limits.
@@ -87,7 +84,7 @@ fn two_stores_sync_through_the_server_and_end_alike() {
     ])
     .unwrap();
     cli(&["handover", "--data-dir", text(&a), "--deck", &deck]).unwrap();
-    cli(&[
+    let set_up = cli(&[
         "sync-setup",
         "--data-dir",
         text(&a),
@@ -97,27 +94,58 @@ fn two_stores_sync_through_the_server_and_end_alike() {
         "owner",
         "--password-file",
         text(&password_file),
+        "--setup-code-file",
+        text(&code_file),
     ])
     .unwrap();
+    assert!(set_up.contains("set the account up"), "{set_up}");
+    assert!(!set_up.contains("not encrypted"), "{set_up}");
     let first = cli(&["sync", "--data-dir", text(&a)]).unwrap();
     assert!(first.contains("uploaded 5 files"), "{first}");
     // The phone joins with nothing: setting up creates its store.
     assert!(!b.exists());
-    cli(&[
-        "sync-setup",
-        "--data-dir",
-        text(&b),
-        "--server",
-        &format!("{base}/"),
-        "--user",
-        "owner",
-        "--password-file",
-        text(&password_file),
-    ])
-    .unwrap();
+    // A wrong password is refused, and so is the setup code once used; the right password signs in.
+    let wrong = root.path().join("wrong.password");
+    std::fs::write(&wrong, "test-password wrong").unwrap();
+    let setup_b = |password: &Path, code: Option<&Path>| {
+        let mut args = vec![
+            "sync-setup".to_string(),
+            "--data-dir".to_string(),
+            text(&b).to_string(),
+            "--server".to_string(),
+            format!("{base}/"),
+            "--user".to_string(),
+            "owner".to_string(),
+            "--password-file".to_string(),
+            text(password).to_string(),
+        ];
+        if let Some(code) = code {
+            args.extend(["--setup-code-file".to_string(), text(code).to_string()]);
+        }
+        cli(&args.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    let refused = setup_b(&wrong, None).unwrap_err();
+    assert!(
+        refused.contains("did not take this user name and password"),
+        "{refused}"
+    );
+    let refused = setup_b(&wrong, Some(&code_file)).unwrap_err();
+    assert!(refused.contains("took neither the setup code"), "{refused}");
+    assert!(!StorePaths::new(&b).dir.join("sync.json").exists());
+    let signed_in = setup_b(&password_file, Some(&code_file)).unwrap();
+    assert!(
+        signed_in.contains("the setup code was not taken"),
+        "{signed_in}"
+    );
+    let signed_in = setup_b(&password_file, None).unwrap();
+    assert!(
+        signed_in.contains("signed in to the account") && !signed_in.contains("setup code"),
+        "{signed_in}"
+    );
     // A file the cards reference gone from the server (a server restored without it, say): the phone goes without it, and says so.
     let paper = sha256_hex(b"paper");
-    std::fs::remove_file(server_dir.join("users/owner/files/media").join(&paper)).unwrap();
+    let paper_blob = blob_id(&blob_seal(&blob_key_media(b"paper"), b"paper".to_vec()));
+    std::fs::remove_file(server_dir.join("blobs").join(&paper_blob)).unwrap();
     let joined = cli(&["sync", "--data-dir", text(&b)]).unwrap();
     assert!(
         joined.contains("media: 2 of 3 media files here (2 fetched now)")
@@ -181,53 +209,68 @@ fn two_stores_sync_through_the_server_and_end_alike() {
         "{settings}"
     );
     assert_eq!(file_read(&pb, FileKind::Media, &paper).unwrap(), b"paper");
-    // A new password set on the server (a device lost, say): the old one is refused, and said so.
-    ezber_server::user_password(&ServerPaths::new(&server_dir), "owner", "test-password-new")
-        .unwrap();
+    // A new password given on the desktop: the phone's next sync is refused and asks for it; given it, the phone syncs again with everything it had.
+    let new_password = root.path().join("new.password");
+    std::fs::write(&new_password, "test-password-new\n").unwrap();
+    let changed = cli(&[
+        "sync-password",
+        "--data-dir",
+        text(&a),
+        "--new-password-file",
+        text(&new_password),
+    ])
+    .unwrap();
+    assert!(changed.contains("password changed"), "{changed}");
+    cli(&["sync", "--data-dir", text(&a)]).unwrap();
     let refused = cli(&["sync", "--data-dir", text(&b)]).unwrap_err();
-    assert!(
-        refused.contains("did not accept the user name and password"),
-        "{refused}"
-    );
+    assert!(refused.contains("Enter the password again"), "{refused}");
+    setup_b(&new_password, None).unwrap();
+    cli(&["sync", "--data-dir", text(&b)]).unwrap();
+    assert_eq!(fold_ids(&a), fold_ids(&b));
+    // A new password shorter than a password must be is refused before anything is sent.
+    let short = root.path().join("short.password");
+    std::fs::write(&short, "short").unwrap();
+    let refused = cli(&[
+        "sync-password",
+        "--data-dir",
+        text(&a),
+        "--new-password-file",
+        text(&short),
+    ])
+    .unwrap_err();
+    assert!(refused.contains("at least 12 characters"), "{refused}");
+    cli(&["sync", "--data-dir", text(&a)]).unwrap();
 }
 
+/// Setting up over plain HTTP to another machine warns before anything is sent; to this machine it does not (above). 192.0.2.1 is reserved for documentation: the connection to it never completes, so the command is stopped once it has warned.
 #[test]
-fn plain_http_to_another_machine_is_taken_with_a_warning() {
+fn plain_http_to_another_machine_is_warned_of_before_anything_is_sent() {
+    use std::io::BufRead;
     let root = tempfile::tempdir().unwrap();
     let password = root.path().join("password");
     std::fs::write(&password, "test-password\n").unwrap();
     let data = root.path().join("data");
-    // 192.0.2.1 is reserved for documentation; nothing here connects to it.
-    let set_up = cli(&[
-        "sync-setup",
-        "--data-dir",
-        text(&data),
-        "--server",
-        "http://192.0.2.1:8470",
-        "--user",
-        "owner",
-        "--password-file",
-        text(&password),
-    ])
-    .unwrap();
-    assert!(set_up.contains("not encrypted"), "{set_up}");
-    for (server, data) in [
-        ("https://192.0.2.1", "https"),
-        ("http://127.0.0.1:8470", "loopback"),
-    ] {
-        let data = root.path().join(data);
-        let set_up = cli(&[
+    let mut child = Command::new(CLI)
+        .args([
             "sync-setup",
             "--data-dir",
             text(&data),
             "--server",
-            server,
+            "http://192.0.2.1:8470",
             "--user",
             "owner",
             "--password-file",
             text(&password),
         ])
+        .stderr(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
         .unwrap();
-        assert!(!set_up.contains("not encrypted"), "{set_up}");
-    }
+    let mut line = String::new();
+    std::io::BufReader::new(child.stderr.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(line.contains("not encrypted"), "{line}");
 }

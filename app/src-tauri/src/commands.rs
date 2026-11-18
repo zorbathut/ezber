@@ -49,7 +49,8 @@ use ezber_core::settings::SettingsChange;
 use ezber_core::store::anki_import_prepare;
 
 use ezber_sync::SyncError;
-use ezber_sync::config::{SyncConfig, sync_config_remove, sync_config_write};
+use ezber_sync::account::account_join;
+use ezber_sync::config::{sync_config_remove, sync_config_write};
 
 use crate::app_state::{AppSession, AppState};
 use crate::dto::{
@@ -1260,16 +1261,27 @@ pub fn sync_state(state: &AppState) -> Result<SyncState, ErrorReport> {
     Ok(state.sync().state())
 }
 
-/// Sets sync up with a server, checked as `ezber-cli sync-setup` checks it, in place of any settings there were, and starts a round.
+/// Sets sync up with a server as `ezber-cli sync-setup` does (joining the account, `ezber_sync::account::account_join`), in place of any settings there were, and starts a round.
 pub fn sync_setup(state: &AppState, request: SyncSetupRequest) -> Result<SyncState, ErrorReport> {
     let failed = |error: SyncError| match error {
         SyncError::Config { detail } => {
             ErrorReport::app(ErrorKind::User, "sync-setup-invalid", detail)
         }
-        other => ErrorReport::internal(other.to_string()),
+        error if error.is_bug() => ErrorReport::internal(error.to_string()),
+        other => ErrorReport::app(ErrorKind::User, "sync-setup-failed", other.to_string()),
     };
-    let config =
-        SyncConfig::new(&request.server_url, &request.user, &request.password).map_err(failed)?;
+    let setup_code = request
+        .setup_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|code| !code.is_empty());
+    let (config, _) = account_join(
+        &request.server_url,
+        &request.user,
+        &request.password,
+        setup_code,
+    )
+    .map_err(failed)?;
     sync_config_write(state.paths(), &config).map_err(failed)?;
     state.sync().settings_changed();
     Ok(state.sync().state())

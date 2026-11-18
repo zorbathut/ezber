@@ -17,7 +17,7 @@ use ezber_core::store::StorePaths;
 use ezber_core::store_event::EventWire;
 use ezber_core::store_file::{FileKind, FileRef};
 use ezber_sync::config::{SyncConfig, sync_config_path, sync_config_read};
-use ezber_sync::http::{HttpRemote, server_url_check};
+use ezber_sync::http::server_url_check;
 use ezber_sync::{
     RemoteInfo, RemotePage, SyncError, SyncLocal, SyncMedia, SyncPushed, SyncRemote, sync_media,
     sync_push, sync_receive,
@@ -44,13 +44,7 @@ pub enum SyncAllowance {
 }
 
 pub fn sync_remote_open_http() -> SyncRemoteOpen {
-    Arc::new(|config| {
-        Ok(Box::new(HttpRemote::new(
-            &config.server_url,
-            &config.user,
-            &config.password,
-        )?))
-    })
+    Arc::new(|config| Ok(Box::new(config.remote()?)))
 }
 
 /// What a run asks of the server and of the store, given up once the settings it started under are set up anew or forgotten (`SyncStarter::settings_changed`): every step first checks the settings' epoch, so that a run that outlives its settings, waiting on a slow server say, does nothing further when it wakes.

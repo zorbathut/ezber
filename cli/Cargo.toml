@@ -11,6 +11,8 @@ clap = { version = "4.6.7", features = ["derive"] }
 ezber-core = { version = "0.1.0", path = "../core" }
 ezber-sync = { version = "0.1.0", path = "../sync" }
 getrandom = "0.4.3"
+# The password and setup code read from their files are wiped from memory once used.
+zeroize = "1.9.1"
 
 [dev-dependencies]
 ezber-core = { version = "0.1.0", path = "../core", features = ["test-support"] }

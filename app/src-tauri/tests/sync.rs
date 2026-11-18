@@ -22,15 +22,17 @@ use ezber_core::store_file::FileKind;
 use ezber_core::template::MediaBase;
 use ezber_core::test_support::{AnkiFixture, FIXTURE_DECK_TURKISH, RandomFake, SessionScene};
 use ezber_server::{ServerPaths, serve, user_add};
+use ezber_sync::account::account_join;
 use ezber_sync::config::{SyncConfig, sync_config_path};
-use ezber_sync::http::HttpRemote;
+use ezber_sync::encrypted::EncryptedRemote;
+use ezber_sync::http::HttpTransport;
 use ezber_sync::{RemoteInfo, RemotePage, SyncError, SyncRemote};
 use tauri::http::{Method, Request, StatusCode};
 
 const USER: &str = "owner";
 const PASSWORD: &str = "test-password-for-sync";
 
-/// A server on a loopback port serving `dir`, with the test's user, for the rest of the test process; its base URL.
+/// A server on a loopback port serving `dir`, with the test's user and its account set up, for the rest of the test process; its base URL.
 fn server_start(dir: &Path) -> String {
     let paths = ServerPaths::new(dir);
     let (sender, receiver) = channel();
@@ -40,14 +42,24 @@ fn server_start(dir: &Path) -> String {
             serving,
             "127.0.0.1:0",
             ezber_server::ServerLimits::DEFAULT,
-            Arc::new(ezber_server::ServerStats::default()),
             move |address| sender.send(address).unwrap(),
         )
         .unwrap();
     });
     let base = format!("http://{}", receiver.recv().unwrap());
-    user_add(&paths, USER, PASSWORD).unwrap();
+    // Set up here, as its first device would, so that the app states under test join it with the password.
+    let code = user_add(&paths, USER).unwrap();
+    account_join(&base, USER, PASSWORD, Some(&code)).unwrap();
     base
+}
+
+/// The server as a device of the test's user sees it, for a test to look at what it holds.
+fn remote_of(base: &str) -> EncryptedRemote<HttpTransport> {
+    account_join(base, USER, PASSWORD, None)
+        .unwrap()
+        .0
+        .remote()
+        .unwrap()
 }
 
 /// Called with the name of each call a remote makes, before it is made, on the thread making it.
@@ -55,7 +67,7 @@ type CallHook = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// The HTTP client with `hook` called before each call.
 struct RemoteHooked {
-    inner: HttpRemote,
+    inner: EncryptedRemote<HttpTransport>,
     hook: CallHook,
 }
 
@@ -103,7 +115,7 @@ fn remote_open_hooked(hook: CallHook, opened: Arc<AtomicUsize>) -> SyncRemoteOpe
     Arc::new(move |config: &SyncConfig| {
         opened.fetch_add(1, Ordering::SeqCst);
         Ok(Box::new(RemoteHooked {
-            inner: HttpRemote::new(&config.server_url, &config.user, &config.password)?,
+            inner: config.remote()?,
             hook: Arc::clone(&hook),
         }) as Box<dyn SyncRemote + Send>)
     })
@@ -216,6 +228,7 @@ fn setup(state: &AppState, base: &str) -> SyncState {
             server_url: base.to_string(),
             user: USER.to_string(),
             password: PASSWORD.to_string(),
+            setup_code: None,
         },
     )
     .unwrap()
@@ -505,8 +518,8 @@ fn sending_as_the_app_goes_to_the_background_reaches_the_server() {
         .unwrap()
         .event_id
         .clone();
-    let mut server = HttpRemote::new(&base, USER, PASSWORD).unwrap();
-    let held = |server: &mut HttpRemote| {
+    let mut server = remote_of(&base);
+    let held = |server: &mut EncryptedRemote<HttpTransport>| {
         server
             .events_after(0, 1000)
             .unwrap()
@@ -622,6 +635,19 @@ fn base_closed() -> String {
     format!("http://{address}")
 }
 
+/// Sync set up, as setting up leaves it, with a server that no longer answers: settings written as a sign-in would write them, which setting up itself cannot, as it must reach the server.
+fn setup_closed(state: &AppState) {
+    let config = SyncConfig::new(
+        &base_closed(),
+        USER,
+        &ezber_sync::crypt::PasswordKeys::of_stretched(&[3; 64]),
+        &ezber_sync::crypt::MasterKey::random(),
+    )
+    .unwrap();
+    ezber_sync::config::sync_config_write(state.paths(), &config).unwrap();
+    state.sync().settings_changed();
+}
+
 #[test]
 fn with_sync_set_up_an_automatic_fit_waits_for_a_round_and_a_fit_asked_for_does_not() {
     let scene = SessionScene::with_fixture(&AnkiFixture::trainable());
@@ -687,7 +713,7 @@ fn a_failed_round_lets_an_automatic_fit_go_and_without_sync_none_waits() {
             remote_open_hooked(hook_none(), Arc::new(AtomicUsize::new(0))),
         );
         if set_up {
-            setup(&state, &base_closed());
+            setup_closed(&state);
             state.sync().join();
             assert!(
                 matches!(last(&state), SyncLast::Failed { .. }),
@@ -718,6 +744,7 @@ fn the_sync_state_never_holds_the_password_and_setting_up_checks_as_the_command_
         server_url: base.clone(),
         user: USER.to_string(),
         password: PASSWORD.to_string(),
+        setup_code: None,
     };
     assert!(!format!("{request:?}").contains(PASSWORD));
     let set_up = commands::sync_setup(&state, request).unwrap();
@@ -749,35 +776,29 @@ fn the_sync_state_never_holds_the_password_and_setting_up_checks_as_the_command_
                 server_url: server_url.to_string(),
                 user: user.to_string(),
                 password: password.to_string(),
+                setup_code: None,
             },
         )
         .unwrap_err();
-        let expected = SyncConfig::new(server_url, user, password).unwrap_err();
+        let expected = account_join(server_url, user, password, None).unwrap_err();
         assert_eq!(
             (refused.kind, refused.message),
             (ErrorKind::User, expected.to_string())
         );
         assert!(!sync_config_path(state.paths()).exists());
     }
-    // Plain HTTP to another machine is taken, and marked.
-    let plain = commands::sync_setup(
-        &state,
-        SyncSetupRequest {
-            server_url: "http://192.0.2.1:8470".to_string(),
-            user: USER.to_string(),
-            password: PASSWORD.to_string(),
-        },
-    )
-    .unwrap();
+    // Plain HTTP to another machine is marked: settings for one written as setting up would write them (setting up itself would have to reach it).
+    let mut plain = account_join(&base, USER, PASSWORD, None).unwrap().0;
+    plain.server_url = "http://192.0.2.1:8470".to_string();
+    ezber_sync::config::sync_config_write(state.paths(), &plain).unwrap();
     assert!(matches!(
-        plain.config,
+        commands::sync_state(&state).unwrap().config,
         SyncConfigState::SetUp {
             unencrypted: true,
             ..
         }
     ));
-    commands::sync_forget(&state).unwrap();
-    state.sync().join();
+    std::fs::remove_file(sync_config_path(state.paths())).unwrap();
     // A password typed into the URL is never repeated: not in a refusal, nor for settings edited by hand.
     let in_url = "https://owner:test-secret-in-url@sync.example.org";
     let refused = commands::sync_setup(
@@ -786,6 +807,7 @@ fn the_sync_state_never_holds_the_password_and_setting_up_checks_as_the_command_
             server_url: in_url.to_string(),
             user: USER.to_string(),
             password: PASSWORD.to_string(),
+            setup_code: None,
         },
     )
     .unwrap_err();
@@ -963,7 +985,7 @@ fn a_new_server_set_up_while_a_round_waits_on_the_old_one_syncs_at_once() {
         remote_open_hooked(hook, Arc::clone(&opened)),
     );
     ready(&state, &scene);
-    setup(&state, &base_closed());
+    setup_closed(&state);
     wait_until("the old round to wait", || {
         opened.load(Ordering::SeqCst) == 1
     });
@@ -1003,7 +1025,7 @@ fn an_app_whose_sync_is_withheld_reaches_no_server_though_its_store_is_set_up() 
     ready(&state, &scene);
     ezber_sync::config::sync_config_write(
         state.paths(),
-        &SyncConfig::new(&base, USER, PASSWORD).unwrap(),
+        &account_join(&base, USER, PASSWORD, None).unwrap().0,
     )
     .unwrap();
     commands::sync_now(&state).unwrap();
@@ -1018,7 +1040,7 @@ fn an_app_whose_sync_is_withheld_reaches_no_server_though_its_store_is_set_up() 
         (shown.round, shown.pushing, shown.last),
         (None, false, None)
     );
-    let mut server = HttpRemote::new(&base, USER, PASSWORD).unwrap();
+    let mut server = remote_of(&base);
     assert_eq!(
         server.info().unwrap().through,
         0,

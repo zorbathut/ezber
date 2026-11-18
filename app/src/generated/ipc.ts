@@ -711,9 +711,13 @@ export type SyncOff = "development-build" | "selfdrive-script" | "selfdrive-stor
 export type SyncRoundPhase = "exchanging" | "media";
 
 /**
- * The settings to sync with a server, as the user typed them; checked as `ezber-cli sync-setup` checks them (`ezber_sync::config::SyncConfig::new`).
+ * The settings to sync with a server, as the user typed them; checked and used as `ezber-cli sync-setup` uses them (`ezber_sync::account::account_join`).
  */
-export type SyncSetupRequest = { server_url: string, user: string, password: string, };
+export type SyncSetupRequest = { server_url: string, user: string, password: string, 
+/**
+ * The account's setup code, which only its first device gives.
+ */
+setup_code?: string, };
 
 /**
  * Where this device's sync stands: its settings (never the password), what is under way, and what the last round did. Not part of `Status`, which can fail on a broken store while sync is the way to repair it.

@@ -1,10 +1,11 @@
-//! The HTTP client over TLS: a server whose certificate no public root vouches for is refused before anything is sent.
+//! The HTTP client over TLS: a server whose certificate no public root vouches for is refused before anything is sent; a proxy's refusal and a silent server are reported as such; a refused sign-in is told apart.
 
 use std::net::TcpListener;
 use std::sync::Arc;
 
-use ezber_sync::http::HttpRemote;
-use ezber_sync::{SyncError, SyncRemote};
+use ezber_sync::SyncError;
+use ezber_sync::http::HttpTransport;
+use ezber_sync::transport::SyncTransport;
 
 #[test]
 fn a_server_whose_certificate_no_public_root_signed_is_refused() {
@@ -33,7 +34,7 @@ fn a_server_whose_certificate_no_public_root_signed_is_refused() {
         std::io::Read::read(&mut tls, &mut buffer).unwrap_or(0)
     });
     let mut remote =
-        HttpRemote::new(&format!("https://{address}"), "test-user", "test-password").unwrap();
+        HttpTransport::new(&format!("https://{address}"), "test-user", "test-secret").unwrap();
     let error = remote.info().unwrap_err();
     assert!(matches!(&error, SyncError::Remote { .. }), "{error:?}");
     assert!(
@@ -75,8 +76,8 @@ fn a_proxy_s_too_large_page_is_reported_as_such() {
         .unwrap();
     });
     let mut remote =
-        HttpRemote::new(&format!("http://{address}"), "test-user", "test-password").unwrap();
-    let error = remote.events_append(&[]).unwrap_err();
+        HttpTransport::new(&format!("http://{address}"), "test-user", "test-secret").unwrap();
+    let error = remote.records_append(&[]).unwrap_err();
     let text = error.to_string();
     assert!(matches!(error, SyncError::Refused { .. }), "{error:?}");
     assert!(
@@ -112,10 +113,33 @@ fn server_stalling() -> String {
 fn a_call_to_a_server_that_goes_silent_fails_within_its_time() {
     let call = std::time::Duration::from_secs(2);
     let mut remote =
-        HttpRemote::with_call_timeout(&server_stalling(), "test-user", "test-password", call)
+        HttpTransport::with_call_timeout(&server_stalling(), "test-user", "test-secret", call)
             .unwrap();
     let started = std::time::Instant::now();
     let error = remote.info().unwrap_err();
     assert!(matches!(&error, SyncError::Remote { .. }), "{error:?}");
     assert!(started.elapsed() < call * 3, "{:?}", started.elapsed());
+}
+
+/// A 401 is the credentials refused, whatever the request, so that a device can ask for the password again.
+#[test]
+fn a_refused_sign_in_is_told_apart_from_other_failures() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buffer = [0u8; 4096];
+        assert!(stream.read(&mut buffer).unwrap() > 0);
+        let body = r#"{"error":"unauthorized"}"#;
+        write!(
+            stream,
+            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+    });
+    let mut remote =
+        HttpTransport::new(&format!("http://{address}"), "test-user", "test-secret").unwrap();
+    assert!(matches!(remote.info(), Err(SyncError::CredentialsRefused)));
 }

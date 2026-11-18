@@ -1,17 +1,22 @@
-//! The server over HTTPS (`SyncRemote` for `ezber-server`, `protocol`): blocking, with its own TLS and certificate roots (rustls and the Mozilla roots built in), so that it asks nothing of the platform and runs alike on a desktop and on Android. Plain HTTP is taken too, and a round over it to another machine warns (`SyncWarning::Unencrypted`).
+//! The server over HTTPS (`SyncTransport` for `ezber-server`, `protocol`): blocking, with its own TLS and certificate roots (rustls and the Mozilla roots built in), so that it asks nothing of the platform and runs alike on a desktop and on Android. Plain HTTP is taken too, and a round over it to another machine warns (`SyncWarning::Unencrypted`).
 
 use std::collections::BTreeSet;
 use std::time::Duration;
 
 use base64::Engine;
-use ezber_core::store_event::EventWire;
-use ezber_core::store_file::{FILE_SNAPSHOT_SIZE_MAX, FileKind};
+use ezber_core::store_file::FILE_SNAPSHOT_SIZE_MAX;
+use serde::Serialize;
 use serde::de::DeserializeOwned;
 use ureq::Agent;
 use ureq::http::{Method, Request, Uri};
+use zeroize::Zeroizing;
 
-use crate::protocol::{ProtocolAppended, ProtocolError, ProtocolEvent, ProtocolInfo};
-use crate::remote::{RemoteInfo, RemotePage, SyncError, SyncRemote};
+use crate::protocol::{
+    ProtocolAccount, ProtocolAccountSetup, ProtocolAppended, ProtocolError, ProtocolInfo,
+    ProtocolLink, ProtocolPasswordChange, ProtocolRecord, ProtocolRecordNew,
+};
+use crate::remote::SyncError;
+use crate::transport::{LinkSealed, RecordSealed, SyncTransport, TransportInfo};
 
 /// How long one call that sends or receives JSON (all but a file) may take in all, from connecting to the last byte of its answer: the largest page of events at a slow connection's pace, so that a server or a network that goes silent fails the round rather than holding it. **[guess]**
 pub const HTTP_CALL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -91,20 +96,32 @@ pub fn server_url_check(url: &str) -> Result<ServerUrl, String> {
     })
 }
 
-/// A server reached over HTTP(S).
-pub struct HttpRemote {
+/// A server reached over HTTP(S), below encryption (`SyncTransport`), and the account's own requests (`account`).
+pub struct HttpTransport {
     /// For the calls that move JSON, each held to `HTTP_CALL_TIMEOUT` in all.
     agent_json: Agent,
-    /// For files, each body held to `HTTP_BODY_TIMEOUT`.
+    /// For blobs, each body held to `HTTP_BODY_TIMEOUT`.
     agent_files: Agent,
     url: ServerUrl,
-    authorization: String,
+    authorization: Zeroizing<String>,
 }
 
-impl HttpRemote {
-    /// A client for the server at `server_url` (refused unless `server_url_check` takes it), sending the user's name and password (HTTP Basic) with every request.
-    pub fn new(server_url: &str, user: &str, password: &str) -> Result<HttpRemote, SyncError> {
-        HttpRemote::with_call_timeout(server_url, user, password, HTTP_CALL_TIMEOUT)
+fn base64_decode(path: &str, text: &str) -> Result<Vec<u8>, SyncError> {
+    base64::engine::general_purpose::STANDARD
+        .decode(text)
+        .map_err(|error| SyncError::Remote {
+            detail: format!("{path}: an answer no server sends: {error}"),
+        })
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+impl HttpTransport {
+    /// A client for the server at `server_url` (refused unless `server_url_check` takes it), sending the user's name and `secret` (HTTP Basic) with every request: `auth` as text (`crypt::PasswordKeys::auth_text`), or a setup code.
+    pub fn new(server_url: &str, user: &str, secret: &str) -> Result<HttpTransport, SyncError> {
+        HttpTransport::with_call_timeout(server_url, user, secret, HTTP_CALL_TIMEOUT)
     }
 
     /// `new` with each JSON call held to `call` in all: a test seam, so that a test sees a silent server fail in seconds.
@@ -112,21 +129,22 @@ impl HttpRemote {
     pub fn with_call_timeout(
         server_url: &str,
         user: &str,
-        password: &str,
+        secret: &str,
         call: Duration,
-    ) -> Result<HttpRemote, SyncError> {
+    ) -> Result<HttpTransport, SyncError> {
         let url = server_url_check(server_url).map_err(|detail| SyncError::Config { detail })?;
         let config = || {
             Agent::config_builder()
                 .http_status_as_error(false)
-                // A redirect would carry the password elsewhere.
+                // A redirect would carry the credentials elsewhere.
                 .max_redirects(0)
                 // No proxy from the environment: the server is reached directly, as on a phone.
                 .proxy(None)
                 .timeout_connect(Some(HTTP_CONNECT_TIMEOUT))
                 .timeout_recv_response(Some(HTTP_RESPONSE_TIMEOUT))
         };
-        Ok(HttpRemote {
+        let credentials = Zeroizing::new(format!("{user}:{secret}"));
+        Ok(HttpTransport {
             agent_json: config().timeout_global(Some(call)).build().into(),
             agent_files: config()
                 .timeout_send_body(Some(HTTP_BODY_TIMEOUT))
@@ -134,14 +152,14 @@ impl HttpRemote {
                 .build()
                 .into(),
             url,
-            authorization: format!(
+            authorization: Zeroizing::new(format!(
                 "Basic {}",
-                base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"))
-            ),
+                base64_encode(credentials.as_bytes())
+            )),
         })
     }
 
-    /// Sends a request; its status and body, or what went wrong on the way.
+    /// Sends a request; its status and body, or what went wrong on the way. A 401 is `SyncError::CredentialsRefused`, whatever the request.
     fn call(
         &self,
         agent: &Agent,
@@ -152,7 +170,7 @@ impl HttpRemote {
         let request = Request::builder()
             .method(method.clone())
             .uri(format!("{}{path}", self.url.base))
-            .header("Authorization", &self.authorization);
+            .header("Authorization", self.authorization.as_str());
         let request = match body {
             Some((content_type, _)) => request.header("Content-Type", content_type),
             None => request,
@@ -173,16 +191,18 @@ impl HttpRemote {
             .read_to_vec()
             .map_err(|error| failed(&error))?;
         if status == 401 {
-            return Err(SyncError::Remote {
-                detail: "the server did not accept the user name and password (wrong, changed, or the user removed)".to_string(),
-            });
+            return Err(SyncError::CredentialsRefused);
         }
         Ok((status, bytes))
     }
 
-    /// A failure the server reported, with what it said.
+    /// A failure the server reported, with what it said, naming the event it was about.
     fn refused(method: &str, path: &str, status: u16, bytes: &[u8]) -> SyncError {
         let detail = match serde_json::from_slice::<ProtocolError>(bytes) {
+            Ok(ProtocolError {
+                error,
+                event_id: Some(event_id),
+            }) => format!("{method} {path}: HTTP {status}: event {event_id}: {error}"),
             Ok(error) => format!("{method} {path}: HTTP {status}: {}", error.error),
             // Not the server's own answer: a proxy in front of it, whose page is no use to show.
             Err(_) if status == 413 => format!(
@@ -207,85 +227,163 @@ impl HttpRemote {
 
     fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, SyncError> {
         match self.call(&self.agent_json, Method::GET, path, None)? {
-            (200, bytes) => HttpRemote::json(path, &bytes),
-            (status, bytes) => Err(HttpRemote::refused("GET", path, status, &bytes)),
+            (200, bytes) => HttpTransport::json(path, &bytes),
+            (status, bytes) => Err(HttpTransport::refused("GET", path, status, &bytes)),
+        }
+    }
+
+    /// Sends `body` as JSON; the answer's status and body.
+    fn send_json(
+        &self,
+        method: Method,
+        path: &str,
+        body: &impl Serialize,
+    ) -> Result<(u16, Vec<u8>), SyncError> {
+        let body = serde_json::to_vec(body).map_err(|error| SyncError::Core(error.into()))?;
+        self.call(
+            &self.agent_json,
+            method,
+            path,
+            Some(("application/json", &body)),
+        )
+    }
+
+    /// Sets the account up (`PUT /v1/account`, under the setup code): whether it was set up by this request; false when another request set it up first (409) or the code is not taken (401: wrong, or used already).
+    pub fn account_setup(&self, setup: &ProtocolAccountSetup) -> Result<bool, SyncError> {
+        let path = "/v1/account";
+        match self.send_json(Method::PUT, path, setup) {
+            Ok((204, _)) => Ok(true),
+            Ok((409, _)) | Err(SyncError::CredentialsRefused) => Ok(false),
+            Ok((status, bytes)) => Err(HttpTransport::refused("PUT", path, status, &bytes)),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The account's wrapped key and key check (`GET /v1/account`); `SyncError::CredentialsRefused` for a wrong password.
+    pub fn account_get(&self) -> Result<ProtocolAccount, SyncError> {
+        self.get_json("/v1/account")
+    }
+
+    /// Gives the account a new password (`POST /v1/password`).
+    pub fn password_change(&self, change: &ProtocolPasswordChange) -> Result<(), SyncError> {
+        let path = "/v1/password";
+        match self.send_json(Method::POST, path, change)? {
+            (204, _) => Ok(()),
+            (status, bytes) => Err(HttpTransport::refused("POST", path, status, &bytes)),
         }
     }
 }
 
-impl SyncRemote for HttpRemote {
+impl SyncTransport for HttpTransport {
     fn unencrypted(&self) -> bool {
         self.url.unencrypted
     }
 
-    fn info(&mut self) -> Result<RemoteInfo, SyncError> {
-        let info: ProtocolInfo = self.get_json("/v1/info")?;
-        Ok(RemoteInfo {
+    fn info(&mut self) -> Result<TransportInfo, SyncError> {
+        let path = "/v1/info";
+        let info: ProtocolInfo = self.get_json(path)?;
+        Ok(TransportInfo {
             mailbox_id: info.mailbox_id,
             time_ms: info.time_ms,
             through: info.through,
+            key_check: hex::decode(&info.key_check).map_err(|error| SyncError::Remote {
+                detail: format!("{path}: an answer no server sends: {error}"),
+            })?,
         })
     }
 
-    fn events_after(&mut self, after: i64, limit: usize) -> Result<RemotePage, SyncError> {
-        let events: Vec<ProtocolEvent> =
-            self.get_json(&format!("/v1/events?after={after}&limit={limit}"))?;
-        Ok(RemotePage {
-            through: events.last().map_or(0, |event| event.mailbox_number),
-            events: events
-                .into_iter()
-                .map(|event| (event.mailbox_number, event.event))
-                .collect(),
-            skipped: Vec::new(),
-        })
+    fn records_after(
+        &mut self,
+        after: i64,
+        limit: usize,
+    ) -> Result<Vec<(i64, RecordSealed)>, SyncError> {
+        let path = format!("/v1/events?after={after}&limit={limit}");
+        let records: Vec<ProtocolRecord> = self.get_json(&path)?;
+        records
+            .into_iter()
+            .map(|record| {
+                Ok((
+                    record.number,
+                    RecordSealed {
+                        sealed: base64_decode(&path, &record.record)?,
+                        event_id: record.event_id,
+                    },
+                ))
+            })
+            .collect()
     }
 
-    fn events_append(&mut self, events: &[EventWire]) -> Result<(), SyncError> {
-        let body = serde_json::to_vec(events).map_err(|error| SyncError::Core(error.into()))?;
+    fn records_append(&mut self, records: &[RecordSealed]) -> Result<(), SyncError> {
         let path = "/v1/events";
-        match self.call(
-            &self.agent_json,
-            Method::POST,
-            path,
-            Some(("application/json", &body)),
-        )? {
-            (200, bytes) => HttpRemote::json::<ProtocolAppended>(path, &bytes).map(|_| ()),
-            (409, bytes) => Err(SyncError::Conflict {
-                event_id: HttpRemote::json::<ProtocolError>(path, &bytes)?
-                    .event_id
-                    .unwrap_or_default(),
-            }),
-            (status, bytes) => Err(HttpRemote::refused("POST", path, status, &bytes)),
+        let body: Vec<ProtocolRecordNew> = records
+            .iter()
+            .map(|record| ProtocolRecordNew {
+                event_id: record.event_id.clone(),
+                record: base64_encode(&record.sealed),
+            })
+            .collect();
+        match self.send_json(Method::POST, path, &body)? {
+            (200, bytes) => HttpTransport::json::<ProtocolAppended>(path, &bytes).map(|_| ()),
+            (status, bytes) => Err(HttpTransport::refused("POST", path, status, &bytes)),
         }
     }
 
-    fn files_held(&mut self, kind: FileKind) -> Result<BTreeSet<String>, SyncError> {
-        let names: Vec<String> = self.get_json(&format!("/v1/files/{}", kind.word()))?;
-        Ok(names.into_iter().collect())
+    fn blobs_held(&mut self, ids: &[String]) -> Result<BTreeSet<String>, SyncError> {
+        let path = "/v1/blobs/held";
+        match self.send_json(Method::POST, path, &ids)? {
+            (200, bytes) => Ok(HttpTransport::json::<Vec<String>>(path, &bytes)?
+                .into_iter()
+                .collect()),
+            (status, bytes) => Err(HttpTransport::refused("POST", path, status, &bytes)),
+        }
     }
 
-    fn file_get(&mut self, kind: FileKind, name: &str) -> Result<Vec<u8>, SyncError> {
-        let path = format!("/v1/files/{}/{name}", kind.word());
+    fn blob_get(&mut self, id: &str) -> Result<Option<Vec<u8>>, SyncError> {
+        let path = format!("/v1/blobs/{id}");
         match self.call(&self.agent_files, Method::GET, &path, None)? {
-            (200, bytes) => Ok(bytes),
-            (404, _) => Err(SyncError::FileAbsent {
-                kind,
-                name: name.to_string(),
-            }),
-            (status, bytes) => Err(HttpRemote::refused("GET", &path, status, &bytes)),
+            (200, bytes) => Ok(Some(bytes)),
+            (404, _) => Ok(None),
+            (status, bytes) => Err(HttpTransport::refused("GET", &path, status, &bytes)),
         }
     }
 
-    fn file_put(&mut self, kind: FileKind, name: &str, bytes: &[u8]) -> Result<(), SyncError> {
-        let path = format!("/v1/files/{}/{name}", kind.word());
+    fn blob_put(&mut self, id: &str, sealed: &[u8]) -> Result<(), SyncError> {
+        let path = format!("/v1/blobs/{id}");
         match self.call(
             &self.agent_files,
             Method::PUT,
             &path,
-            Some(("application/octet-stream", bytes)),
+            Some(("application/octet-stream", sealed)),
         )? {
             (201 | 204, _) => Ok(()),
-            (status, bytes) => Err(HttpRemote::refused("PUT", &path, status, &bytes)),
+            (status, bytes) => Err(HttpTransport::refused("PUT", &path, status, &bytes)),
+        }
+    }
+
+    fn links(&mut self) -> Result<Vec<LinkSealed>, SyncError> {
+        let path = "/v1/links";
+        let links: Vec<ProtocolLink> = self.get_json(path)?;
+        links
+            .into_iter()
+            .map(|link| {
+                Ok(LinkSealed {
+                    sealed: base64_decode(path, &link.record)?,
+                    id: link.id,
+                })
+            })
+            .collect()
+    }
+
+    fn link_put(&mut self, link: &LinkSealed) -> Result<(), SyncError> {
+        let path = format!("/v1/links/{}", link.id);
+        match self.call(
+            &self.agent_json,
+            Method::PUT,
+            &path,
+            Some(("application/octet-stream", &link.sealed)),
+        )? {
+            (201 | 204, _) => Ok(()),
+            (status, bytes) => Err(HttpTransport::refused("PUT", &path, status, &bytes)),
         }
     }
 }
@@ -348,7 +446,7 @@ mod tests {
                 "{url}"
             );
             assert_eq!(
-                HttpRemote::new(url, "test-user", "test-password")
+                HttpTransport::new(url, "test-user", "test-secret")
                     .unwrap()
                     .unencrypted(),
                 unencrypted
@@ -366,7 +464,7 @@ mod tests {
             assert!(server_url_check(url).is_err(), "{url}");
             assert!(
                 matches!(
-                    HttpRemote::new(url, "test-user", "test-password"),
+                    HttpTransport::new(url, "test-user", "test-secret"),
                     Err(SyncError::Config { .. })
                 ),
                 "{url}"

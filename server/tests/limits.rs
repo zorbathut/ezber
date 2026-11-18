@@ -1,49 +1,43 @@
 //! A slow or silent client cannot hold the server up: a request head or body that does not arrive in time ends its connection or its request, and connections beyond the cap wait for one to end rather than starving the others.
 
+mod support;
+
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use ezber_server::{ServerLimits, ServerPaths, serve, user_add};
+use ezber_sync::crypt::MasterKey;
 
-use base64::Engine;
-use ezber_server::{ServerLimits, ServerPaths, ServerStats, serve, user_add, user_remove};
-
-fn basic(name: &str, password: &str) -> String {
-    format!(
-        "Basic {}",
-        base64::engine::general_purpose::STANDARD.encode(format!("{name}:{password}"))
-    )
-}
-
-/// A server on a loopback port with `limits`, for the rest of the test process: its address, the `Authorization` header of its one user (`test-user`), its paths and what it counts.
+/// A server on a loopback port with `limits`, for the rest of the test process: its address and the `Authorization` header of its one user (`test-user`), set up.
 struct Started {
     address: SocketAddr,
     auth: String,
-    paths: ServerPaths,
-    stats: Arc<ServerStats>,
     _dir: tempfile::TempDir,
 }
 
 fn server_start(limits: ServerLimits) -> Started {
     let dir = tempfile::tempdir().unwrap();
     let paths = ServerPaths::new(&dir.path().join("data"));
-    user_add(&paths, "test-user", "test-password").unwrap();
-    let stats = Arc::new(ServerStats::default());
+    let code = user_add(&paths, "test-user").unwrap();
     let (sender, receiver) = std::sync::mpsc::channel();
-    let (served, counted) = (paths.clone(), Arc::clone(&stats));
     std::thread::spawn(move || {
-        serve(served, "127.0.0.1:0", limits, counted, move |address| {
+        serve(paths, "127.0.0.1:0", limits, move |address| {
             sender.send(address).unwrap()
         })
         .unwrap();
     });
+    let address = receiver.recv().unwrap();
+    let auth = support::account_setup_raw(
+        &format!("http://{address}"),
+        "test-user",
+        &code,
+        "test-secret",
+        &MasterKey::random(),
+    );
     Started {
-        address: receiver.recv().unwrap(),
-        auth: basic("test-user", "test-password"),
-        paths,
-        stats,
+        address,
+        auth,
         _dir: dir,
     }
 }
@@ -55,15 +49,8 @@ const SHORT: ServerLimits = ServerLimits {
     connection_timeout: Duration::from_secs(30),
 };
 
-fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .build()
-        .into()
-}
-
 fn info_status(started: &Started, auth: &str) -> u16 {
-    agent()
+    support::agent()
         .get(format!("http://{}/v1/info", started.address))
         .header("Authorization", auth)
         .call()
@@ -131,174 +118,6 @@ fn connections_beyond_the_cap_wait_for_one_to_end() {
         "served only once a silent connection timed out: {waited:?}"
     );
     drop(silent);
-}
-
-#[test]
-fn a_password_is_verified_once_and_later_requests_with_it_cost_nothing() {
-    let started = server_start(ServerLimits::DEFAULT);
-    for _ in 0..20 {
-        assert_eq!(info_status(&started, &started.auth), 200);
-    }
-    assert_eq!(
-        started.stats.password_verifications.load(Ordering::SeqCst),
-        1
-    );
-    // A wrong password, and a name no user has, cost a verification each, alike.
-    assert_eq!(info_status(&started, &basic("test-user", "wrong")), 401);
-    assert_eq!(info_status(&started, &basic("nobody", "wrong")), 401);
-    assert_eq!(
-        started.stats.password_verifications.load(Ordering::SeqCst),
-        3
-    );
-}
-
-/// A flood of wrong passwords under ever new names: at most `SERVER_VERIFICATIONS_MAX` are hashed at once, each one costing its memory once, and a device already signed in is answered at once all the while.
-#[test]
-fn password_checks_run_two_at_a_time_and_leave_signed_in_devices_unhindered() {
-    let started = server_start(ServerLimits::DEFAULT);
-    assert_eq!(info_status(&started, &started.auth), 200);
-    let address = started.address;
-    let flooding = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let floods: Vec<_> = (0..16)
-        .map(|thread| {
-            let flooding = std::sync::Arc::clone(&flooding);
-            std::thread::spawn(move || {
-                let agent = agent();
-                let mut tries = 0;
-                while flooding.load(Ordering::SeqCst) {
-                    let status = agent
-                        .get(format!("http://{address}/v1/info"))
-                        .header(
-                            "Authorization",
-                            basic(&format!("guess-{thread}-{tries}"), "wrong-password"),
-                        )
-                        .call()
-                        .unwrap()
-                        .status()
-                        .as_u16();
-                    assert_eq!(status, 401);
-                    tries += 1;
-                }
-                tries
-            })
-        })
-        .collect();
-    std::thread::sleep(Duration::from_millis(300));
-    let mut slowest = Duration::ZERO;
-    for _ in 0..10 {
-        let asked = Instant::now();
-        assert_eq!(info_status(&started, &started.auth), 200);
-        slowest = slowest.max(asked.elapsed());
-    }
-    flooding.store(false, Ordering::SeqCst);
-    let tries: u64 = floods.into_iter().map(|flood| flood.join().unwrap()).sum();
-    assert!(tries > 4, "the flood got going: {tries}");
-    assert_eq!(
-        started
-            .stats
-            .password_verifications_running_max
-            .load(Ordering::SeqCst),
-        ezber_server::SERVER_VERIFICATIONS_MAX as u64
-    );
-    assert!(
-        slowest < Duration::from_millis(200),
-        "a signed-in device waits on no hash: {slowest:?}"
-    );
-}
-
-/// What a flood of wrong passwords can get through: the most guesses a second. Run with `--ignored --nocapture`.
-#[test]
-#[ignore]
-fn measure_the_guesses_a_second_a_flood_gets() {
-    let started = server_start(ServerLimits::DEFAULT);
-    let address = started.address;
-    let begun = Instant::now();
-    let floods: Vec<_> = (0..32)
-        .map(|thread| {
-            std::thread::spawn(move || {
-                let agent = agent();
-                let mut tries = 0;
-                while begun.elapsed() < Duration::from_secs(10) {
-                    agent
-                        .get(format!("http://{address}/v1/info"))
-                        .header(
-                            "Authorization",
-                            basic(&format!("guess-{thread}"), &format!("wrong-{tries}")),
-                        )
-                        .call()
-                        .unwrap();
-                    tries += 1;
-                }
-                tries
-            })
-        })
-        .collect();
-    let tries: u64 = floods.into_iter().map(|flood| flood.join().unwrap()).sum();
-    let hashed = started.stats.password_verifications.load(Ordering::SeqCst);
-    eprintln!(
-        "{tries} refused in {:.1} s: {:.1} guesses a second, {hashed} hashed",
-        begun.elapsed().as_secs_f64(),
-        tries as f64 / begun.elapsed().as_secs_f64()
-    );
-}
-
-/// A user removed and added again under the same name, by another process while the server runs: the old password is refused, the new one taken.
-#[test]
-fn a_user_removed_and_added_again_has_only_the_new_password() {
-    let started = server_start(ServerLimits::DEFAULT);
-    assert_eq!(info_status(&started, &started.auth), 200);
-    user_remove(&started.paths, "test-user").unwrap();
-    assert_eq!(info_status(&started, &started.auth), 401);
-    user_add(&started.paths, "test-user", "test-password-again").unwrap();
-    assert_eq!(
-        info_status(&started, &started.auth),
-        401,
-        "the old password is gone"
-    );
-    assert_eq!(
-        info_status(&started, &basic("test-user", "test-password-again")),
-        200
-    );
-    // Added again with the very same password: a new hash, so verified again once.
-    let before = started.stats.password_verifications.load(Ordering::SeqCst);
-    user_remove(&started.paths, "test-user").unwrap();
-    user_add(&started.paths, "test-user", "test-password-again").unwrap();
-    assert_eq!(
-        info_status(&started, &basic("test-user", "test-password-again")),
-        200
-    );
-    assert_eq!(
-        started.stats.password_verifications.load(Ordering::SeqCst),
-        before + 1
-    );
-}
-
-/// A name that is not a user name is refused before it is looked up, hashed or put in any path.
-#[test]
-fn a_name_that_is_not_a_user_name_is_refused_before_it_is_looked_up() {
-    let started = server_start(ServerLimits::DEFAULT);
-    for name in [
-        "Test-user",
-        "..",
-        "../test-user",
-        &"x".repeat(33),
-        "ünï",
-        "test user",
-        "",
-    ] {
-        assert_eq!(
-            info_status(&started, &basic(name, "test-password")),
-            401,
-            "{name:?}"
-        );
-    }
-    assert_eq!(started.stats.user_lookups.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        started.stats.password_verifications.load(Ordering::SeqCst),
-        0
-    );
-    assert_eq!(info_status(&started, &started.auth), 200);
-    assert_eq!(started.stats.user_lookups.load(Ordering::SeqCst), 1);
 }
 
 /// A connection lasting longer than its whole allowance is ended, whatever it is doing.
