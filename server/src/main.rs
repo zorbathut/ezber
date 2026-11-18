@@ -164,7 +164,15 @@ fn run(command: &Command) -> Result<(), ServerError> {
                 name,
                 password,
             } => user_password(&paths(data)?, name, &password_read(password)?),
-            UserCommand::Remove { data, name } => user_remove(&paths(data)?, name),
+            UserCommand::Remove { data, name } => {
+                let paths = paths(data)?;
+                user_remove(&paths, name)?;
+                println!(
+                    "removed {name}; their data is kept in {} (adding {name} again gives it back; delete that directory, with the server stopped, to delete it)",
+                    paths.user(name).dir.display()
+                );
+                Ok(())
+            }
             UserCommand::List { data } => {
                 for name in user_names(&paths(data)?)? {
                     println!("{name}");
@@ -177,6 +185,7 @@ fn run(command: &Command) -> Result<(), ServerError> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    ezber_server::files_private();
     match run(&cli.command) {
         Ok(()) => ExitCode::SUCCESS,
         // The data directory unusable is the machine's state, which the operator can fix.

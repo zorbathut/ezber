@@ -1144,6 +1144,7 @@ dependencies = [
  "hex",
  "hyper",
  "hyper-util",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",

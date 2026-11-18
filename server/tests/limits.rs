@@ -351,3 +351,18 @@ fn a_connection_is_ended_after_its_whole_allowance() {
         "{lasted:?}"
     );
 }
+
+/// The scheme's name is taken in any case, as HTTP has it.
+#[test]
+fn the_basic_scheme_is_taken_in_any_case() {
+    let started = server_start(ServerLimits::DEFAULT);
+    let encoded = started.auth.strip_prefix("Basic ").unwrap().to_string();
+    for scheme in ["basic", "BASIC", "bAsIc"] {
+        assert_eq!(
+            info_status(&started, &format!("{scheme} {encoded}")),
+            200,
+            "{scheme}"
+        );
+    }
+    assert_eq!(info_status(&started, &format!("Bearer {encoded}")), 401);
+}

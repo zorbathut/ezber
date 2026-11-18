@@ -957,3 +957,79 @@ fn a_start_clears_only_the_server_s_own_leftovers() {
     assert!(line.contains("listening"), "{line}");
     assert_eq!(tree(&tmp), ["someone-else-s"]);
 }
+
+/// Two devices uploading the same file at once: both succeed, one storing it, the other finding it stored.
+#[test]
+fn the_same_file_uploaded_twice_at_once_succeeds_for_both() {
+    let server = std::sync::Arc::new(Server::start());
+    let auth = server.user_add("phone");
+    for round in 0..5u8 {
+        let bytes: Vec<u8> = (0..2_000_000u32).map(|n| (n % 251) as u8 ^ round).collect();
+        let path = format!("/v1/files/media/{}", sha256_hex(&bytes));
+        let uploads: Vec<_> = (0..2)
+            .map(|_| {
+                let (server, auth, path, bytes) = (
+                    std::sync::Arc::clone(&server),
+                    auth.clone(),
+                    path.clone(),
+                    bytes.clone(),
+                );
+                std::thread::spawn(move || {
+                    server.request("PUT", &path, Some(&auth), Some(&bytes)).0
+                })
+            })
+            .collect();
+        let mut statuses: Vec<u16> = uploads
+            .into_iter()
+            .map(|upload| upload.join().unwrap())
+            .collect();
+        statuses.sort();
+        assert!(
+            statuses == [201, 204] || statuses == [201, 201],
+            "{statuses:?}"
+        );
+    }
+}
+
+#[test]
+fn what_the_server_writes_is_its_owner_s_alone() {
+    let server = Server::start();
+    let auth = server.user_add("phone");
+    server.json(
+        "POST",
+        "/v1/events",
+        &auth,
+        Some(&json!([event("test-a", 1, "{}")])),
+    );
+    let name = sha256_hex(b"a file");
+    assert_eq!(
+        server
+            .request(
+                "PUT",
+                &format!("/v1/files/media/{name}"),
+                Some(&auth),
+                Some(b"a file")
+            )
+            .0,
+        201
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut pending = vec![server.data()];
+        let mut seen = 0;
+        while let Some(path) = pending.pop() {
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode & 0o077, 0, "{} is {mode:o}", path.display());
+            seen += 1;
+            if path.is_dir() {
+                pending.extend(
+                    std::fs::read_dir(&path)
+                        .unwrap()
+                        .map(|entry| entry.unwrap().path()),
+                );
+            }
+        }
+        assert!(seen >= 8, "{seen}");
+    }
+}

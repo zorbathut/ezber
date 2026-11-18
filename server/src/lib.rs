@@ -164,6 +164,15 @@ fn dir_private(dir: &Path) -> Result<(), ServerError> {
     Ok(())
 }
 
+/// Makes every file and directory this process creates its owner's alone (umask 077), so that the data stays private in a copy made with tar or rsync too, not only behind the data directory's own mode. A setting of the process, which serves or administers one data directory.
+pub fn files_private() {
+    #[cfg(unix)]
+    // SAFETY: umask only sets the process's file creation mask; it cannot fail.
+    unsafe {
+        libc::umask(0o077);
+    }
+}
+
 /// Takes the data directory's lock for as long as the returned file is kept: two servers on one directory would number events apart and clear each other's files in `tmp/`.
 fn dir_lock(paths: &ServerPaths) -> Result<std::fs::File, ServerError> {
     let path = paths.dir.join("lock");
@@ -637,13 +646,14 @@ async fn file_put(
     let UrlPath((word, name)) = path.map_err(path_refused)?;
     let (kind, name) = file_parse(&word, &name)?;
     let target = paths.user(&user).file(kind, &name);
+    // Read whole even for a file held already (another device's upload of it won a race): answered before its body was read, the client would find the connection closed under it.
+    let bytes = body_read(&paths, body, kind.size_max() as usize).await?;
     if tokio::fs::try_exists(&target)
         .await
         .map_err(Failure::internal)?
     {
         return Ok(StatusCode::NO_CONTENT);
     }
-    let bytes = body_read(&paths, body, kind.size_max() as usize).await?;
     blocking(move || {
         file_check(kind, &name, &bytes).map_err(|detail| {
             Failure::new(
@@ -772,6 +782,7 @@ pub fn serve(
     stats: Arc<ServerStats>,
     bound: impl FnOnce(SocketAddr),
 ) -> Result<(), ServerError> {
+    files_private();
     server_open(&paths)?;
     // Held until the server ends.
     let _lock = dir_lock(&paths)?;

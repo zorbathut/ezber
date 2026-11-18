@@ -26,6 +26,10 @@ tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["fs", "net", "rt-multi-thread", "sync", "time"] }
 
+# The process's file creation mask (`files_private`).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
 [dev-dependencies]
 base64 = "0.23.1"
 ezber-core = { version = "0.1.0", path = "../core", features = ["test-support"] }
