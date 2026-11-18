@@ -28,6 +28,9 @@ import {
   settingsParse,
   settingsTexts,
   shellQuote,
+  syncLastText,
+  syncSetUpText,
+  syncWarningLines,
   timeLocalText,
 } from "./home-model";
 
@@ -45,6 +48,11 @@ let texts = $state<Record<SettingsKey, string> | undefined>(undefined);
 let settingsShownFor: string | undefined;
 let settingsMessage = $state<string | undefined>(undefined);
 let confirmingDeck = $state<number | undefined>(undefined);
+// The setup form's fields are the form's alone: the password never enters the app's model, which the self-drive describes and logs.
+let syncServerUrl = $state("");
+let syncUser = $state("");
+let syncPassword = $state("");
+const sync = $derived(model.sync);
 
 // The fields follow the store until the user edits them.
 $effect(() => {
@@ -97,6 +105,12 @@ function settingsSave(): void {
   }
   settingsMessage = undefined;
   app.settingsSave(parsed.request).catch((error) => console.error(error));
+}
+
+function syncSetup(): void {
+  const request = { server_url: syncServerUrl.trim(), user: syncUser.trim(), password: syncPassword };
+  syncPassword = "";
+  run(app.syncSetup(request));
 }
 
 function run(task: Promise<void>): void {
@@ -161,6 +175,41 @@ function count(value: number | undefined): string {
           {/each}
         </ul>
       </details>
+    {/if}
+  </section>
+
+  <section data-sync={sync === undefined ? "unknown" : sync.config.kind}>
+    <h2>Sync</h2>
+    {#if sync === undefined}
+      <p class="muted">Loading…</p>
+    {:else if sync.config.kind === "none"}
+      <form
+        class="sync-setup"
+        onsubmit={(event) => {
+          event.preventDefault();
+          syncSetup();
+        }}
+      >
+        <label>Server <input data-field="sync-server-url" bind:value={syncServerUrl} placeholder="https://sync.example.org" autocomplete="url" autocapitalize="none" spellcheck="false" /></label>
+        <label>User name <input data-field="sync-user" bind:value={syncUser} autocomplete="username" autocapitalize="none" spellcheck="false" /></label>
+        <label>Password <input data-field="sync-password" type="password" bind:value={syncPassword} autocomplete="current-password" /></label>
+        <button type="submit" data-action="sync-setup" disabled={busy || syncServerUrl.trim() === "" || syncUser.trim() === "" || syncPassword === ""}>Set up sync</button>
+      </form>
+      <p class="muted">Every device of yours syncs with the same server, user name and password; this device's history and the server's are merged.</p>
+    {:else}
+      <p data-sync-config>{syncSetUpText(sync)}</p>
+      {@const lastText = syncLastText(sync, nowMs)}
+      {#if lastText !== undefined}<p data-sync-last={sync.round ?? sync.last?.kind ?? "none"}>{lastText}</p>{/if}
+      {@const warnings = syncWarningLines(sync, nowMs)}
+      {#if warnings.length > 0}
+        <ul class="numbers" data-sync-warnings={warnings.length}>
+          {#each warnings as line, index (index)}
+            <li>{line}</li>
+          {/each}
+        </ul>
+      {/if}
+      <button type="button" data-action="sync-now" disabled={busy || sync.round !== undefined} onclick={() => run(app.syncNow())}>Sync now</button>
+      <button type="button" data-action="sync-forget" disabled={busy} onclick={() => run(app.syncForget())}>Forget this server</button>
     {/if}
   </section>
 
@@ -412,6 +461,12 @@ function count(value: number | undefined): string {
   }
   .notices {
     margin-top: 0.6em;
+  }
+  .sync-setup {
+    display: flex;
+    gap: 0.6em 1em;
+    align-items: center;
+    flex-wrap: wrap;
   }
   .level {
     font-size: 1.15em;

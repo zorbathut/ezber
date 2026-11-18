@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { type AppDeps, appModelCreate } from "./app-model.svelte";
-import type { CommandName, Commands, ReviewNext, Status } from "./generated/ipc";
+import type { CommandName, Commands, ReviewNext, Status, SyncState } from "./generated/ipc";
 import { reviewStateIndicator } from "./review-screen";
 import { indicatorReviewingFixture } from "./test-support/indicator";
 import { statusFixture } from "./test-support/status";
+import { syncStateFixture, syncStateNone } from "./test-support/sync";
 
 const MINUTE_MS = 60_000;
 const START_MS = 1_800_000_000_000;
@@ -14,6 +15,7 @@ type Call = { readonly name: CommandName; readonly request: unknown };
 function scene(status: Status = statusFixture(), backKey = false) {
   const calls: Call[] = [];
   let statusNow = status;
+  let syncNow: SyncState = syncStateNone();
   let nowMs = START_MS;
   const timers: { atMs: number; fire: () => void; done: boolean }[] = [];
   const answers: Partial<Record<CommandName, () => unknown>> = {
@@ -21,6 +23,11 @@ function scene(status: Status = statusFixture(), backKey = false) {
     status: () => statusNow,
     review_next: () => nothingNow(),
     review_new: () => nothingNow(),
+    sync_state: () => syncNow,
+    sync_now: () => syncNow,
+    sync_push: () => syncNow,
+    sync_forget: () => syncNow,
+    sync_setup: () => syncNow,
   };
   const deps: AppDeps = {
     run: async <K extends CommandName>(name: K, request: Commands[K]["request"]): Promise<Commands[K]["response"]> => {
@@ -66,6 +73,10 @@ function scene(status: Status = statusFixture(), backKey = false) {
     statusSet: (next: Status) => {
       statusNow = next;
     },
+    syncSet: (next: SyncState) => {
+      syncNow = next;
+    },
+    count: (name: CommandName) => calls.filter((call) => call.name === name).length,
     nowMs: () => nowMs,
     /** Answers `name` with `answer` from now on. */
     answer<K extends CommandName>(name: K, answer: () => unknown): void {
@@ -234,5 +245,82 @@ describe("the back key", () => {
     s.backListener()?.();
     await s.settle();
     expect(s.app.model.screen).toBe("home");
+  });
+});
+
+describe("syncing", () => {
+  it("is read at start, and a round is asked for each time Home is shown again, not at start (the app makes that round itself)", async () => {
+    const s = scene(statusReady());
+    await s.app.start();
+    expect(s.count("sync_state")).toBe(1);
+    expect(s.count("sync_now")).toBe(0);
+    await s.app.reviewStart(false);
+    await s.app.reviewController()?.act({ kind: "back" }, s.nowMs());
+    await s.settle();
+    expect(s.app.model.screen).toBe("home");
+    expect(s.count("sync_now")).toBe(1);
+  });
+
+  it("sends as the page goes hidden, wherever it is, and asks for a round as it comes back on Home only", async () => {
+    const s = scene(statusReady());
+    await s.app.start();
+    s.app.visibilityChanged(true);
+    await s.settle();
+    expect(s.count("sync_push")).toBe(1);
+    s.app.visibilityChanged(false);
+    await s.settle();
+    expect(s.count("sync_now")).toBe(1);
+    await s.app.reviewStart(false);
+    s.app.visibilityChanged(true);
+    s.app.visibilityChanged(false);
+    await s.settle();
+    expect(s.count("sync_push")).toBe(2);
+    expect(s.count("sync_now")).toBe(1);
+  });
+
+  it("is followed while a round runs on Home, and Home's status is read again once the round has taken events in", async () => {
+    const s = scene(statusReady());
+    s.syncSet(syncStateFixture({ round: "exchanging", generation: 4 }));
+    await s.app.start();
+    expect(s.statuses()).toBe(1);
+    await s.advance(2_000);
+    expect(s.count("sync_state")).toBe(2);
+    expect(s.statuses()).toBe(1);
+    s.syncSet(
+      syncStateFixture({
+        round: "media",
+        generation: 5,
+        last: { kind: "finished", time_ms: START_MS, counts: { sent: 0, received: 3, files_up: 0, files_down: 0 } },
+      }),
+    );
+    await s.advance(2_000);
+    expect(s.statuses()).toBe(2);
+    s.syncSet(syncStateFixture({ generation: 6 }));
+    await s.advance(2_000);
+    expect(s.statuses()).toBe(3);
+    // Nothing runs: no more reading.
+    await s.advance(10_000);
+    expect(s.count("sync_state")).toBe(4);
+  });
+
+  it("neither follows a round nor reads the status while the review screen is up", async () => {
+    const s = scene(statusReady());
+    s.syncSet(syncStateFixture({ round: "exchanging", generation: 1 }));
+    await s.app.start();
+    await s.app.reviewStart(false);
+    s.syncSet(syncStateFixture({ generation: 2 }));
+    s.app.visibilityChanged(true);
+    await s.advance(10_000);
+    expect(s.count("sync_state")).toBe(1);
+    expect(s.statuses()).toBe(1);
+  });
+
+  it("keeps the password typed out of the app's state", async () => {
+    const s = scene(statusReady());
+    await s.app.start();
+    s.syncSet(syncStateFixture());
+    await s.app.syncSetup({ server_url: "https://sync.example.org", user: "owner", password: "test-secret-password" });
+    expect(s.app.model.sync?.config.kind).toBe("set-up");
+    expect(JSON.stringify(s.app.model)).not.toContain("test-secret-password");
   });
 });

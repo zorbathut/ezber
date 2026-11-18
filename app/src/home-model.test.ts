@@ -9,6 +9,8 @@ import type {
   StatusModelComparison,
   StatusModelFingerprint,
   StatusSettings,
+  SyncState,
+  SyncWarning,
 } from "./generated/ipc";
 import {
   cardsText,
@@ -55,6 +57,10 @@ import {
   settingsParse,
   settingsTexts,
   shellQuote,
+  syncLastText,
+  syncRunning,
+  syncSetUpText,
+  syncWarningLines,
   timeLocalText,
 } from "./home-model";
 import {
@@ -66,6 +72,7 @@ import {
   reasonGoodTimeFixture,
 } from "./test-support/indicator";
 import { modelFitFixture, settingsFixture, statusFixture } from "./test-support/status";
+import { syncStateFixture, syncStateNone } from "./test-support/sync";
 
 const SETTINGS: StatusSettings = settingsFixture();
 
@@ -783,5 +790,81 @@ describe("why the indicator's level is what it is", () => {
     // With a good time the reason says nothing of new cards, and the intake's line says it all.
     const good = { ...below, indicator: { ...below.indicator, level: "good-time" as const, reason: reasonGoodTimeFixture("setting") } };
     expect(homeIntakeText(good, NOW_MS)).toBe(intakeText(intake, 3, NOW_MS));
+  });
+});
+
+describe("Home's Sync block", () => {
+  const NOW = 1_800_000_000_000;
+  const counts = { sent: 3, received: 12, files_up: 0, files_down: 2 };
+
+  it("says nothing of a server when sync is not set up, and names the server and user when it is", () => {
+    expect(syncSetUpText(syncStateNone())).toBeUndefined();
+    const text = syncSetUpText(syncStateFixture());
+    expect(text).toContain("https://sync.example.org");
+    expect(text).toContain("owner");
+    const unusable = syncSetUpText(syncStateFixture({ config: { kind: "unusable", message: "test-unusable" } }));
+    expect(unusable).toContain("test-unusable");
+  });
+
+  it("reads differently for each way a round stands or ended", () => {
+    const states: SyncState[] = [
+      syncStateFixture({ round: "exchanging", round_since_ms: NOW }),
+      syncStateFixture({ pushing: true }),
+      syncStateFixture({ last: { kind: "finished", time_ms: NOW, counts } }),
+      syncStateFixture({ last: { kind: "finished", time_ms: NOW, counts }, round: "media" }),
+      syncStateFixture({ last: { kind: "interrupted", time_ms: NOW, counts } }),
+      syncStateFixture({ last: { kind: "failed", time_ms: NOW, message: "test-failure" } }),
+      syncStateFixture({ last: { kind: "failed", time_ms: NOW, message: "test-failure" }, finished_ms: NOW - 3_600_000 }),
+      syncStateFixture({
+        last: { kind: "failed", time_ms: NOW, message: "test-failure", import_stopped: { event_id: "e-import", file_kind: "snapshot", name: "a".repeat(64) } },
+      }),
+    ];
+    const texts = states.map((state) => syncLastText(state, NOW));
+    for (const text of texts) {
+      expect(text).toBeTruthy();
+    }
+    expect(new Set(texts).size).toBe(texts.length);
+    expect(syncLastText(syncStateFixture(), NOW)).toBeUndefined();
+    expect(texts[5]).toContain("test-failure");
+  });
+
+  it("follows a round or a sending only while one runs", () => {
+    expect(syncRunning(syncStateFixture())).toBe(false);
+    expect(syncRunning(syncStateFixture({ round: "media" }))).toBe(true);
+    expect(syncRunning(syncStateFixture({ pushing: true }))).toBe(true);
+  });
+
+  it("gives each warning a line of its own, distinct from every other", () => {
+    const file = { file_kind: "media" as const, name: "b".repeat(64) };
+    const warnings: SyncWarning[] = [
+      { kind: "clock-skew", local_ms: NOW, server_ms: NOW + 600_000 },
+      { kind: "file-too-large", ...file, bytes: 300_000_000 },
+      { kind: "file-damaged", ...file, detail: "test-damaged" },
+      { kind: "file-refused", ...file, detail: "test-refused" },
+      { kind: "file-lacking", ...file },
+      { kind: "media-absent", count: 2 },
+      { kind: "media-damaged", count: 1 },
+      { kind: "media-failed", message: "test-media" },
+      { kind: "media-unserved", message: "test-unserved" },
+    ];
+    const lines = syncWarningLines(syncStateFixture({ warnings }), NOW);
+    expect(lines).toHaveLength(warnings.length);
+    expect(new Set(lines).size).toBe(lines.length);
+    expect(syncWarningLines(syncStateFixture(), NOW)).toEqual([]);
+    // Each of the others adds one line more, of its own.
+    const others = [
+      syncStateFixture({ config: { kind: "set-up", server_url: "http://192.0.2.1", user: "owner", unencrypted: true } }),
+      syncStateFixture({ push_failed: { time_ms: NOW, message: "test-push" } }),
+      syncStateFixture({ events_unknown: 3 }),
+      syncStateFixture({ media: { here: 2, wanted: 3 } }),
+    ];
+    const otherLines = others.map((state) => syncWarningLines(state, NOW));
+    for (const other of otherLines) {
+      expect(other).toHaveLength(1);
+      expect(lines).not.toContain(other[0]);
+    }
+    expect(new Set(otherLines.map((other) => other[0])).size).toBe(others.length);
+    // All media here: nothing to say.
+    expect(syncWarningLines(syncStateFixture({ media: { here: 3, wanted: 3 } }), NOW)).toEqual([]);
   });
 });

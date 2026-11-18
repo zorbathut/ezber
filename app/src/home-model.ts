@@ -27,6 +27,9 @@ import type {
   StatusModelFit,
   StatusOutlook,
   StatusSettings,
+  SyncFileKind,
+  SyncState,
+  SyncWarning,
 } from "./generated/ipc";
 
 export type SettingsParsed = { readonly ok: true; readonly request: SettingsSetRequest } | { readonly ok: false; readonly message: string };
@@ -1037,4 +1040,120 @@ export function latestOnly() {
       return ticket === latest;
     },
   };
+}
+
+/** While a round or a sending runs, Home reads where syncing stands this often, to follow it. */
+export const HOME_SYNC_POLL_MS = 2_000;
+
+/** Whether Home follows a round or a sending under way. */
+export function syncRunning(state: SyncState): boolean {
+  return state.round !== undefined || state.pushing;
+}
+
+function syncFileText(kind: SyncFileKind, name: string): string {
+  switch (kind) {
+    case "snapshot":
+      return `Anki snapshot ${name}`;
+    case "manifest":
+      return `media list ${name}`;
+    case "media":
+      return `media file ${name}`;
+    default:
+      return unreachable(kind);
+  }
+}
+
+function syncCountsText(counts: { sent: number; received: number; files_up: number; files_down: number }): string {
+  const files = [counts.files_up > 0 ? `${counts.files_up} files up` : "", counts.files_down > 0 ? `${counts.files_down} files down` : ""].filter(
+    (text) => text.length > 0,
+  );
+  return `sent ${counts.sent}, received ${counts.received}${files.length > 0 ? `, ${files.join(", ")}` : ""}`;
+}
+
+/** The server and user sync is set up with, in a line; undefined when it is not set up. */
+export function syncSetUpText(state: SyncState): string | undefined {
+  switch (state.config.kind) {
+    case "none":
+      return undefined;
+    case "set-up":
+      return `Syncing with ${state.config.server_url} as ${state.config.user}.`;
+    case "unusable":
+      return `The sync settings cannot be used: ${state.config.message}`;
+    default:
+      return unreachable(state.config);
+  }
+}
+
+/** What is under way, or how the last round ended, in a line; undefined before any round. */
+export function syncLastText(state: SyncState, nowMs: number): string | undefined {
+  if (state.round === "exchanging") {
+    return `Syncing… (since ${timeLocalText(state.round_since_ms ?? nowMs, nowMs)})`;
+  }
+  const last = state.last;
+  const media = state.round === "media" ? " Fetching media files…" : "";
+  if (last === undefined) {
+    return state.pushing ? "Sending…" : undefined;
+  }
+  switch (last.kind) {
+    case "finished":
+      return `Synced at ${timeLocalText(last.time_ms, nowMs)}: ${syncCountsText(last.counts)}.${media}`;
+    case "interrupted":
+      return `Interrupted at ${timeLocalText(last.time_ms, nowMs)} as a card went up; will resume (${syncCountsText(last.counts)}).`;
+    case "failed": {
+      const before = state.finished_ms === undefined ? "" : ` Last synced at ${timeLocalText(state.finished_ms, nowMs)}.`;
+      if (last.import_stopped !== undefined) {
+        const stopped = last.import_stopped;
+        return `Receiving stopped at ${timeLocalText(last.time_ms, nowMs)}: an import needs the ${syncFileText(stopped.file_kind, stopped.name)}, which no device has sent; it goes on once the device that made the import syncs.${before}`;
+      }
+      return `Sync failed at ${timeLocalText(last.time_ms, nowMs)}: ${last.message}${before}`;
+    }
+    default:
+      return unreachable(last);
+  }
+}
+
+function syncWarningText(warning: SyncWarning, nowMs: number): string {
+  switch (warning.kind) {
+    case "clock-skew":
+      return `This device's clock reads ${timeLocalText(warning.local_ms, nowMs)}, the server's ${timeLocalText(warning.server_ms, nowMs)}: what you do here is put where this device's clock says.`;
+    case "file-too-large":
+      return `Not sent, larger than a server takes (${warning.bytes} bytes): ${syncFileText(warning.file_kind, warning.name)}.`;
+    case "file-damaged":
+      return `Not sent, damaged on this device (${warning.detail}): ${syncFileText(warning.file_kind, warning.name)}.`;
+    case "file-refused":
+      return `The server refused the ${syncFileText(warning.file_kind, warning.name)}: ${warning.detail}`;
+    case "file-lacking":
+      return `An import needs the ${syncFileText(warning.file_kind, warning.name)}, which is neither here nor on the server.`;
+    case "media-absent":
+      return `${warning.count} media ${warning.count === 1 ? "file is" : "files are"} not on the server; ${warning.count === 1 ? "it comes" : "they come"} once a device that has them syncs.`;
+    case "media-damaged":
+      return `${warning.count} media ${warning.count === 1 ? "file here is" : "files here are"} damaged (not of the size their list says).`;
+    case "media-failed":
+      return `Fetching media files stopped: ${warning.message}`;
+    case "media-unserved":
+      return `The media received cannot be shown until the app restarts: ${warning.message}`;
+    default:
+      return unreachable(warning);
+  }
+}
+
+/** Everything about syncing the user should know beyond the last round, one plain line each. */
+export function syncWarningLines(state: SyncState, nowMs: number): string[] {
+  const lines: string[] = [];
+  if (state.config.kind === "set-up" && state.config.unencrypted) {
+    lines.push("The connection is not encrypted: the password and your data are sent in the clear. Use an https:// address.");
+  }
+  if (state.push_failed !== undefined) {
+    lines.push(`Sending at ${timeLocalText(state.push_failed.time_ms, nowMs)} failed: ${state.push_failed.message}`);
+  }
+  if (state.events_unknown > 0) {
+    lines.push("A newer version of Ezber wrote some of this history: update this device.");
+  }
+  for (const warning of state.warnings) {
+    lines.push(syncWarningText(warning, nowMs));
+  }
+  if (state.media !== undefined && state.media.here < state.media.wanted) {
+    lines.push(`${state.media.here} of ${state.media.wanted} media files here.`);
+  }
+  return lines;
 }

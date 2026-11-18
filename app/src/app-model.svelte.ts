@@ -1,7 +1,7 @@
 // The app's state for the views: which screen is up, the home screen's data, the review screen's controller, and the notices shown to the user. Glue between the commands and the views; the logic worth testing lives in `review-screen.ts`, `home-model.ts` and `ipc.ts`.
 
-import type { AppInfo, DeckHandoverRequest, ImportRun, SettingsSetRequest, Status } from "./generated/ipc";
-import { homeBuildWakeAtMs, homeFitWakeAtMs, homeWakeAtMs, latestOnly } from "./home-model";
+import type { AppInfo, DeckHandoverRequest, ImportRun, SettingsSetRequest, Status, SyncSetupRequest, SyncState } from "./generated/ipc";
+import { HOME_SYNC_POLL_MS, homeBuildWakeAtMs, homeFitWakeAtMs, homeWakeAtMs, latestOnly, syncRunning } from "./home-model";
 import { type CommandRun, ErrorCommand, errorText } from "./ipc";
 import { type ReviewController, type ReviewView, reviewControllerCreate, reviewDrawn, timerDue } from "./review-screen";
 import type { SoundPlayer } from "./sound-player";
@@ -29,6 +29,8 @@ type AppModelState = {
   screen: "home" | "review";
   status?: Status;
   statusLoading: boolean;
+  /** Where syncing stands: read apart from the status, which can fail while sync works. */
+  sync?: SyncState;
   importing: boolean;
   /** A home-screen command is running; its buttons are disabled meanwhile, so a double click sends it once. */
   homeBusy: boolean;
@@ -51,6 +53,10 @@ export function appModelCreate(deps: AppDeps) {
   let noticeNext = 1;
   let controller: ReviewController | undefined;
   let outlookTimerCancel: (() => void) | undefined;
+  let syncTimerCancel: (() => void) | undefined;
+  /** The sync state's generation Home last acted on: a round that took events in or ended since makes Home read the status again. */
+  let syncGenerationSeen: number | undefined;
+  const syncLatest = latestOnly();
   /** Stops listening to the back key, while the review screen listens to it. */
   let backKeyStop: (() => void) | undefined;
   const statusLatest = latestOnly();
@@ -128,6 +134,42 @@ export function appModelCreate(deps: AppDeps) {
     }
   }
 
+  function syncTimerClear(): void {
+    syncTimerCancel?.();
+    syncTimerCancel = undefined;
+  }
+
+  /** Takes where syncing stands from any sync command's answer: while Home is showing, reads the status again when a round has taken events in or ended since, and follows a round or a sending under way. */
+  function syncApply(state: SyncState): void {
+    model.sync = state;
+    const changed = syncGenerationSeen !== undefined && state.generation !== syncGenerationSeen;
+    syncGenerationSeen = state.generation;
+    syncTimerClear();
+    if (model.screen !== "home") {
+      return;
+    }
+    if (changed) {
+      statusLoad().catch(errorShow);
+    }
+    if (syncRunning(state)) {
+      syncTimerCancel = deps.timerSet(HOME_SYNC_POLL_MS, () => {
+        syncTimerCancel = undefined;
+        if (model.screen === "home") {
+          syncRun("sync_state").catch(errorShow);
+        }
+      });
+    }
+  }
+
+  /** Runs a sync command that takes no input; only the latest answer is used. */
+  async function syncRun(name: "sync_state" | "sync_now" | "sync_push" | "sync_forget"): Promise<void> {
+    const ticket = syncLatest.begin();
+    const state = await deps.run(name, null);
+    if (syncLatest.isLatest(ticket)) {
+      syncApply(state);
+    }
+  }
+
   /** The back key on the review screen does what its Back button does; Home leaves the key to the platform. Called wherever the screen changes. */
   function backKeyFollowScreen(): void {
     if (model.screen === "review" && backKeyStop === undefined) {
@@ -182,7 +224,8 @@ export function appModelCreate(deps: AppDeps) {
         return;
       }
       warningsShow(model.info.warnings);
-      await statusLoad();
+      // The round at start-up is the app's own; Home only follows it.
+      await Promise.all([statusLoad(), syncRun("sync_state").catch(errorShow)]);
     },
 
     statusLoad,
@@ -226,6 +269,7 @@ export function appModelCreate(deps: AppDeps) {
     reviewStart(newCard: boolean): Promise<void> {
       return homeRun(async () => {
         outlookTimerClear();
+        syncTimerClear();
         const created = reviewControllerCreate({
           run: deps.run,
           sounds,
@@ -244,6 +288,8 @@ export function appModelCreate(deps: AppDeps) {
             model.screen = "home";
             backKeyFollowScreen();
             statusLoad().catch(errorShow);
+            // Home shown again: a round, which takes in what other devices did and sends what this sitting did.
+            syncRun("sync_now").catch(errorShow);
           },
         });
         controller = created;
@@ -270,6 +316,34 @@ export function appModelCreate(deps: AppDeps) {
       model.nowMs = deps.now();
     },
 
+    /** The page became hidden (the app went to the background, or the window was minimised) or visible again. Hidden, this store's events are sent at once, as Android may freeze the app soon after; visible again on Home, a round. */
+    visibilityChanged(hidden: boolean): void {
+      if (hidden) {
+        syncRun("sync_push").catch(errorShow);
+      } else if (model.screen === "home") {
+        syncRun("sync_now").catch(errorShow);
+      }
+    },
+
+    /** Sets sync up with what the user typed, and starts a round; the password goes no further than the command. */
+    syncSetup(request: SyncSetupRequest): Promise<void> {
+      return homeRun(async () => {
+        try {
+          syncApply(await deps.run("sync_setup", request));
+        } catch (error) {
+          errorShow(error);
+        }
+      });
+    },
+
+    syncForget(): Promise<void> {
+      return homeRun(() => syncRun("sync_forget").catch(errorShow));
+    },
+
+    syncNow(): Promise<void> {
+      return homeRun(() => syncRun("sync_now").catch(errorShow));
+    },
+
     /** For the self-drive: stands for the window being away (true) or back (false), or hands back to the real window (undefined). */
     awaySimulate(simulated: boolean | undefined, timeMs: number): void {
       awaySimulated = simulated;
@@ -287,6 +361,7 @@ export function appModelCreate(deps: AppDeps) {
     /** The window is closing: takes down a card left up, with its focus lapses. */
     async close(): Promise<void> {
       outlookTimerClear();
+      syncTimerClear();
       await controller?.close();
     },
   };

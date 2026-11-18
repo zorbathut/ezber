@@ -27,10 +27,15 @@ function blurred(event: FocusEvent): void {
 function changed(event: Event): void {
   app.focusChanged(windowAway(), app.eventTime(event.timeStamp));
 }
+
+function visibilityChanged(event: Event): void {
+  changed(event);
+  app.visibilityChanged(document.visibilityState === "hidden");
+}
 </script>
 
 <svelte:window onblur={blurred} onfocus={changed} />
-<svelte:document onvisibilitychange={changed} />
+<svelte:document onvisibilitychange={visibilityChanged} />
 
 <div class="shell">
   {#if model.fatal !== undefined}
