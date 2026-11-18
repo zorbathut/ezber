@@ -352,6 +352,7 @@ fn db_open(paths: &ServerPaths) -> Result<Connection, Failure> {
 struct ServerState {
     paths: ServerPaths,
     mailbox_id: String,
+    body_timeout: Duration,
 }
 
 // The handlers mostly need the paths; this lets them use the state as the paths.
@@ -471,13 +472,23 @@ async fn events_get(
     .await
 }
 
-async fn body_read(body: Body, limit: usize) -> Result<axum::body::Bytes, Failure> {
-    axum::body::to_bytes(body, limit).await.map_err(|_| {
-        Failure::new(
+/// Reads a request's body, refusing one larger than `limit` or slower than the body timeout.
+async fn body_read(
+    state: &ServerState,
+    body: Body,
+    limit: usize,
+) -> Result<axum::body::Bytes, Failure> {
+    match tokio::time::timeout(state.body_timeout, axum::body::to_bytes(body, limit)).await {
+        Ok(Ok(bytes)) => Ok(bytes),
+        Ok(Err(_)) => Err(Failure::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             format!("the body is larger than {limit} bytes, or was cut off"),
-        )
-    })
+        )),
+        Err(_) => Err(Failure::new(
+            StatusCode::REQUEST_TIMEOUT,
+            "the body did not arrive in time",
+        )),
+    }
 }
 
 /// Appends the events not held, in the order given; one held alike is passed over, and one held with other content, or with a payload no store can hold, refuses the whole batch. One transaction, so a refusal appends nothing and gives no number away.
@@ -485,7 +496,7 @@ async fn events_post(
     State(paths): State<Shared>,
     body: Body,
 ) -> Result<Json<ProtocolAppended>, Failure> {
-    let bytes = body_read(body, PROTOCOL_EVENTS_BODY_MAX).await?;
+    let bytes = body_read(&paths, body, PROTOCOL_EVENTS_BODY_MAX).await?;
     let events: Vec<EventWire> = serde_json::from_slice(&bytes).map_err(|error| {
         Failure::new(
             StatusCode::BAD_REQUEST,
@@ -646,7 +657,7 @@ async fn file_put(
     {
         return Ok(StatusCode::NO_CONTENT);
     }
-    let bytes = body_read(body, kind.size_max() as usize).await?;
+    let bytes = body_read(&paths, body, kind.size_max() as usize).await?;
     blocking(move || {
         file_check(kind, &name, &bytes).map_err(|detail| {
             Failure::new(
@@ -675,8 +686,12 @@ async fn file_put(
 }
 
 /// The server's routes, every one behind the token check.
-pub fn router(paths: ServerPaths, mailbox_id: String) -> Router {
-    let shared: Shared = Arc::new(ServerState { paths, mailbox_id });
+fn router(paths: ServerPaths, mailbox_id: String, limits: ServerLimits) -> Router {
+    let shared: Shared = Arc::new(ServerState {
+        paths,
+        mailbox_id,
+        body_timeout: limits.body_timeout,
+    });
     Router::new()
         .route("/v1/info", get(info))
         .route("/v1/events", get(events_get).post(events_post))
@@ -698,10 +713,75 @@ pub fn router(paths: ServerPaths, mailbox_id: String) -> Router {
         .with_state(shared)
 }
 
-/// Serves the data directory at `paths` on `listen` until the process ends, under a mailbox id of its own, calling `bound` with the address once listening (for `listen` with port 0, the port chosen).
+/// How the server limits its connections: nothing sits in front of it, so it must not let a slow or silent client hold it up.
+#[derive(Clone, Copy, Debug)]
+pub struct ServerLimits {
+    /// Connections served at once; one more waits until one ends.
+    pub connections_max: usize,
+    /// How long a request's head may take to arrive, and also how long a kept-alive connection may wait for its next request.
+    pub header_timeout: Duration,
+    /// How long a request's body may take to arrive.
+    pub body_timeout: Duration,
+    /// How long a connection may last in all, whatever it is doing: the end for one whose client reads an answer too slowly.
+    pub connection_timeout: Duration,
+}
+
+impl ServerLimits {
+    pub const DEFAULT: ServerLimits = ServerLimits {
+        // One person's few devices use a handful; this leaves room for a burst and stays far below a process's usual limit of 1024 open files.
+        connections_max: 128,
+        // A request head is a few hundred bytes; a device's next request follows within a second, and an idle connection is closed after this.
+        header_timeout: Duration::from_secs(30),
+        // The largest file at a slow phone connection's pace, as the client allows. **[guess]**
+        body_timeout: Duration::from_secs(30 * 60),
+        connection_timeout: Duration::from_secs(60 * 60),
+    };
+}
+
+/// Accepts connections on `listener` and serves `router` on each, within `limits`.
+async fn connections_serve(
+    listener: tokio::net::TcpListener,
+    router: Router,
+    limits: ServerLimits,
+) {
+    let permits = Arc::new(tokio::sync::Semaphore::new(limits.connections_max));
+    loop {
+        let permit = Arc::clone(&permits)
+            .acquire_owned()
+            .await
+            .expect("the semaphore is never closed");
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(error) => {
+                // Out of file descriptors, say: reported, and tried again shortly rather than in a tight loop.
+                eprintln!("ezber-server: accepting a connection: {error}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let service = hyper_util::service::TowerToHyperService::new(router.clone());
+        tokio::spawn(async move {
+            let connection = hyper::server::conn::http1::Builder::new()
+                .timer(hyper_util::rt::TokioTimer::new())
+                .header_read_timeout(limits.header_timeout)
+                .serve_connection(hyper_util::rt::TokioIo::new(stream), service);
+            // Both ends spelt out, the expected failure with why it is not reported.
+            #[allow(clippy::single_match)]
+            match tokio::time::timeout(limits.connection_timeout, connection).await {
+                Ok(Ok(())) => {}
+                // A connection that fails or runs out of time is the client's doing (gone, too slow, or not speaking HTTP), an expected end: every request is one transaction or one file renamed into place, so nothing is left half done, and there is nothing to report.
+                Ok(Err(_)) | Err(_) => {}
+            }
+            drop(permit);
+        });
+    }
+}
+
+/// Serves the data directory at `paths` on `listen` within `limits` until the process ends, under a mailbox id of its own, calling `bound` with the address once listening (for `listen` with port 0, the port chosen).
 pub fn serve(
     paths: ServerPaths,
     listen: &str,
+    limits: ServerLimits,
     bound: impl FnOnce(SocketAddr),
 ) -> Result<(), ServerError> {
     server_open(&paths)?;
@@ -717,11 +797,9 @@ pub fn serve(
             .await
             .map_err(|source| ServerError::User(format!("cannot listen on {listen}: {source}")))?;
         bound(listener.local_addr().map_err(io_error(&paths.dir))?);
-        let dir = paths.dir.clone();
         // A new mailbox id for every start (see the module's comment).
         let mailbox_id = hex::encode(random_bytes());
-        axum::serve(listener, router(paths, mailbox_id))
-            .await
-            .map_err(io_error(&dir))
+        connections_serve(listener, router(paths, mailbox_id, limits), limits).await;
+        Ok(())
     })
 }

@@ -6,7 +6,8 @@ use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
 use ezber_server::{
-    SERVER_LISTEN_DEFAULT, ServerError, ServerPaths, serve, token_add, token_labels, token_revoke,
+    SERVER_LISTEN_DEFAULT, ServerError, ServerLimits, ServerPaths, serve, token_add, token_labels,
+    token_revoke,
 };
 
 #[derive(Parser)]
@@ -73,13 +74,15 @@ fn paths(data: &DataDir) -> Result<ServerPaths, ServerError> {
 
 fn run(command: &Command) -> Result<(), ServerError> {
     match command {
-        Command::Serve { data, listen } => serve(paths(data)?, listen, |address| {
-            println!("ezber-server: listening on http://{address}");
-            // A failed flush loses only this line; the server goes on.
-            if let Err(error) = std::io::stdout().flush() {
-                eprintln!("ezber-server: writing to stdout: {error}");
-            }
-        }),
+        Command::Serve { data, listen } => {
+            serve(paths(data)?, listen, ServerLimits::DEFAULT, |address| {
+                println!("ezber-server: listening on http://{address}");
+                // A failed flush loses only this line; the server goes on.
+                if let Err(error) = std::io::stdout().flush() {
+                    eprintln!("ezber-server: writing to stdout: {error}");
+                }
+            })
+        }
         Command::Token { command } => match command {
             TokenCommand::Add { data, label } => {
                 let token = token_add(&paths(data)?, label)?;

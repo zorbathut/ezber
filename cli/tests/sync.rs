@@ -35,9 +35,12 @@ fn server_start(dir: &Path) -> String {
     let paths = ServerPaths::new(dir);
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        serve(paths, "127.0.0.1:0", move |address| {
-            sender.send(address).unwrap()
-        })
+        serve(
+            paths,
+            "127.0.0.1:0",
+            ezber_server::ServerLimits::DEFAULT,
+            move |address| sender.send(address).unwrap(),
+        )
         .unwrap();
     });
     format!("http://{}", receiver.recv().unwrap())
