@@ -125,7 +125,7 @@ pub fn sync_config_path(paths: &StorePaths) -> PathBuf {
 pub fn sync_config_read(paths: &StorePaths) -> Result<SyncConfig, SyncError> {
     let path = sync_config_path(paths);
     let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
+        Ok(text) => Zeroizing::new(text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Err(SyncError::Config {
                 detail: format!(
@@ -184,8 +184,9 @@ pub fn sync_config_write(paths: &StorePaths, config: &SyncConfig) -> Result<(), 
             .set_permissions(std::fs::Permissions::from_mode(0o600))
             .map_err(io)?;
     }
-    let mut text =
-        serde_json::to_string_pretty(config).map_err(|error| SyncError::Core(error.into()))?;
+    let mut text = Zeroizing::new(
+        serde_json::to_string_pretty(config).map_err(|error| SyncError::Core(error.into()))?,
+    );
     text.push('\n');
     temp.write_all(text.as_bytes()).map_err(io)?;
     temp.as_file().sync_all().map_err(io)?;

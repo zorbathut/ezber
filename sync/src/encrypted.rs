@@ -31,7 +31,7 @@ struct LinkPlain {
     name: String,
     blob: String,
     /// The blob's key, hexadecimal.
-    key: String,
+    key: Zeroizing<String>,
 }
 
 /// A link as this device holds it, opened.
@@ -176,7 +176,7 @@ impl<T: SyncTransport> EncryptedRemote<T> {
             if sealed.id != link_id(&self.keys.index, kind.word(), &plain.name) {
                 continue;
             }
-            let Some(key) = hex::decode(&plain.key)
+            let Some(key) = hex::decode(plain.key.as_str())
                 .ok()
                 .and_then(|key| <[u8; 32]>::try_from(key).ok())
             else {
@@ -368,7 +368,7 @@ impl<T: SyncTransport> SyncRemote for EncryptedRemote<T> {
                 kind: kind.word().to_string(),
                 name: name.to_string(),
                 blob: id.clone(),
-                key: hex::encode(*key),
+                key: Zeroizing::new(hex::encode(*key)),
             })
             .map_err(|error| SyncError::Core(error.into()))?,
         );
