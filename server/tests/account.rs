@@ -459,3 +459,22 @@ fn a_key_wrapped_under_another_account_salt_is_refused() {
         "{error}"
     );
 }
+
+/// A server giving a key check that does not match the wrapped key it gives (or the reverse) is refused by the device signing in.
+#[test]
+fn a_key_check_not_the_wrapped_key_s_is_refused() {
+    let server = Server::start();
+    let code = server.user_add("owner");
+    join(&server, PASSWORD, Some(&code)).unwrap();
+    let db = rusqlite::Connection::open(server.data().join("server.db")).unwrap();
+    db.execute(
+        "UPDATE user SET key_check = ?1 WHERE name = 'owner'",
+        [&[3u8; 16][..]],
+    )
+    .unwrap();
+    let error = join(&server, PASSWORD, None).unwrap_err();
+    assert!(
+        matches!(&error, SyncError::Remote { detail } if detail.contains("key check")),
+        "{error}"
+    );
+}

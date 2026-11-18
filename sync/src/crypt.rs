@@ -364,7 +364,7 @@ pub fn blob_id_valid(id: &str) -> bool {
 
 /// Compares two byte strings in time that depends on their lengths only, not on where they first differ.
 pub fn bytes_equal_constant_time(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |differ, (x, y)| differ | (x ^ y)) == 0
+    subtle::ConstantTimeEq::ct_eq(a, b).into()
 }
 
 #[cfg(test)]
@@ -404,6 +404,9 @@ mod tests {
             "a52080e7b785482e30bf4a1785d56daa969c68c0d6cb7c6a86174a15b8396180f64256e07ed631374b027285b7094caa2c20a59882d11323e94a4b3d1334b78d"
         );
         let keys = PasswordKeys::of_stretched(&stretched);
+        // What joining and changing the password call, end to end.
+        let joined = password_keys(USER, &ACCOUNT_SALT, PASSWORD);
+        assert_eq!((*joined.auth, *joined.kek), (*keys.auth, *keys.kek));
         assert_eq!(
             *keys.auth_text(),
             "1bcc4619563089d3598412ed2580d5fd01cef3ccfbacab57d9103bdd3f9ff5fa"
@@ -673,6 +676,11 @@ mod tests {
         assert!(bytes_equal_constant_time(b"abc", b"abc"));
         assert!(!bytes_equal_constant_time(b"abc", b"abd"));
         assert!(!bytes_equal_constant_time(b"abc", b"ab"));
+        assert!(
+            !bytes_equal_constant_time(b"ab", b"abc"),
+            "a start of the other"
+        );
+        assert!(!bytes_equal_constant_time(b"", b"a"));
         assert!(bytes_equal_constant_time(b"", b""));
     }
 }

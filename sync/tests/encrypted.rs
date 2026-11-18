@@ -246,3 +246,109 @@ fn writes_meant_for_a_mailbox_no_longer_the_account_s_are_refused_whole() {
     drop(device);
     assert_eq!((server.count(), server.links.len()), (0, 0));
 }
+
+/// Every record is sealed under a nonce of its own, drawn at random: the same event sealed twice, for two servers, gives two records that share no nonce and no ciphertext.
+#[test]
+fn the_same_event_sealed_twice_shares_neither_nonce_nor_ciphertext() {
+    let (mut one, mut two) = (
+        MemoryServer::new("test-mailbox", 0),
+        MemoryServer::new("test-mailbox", 0),
+    );
+    let events = [event("test-one", "{}"), event("test-two", "{}")];
+    remote(&mut one, &Faults::default())
+        .events_append(&events)
+        .unwrap();
+    remote(&mut two, &Faults::default())
+        .events_append(&events)
+        .unwrap();
+    let nonces: std::collections::BTreeSet<Vec<u8>> = one
+        .records
+        .iter()
+        .chain(&two.records)
+        .map(|(_, record)| record.sealed[..24].to_vec())
+        .collect();
+    assert_eq!(nonces.len(), 4, "four records, four nonces");
+    for ((_, a), (_, b)) in one.records.iter().zip(&two.records) {
+        assert_ne!(a.sealed[24..], b.sealed[24..]);
+    }
+}
+
+/// A page holding a gap in the numbers (a record the server withholds): only the numbers the server gave are passed over, and the gap reaches the merge, which refuses it.
+#[test]
+fn a_gap_in_a_page_is_not_passed_over_as_records_skipped() {
+    let mut server = MemoryServer::new("test-mailbox", 0);
+    remote(&mut server, &Faults::default())
+        .events_append(&[
+            event("test-one", "{}"),
+            event("test-two", "{}"),
+            event("test-three", "{}"),
+        ])
+        .unwrap();
+    server.records[2].1.sealed[30] ^= 1;
+    server.records.remove(1);
+    let page = remote(&mut server, &Faults::default())
+        .events_after(0, 100)
+        .unwrap();
+    assert_eq!(page.events.iter().map(|(n, _)| *n).collect::<Vec<_>>(), [1]);
+    assert_eq!(
+        page.skipped.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+        [3]
+    );
+    assert_eq!(page.through, 3);
+}
+
+/// A link is the file's whose kind and name give its id: one sealed under another link's id fails to open (the associated data binds it), and one sealed under the right associated data but naming another file is passed over, so that a server cannot make one file read as another.
+#[test]
+fn a_link_naming_another_file_than_its_id_says_is_passed_over() {
+    let mut server = MemoryServer::new("test-mailbox", 0);
+    let (one, two) = (b"test media one".to_vec(), b"test media two".to_vec());
+    let mut device = remote(&mut server, &Faults::default());
+    device
+        .file_put(FileKind::Media, &media_name(&one), &one)
+        .unwrap();
+    device
+        .file_put(FileKind::Media, &media_name(&two), &two)
+        .unwrap();
+    drop(device);
+    let keys = support::key_test().keys();
+    let id_one = ezber_sync::crypt::link_id(&keys.index, "media", &media_name(&one));
+    let id_two = ezber_sync::crypt::link_id(&keys.index, "media", &media_name(&two));
+    // Swapped between ids: neither opens.
+    let mut swapped = server.clone();
+    let (a, b) = (
+        swapped.links[&id_one].clone(),
+        swapped.links[&id_two].clone(),
+    );
+    swapped.links.insert(id_one.clone(), b);
+    swapped.links.insert(id_two.clone(), a);
+    assert!(
+        remote(&mut swapped, &Faults::default())
+            .files_held(FileKind::Media)
+            .unwrap()
+            .is_empty()
+    );
+    // Sealed under the first's id, naming a third file the account never sent, with the first's blob and key.
+    let other = media_name(b"test media never sent");
+    let first = remote(&mut server, &Faults::default())
+        .file_get(FileKind::Media, &media_name(&one))
+        .unwrap();
+    assert_eq!(first, one);
+    let opened = ezber_sync::crypt::record_open(
+        &keys.record,
+        &ezber_sync::crypt::link_associated(&id_one),
+        &server.links[&id_one],
+    )
+    .unwrap();
+    let mut plain: serde_json::Value = serde_json::from_slice(&opened).unwrap();
+    plain["name"] = serde_json::json!(other);
+    let resealed = ezber_sync::crypt::record_seal(
+        &keys.record,
+        &ezber_sync::crypt::link_associated(&id_one),
+        &serde_json::to_vec(&plain).unwrap(),
+    );
+    server.links.insert(id_one, resealed);
+    let held = remote(&mut server, &Faults::default())
+        .files_held(FileKind::Media)
+        .unwrap();
+    assert_eq!(held, std::collections::BTreeSet::from([media_name(&two)]));
+}

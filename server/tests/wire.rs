@@ -342,6 +342,19 @@ fn neither_what_the_devices_send_nor_what_the_server_keeps_holds_anything_in_cle
         assert_eq!(file_read(&paths_b, FileKind::Media, &name).unwrap(), bytes);
     }
 
+    // The password changed through the forwarder too, and the second device signing in with the new one: neither password leaves a device either.
+    const PASSWORD_NEW: &str = "test-wire-password-changed";
+    let changed = ezber_sync::account::account_password_change(&config_a, PASSWORD_NEW).unwrap();
+    let (rejoined, _) = account_join(&url, "owner", PASSWORD_NEW, None).unwrap();
+    assert_eq!(*rejoined.master_key, *changed.master_key);
+    let new_needles = self::needles(&[
+        ("the new password", PASSWORD_NEW.as_bytes().to_vec()),
+        (
+            "user:new password",
+            format!("owner:{PASSWORD_NEW}").into_bytes(),
+        ),
+    ]);
+    needles.extend(new_needles);
     // On the wire: the requests, headers and all.
     let sent = forwarder.sent.lock().unwrap().clone();
     for request in [
@@ -352,6 +365,8 @@ fn neither_what_the_devices_send_nor_what_the_server_keeps_holds_anything_in_cle
         b"PUT /v1/blobs/",
         b"GET /v1/blobs/",
         b"PUT /v1/links/",
+        b"GET /v1/salt",
+        b"POST /v1/password",
         b"authorization: Basic",
     ] {
         assert!(
@@ -370,7 +385,7 @@ fn neither_what_the_devices_send_nor_what_the_server_keeps_holds_anything_in_cle
     assert!(
         bytes_contain(
             &at_rest,
-            ezber_sync::protocol::protocol_secret_hash(&config_a.auth).as_bytes()
+            ezber_sync::protocol::protocol_secret_hash(&changed.auth).as_bytes()
         ),
         "the hash of `auth` is kept, and found"
     );

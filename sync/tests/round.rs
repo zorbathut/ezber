@@ -1017,3 +1017,38 @@ fn a_server_replaying_a_page_already_taken_in_stops_the_round() {
     let error = sync_round(&mut replaying, &mut a.session).unwrap_err();
     assert!(matches!(error, SyncError::Remote { .. }), "{error}");
 }
+
+/// A server withholding a record from the middle of the mailbox (a hole in the numbers): the round stops with the store's refusal, and the device takes in nothing past the hole.
+#[test]
+fn a_hole_in_the_mailbox_stops_the_round_and_is_not_passed_over() {
+    let World {
+        scene: _scene,
+        mut remote,
+        mut a,
+        mut b,
+    } = world();
+    round(&mut remote, &mut a);
+    remote.records.remove(1);
+    let error = sync_round(
+        &mut remote_over(&mut remote, &Faults::default()),
+        &mut b.session,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            SyncError::Core(ezber_core::Error::User(
+                ezber_core::ErrorUser::SyncMailboxNumbers { .. }
+            ))
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        b.session
+            .store()
+            .mailbox_cursors(&remote.mailbox_id)
+            .unwrap()
+            .received_through,
+        0
+    );
+}
