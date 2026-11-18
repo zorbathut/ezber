@@ -11,7 +11,7 @@ use ezber_core::session::Session;
 use ezber_core::store_event::EventWire;
 use ezber_core::store_file::{FileKind, file_check};
 use ezber_core::test_support::Mailbox;
-use ezber_sync::{RemoteInfo, SyncError, SyncLocal, SyncRemote};
+use ezber_sync::{RemoteInfo, RemotePage, SyncError, SyncLocal, SyncRemote};
 
 /// Where a fault is injected.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,21 +165,22 @@ impl SyncRemote for RemoteFaulty<'_> {
         )
     }
 
-    fn events_after(
-        &mut self,
-        after: i64,
-        limit: usize,
-    ) -> Result<Vec<(i64, EventWire)>, SyncError> {
+    fn events_after(&mut self, after: i64, limit: usize) -> Result<RemotePage, SyncError> {
         let remote = &*self.remote;
         self.faults.run(
             "events_after",
             || {
-                Ok(remote
+                let events: Vec<(i64, EventWire)> = remote
                     .mailbox
                     .after(after)
                     .into_iter()
                     .take(limit.min(remote.page_max))
-                    .collect())
+                    .collect();
+                Ok(RemotePage {
+                    through: events.last().map_or(0, |(number, _)| *number),
+                    events,
+                    skipped: Vec::new(),
+                })
             },
             remote_fault,
         )

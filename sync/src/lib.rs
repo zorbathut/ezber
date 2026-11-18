@@ -8,7 +8,7 @@ pub mod protocol;
 pub mod remote;
 pub mod round;
 
-pub use remote::{RemoteInfo, SyncError, SyncRemote};
+pub use remote::{RecordUnusable, RemoteInfo, RemotePage, SyncError, SyncRemote};
 pub use round::{
     SYNC_CLOCK_SKEW_WARN_MS, SyncEnd, SyncFilesMoved, SyncLocal, SyncMedia, SyncPushed,
     SyncReceived, SyncRound, SyncWarning, sync_media, sync_push, sync_receive, sync_round,

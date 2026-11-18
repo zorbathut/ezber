@@ -69,7 +69,7 @@ fn server_ids(server: &Running, password: &str) -> Vec<String> {
         if page.is_empty() {
             return ids;
         }
-        ids.extend(page.into_iter().map(|(_, event)| event.event_id));
+        ids.extend(page.events.into_iter().map(|(_, event)| event.event_id));
     }
 }
 

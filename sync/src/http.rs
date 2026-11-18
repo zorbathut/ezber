@@ -11,7 +11,7 @@ use ureq::Agent;
 use ureq::http::{Method, Request, Uri};
 
 use crate::protocol::{ProtocolAppended, ProtocolError, ProtocolEvent, ProtocolInfo};
-use crate::remote::{RemoteInfo, SyncError, SyncRemote};
+use crate::remote::{RemoteInfo, RemotePage, SyncError, SyncRemote};
 
 /// How long one call that sends or receives JSON (all but a file) may take in all, from connecting to the last byte of its answer: the largest page of events at a slow connection's pace, so that a server or a network that goes silent fails the round rather than holding it. **[guess]**
 pub const HTTP_CALL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -227,17 +227,17 @@ impl SyncRemote for HttpRemote {
         })
     }
 
-    fn events_after(
-        &mut self,
-        after: i64,
-        limit: usize,
-    ) -> Result<Vec<(i64, EventWire)>, SyncError> {
+    fn events_after(&mut self, after: i64, limit: usize) -> Result<RemotePage, SyncError> {
         let events: Vec<ProtocolEvent> =
             self.get_json(&format!("/v1/events?after={after}&limit={limit}"))?;
-        Ok(events
-            .into_iter()
-            .map(|event| (event.mailbox_number, event.event))
-            .collect())
+        Ok(RemotePage {
+            through: events.last().map_or(0, |event| event.mailbox_number),
+            events: events
+                .into_iter()
+                .map(|event| (event.mailbox_number, event.event))
+                .collect(),
+            skipped: Vec::new(),
+        })
     }
 
     fn events_append(&mut self, events: &[EventWire]) -> Result<(), SyncError> {

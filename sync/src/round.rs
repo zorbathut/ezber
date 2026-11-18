@@ -16,7 +16,7 @@ use ezber_core::store_file::{
 };
 
 use crate::protocol::PROTOCOL_EVENTS_BODY_MAX;
-use crate::remote::{SyncError, SyncRemote};
+use crate::remote::{RecordUnusable, SyncError, SyncRemote};
 
 /// How far the server's clock and this device's may differ before a round warns: further apart than a phone's clock drifts between network time checks, near enough that the order of reviews made minutes apart on two devices is still right. **[guess]**
 pub const SYNC_CLOCK_SKEW_WARN_MS: i64 = 2 * 60_000;
@@ -109,6 +109,9 @@ pub struct SyncRound {
     pub files_down: Vec<FileRef>,
     /// Each merge, in order.
     pub merged: Vec<EventsMerged>,
+    /// Records passed over as unreadable, and as written by a newer version (`SyncReceived`).
+    pub skipped_unreadable: usize,
+    pub skipped_newer: usize,
     pub end: SyncEnd,
 }
 
@@ -161,6 +164,10 @@ pub struct SyncReceived {
     pub merged: Vec<EventsMerged>,
     /// A merge was refused because a card is up (`SyncEnd::Interrupted`).
     pub interrupted: bool,
+    /// Records passed over as unreadable (`RecordUnusable::Unreadable`).
+    pub skipped_unreadable: usize,
+    /// Records passed over as written by a newer version (`RecordUnusable::Newer`).
+    pub skipped_newer: usize,
 }
 
 /// One round: `sync_push`, `sync_receive`, then, unless that stopped short, `sync_media`.
@@ -181,6 +188,8 @@ pub fn sync_round(
         pushed,
         files_down: received.files_down,
         merged: received.merged,
+        skipped_unreadable: received.skipped_unreadable,
+        skipped_newer: received.skipped_newer,
         end,
     })
 }
@@ -196,6 +205,8 @@ pub fn sync_receive(
         files_down: Vec::new(),
         merged: Vec::new(),
         interrupted: false,
+        skipped_unreadable: 0,
+        skipped_newer: 0,
     };
     loop {
         let after = local.with_session(|session| {
@@ -205,14 +216,20 @@ pub fn sync_receive(
                 .received_through)
         })?;
         let page = remote.events_after(after, SYNC_EVENTS_PAGE)?;
-        let Some(&(through, _)) = page.last() else {
+        if page.is_empty() {
             break;
-        };
+        }
+        for (_, unusable) in &page.skipped {
+            match unusable {
+                RecordUnusable::Unreadable => received.skipped_unreadable += 1,
+                RecordUnusable::Newer => received.skipped_newer += 1,
+            }
+        }
         // Only the events the store does not hold need their files: a merge passes over the rest.
         let new: Vec<EventWire> = local.with_session(|session| {
             let store = session.store();
             let mut new = Vec::new();
-            for (_, event) in &page {
+            for (_, event) in &page.events {
                 if !store.event_held(&event.event_id)? {
                     new.push(event.clone());
                 }
@@ -231,7 +248,11 @@ pub fn sync_receive(
                 })?;
             received.files_down.extend(fetched);
         }
-        match local.with_session(|session| session.events_merge(&page, &[], mailbox_id, through)) {
+        // Records skipped are passed over for good under this mailbox id: they are offered again only under a new one, after the server starts again.
+        let skipped: Vec<i64> = page.skipped.iter().map(|(number, _)| *number).collect();
+        match local.with_session(|session| {
+            session.events_merge(&page.events, &skipped, mailbox_id, page.through)
+        }) {
             Ok(merged) => received.merged.push(merged),
             // A card came up while the round waited on the server: expected, and the merge refused touched nothing. The next round resumes here.
             Err(Error::SessionTransition { .. }) => {

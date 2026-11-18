@@ -17,6 +17,32 @@ pub struct RemoteInfo {
     pub through: i64,
 }
 
+/// Why a record the mailbox gave cannot be used here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordUnusable {
+    /// It is damaged, was put there by someone without this account's key, or holds an event no store can hold.
+    Unreadable,
+    /// It was written by a newer version of Ezber, which this one cannot read: an update would read it.
+    Newer,
+}
+
+/// A page of the mailbox's records (`SyncRemote::events_after`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RemotePage {
+    /// The events, each with the mailbox's number for it.
+    pub events: Vec<(i64, EventWire)>,
+    /// The numbers of the records that cannot be used here, and why.
+    pub skipped: Vec<(i64, RecordUnusable)>,
+    /// The highest number in the page, of an event or a record skipped; 0 when the page is empty.
+    pub through: i64,
+}
+
+impl RemotePage {
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty() && self.skipped.is_empty()
+    }
+}
+
 /// A server, as a round uses it: a mailbox that numbers events as they arrive, from 1, in arrival order, never reusing a number under one mailbox id; and a store of files by kind and name.
 pub trait SyncRemote {
     /// Whether what passes between this device and the server crosses a network in clear.
@@ -26,12 +52,8 @@ pub trait SyncRemote {
 
     fn info(&mut self) -> Result<RemoteInfo, SyncError>;
 
-    /// Up to `limit` of the events after the mailbox's number `after`, each with its number, in arrival order; possibly fewer than `limit` though more follow, and none when there are none after `after`.
-    fn events_after(
-        &mut self,
-        after: i64,
-        limit: usize,
-    ) -> Result<Vec<(i64, EventWire)>, SyncError>;
+    /// Up to `limit` of the records after the mailbox's number `after`, in arrival order, each the event it holds or passed over as unusable; possibly fewer than `limit` though more follow, and none when there are none after `after`.
+    fn events_after(&mut self, after: i64, limit: usize) -> Result<RemotePage, SyncError>;
 
     /// Appends the events the mailbox does not hold (by event id), passing over those it holds alike; all or nothing: one held with other content refuses the whole batch (`SyncError::Conflict`).
     fn events_append(&mut self, events: &[EventWire]) -> Result<(), SyncError>;

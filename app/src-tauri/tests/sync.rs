@@ -24,7 +24,7 @@ use ezber_core::test_support::{AnkiFixture, FIXTURE_DECK_TURKISH, RandomFake, Se
 use ezber_server::{ServerPaths, serve, user_add};
 use ezber_sync::config::{SyncConfig, sync_config_path};
 use ezber_sync::http::HttpRemote;
-use ezber_sync::{RemoteInfo, SyncError, SyncRemote};
+use ezber_sync::{RemoteInfo, RemotePage, SyncError, SyncRemote};
 use tauri::http::{Method, Request, StatusCode};
 
 const USER: &str = "owner";
@@ -69,11 +69,7 @@ impl SyncRemote for RemoteHooked {
         self.inner.info()
     }
 
-    fn events_after(
-        &mut self,
-        after: i64,
-        limit: usize,
-    ) -> Result<Vec<(i64, EventWire)>, SyncError> {
+    fn events_after(&mut self, after: i64, limit: usize) -> Result<RemotePage, SyncError> {
         (self.hook)("events_after");
         self.inner.events_after(after, limit)
     }
@@ -514,6 +510,7 @@ fn sending_as_the_app_goes_to_the_background_reaches_the_server() {
         server
             .events_after(0, 1000)
             .unwrap()
+            .events
             .into_iter()
             .any(|(_, event)| event.event_id == last_review)
     };

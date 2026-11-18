@@ -19,8 +19,8 @@ use ezber_core::store_file::{FileKind, FileRef};
 use ezber_sync::config::{SyncConfig, sync_config_path, sync_config_read};
 use ezber_sync::http::{HttpRemote, server_url_check};
 use ezber_sync::{
-    RemoteInfo, SyncError, SyncLocal, SyncMedia, SyncPushed, SyncRemote, sync_media, sync_push,
-    sync_receive,
+    RemoteInfo, RemotePage, SyncError, SyncLocal, SyncMedia, SyncPushed, SyncRemote, sync_media,
+    sync_push, sync_receive,
 };
 
 use crate::app_state::{AppSession, media_resolver_put};
@@ -96,11 +96,7 @@ impl SyncRemote for RemoteRun<'_> {
         self.remote.info()
     }
 
-    fn events_after(
-        &mut self,
-        after: i64,
-        limit: usize,
-    ) -> Result<Vec<(i64, EventWire)>, SyncError> {
+    fn events_after(&mut self, after: i64, limit: usize) -> Result<RemotePage, SyncError> {
         self.current()?;
         self.remote.events_after(after, limit)
     }
