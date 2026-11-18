@@ -105,7 +105,7 @@ pub fn key_test() -> MasterKey {
     MasterKey::from_bytes([7; 32])
 }
 
-/// A server in memory, below encryption, as `ezber-server` behaves: records numbered as they arrive, a record whose event id is held passed over whatever its bytes; blobs checked against their ids; links put only if absent.
+/// A server in memory, below encryption, as `ezber-server` behaves: records numbered as they arrive, a record whose event id is held passed over whatever its bytes; blobs checked against their ids; a link put in place of any of its id.
 #[derive(Clone)]
 pub struct MemoryServer {
     pub mailbox_id: String,
@@ -313,10 +313,7 @@ impl SyncTransport for TransportFaulty<'_> {
         self.faults.run(
             "link_put",
             || {
-                server
-                    .links
-                    .entry(link.id.clone())
-                    .or_insert_with(|| link.sealed.clone());
+                server.links.insert(link.id.clone(), link.sealed.clone());
                 Ok(())
             },
             remote_fault,

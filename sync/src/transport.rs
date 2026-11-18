@@ -60,6 +60,6 @@ pub trait SyncTransport {
     /// Every link of the user's.
     fn links(&mut self) -> Result<Vec<LinkSealed>, SyncError>;
 
-    /// Stores a link unless the user holds one of that id already, which is left as it is.
+    /// Stores a link, in place of any the user holds of that id: only the user's own devices write their links, and one that finds a link it cannot open puts a sound one over it.
     fn link_put(&mut self, link: &LinkSealed) -> Result<(), SyncError>;
 }

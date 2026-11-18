@@ -327,7 +327,7 @@ impl<T: SyncTransport> SyncRemote for EncryptedRemote<T> {
         })
     }
 
-    /// Seals the file into its blob, sends the blob unless the server holds it, and then the link to it unless the user holds one.
+    /// Seals the file into its blob, sends the blob unless the server holds it, and then the link to it unless the user holds one this device can open: one it cannot (damaged) is replaced.
     fn file_put(&mut self, kind: FileKind, name: &str, bytes: &[u8]) -> Result<(), SyncError> {
         self.links_load()?;
         let key = self.file_key(kind, bytes);

@@ -930,3 +930,29 @@ fn a_device_with_another_key_neither_sends_nor_receives() {
         Default::default()
     );
 }
+
+/// A link damaged on the server leaves its file reading as absent there; the next round of a device holding the file puts a sound link over it, and another device then fetches the file.
+#[test]
+fn a_damaged_link_is_replaced_by_the_next_round_of_a_device_holding_the_file() {
+    let World {
+        scene: _scene,
+        mut remote,
+        mut a,
+        mut b,
+    } = world();
+    round(&mut remote, &mut a);
+    let blobs = remote.blobs.len();
+    let damaged = remote.links.keys().next().unwrap().clone();
+    remote.links.insert(damaged.clone(), vec![0x55; 300]);
+    let again = round(&mut remote, &mut a);
+    assert_eq!(again.pushed.files.up.len(), 1, "{:?}", again.pushed.files);
+    assert_eq!(
+        remote.blobs.len(),
+        blobs,
+        "the blob was held: not sent again"
+    );
+    assert_ne!(remote.links[&damaged], vec![0x55; 300]);
+    round(&mut remote, &mut b);
+    settle(&mut remote, &mut [&mut a, &mut b]);
+    assert_alike(&remote, &mut [&mut a, &mut b]);
+}

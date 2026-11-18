@@ -8,7 +8,7 @@
 //! - `POST /v1/events` with `[ProtocolRecordNew]` → `ProtocolAppended`: the records whose event ids the mailbox does not hold are appended in order, the others passed over whatever they hold.
 //! - `POST /v1/blobs/held` with `[id]` (at most `PROTOCOL_HELD_IDS_MAX`) → the ids of those the server holds, sorted; each is marked used.
 //! - `GET /v1/blobs/<id>` → the blob, to any user (404 when there is none), marked used; `PUT /v1/blobs/<id>` with the blob: taken only when it hashes to its id (`crypt::blob_id`), at most `PROTOCOL_BLOB_SIZE_MAX` bytes (201, or 204 when held already).
-//! - `GET /v1/links` → `[ProtocolLink]`, the user's, by id; `PUT /v1/links/<id>` with the sealed link, at most `PROTOCOL_LINK_SIZE_MAX` bytes: stored unless the user holds one of that id (201, or 204 when held already).
+//! - `GET /v1/links` → `[ProtocolLink]`, the user's, by id; `PUT /v1/links/<id>` with the sealed link, at most `PROTOCOL_LINK_SIZE_MAX` bytes: stored in place of any the user holds of that id (201, or 204 when one was replaced).
 //!
 //! A failure is a status with a `ProtocolError` body: 400 for a request no device sends (an id or a body of the wrong shape), 401 for credentials not taken, 404 for no such route or blob, 408 for a body that did not arrive in time, 409 as above, 413 for a body over its limit, 422 for a blob that does not hash to its id.
 

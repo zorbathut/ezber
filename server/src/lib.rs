@@ -1025,7 +1025,7 @@ async fn links_get(
     .await
 }
 
-/// Stores a link unless the user holds one of that id, which is left as it is.
+/// Stores a link, in place of any the user holds of that id: a link is the user's alone, and a device that finds one it cannot open (damaged) puts a sound one over it.
 async fn link_put(
     State(state): State<Shared>,
     Extension(account): Extension<AccountReady>,
@@ -1043,11 +1043,16 @@ async fn link_put(
         .upload_read(&account, body, PROTOCOL_LINK_SIZE_MAX)
         .await?;
     mailbox_step(&state, &account, move |connection| {
-        let stored = connection.execute(
-            "INSERT INTO link (id, record) VALUES (?1, ?2) ON CONFLICT (id) DO NOTHING",
+        let held: bool = connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM link WHERE id = ?1)",
+            [&id],
+            |row| row.get(0),
+        )?;
+        connection.execute(
+            "INSERT INTO link (id, record) VALUES (?1, ?2) ON CONFLICT (id) DO UPDATE SET record = excluded.record",
             params![id, bytes.to_vec()],
         )?;
-        Ok(if stored == 1 {
+        Ok(if !held {
             StatusCode::CREATED
         } else {
             StatusCode::NO_CONTENT
