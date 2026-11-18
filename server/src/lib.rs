@@ -75,7 +75,7 @@ CREATE TABLE IF NOT EXISTS link (
 ";
 
 /// How long a request waits for a database while another process (a user added, say) writes to it.
-const SERVER_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+const SERVER_BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Every file the server writes to `tmp/` is named with this, so that clearing it at start removes only its own.
 const SERVER_TMP_PREFIX: &str = "ezber-server-tmp-";
@@ -430,6 +430,9 @@ async fn blocking<T: Send + 'static>(
 fn mailbox_create(paths: &ServerPaths, name: &str, generation: &str) -> Result<(), Failure> {
     std::fs::create_dir_all(paths.generation_dir(name, generation)).map_err(Failure::internal)?;
     let connection = db_open(&paths.mailbox_db(name, generation), OpenFlags::default())?;
+    // Kept by the database from then on: readers (a device taking pages in) and the writer (another device's first exchange, thousands of records) go on beside each other instead of waiting on each other's locks.
+    let mode: String = connection.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+    assert_eq!(mode, "wal", "SQLite took the write-ahead log");
     connection.execute_batch(MAILBOX_SCHEMA)?;
     Ok(())
 }

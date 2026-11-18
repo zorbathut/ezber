@@ -478,3 +478,43 @@ fn a_key_check_not_the_wrapped_key_s_is_refused() {
         "{error}"
     );
 }
+
+/// Several devices making their first exchange at once, thousands of records each, while the operator adds a user: every append goes through, numbered without a gap, and nothing waits past its turn into an error.
+#[test]
+fn first_exchanges_at_once_and_a_user_added_meanwhile_all_go_through() {
+    let server = Server::start();
+    let code = server.user_add("owner");
+    let (config, _) = join(&server, PASSWORD, Some(&code)).unwrap();
+    let payload = format!("{{\"x\":\"{}\"}}", "y".repeat(600));
+    std::thread::scope(|scope| {
+        let senders: Vec<_> = (0..3)
+            .map(|device| {
+                let (config, payload) = (&config, &payload);
+                scope.spawn(move || {
+                    let events: Vec<ezber_core::store_event::EventWire> = (0..5000)
+                        .map(|n| ezber_core::store_event::EventWire {
+                            number: n + 1,
+                            event_id: format!("test-{device}-{n}"),
+                            device_id: format!("test-device-{device}"),
+                            format_version: 1,
+                            time_ms: 0,
+                            utc_offset_minutes: 0,
+                            kind: "test-kind".to_string(),
+                            payload: payload.clone(),
+                        })
+                        .collect();
+                    let mut remote = config.remote().unwrap();
+                    remote.info().unwrap();
+                    remote.events_append(&events).unwrap();
+                })
+            })
+            .collect();
+        for n in 0..5 {
+            server.user_add(&format!("added-{n}"));
+        }
+        for sender in senders {
+            sender.join().unwrap();
+        }
+    });
+    assert_eq!(through(&config), 15_000);
+}
