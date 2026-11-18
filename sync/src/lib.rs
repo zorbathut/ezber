@@ -10,6 +10,6 @@ pub mod round;
 
 pub use remote::{RemoteInfo, SyncError, SyncRemote};
 pub use round::{
-    SYNC_CLOCK_SKEW_WARN_MS, SyncEnd, SyncFilesMoved, SyncLocal, SyncMedia, SyncPushed, SyncRound,
-    SyncWarning, sync_push, sync_round,
+    SYNC_CLOCK_SKEW_WARN_MS, SyncEnd, SyncExchanged, SyncFilesMoved, SyncLocal, SyncMedia,
+    SyncPushed, SyncRound, SyncWarning, sync_exchange, sync_media, sync_push, sync_round,
 };

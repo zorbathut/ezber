@@ -152,19 +152,52 @@ pub fn sync_push(
     })
 }
 
-/// One round: `sync_push`, then the server's events taken in page by page, the files of each page's events new to the store fetched before it is merged, then the wanted media fetched one file at a time.
+/// What a round did up to the point where it holds everything the server held, or stopped short (`sync_exchange`).
+#[derive(Debug)]
+pub struct SyncExchanged {
+    pub pushed: SyncPushed,
+    /// Files fetched for the events taken in.
+    pub files_down: Vec<FileRef>,
+    /// Each merge, in order.
+    pub merged: Vec<EventsMerged>,
+    /// A merge was refused because a card is up (`SyncEnd::Interrupted`).
+    pub interrupted: bool,
+}
+
+/// One round: `sync_exchange`, then, unless it stopped short, `sync_media`.
 pub fn sync_round(
     remote: &mut impl SyncRemote,
     local: &mut impl SyncLocal,
 ) -> Result<SyncRound, SyncError> {
+    let exchanged = sync_exchange(remote, local)?;
+    let end = if exchanged.interrupted {
+        SyncEnd::Interrupted
+    } else {
+        SyncEnd::Finished {
+            media: sync_media(remote, local),
+        }
+    };
+    Ok(SyncRound {
+        pushed: exchanged.pushed,
+        files_down: exchanged.files_down,
+        merged: exchanged.merged,
+        end,
+    })
+}
+
+/// The events of a round: `sync_push`, then the server's events taken in page by page, the files of each page's events new to the store fetched before it is merged.
+pub fn sync_exchange(
+    remote: &mut impl SyncRemote,
+    local: &mut impl SyncLocal,
+) -> Result<SyncExchanged, SyncError> {
     let pushed = sync_push(remote, local)?;
     let paths = local.with_session(|session| Ok(session.store().paths().clone()))?;
     let mailbox_id = pushed.mailbox_id.clone();
-    let mut round = SyncRound {
+    let mut exchanged = SyncExchanged {
         pushed,
         files_down: Vec::new(),
         merged: Vec::new(),
-        end: SyncEnd::Interrupted,
+        interrupted: false,
     };
     loop {
         let received = local.with_session(|session| {
@@ -198,19 +231,19 @@ pub fn sync_round(
                     },
                     other => other,
                 })?;
-            round.files_down.extend(fetched);
+            exchanged.files_down.extend(fetched);
         }
         match local.with_session(|session| session.events_merge(&page, &mailbox_id, through)) {
-            Ok(merged) => round.merged.push(merged),
+            Ok(merged) => exchanged.merged.push(merged),
             // A card came up while the round waited on the server: expected, and the merge refused touched nothing. The next round resumes here.
-            Err(Error::SessionTransition { .. }) => return Ok(round),
+            Err(Error::SessionTransition { .. }) => {
+                exchanged.interrupted = true;
+                return Ok(exchanged);
+            }
             Err(error) => return Err(error.into()),
         }
     }
-    round.end = SyncEnd::Finished {
-        media: media_fetch(remote, local, &paths),
-    };
-    Ok(round)
+    Ok(exchanged)
 }
 
 /// The names of the files of every kind the store holds.
@@ -340,14 +373,16 @@ fn events_send(
     Ok(outgoing.events.len())
 }
 
-/// Fetches the media the latest import's cards reference that the store lacks, one file at a time, each written whole, so that a round cut off resumes with the next file.
-fn media_fetch(
+/// The media of a round: fetches the media the latest import's cards reference that the store lacks, one file at a time, each written whole, so that a round cut off resumes with the next file.
+pub fn sync_media(
     remote: &mut impl SyncRemote,
     local: &mut impl SyncLocal,
-    paths: &StorePaths,
 ) -> Result<SyncMedia, SyncError> {
-    let manifest =
-        local.with_session(|session| Ok(session.store().files_needed()?.manifest_latest))?;
+    let (manifest, paths) = local.with_session(|session| {
+        let store = session.store();
+        Ok((store.files_needed()?.manifest_latest, store.paths().clone()))
+    })?;
+    let paths = &paths;
     let wanted = match &manifest {
         Some(manifest) => media_wanted(paths, manifest)?,
         None => BTreeMap::new(),
