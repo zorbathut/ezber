@@ -545,12 +545,12 @@ The owner asked for an Android port reusing the UI and the logic, as a brief tri
 - **Same meaning as the desktop:** a card stays up while the app is in the background and the time away is a focus lapse. If Android ends the process the card that was up is abandoned at close, or not recorded if the process is killed outright; graded reviews are written at once and survive.
 - **Background work:** the efficiency build runs at low priority on both platforms, and on Android leaves two processors free. On a four-core emulator the app took about 6 minutes to build the table for a test store; a pushed store brings its table with it. **[measured, emulator only]** On the owner's Pixel 9a a 40-seed fit asked for from Home took about five seconds (owner's report, 2026-11-16); the table build is not timed there.
 - **The copy is throwaway.** It keeps the desktop's device id, so its events must never be merged into the desktop's log; each carries an Android build id in `client.build`. The debug app is to be uninstalled before the sync project starts. Cloud backup and device-to-device transfer of the app's data are turned off.
-- **Not built, by decision:** sync, importing through a file picker, export from the phone, a new device id on copy-in, a signed release.
+- **Not built, by decision:** importing through a file picker, export from the phone, a signed release. Sync came later (section 18) and replaced the pushed copy with a fresh install that joins.
 - **On the owner's phone (2026-11-16):** installed, a pushed copy of the real store opened, and it "seems to work in general". Not checked: sound actually heard, dark mode.
 
 ## 18. Sync between devices: the design (2026-11-17)
 
-Decided with the owner. Not built yet.
+Decided with the owner, and built in four stages (below).
 
 **What the owner wants.** Both devices (desktop, phone; later perhaps more) work offline and merge later. The server is a relay and backup on a machine of the owner's, reachable from anywhere; it may read the data. One user for now, without foreclosing accounts. Good research capabilities later.
 
@@ -601,4 +601,15 @@ Known consequences, accepted:
 - **Checks.** Real process kills of client and server during 20,000-event exchanges and 100 MB transfers, concurrent devices, three stores with clocks apart, six server restarts and a restore: no event lost or doubled, stores identical. Every route refuses requests without valid credentials; one user cannot reach another's data; no password appears in any log. The networking code builds for the phone's architecture. **[measured]** The nginx example in `server/README.md` was run; the Caddy one was not.
 - **Known limits.** Files are held whole in memory on both ends (limits: 256 MiB a snapshot, 128 MiB a media file). The password is the only secret: a lost device means changing it. A flood that fills the server's 128 connections makes signed-in devices wait. A media file damaged without changing size is not noticed.
 
-Left to build: the app's sync screen, automatic syncing, the refit that waits for a sync, and the phone's join; then the push script is retired.
+### Stage 4 as built (2026-11-19): sync in the app and on the phone
+
+- **Home has a Sync block:** server, user name and password to set up; then the last result, "Sync now", "Forget this server", and warnings as plain lines (connection not encrypted; this device's clock differs from the server's; a newer version wrote part of the history; files skipped, damaged or absent; media not all here; receiving stopped at an import no device can supply). Its state comes from its own command, so it shows even when the store's status cannot be read.
+- **When it runs.** A whole round at start, whenever Home is shown again, and on the button. A send only, after an answer (at most every 30 seconds **[guess]**) and when the app goes to the background, so reviews made on the phone leave it without a return to Home. No timer. One round at a time; what is asked for meanwhile runs once after.
+- **Reviewing is never held by the network.** The session lock is taken for each local step and never across a call to the server. A merge is refused while a card is up; the round stops quietly and resumes at the next trigger. Forgetting the server or setting up another abandons a round under way at its next step.
+- **Automatic refits wait** until one round has exchanged events or failed since start, when sync is set up. A fit asked for is not held.
+- **The phone joins from a fresh install** with its own device id: enter the three fields and the first round brings everything. Cards are usable as soon as events are in; pictures that arrive later appear without a restart. The script that pushed a copy of the desktop's store is removed, and the debug app installed before sync existed must be uninstalled first (it shares the desktop's device id).
+- **A development build on the desktop does not sync** unless a run allows it (`EZBER_SYNC_ALLOW=1`): a copy of a synced store carries its password and device id, and a development build pointed at one would push whatever the copy holds, scripted reviews included, as the original. The release build is unaffected; the phone's debug build syncs, as its store is never a copy. `ezber-cli sync` on a copy would push as the original, and runs only when asked.
+- **Checks.** 720 reviews on one device beside looping rounds and a second device feeding events: no error, stores identical. Kills mid-merge and mid-download on the emulator: store intact, sync resumes. With sync not set up the app opens no network connection. The password is in `sync.json` (mode 600) and nowhere else: not in the app's state, logs, the phone's log or snapshots. **[measured]**
+- **Known limits.** A stalled file transfer can hold a round for up to 30 minutes (the HTTP client has no stall timeout); Home shows it and Forget gets past it. Android does not block plain HTTP from this app, so the warning on Home is the only guard. Closing the desktop window does not send; answers from the last 30 seconds go at the next start. A round re-reads what the whole log needs under the lock: about 75 ms at 20,000 events. Not tried on a real phone.
+
+Left to build: nothing of this design. Not designed: checking one device's decision records on another; field-by-field settings merges; a signed release for the phone.
