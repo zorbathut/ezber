@@ -142,6 +142,22 @@ fn unknown_names_and_urls_the_renderer_never_makes_are_not_found() {
 }
 
 #[test]
+fn a_stored_name_whose_file_has_not_arrived_is_not_found() {
+    // A device that took the import in by sync holds the media names before it has fetched their files.
+    let scene = scene_with_media();
+    let resolver = resolver(&scene);
+    let url = url(&resolver, "house.jpg");
+    let base = MediaBase::new(MEDIA_BASE_URL).unwrap();
+    let path = resolver
+        .resolve_version(&base.media_from_url(&url).unwrap())
+        .unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let response = get(&resolver, Method::GET, &url);
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(cors(&response), Some("*"));
+}
+
+#[test]
 fn only_get_is_answered() {
     let scene = scene_with_media();
     let resolver = resolver(&scene);

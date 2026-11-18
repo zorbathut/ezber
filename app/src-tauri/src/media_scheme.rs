@@ -1,6 +1,6 @@
 //! The `ezbermedia:` URI scheme: serves the latest import's media files by name to the card frame (images, fonts) and to the page (sounds, which it fetches and plays itself).
 //!
-//! A request is answered only for a URL the renderer could have produced under the media base for stored content, `<base><sha256>/<name>` (`MediaBase::media_from_url` refuses anything else, so a path like `..%2Fezber.db` never reaches the filesystem), whose name the latest import holds that very content for; everything else is a 404. The content goes by its SHA-256 and the name only gives the media type, so a webview that keeps what it fetched under a URL never shows a name's old file after an import changed it: the new file has another URL. Every response allows any origin: the page (`tauri://localhost`, on Android `http://tauri.localhost`) fetches sounds, and nothing served is secret from the app's own pages.
+//! A request is answered only for a URL the renderer could have produced under the media base for stored content, `<base><sha256>/<name>` (`MediaBase::media_from_url` refuses anything else, so a path like `..%2Fezber.db` never reaches the filesystem), whose name the latest import holds that very content for, and whose file is on disk (a device that took the import in by sync fetches the files after it); everything else is a 404. The content goes by its SHA-256 and the name only gives the media type, so a webview that keeps what it fetched under a URL never shows a name's old file after an import changed it: the new file has another URL. Every response allows any origin: the page (`tauri://localhost`, on Android `http://tauri.localhost`) fetches sounds, and nothing served is secret from the app's own pages.
 
 use ezber_core::media::MediaResolver;
 use ezber_core::template::MediaBase;
@@ -58,6 +58,10 @@ pub fn media_respond(
             .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
             .body(bytes)
             .unwrap_or_else(|error| media_build_failed(&error)),
+        // Expected on a device that took the import in by sync and has not fetched this file yet: the card shows without it until it arrives.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            media_status(StatusCode::NOT_FOUND)
+        }
         Err(error) => {
             eprintln!(
                 "ezber: media {name:?} ({}) cannot be read: {error}",
