@@ -10,6 +10,7 @@ use std::sync::atomic::Ordering;
 use base64::Engine;
 use ezber_server::{
     LoginLimits, ServerLimits, ServerPaths, ServerStats, serve, user_add, user_password,
+    user_remove,
 };
 
 fn basic(name: &str, password: &str) -> String {
@@ -215,4 +216,35 @@ fn failed_attempts_refuse_a_user_s_credentials_for_a_while_but_not_on_a_device_a
     );
     std::thread::sleep(Duration::from_millis(400));
     assert_eq!(info_status(&started, &third), 200);
+}
+
+/// A user removed and added again under the same name, by another process while the server runs: the old password is refused, the new one taken.
+#[test]
+fn a_user_removed_and_added_again_has_only_the_new_password() {
+    let started = server_start(ServerLimits::DEFAULT);
+    assert_eq!(info_status(&started, &started.auth), 200);
+    user_remove(&started.paths, "test-user").unwrap();
+    assert_eq!(info_status(&started, &started.auth), 401);
+    user_add(&started.paths, "test-user", "test-password-again").unwrap();
+    assert_eq!(
+        info_status(&started, &started.auth),
+        401,
+        "the old password is gone"
+    );
+    assert_eq!(
+        info_status(&started, &basic("test-user", "test-password-again")),
+        200
+    );
+    // Added again with the very same password: a new hash, so verified again once.
+    let before = started.stats.password_verifications.load(Ordering::SeqCst);
+    user_remove(&started.paths, "test-user").unwrap();
+    user_add(&started.paths, "test-user", "test-password-again").unwrap();
+    assert_eq!(
+        info_status(&started, &basic("test-user", "test-password-again")),
+        200
+    );
+    assert_eq!(
+        started.stats.password_verifications.load(Ordering::SeqCst),
+        before + 1
+    );
 }

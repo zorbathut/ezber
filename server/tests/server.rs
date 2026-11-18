@@ -756,3 +756,28 @@ fn head_gives_a_file_s_size_and_a_page_of_events_is_limited_in_bytes() {
         assert_eq!(got.as_array().unwrap().len(), 1, "after {after}");
     }
 }
+
+#[test]
+fn a_user_removed_and_added_again_by_another_process_has_only_the_new_password() {
+    let server = Server::start();
+    let old = server.user_add("phone");
+    assert_eq!(server.request("GET", "/v1/info", Some(&old), None).0, 200);
+    let output = command(&server.data(), &["user", "remove", "phone"]);
+    assert!(output.status.success(), "{output:?}");
+    let file = server.dir.path().join("again.password");
+    std::fs::write(&file, "test-password-added-again\n").unwrap();
+    let output = command(
+        &server.data(),
+        &[
+            "user",
+            "add",
+            "phone",
+            "--password-file",
+            file.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(server.request("GET", "/v1/info", Some(&old), None).0, 401);
+    let new = basic("phone", "test-password-added-again");
+    assert_eq!(server.request("GET", "/v1/info", Some(&new), None).0, 200);
+}

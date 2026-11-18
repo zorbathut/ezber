@@ -1,6 +1,6 @@
 //! Users: who may use the server, each with a password and data of their own, and the check of a request's credentials (HTTP Basic).
 //!
-//! A password is kept only as an argon2id hash (`password_hash`). Hashing is slow on purpose, so a request does not hash: once a user's credentials have been verified, a digest of them is kept in memory for the life of the process, with the user's credential version, which `server.db` raises at every password change; a request whose credentials match the digest at the current version is let through without hashing, and a change or a removal takes effect at the next request. Guessing is slowed by refusing, for a growing while, the credentials of a user with too many failed attempts (`LoginLimits`); credentials already verified keep working, so a device in use is not locked out by someone guessing.
+//! A password is kept only as an argon2id hash (`password_hash`). Hashing is slow on purpose, so a request does not hash: once a user's credentials have been verified, a digest of them is kept in memory for the life of the process, with the stored hash they were verified against; a request whose credentials match the digest while the user's stored hash is still that one is let through without hashing. Every new hash has a new random salt, so a password changed, or a user removed and added again, takes effect at the next request. Guessing is slowed by refusing, for a growing while, the credentials of a user with too many failed attempts (`LoginLimits`); credentials already verified keep working, so a device in use is not locked out by someone guessing.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -16,8 +16,8 @@ use sha2::{Digest, Sha256};
 
 use crate::{ServerError, ServerPaths, random_bytes, server_db, server_open, time_now_ms};
 
-/// Part of `server.db`'s persisted format. `version` is raised at every password change.
-pub(crate) const USER_SCHEMA: &str = "CREATE TABLE user (name TEXT PRIMARY KEY NOT NULL, password_phc TEXT NOT NULL, version INTEGER NOT NULL, created_ms INTEGER NOT NULL) STRICT;";
+/// Part of `server.db`'s persisted format.
+pub(crate) const USER_SCHEMA: &str = "CREATE TABLE user (name TEXT PRIMARY KEY NOT NULL, password_phc TEXT NOT NULL, created_ms INTEGER NOT NULL) STRICT;";
 
 /// argon2id with OWASP's least recommended cost: 19 MiB of memory, 2 passes, 1 lane. About 20 ms on a desktop, run once per device per server start, not per request. The parameters are stored in each hash (PHC form), so raising them later leaves old hashes readable.
 fn argon2() -> Argon2<'static> {
@@ -60,7 +60,7 @@ pub fn user_add(paths: &ServerPaths, name: &str, password: &str) -> Result<(), S
     name_check(name)?;
     let connection = server_open(paths)?;
     let added = connection.execute(
-        "INSERT INTO user (name, password_phc, version, created_ms) VALUES (?1, ?2, 1, ?3) ON CONFLICT (name) DO NOTHING",
+        "INSERT INTO user (name, password_phc, created_ms) VALUES (?1, ?2, ?3) ON CONFLICT (name) DO NOTHING",
         params![name, password_hash(password), time_now_ms()],
     )?;
     if added == 0 {
@@ -76,7 +76,7 @@ pub fn user_password(paths: &ServerPaths, name: &str, password: &str) -> Result<
     name_check(name)?;
     let connection = server_open(paths)?;
     let changed = connection.execute(
-        "UPDATE user SET password_phc = ?2, version = version + 1 WHERE name = ?1",
+        "UPDATE user SET password_phc = ?2 WHERE name = ?1",
         params![name, password_hash(password)],
     )?;
     if changed == 0 {
@@ -133,7 +133,8 @@ pub struct ServerStats {
 
 struct Verified {
     digest: [u8; 32],
-    version: i64,
+    /// The stored hash they were verified against.
+    phc: String,
 }
 
 struct Failures {
@@ -152,12 +153,6 @@ pub(crate) struct Logins {
     /// A hash of no password, verified for a name that has none, so that an unknown name costs what a wrong password does.
     phc_none: String,
     stats: std::sync::Arc<ServerStats>,
-}
-
-/// A user's stored credentials.
-struct Stored {
-    phc: String,
-    version: i64,
 }
 
 impl Logins {
@@ -194,17 +189,12 @@ impl Logins {
         let stored = {
             let paths = paths.clone();
             let name = name.clone();
-            tokio::task::spawn_blocking(move || -> Result<Option<Stored>, ServerError> {
+            tokio::task::spawn_blocking(move || -> Result<Option<String>, ServerError> {
                 Ok(server_db(&paths)?
                     .query_row(
-                        "SELECT password_phc, version FROM user WHERE name = ?1",
+                        "SELECT password_phc FROM user WHERE name = ?1",
                         [&name],
-                        |row| {
-                            Ok(Stored {
-                                phc: row.get(0)?,
-                                version: row.get(1)?,
-                            })
-                        },
+                        |row| row.get(0),
                     )
                     .optional()?)
             })
@@ -216,7 +206,7 @@ impl Logins {
             let verified = self.verified.lock().expect("never poisoned");
             if verified
                 .get(&name)
-                .is_some_and(|known| known.digest == digest && known.version == stored.version)
+                .is_some_and(|known| known.digest == digest && known.phc == *stored)
             {
                 return Ok(Some(name));
             }
@@ -224,9 +214,7 @@ impl Logins {
         if self.refused_now(&name) {
             return Ok(None);
         }
-        let phc = stored
-            .as_ref()
-            .map_or_else(|| self.phc_none.clone(), |stored| stored.phc.clone());
+        let phc = stored.clone().unwrap_or_else(|| self.phc_none.clone());
         self.stats
             .password_verifications
             .fetch_add(1, Ordering::SeqCst);
@@ -239,7 +227,7 @@ impl Logins {
                     name.clone(),
                     Verified {
                         digest,
-                        version: stored.version,
+                        phc: stored,
                     },
                 );
                 self.failures.lock().expect("never poisoned").remove(&name);

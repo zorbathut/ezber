@@ -2,7 +2,7 @@
 //!
 //! The data directory:
 //!
-//! - `server.db` — SQLite: `meta` (the format version) and `user` (each user's name, password hash and credential version; see `user`). Persisted format.
+//! - `server.db` — SQLite: `meta` (the format version) and `user` (each user's name and password hash; see `user`). Persisted format.
 //! - `users/<name>/mailbox.db` — the user's events, numbered in arrival order (`MAILBOX_SCHEMA`). Persisted format.
 //! - `users/<name>/files/<kind>/<name>` — the user's files, each checked against its name before it is put there.
 //! - `tmp/` — files being received, each renamed into place once checked; leftovers are removed when the server starts.
