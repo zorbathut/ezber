@@ -26,7 +26,7 @@ use crate::model_fit_run::{
     ModelFitControl, ModelFitRule, ModelFitRunner, ModelFitRunning, ModelFitWorked, model_fit_loop,
     model_fit_run_caught, model_fit_stored_summary,
 };
-use crate::sync_run::{SyncRemoteOpen, SyncStarter};
+use crate::sync_run::{SyncAllowance, SyncStarter};
 
 /// How many events the app appends between backups of the log, beside the backups at start and at close. **[guess]**: about one study session's worth.
 pub const BACKUP_EVERY_WRITES: u32 = 50;
@@ -169,7 +169,7 @@ fn poisoned() -> ErrorReport {
 }
 
 impl AppState {
-    /// Opens (creating it if the directory is missing or empty) the store in `data_dir` and a session over it. `scripted` marks every review the session writes as driven by a script; `collection_path_default` is what the import field suggests before anything has been imported; `efficiency_runner` builds the efficiency table, None for no builds; `fit_runner` fits the model, by itself when `fit_automatic`; `sync_remote_open` opens the way to the server sync is set up with, None for an app that never syncs.
+    /// Opens (creating it if the directory is missing or empty) the store in `data_dir` and a session over it. `scripted` marks every review the session writes as driven by a script; `collection_path_default` is what the import field suggests before anything has been imported; `efficiency_runner` builds the efficiency table, None for no builds; `fit_runner` fits the model, by itself when `fit_automatic`; `sync` says whether the app syncs, and how it reaches the server.
     #[allow(clippy::too_many_arguments)]
     pub fn open(
         data_dir: &Path,
@@ -181,7 +181,7 @@ impl AppState {
         efficiency_runner: Option<EfficiencyRunner>,
         fit_runner: ModelFitRunner,
         fit_automatic: bool,
-        sync_remote_open: Option<SyncRemoteOpen>,
+        sync: SyncAllowance,
     ) -> Result<AppState, ErrorReport> {
         let store = Store::open(
             data_dir,
@@ -220,7 +220,7 @@ impl AppState {
                 Arc::clone(&session),
                 Arc::clone(&media),
                 paths.clone(),
-                sync_remote_open,
+                sync,
             ),
             efficiency: EfficiencyStarter {
                 session: Arc::clone(&session),

@@ -27,7 +27,7 @@ use crate::app_state::AppSession;
 use crate::commands::panic_text;
 use crate::dto::{
     SyncConfigState, SyncCounts, SyncFailed, SyncFileKind, SyncImportStopped, SyncLast,
-    SyncMediaHere, SyncRoundPhase, SyncState, SyncWarning,
+    SyncMediaHere, SyncOff, SyncRoundPhase, SyncState, SyncWarning,
 };
 
 /// The least time between two sendings started after answers, by the answers' own times: reviews leave the device within this of being made, and a sitting does not keep the network busy. **[guess]**
@@ -36,6 +36,12 @@ pub const SYNC_PUSH_AFTER_ANSWER_MIN_MS: i64 = 30_000;
 /// Opens the way to the server `sync.json` names. The app's (`sync_remote_open_http`) is the HTTP client; a test stands in its own around it.
 pub type SyncRemoteOpen =
     Arc<dyn Fn(&SyncConfig) -> Result<Box<dyn SyncRemote + Send>, SyncError> + Send + Sync>;
+
+/// Whether an app syncs: with the way to the server, or not, and why.
+pub enum SyncAllowance {
+    Allowed(SyncRemoteOpen),
+    Withheld(SyncOff),
+}
 
 pub fn sync_remote_open_http() -> SyncRemoteOpen {
     Arc::new(|config| {
@@ -143,8 +149,7 @@ pub struct SyncStarter {
     media: Arc<RwLock<MediaResolver>>,
     paths: StorePaths,
     control: Arc<Mutex<SyncControl>>,
-    /// None for an app that never syncs, as while self-driving any script but `sync`.
-    remote_open: Option<SyncRemoteOpen>,
+    allowance: Arc<SyncAllowance>,
     /// The threads started, for `join`.
     workers: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
@@ -154,14 +159,14 @@ impl SyncStarter {
         session: Arc<Mutex<AppSession>>,
         media: Arc<RwLock<MediaResolver>>,
         paths: StorePaths,
-        remote_open: Option<SyncRemoteOpen>,
+        allowance: SyncAllowance,
     ) -> SyncStarter {
         SyncStarter {
             session,
             media,
             paths,
             control: Arc::new(Mutex::new(SyncControl::default())),
-            remote_open,
+            allowance: Arc::new(allowance),
             workers: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -175,9 +180,16 @@ impl SyncStarter {
         sync_config_path(&self.paths).exists()
     }
 
-    /// Whether this app syncs: sync is set up, and the app was opened to sync.
+    /// Whether this app syncs: sync is set up, and the app is allowed to.
     pub fn active(&self) -> bool {
-        self.remote_open.is_some() && self.configured()
+        matches!(*self.allowance, SyncAllowance::Allowed(_)) && self.configured()
+    }
+
+    fn off(&self) -> Option<SyncOff> {
+        match &*self.allowance {
+            SyncAllowance::Allowed(_) => None,
+            SyncAllowance::Withheld(off) => Some(*off),
+        }
     }
 
     /// Where syncing stands, for Home. Takes no lock of the session's, so that it answers while the store cannot.
@@ -200,6 +212,7 @@ impl SyncStarter {
         let control = self.control();
         SyncState {
             config,
+            off: self.off(),
             round: control.round,
             round_since_ms: control.round_since_ms,
             pushing: control.pushing,
@@ -370,9 +383,11 @@ impl SyncStarter {
 
     fn remote(&self) -> Result<RemoteBoxed, SyncError> {
         let config = sync_config_read(&self.paths)?;
-        let remote_open = self.remote_open.as_ref().ok_or_else(|| SyncError::Config {
-            detail: "this app does not sync".to_string(),
-        })?;
+        let SyncAllowance::Allowed(remote_open) = &*self.allowance else {
+            return Err(SyncError::Config {
+                detail: "this app does not sync".to_string(),
+            });
+        };
         Ok(RemoteBoxed(remote_open(&config)?))
     }
 

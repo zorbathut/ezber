@@ -25,10 +25,16 @@ use crate::app_state::{AppStartup, AppState, BACKUP_EVERY_WRITES};
 #[cfg(not(target_os = "android"))]
 use crate::data_dir::{DataDirEnv, data_dir_current};
 use crate::dto::ErrorReport;
+#[cfg(any(not(target_os = "android"), test))]
+use crate::dto::SyncOff;
 use crate::efficiency_build::efficiency_runner_default;
 use crate::media_scheme::{MEDIA_SCHEME, media_respond};
 use crate::model_fit_run::model_fit_runner_default;
-use crate::sync_run::sync_remote_open_http;
+use crate::sync_run::{SyncAllowance, sync_remote_open_http};
+#[cfg(not(target_os = "android"))]
+use ezber_core::store::StorePaths;
+#[cfg(not(target_os = "android"))]
+use ezber_sync::config::sync_config_path;
 
 struct ClockSystem;
 
@@ -80,19 +86,51 @@ fn fits_automatic_on(selfdrive: Option<&str>) -> bool {
     selfdrive.is_none_or(|script| script.split(':').next() == Some("autofit"))
 }
 
-/// Whether the app syncs: always, but while self-driving a script other than `sync`, so that a script run on a copy of a store set up to sync never reaches its server.
-fn syncs_on(selfdrive: Option<&str>) -> bool {
-    selfdrive.is_none_or(|script| script.split(':').next() == Some("sync"))
+/// The variable that lets a development build sync for one run.
+pub const SYNC_ALLOW_ENV: &str = "EZBER_SYNC_ALLOW";
+
+/// Why a desktop app does not sync, if it does not. A copy of a store set up to sync carries its settings and its device id, and would sync as the original, sending whatever the copy holds into the real log; a development build's data directory is often such a copy, so it syncs only when `allow` (`EZBER_SYNC_ALLOW`) is `1`. Self-driving, only the `sync` script syncs, and only on a store not set up to sync when the app opened (`set_up_at_open`), as it sets sync up itself. A release build always syncs.
+#[cfg(any(not(target_os = "android"), test))]
+fn sync_withheld(
+    debug: bool,
+    allow: Option<&std::ffi::OsStr>,
+    selfdrive: Option<&str>,
+    set_up_at_open: bool,
+) -> Option<SyncOff> {
+    if debug && allow != Some(std::ffi::OsStr::new("1")) {
+        return Some(SyncOff::DevelopmentBuild);
+    }
+    match selfdrive {
+        None => None,
+        Some(script) if script.split(':').next() != Some("sync") => Some(SyncOff::SelfdriveScript),
+        Some(_) if set_up_at_open => Some(SyncOff::SelfdriveStoreSetUp),
+        Some(_) => None,
+    }
 }
 
 #[cfg(not(target_os = "android"))]
 fn app_open(selfdrive: Option<&str>) -> Result<AppState, ErrorReport> {
     let env = DataDirEnv::current();
     let dir = data_dir_current(&env)?;
+    // Read before the store opens, and so before any round can start.
+    let set_up_at_open = sync_config_path(&StorePaths::new(&dir)).exists();
+    let sync = match sync_withheld(
+        cfg!(debug_assertions),
+        std::env::var_os(SYNC_ALLOW_ENV).as_deref(),
+        selfdrive,
+        set_up_at_open,
+    ) {
+        None => SyncAllowance::Allowed(sync_remote_open_http()),
+        Some(off) => {
+            eprintln!("ezber: this app does not sync: {off:?}");
+            SyncAllowance::Withheld(off)
+        }
+    };
     app_open_in(
         &dir,
         collection_path_default(&env, selfdrive.is_some()),
         selfdrive,
+        sync,
     )
 }
 
@@ -101,6 +139,7 @@ fn app_open_in(
     dir: &Path,
     collection_path: Option<String>,
     selfdrive: Option<&str>,
+    sync: SyncAllowance,
 ) -> Result<AppState, ErrorReport> {
     let mut state = AppState::open(
         dir,
@@ -112,7 +151,7 @@ fn app_open_in(
         efficiency_builds_on(selfdrive).then(efficiency_runner_default),
         model_fit_runner_default(),
         fits_automatic_on(selfdrive),
-        syncs_on(selfdrive).then(sync_remote_open_http),
+        sync,
     )?;
     state.info_mut().selfdrive = selfdrive.map(str::to_string);
     Ok(state)
@@ -264,7 +303,15 @@ pub fn run_android() {
             if let Ok(dir) = &dir {
                 eprintln!("ezber: the store is in {}", dir.display());
             }
-            let startup = AppStartup::new(dir.and_then(|dir| app_open_in(&dir, None, None)));
+            let startup = AppStartup::new(dir.and_then(|dir| {
+                app_open_in(
+                    &dir,
+                    None,
+                    None,
+                    // The phone's store is its own, in the app's private directory, never a copy: the debug build syncs.
+                    SyncAllowance::Allowed(sync_remote_open_http()),
+                )
+            }));
             startup_kick(&startup);
             app.manage(startup);
             Ok(())
@@ -314,11 +361,39 @@ mod tests {
     }
 
     #[test]
-    fn a_self_driving_app_syncs_only_for_the_sync_script() {
-        assert!(syncs_on(None));
-        assert!(syncs_on(Some("sync:port=8470")));
-        assert!(!syncs_on(Some("stage4")));
-        assert!(!syncs_on(Some("home")));
+    fn a_development_build_syncs_only_when_allowed_and_a_self_drive_only_for_the_sync_script_on_a_store_not_set_up()
+     {
+        let allow = Some(std::ffi::OsStr::new("1"));
+        assert_eq!(
+            sync_withheld(false, None, None, true),
+            None,
+            "a release build syncs"
+        );
+        assert_eq!(
+            sync_withheld(true, None, None, true),
+            Some(SyncOff::DevelopmentBuild)
+        );
+        assert_eq!(
+            sync_withheld(true, Some(std::ffi::OsStr::new("yes")), None, true),
+            Some(SyncOff::DevelopmentBuild)
+        );
+        assert_eq!(sync_withheld(true, allow, None, true), None);
+        assert_eq!(
+            sync_withheld(true, None, Some("sync:port=8470"), false),
+            Some(SyncOff::DevelopmentBuild)
+        );
+        assert_eq!(
+            sync_withheld(true, allow, Some("sync:port=8470"), false),
+            None
+        );
+        assert_eq!(
+            sync_withheld(true, allow, Some("sync:port=8470"), true),
+            Some(SyncOff::SelfdriveStoreSetUp)
+        );
+        assert_eq!(
+            sync_withheld(true, allow, Some("stage4"), false),
+            Some(SyncOff::SelfdriveScript)
+        );
     }
 
     #[test]

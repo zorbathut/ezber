@@ -11,11 +11,11 @@ use ezber_app::commands;
 use ezber_app::dto::{
     DeckHandoverRequest, ErrorKind, ErrorReport, ImportRunRequest, ModelFitRun, RevealButton,
     ReviewGradeRequest, ReviewNext, ReviewRevealRequest, ReviewShownRequest, SyncConfigState,
-    SyncLast, SyncRoundPhase, SyncSetupRequest, SyncState,
+    SyncLast, SyncOff, SyncRoundPhase, SyncSetupRequest, SyncState,
 };
 use ezber_app::media_scheme::{MEDIA_BASE_URL, media_respond};
 use ezber_app::model_fit_run::ModelFitRunner;
-use ezber_app::sync_run::{SYNC_PUSH_AFTER_ANSWER_MIN_MS, SyncRemoteOpen};
+use ezber_app::sync_run::{SYNC_PUSH_AFTER_ANSWER_MIN_MS, SyncAllowance, SyncRemoteOpen};
 use ezber_core::event_ledger::events_fold_order;
 use ezber_core::store_event::EventWire;
 use ezber_core::store_file::FileKind;
@@ -178,7 +178,7 @@ fn state_open_in(
             None,
             fit,
             fit_automatic,
-            Some(remote_open),
+            SyncAllowance::Allowed(remote_open),
         )
         .expect("the app state opens"),
     )
@@ -820,4 +820,50 @@ fn a_round_under_way_when_the_server_is_forgotten_records_nothing() {
     state.sync().join();
     let after = commands::sync_state(&state).unwrap();
     assert_eq!((after.config, after.last), (SyncConfigState::None, None));
+}
+
+#[test]
+fn an_app_whose_sync_is_withheld_reaches_no_server_though_its_store_is_set_up() {
+    let scene = SessionScene::with_fixture(&AnkiFixture::review_deck_wide(20));
+    let base = server_start(&scene.scene.root.path().join("server"));
+    // A copy of a store set up to sync, opened by a development build not allowed to sync.
+    let state = Arc::new(
+        AppState::open(
+            &scene.scene.data,
+            Box::new(scene.clock.clone()),
+            Box::new(RandomFake::new(11)),
+            false,
+            BACKUP_EVERY_WRITES,
+            None,
+            None,
+            fit_runner_unused(),
+            false,
+            SyncAllowance::Withheld(SyncOff::DevelopmentBuild),
+        )
+        .unwrap(),
+    );
+    ready(&state, &scene);
+    ezber_sync::config::sync_config_write(
+        state.paths(),
+        &SyncConfig::new(&base, USER, PASSWORD).unwrap(),
+    )
+    .unwrap();
+    commands::sync_now(&state).unwrap();
+    commands::sync_push(&state).unwrap();
+    review_one(&state);
+    state.sync().round_start();
+    state.sync().join();
+    let shown = commands::sync_state(&state).unwrap();
+    assert_eq!(shown.off, Some(SyncOff::DevelopmentBuild));
+    assert!(matches!(shown.config, SyncConfigState::SetUp { .. }));
+    assert_eq!(
+        (shown.round, shown.pushing, shown.last),
+        (None, false, None)
+    );
+    let mut server = HttpRemote::new(&base, USER, PASSWORD).unwrap();
+    assert_eq!(
+        server.info().unwrap().through,
+        0,
+        "the server holds nothing"
+    );
 }

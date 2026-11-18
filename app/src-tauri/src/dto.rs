@@ -1338,6 +1338,9 @@ impl std::fmt::Debug for SyncSetupRequest {
 #[ts(optional_fields)]
 pub struct SyncState {
     pub config: SyncConfigState,
+    /// Why this app does not sync, set up or not; absent when it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off: Option<SyncOff>,
     /// The round under way, and how far it is; absent when none is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round: Option<SyncRoundPhase>,
@@ -1382,6 +1385,15 @@ pub enum SyncConfigState {
     Unusable {
         message: String,
     },
+}
+
+/// Why an app does not sync. `development-build`: a development build syncs only when `EZBER_SYNC_ALLOW=1` allows it for the run, as its data directory is often a copy of a store set up to sync, with that store's settings and device id; `selfdrive-script`: a self-drive script other than `sync`; `selfdrive-store-set-up`: the `sync` script on a store already set up to sync, where it sets sync up itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum SyncOff {
+    DevelopmentBuild,
+    SelfdriveScript,
+    SelfdriveStoreSetUp,
 }
 
 /// How far the round under way is: exchanging events, or fetching the media the cards reference once the events are in.

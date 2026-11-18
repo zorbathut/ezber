@@ -41,7 +41,8 @@ for _ in $(seq 100); do
 done
 curl -sf -K "$work/curl.conf" "http://127.0.0.1:$port/v1/info" >/dev/null || fail "the server did not come up"
 
-EZBER_DATA_DIR="$work/store" EZBER_SELFDRIVE="sync:port=$port" EZBER_SELFDRIVE_SHOTS="$shots" WEBKIT_DISABLE_COMPOSITING_MODE=1 \
+# A development build syncs only when allowed for the run; the store is fresh, as the script refuses one already set up to sync.
+EZBER_SYNC_ALLOW=1 EZBER_DATA_DIR="$work/store" EZBER_SELFDRIVE="sync:port=$port" EZBER_SELFDRIVE_SHOTS="$shots" WEBKIT_DISABLE_COMPOSITING_MODE=1 \
     xvfb-run -a -n 120 "$app" >"$shots/app.log" 2>&1 &
 app_pid=$!
 

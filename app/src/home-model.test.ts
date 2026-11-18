@@ -58,6 +58,7 @@ import {
   settingsTexts,
   shellQuote,
   syncLastText,
+  syncOffText,
   syncRunning,
   syncSetUpText,
   syncWarningLines,
@@ -804,6 +805,15 @@ describe("Home's Sync block", () => {
     expect(text).toContain("owner");
     const unusable = syncSetUpText(syncStateFixture({ config: { kind: "unusable", message: "test-unusable" } }));
     expect(unusable).toContain("test-unusable");
+  });
+
+  it("says why sync is off, differently for each reason, and nothing when it is on", () => {
+    expect(syncOffText(syncStateFixture())).toBeUndefined();
+    const texts = (["development-build", "selfdrive-script", "selfdrive-store-set-up"] as const).map((off) => syncOffText(syncStateFixture({ off })));
+    for (const text of texts) {
+      expect(text).toBeTruthy();
+    }
+    expect(new Set(texts).size).toBe(texts.length);
   });
 
   it("reads differently for each way a round stands or ended", () => {

@@ -697,6 +697,11 @@ import_stopped?: SyncImportStopped, };
 export type SyncMediaHere = { here: number, wanted: number, };
 
 /**
+ * Why an app does not sync. `development-build`: a development build syncs only when `EZBER_SYNC_ALLOW=1` allows it for the run, as its data directory is often a copy of a store set up to sync, with that store's settings and device id; `selfdrive-script`: a self-drive script other than `sync`; `selfdrive-store-set-up`: the `sync` script on a store already set up to sync, where it sets sync up itself.
+ */
+export type SyncOff = "development-build" | "selfdrive-script" | "selfdrive-store-set-up";
+
+/**
  * How far the round under way is: exchanging events, or fetching the media the cards reference once the events are in.
  */
 export type SyncRoundPhase = "exchanging" | "media";
@@ -710,6 +715,10 @@ export type SyncSetupRequest = { server_url: string, user: string, password: str
  * Where this device's sync stands: its settings (never the password), what is under way, and what the last round did. Not part of `Status`, which can fail on a broken store while sync is the way to repair it.
  */
 export type SyncState = { config: SyncConfigState, 
+/**
+ * Why this app does not sync, set up or not; absent when it does.
+ */
+off?: SyncOff, 
 /**
  * The round under way, and how far it is; absent when none is.
  */

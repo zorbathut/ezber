@@ -64,7 +64,7 @@ fn state_open(
         efficiency,
         fit,
         automatic,
-        Some(ezber_app::sync_run::sync_remote_open_http()),
+        ezber_app::sync_run::SyncAllowance::Allowed(ezber_app::sync_run::sync_remote_open_http()),
     )
     .expect("the app state opens")
 }

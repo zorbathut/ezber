@@ -1070,6 +1070,22 @@ function syncCountsText(counts: { sent: number; received: number; files_up: numb
   return `sent ${counts.sent}, received ${counts.received}${files.length > 0 ? `, ${files.join(", ")}` : ""}`;
 }
 
+/** Why this app does not sync, in a line; undefined when it does. */
+export function syncOffText(state: SyncState): string | undefined {
+  switch (state.off) {
+    case undefined:
+      return undefined;
+    case "development-build":
+      return "Sync is off in this development build: its data is often a copy of a store set up to sync, which would sync as the original. Start it with EZBER_SYNC_ALLOW=1 to sync.";
+    case "selfdrive-script":
+      return "Sync is off while self-driving a script other than sync.";
+    case "selfdrive-store-set-up":
+      return "Sync is off: the sync self-drive script runs only on a store not yet set up to sync.";
+    default:
+      return unreachable(state.off);
+  }
+}
+
 /** The server and user sync is set up with, in a line; undefined when it is not set up. */
 export function syncSetUpText(state: SyncState): string | undefined {
   switch (state.config.kind) {

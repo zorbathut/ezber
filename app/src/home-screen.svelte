@@ -29,6 +29,7 @@ import {
   settingsTexts,
   shellQuote,
   syncLastText,
+  syncOffText,
   syncSetUpText,
   syncWarningLines,
   timeLocalText,
@@ -180,6 +181,7 @@ function count(value: number | undefined): string {
 
   <section data-sync={sync === undefined ? "unknown" : sync.config.kind}>
     <h2>Sync</h2>
+    {#if sync !== undefined && sync.off !== undefined}<p data-sync-off={sync.off}>{syncOffText(sync)}</p>{/if}
     {#if sync === undefined}
       <p class="muted">Loading…</p>
     {:else if sync.config.kind === "none"}
