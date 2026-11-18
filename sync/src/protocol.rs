@@ -1,5 +1,6 @@
-//! What the client and the server send each other: JSON under `/v1` (records, keys and blobs sealed on the device, `crypt`), and HTTP Basic on every request: the user's name and a secret, which is `auth` in lowercase hexadecimal (`crypt::PasswordKeys::auth_text`) for an account set up, or the setup code (`protocol_setup_code_canonical`) for the one request that sets an account up. The server keeps only each secret's hash (`protocol_secret_hash`). Binary values in JSON are standard base64 with padding.
+//! What the client and the server send each other: JSON under `/v1` (records, keys and blobs sealed on the device, `crypt`), and HTTP Basic on every request but `GET /v1/salt`: the user's name and a secret, which is `auth` in lowercase hexadecimal (`crypt::PasswordKeys::auth_text`) for an account set up, or the setup code (`protocol_setup_code_canonical`) for the one request that sets an account up. The server keeps only each secret's hash (`protocol_secret_hash`). Binary values in JSON are standard base64 with padding.
 //!
+//! - `GET /v1/salt?user=NAME`, without credentials → `ProtocolSalt`: the salt a device stretches the password with before it can sign in.
 //! - `PUT /v1/account` with `ProtocolAccountSetup`, under the setup code: sets the account up, once (204); 409 when another request set it up first, 401 when the code is not the account's (wrong, or used already).
 //! - `GET /v1/account` → `ProtocolAccount`: the account's key, wrapped, for a device signing in.
 //! - `POST /v1/password` with `ProtocolPasswordChange`: the new password's `auth` hash and the key wrapped anew (204); 409 when the account changed since the request's credentials were checked, or the key is not the account's.
@@ -93,6 +94,16 @@ pub struct ProtocolAccountSetup {
     pub wrapped_mk: String,
     /// The account's key-check value, hexadecimal.
     pub key_check: String,
+    /// The account salt the password was stretched with (`crypt::AccountSalt`), hexadecimal.
+    pub account_salt: String,
+}
+
+/// The account salt of a user (`GET /v1/salt?user=NAME`, asked before signing in, so without credentials): the account's, or a stable stand-in when the name has no account set up (`crypt::salt_fake`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProtocolSalt {
+    /// Hexadecimal.
+    pub account_salt: String,
 }
 
 /// What a device signing in is given.
@@ -114,6 +125,8 @@ pub struct ProtocolPasswordChange {
     pub wrapped_mk: String,
     /// The key-check value of the key wrapped, hexadecimal: the server refuses a change whose key is not the account's (409), as a device still holding the key of an account since set up again would otherwise wrap its old key over the account's.
     pub key_check: String,
+    /// The new account salt the new password was stretched with, hexadecimal.
+    pub account_salt: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

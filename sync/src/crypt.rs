@@ -1,6 +1,6 @@
 //! Device-side encryption: the server keeps only what this module seals, and never sees a password, a key or a plaintext. Pure functions; the keys live in memory in `Zeroizing`.
 //!
-//! - **From the password** (`password_keys`): `salt = SHA-256("ezber-salt-v1" ‖ user)`; `stretched = argon2id(password, salt)` at this format's fixed cost (`CRYPT_ARGON2_*`), 64 bytes; `auth = HMAC-SHA-256(stretched, "ezber-auth")`, the secret a device signs in with; `kek = HMAC-SHA-256(stretched, "ezber-kek")`, the key that seals the account's key.
+//! - **From the password** (`password_keys`): `salt = SHA-256("ezber-salt-v2" ‖ user ‖ 0 ‖ account salt)`, the account salt 16 random bytes drawn when the account is set up or its password changed (`AccountSalt`); `stretched = argon2id(password, salt)` at this format's fixed cost (`CRYPT_ARGON2_*`), 64 bytes; `auth = HMAC-SHA-256(stretched, "ezber-auth")`, the secret a device signs in with; `kek = HMAC-SHA-256(stretched, "ezber-kek")`, the key that seals the account's key.
 //! - **The account's key** (`MasterKey`): 32 random bytes made by the device that sets the account up, kept on the server only sealed under `kek` (`MasterKey::wrap`). Every other key is `HMAC-SHA-256(MK, label)` (`AccountKeys`): one for records, one that names files' links, one for snapshots and manifests, and a key-check value by which a device tells whether its key is the account's.
 //! - **Records** (`record_seal`): events and links, padded to a multiple of `CRYPT_RECORD_BLOCK` and sealed with XChaCha20-Poly1305 under the record key with a random nonce, bound to their id by the associated data.
 //! - **Files** (`blob_seal`): sealed under a key made from the file itself (`blob_key_media`, `blob_key_personal`) with a fixed nonce, and named by a hash of what was sealed (`blob_id`), so that the server checks every upload against its name without reading it.
@@ -109,17 +109,43 @@ fn open_random_nonce(
         .map_err(|_| CryptRefused)
 }
 
-/// The salt of a user's password: from the name alone, so that a device needs nothing from the server to stretch it, and two users' alike passwords stretch apart.
-pub fn password_salt(user: &str) -> [u8; 32] {
+/// The length of an account's salt (`account_salt_random`).
+pub const CRYPT_ACCOUNT_SALT_LEN: usize = 16;
+
+/// An account's salt: random, drawn by the device that sets the account up and anew by each password change, and kept by the server in clear for devices signing in. It makes `auth` and the key that wraps the account's key differ between two accounts of the same name and password (on two servers, or one account before and after it is set up again), and stops a dictionary made ahead for a common name.
+pub type AccountSalt = [u8; CRYPT_ACCOUNT_SALT_LEN];
+
+/// A new account salt.
+pub fn account_salt_random() -> AccountSalt {
+    let mut salt = [0u8; CRYPT_ACCOUNT_SALT_LEN];
+    random_fill(&mut salt);
+    salt
+}
+
+/// The salt a server gives for a name it holds no account set up of (unknown, or waiting for its first device): made from a secret of the server's and the name, so that it is the same at every asking and shaped as a real one, and the answer tells neither whether the name exists nor whether its account is set up.
+pub fn salt_fake(server_secret: &[u8], user: &str) -> AccountSalt {
+    hmac_sha256(server_secret, &[b"ezber-salt-fake", user.as_bytes()])[..CRYPT_ACCOUNT_SALT_LEN]
+        .try_into()
+        .expect("16 of 32 bytes")
+}
+
+/// The salt argon2id stretches a user's password with: the user's name and the account's salt, so that another user's salt, or another account's, is no use.
+pub fn password_salt(user: &str, account_salt: &AccountSalt) -> [u8; 32] {
     Sha256::new()
-        .chain_update(b"ezber-salt-v1")
+        .chain_update(b"ezber-salt-v2")
         .chain_update(user.as_bytes())
+        .chain_update([0])
+        .chain_update(account_salt)
         .finalize()
         .into()
 }
 
 /// The password stretched by argon2id at this format's cost (`CRYPT_ARGON2_*`), 64 bytes. Slow on purpose: about a second on a phone.
-pub fn password_stretch(user: &str, password: &str) -> Zeroizing<[u8; 64]> {
+pub fn password_stretch(
+    user: &str,
+    account_salt: &AccountSalt,
+    password: &str,
+) -> Zeroizing<[u8; 64]> {
     let params = argon2::Params::new(
         CRYPT_ARGON2_MEMORY_KIB,
         CRYPT_ARGON2_PASSES,
@@ -130,7 +156,11 @@ pub fn password_stretch(user: &str, password: &str) -> Zeroizing<[u8; 64]> {
     let argon2 = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
     let mut stretched = Zeroizing::new([0u8; 64]);
     argon2
-        .hash_password_into(password.as_bytes(), &password_salt(user), &mut *stretched)
+        .hash_password_into(
+            password.as_bytes(),
+            &password_salt(user, account_salt),
+            &mut *stretched,
+        )
         .expect("argon2id with valid parameters and a salt of 32 bytes cannot fail");
     stretched
 }
@@ -159,8 +189,8 @@ impl PasswordKeys {
 }
 
 /// The user's password stretched and split (`password_stretch`, `PasswordKeys::of_stretched`).
-pub fn password_keys(user: &str, password: &str) -> PasswordKeys {
-    PasswordKeys::of_stretched(&password_stretch(user, password))
+pub fn password_keys(user: &str, account_salt: &AccountSalt, password: &str) -> PasswordKeys {
+    PasswordKeys::of_stretched(&password_stretch(user, account_salt, password))
 }
 
 /// The account's key, from which every key that seals the account's data is made (`AccountKeys`).
@@ -182,18 +212,37 @@ impl MasterKey {
         &self.0
     }
 
-    fn wrap_associated(user: &str) -> Vec<u8> {
-        [b"ezber-mk-v1".as_slice(), user.as_bytes()].concat()
+    fn wrap_associated(user: &str, account_salt: &AccountSalt) -> Vec<u8> {
+        [
+            b"ezber-mk-v2".as_slice(),
+            user.as_bytes(),
+            b"\0",
+            account_salt,
+        ]
+        .concat()
     }
 
-    /// The key sealed under `kek`, for the user `user`, as the server keeps it: `nonce ‖ ciphertext ‖ tag`.
-    pub fn wrap(&self, kek: &[u8; 32], user: &str) -> Vec<u8> {
-        seal_random_nonce(kek, &MasterKey::wrap_associated(user), &*self.0)
+    /// The key sealed under `kek`, for the user `user` under the account salt `account_salt`, as the server keeps it: `nonce ‖ ciphertext ‖ tag`.
+    pub fn wrap(&self, kek: &[u8; 32], user: &str, account_salt: &AccountSalt) -> Vec<u8> {
+        seal_random_nonce(
+            kek,
+            &MasterKey::wrap_associated(user, account_salt),
+            &*self.0,
+        )
     }
 
-    /// The key `wrap` sealed; refused when `kek` is not the one it was sealed under (another password), the user is another, or the bytes were altered.
-    pub fn unwrap(kek: &[u8; 32], user: &str, wrapped: &[u8]) -> Result<MasterKey, CryptRefused> {
-        let opened = open_random_nonce(kek, &MasterKey::wrap_associated(user), wrapped)?;
+    /// The key `wrap` sealed; refused when `kek` is not the one it was sealed under (another password), the user or the account salt is another (a key wrapped before the account was set up again, handed out with today's salt), or the bytes were altered.
+    pub fn unwrap(
+        kek: &[u8; 32],
+        user: &str,
+        account_salt: &AccountSalt,
+        wrapped: &[u8],
+    ) -> Result<MasterKey, CryptRefused> {
+        let opened = open_random_nonce(
+            kek,
+            &MasterKey::wrap_associated(user, account_salt),
+            wrapped,
+        )?;
         let bytes: [u8; 32] = opened.as_slice().try_into().map_err(|_| CryptRefused)?;
         Ok(MasterKey::from_bytes(bytes))
     }
@@ -334,63 +383,88 @@ mod tests {
 
     const USER: &str = "test-user";
     const PASSWORD: &str = "correct horse battery";
-    const KEK: &str = "d237eb22c92c1078a36256126799690c4b95e9004e640c13f39f9b65db17d8bd";
+    const KEK: &str = "5cea831421b80a0ed706155da5e164f3f774937de7ce9420cb39476d5784d68b";
+    const ACCOUNT_SALT: [u8; 16] = [
+        0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xab, 0xac, 0xad, 0xae,
+        0xaf,
+    ];
     const MK: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
-    const MK_WRAPPED: &str = "6465666768696a6b6c6d6e6f707172737475767778797a7b767a552aad23cd51d34f323dce29446452204ac34aa452feb77eedadb16f4e055df4e48c4ecbcc599b5e3342f3455505";
+    const MK_WRAPPED: &str = "6465666768696a6b6c6d6e6f707172737475767778797a7b8c0906a8c58011b63ffae6a0e68dad43ded40a8313124cad406a40ab3c39ec31b882115e93dc7ad175809782f33c3542";
     const EVENT_RECORD: &str = "c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf90b651e29e947e5fe2eca5d4f079f00a66eb4a05c84e2568c7ccca597824804e23684fdd952d765108bd89613911e021afbadd1da400d604b345730cd4b86cda9f5ece7d641252b1f5ca4a98fefcc959643de87edd4811d04acbaeb0af848ad94491990ef6fac6796b4e018e033f52fe8c65f2985214ca82a5b584f0a75ee9569cf272fece617b1ac036f87af2ede55dacf6dfacc56cd0d14704d8d4106f4110d0e5073ead424b54caa38859de369fe28b8d3228f60e24f6d7ccc3df963a652ccd10319dcbf808a2fc577afca66e5729a538eb27177ebeb80f8eb98f69b2ab8bfabd70232ee362a29fdc30fb59cfec6ba431b7500d92a5f0c0cebcfcc8b2ca60eaf79a224758cd74753b934264d73958";
 
     #[test]
     fn the_password_is_stretched_and_split_as_the_vectors_say() {
         assert_eq!(
-            hex::encode(password_salt(USER)),
-            "7a9f0929dd61dfdece654408a23ea50c096b6e45d7c9d05ac04358b40edaf30e"
+            hex::encode(password_salt(USER, &ACCOUNT_SALT)),
+            "e4bfb33082baf14dc8c9dc0aa87cefb3d1ab32a03078bfc95c4b07129bd51be1"
         );
-        let stretched = password_stretch(USER, PASSWORD);
+        let stretched = password_stretch(USER, &ACCOUNT_SALT, PASSWORD);
         assert_eq!(
             hex::encode(*stretched),
-            "d4a468798723d84042dc1198afb4d1eca139a6e207f4d24942752ee4911820cbbb124499863994ab2ab19a5b8e3088fb4e315c5a7d92528714aa7d53c0ea848d"
+            "a52080e7b785482e30bf4a1785d56daa969c68c0d6cb7c6a86174a15b8396180f64256e07ed631374b027285b7094caa2c20a59882d11323e94a4b3d1334b78d"
         );
         let keys = PasswordKeys::of_stretched(&stretched);
         assert_eq!(
             *keys.auth_text(),
-            "4c3f2aa82e8fac435ba88d61db0a4a4a407e8da0333a838e51b2dfb13dbf85e0"
+            "1bcc4619563089d3598412ed2580d5fd01cef3ccfbacab57d9103bdd3f9ff5fa"
         );
         assert_eq!(hex::encode(*keys.kek), KEK);
-        // Another user with the same password gets other keys.
-        assert_ne!(*password_keys("test-other", PASSWORD).auth, *keys.auth);
+        // Another user with the same password and salt, or the same user under another account salt (a reset, another server), gets other keys.
+        assert_ne!(
+            *password_keys("test-other", &ACCOUNT_SALT, PASSWORD).auth,
+            *keys.auth
+        );
+        assert_ne!(*password_keys(USER, &[0; 16], PASSWORD).auth, *keys.auth);
     }
 
     #[test]
     fn the_account_key_opens_only_with_its_password_and_user_and_unaltered() {
-        let opened = MasterKey::unwrap(&key(KEK), USER, &h(MK_WRAPPED)).unwrap();
+        let opened = MasterKey::unwrap(&key(KEK), USER, &ACCOUNT_SALT, &h(MK_WRAPPED)).unwrap();
         assert_eq!(hex::encode(opened.bytes()), MK);
         let mut other_kek = key(KEK);
         other_kek[0] ^= 1;
         assert!(
-            MasterKey::unwrap(&other_kek, USER, &h(MK_WRAPPED)).is_err(),
+            MasterKey::unwrap(&other_kek, USER, &ACCOUNT_SALT, &h(MK_WRAPPED)).is_err(),
             "another password"
         );
         assert!(
-            MasterKey::unwrap(&key(KEK), "test-other", &h(MK_WRAPPED)).is_err(),
+            MasterKey::unwrap(&key(KEK), "test-other", &ACCOUNT_SALT, &h(MK_WRAPPED)).is_err(),
             "another user"
+        );
+        assert!(
+            MasterKey::unwrap(&key(KEK), USER, &[0; 16], &h(MK_WRAPPED)).is_err(),
+            "another account salt: an account set up again"
         );
         let wrapped = h(MK_WRAPPED);
         for at in [0, 23, 24, 55, wrapped.len() - 1] {
             let mut tampered = wrapped.clone();
             tampered[at] ^= 1;
             assert!(
-                MasterKey::unwrap(&key(KEK), USER, &tampered).is_err(),
+                MasterKey::unwrap(&key(KEK), USER, &ACCOUNT_SALT, &tampered).is_err(),
                 "byte {at} altered"
             );
         }
-        assert!(MasterKey::unwrap(&key(KEK), USER, &wrapped[..wrapped.len() - 1]).is_err());
-        assert!(MasterKey::unwrap(&key(KEK), USER, &[]).is_err());
+        assert!(
+            MasterKey::unwrap(
+                &key(KEK),
+                USER,
+                &ACCOUNT_SALT,
+                &wrapped[..wrapped.len() - 1]
+            )
+            .is_err()
+        );
+        assert!(MasterKey::unwrap(&key(KEK), USER, &ACCOUNT_SALT, &[]).is_err());
         // Wrapped here, it opens again, under a nonce of its own each time.
         let mk = MasterKey::random();
-        let (one, two) = (mk.wrap(&key(KEK), USER), mk.wrap(&key(KEK), USER));
+        let (one, two) = (
+            mk.wrap(&key(KEK), USER, &ACCOUNT_SALT),
+            mk.wrap(&key(KEK), USER, &ACCOUNT_SALT),
+        );
         assert_ne!(one, two);
         assert_eq!(
-            MasterKey::unwrap(&key(KEK), USER, &two).unwrap().bytes(),
+            MasterKey::unwrap(&key(KEK), USER, &ACCOUNT_SALT, &two)
+                .unwrap()
+                .bytes(),
             mk.bytes()
         );
     }
@@ -579,6 +653,19 @@ mod tests {
             blob_id(&sealed),
             "another user's blob"
         );
+    }
+
+    #[test]
+    fn an_unknown_name_s_salt_is_stable_and_shaped_as_a_real_one() {
+        let secret: [u8; 32] = std::array::from_fn(|i| i as u8);
+        assert_eq!(
+            hex::encode(salt_fake(&secret, USER)),
+            "a74f47608b27b125d5e440c0f058335e"
+        );
+        assert_eq!(salt_fake(&secret, USER), salt_fake(&secret, USER));
+        assert_ne!(salt_fake(&secret, USER), salt_fake(&secret, "test-other"));
+        assert_eq!(salt_fake(&secret, USER).len(), account_salt_random().len());
+        assert_ne!(account_salt_random(), account_salt_random());
     }
 
     #[test]

@@ -189,12 +189,14 @@ fn two_devices_racing_to_set_up_the_account_end_with_its_one_key() {
 fn a_setup_whose_answer_was_lost_is_found_done_by_the_retry() {
     let server = Server::start();
     let code = server.user_add("owner");
-    let keys = password_keys("owner", PASSWORD);
+    let account_salt = [0x5a; 16];
+    let keys = password_keys("owner", &account_salt, PASSWORD);
     let master = MasterKey::random();
     let setup = ProtocolAccountSetup {
         auth_hash: protocol_secret_hash(&keys.auth_text()),
-        wrapped_mk: base64_encode(&master.wrap(&keys.kek, "owner")),
+        wrapped_mk: base64_encode(&master.wrap(&keys.kek, "owner", &account_salt)),
         key_check: hex::encode(master.keys().check),
+        account_salt: hex::encode(account_salt),
     };
     let transport =
         HttpTransport::new(&server.base, "owner", &protocol_setup_code_canonical(&code)).unwrap();
@@ -245,7 +247,7 @@ fn a_new_password_refuses_the_old_at_once_and_keeps_the_account_s_key_and_data()
     assert!(held.iter().all(|id| ids(&mut b).contains(id)));
 }
 
-/// The account reset by the operator while its devices use it: they are refused; the first to join again sets it up with a new key; one still holding the old key, though its password is the account's again, is told its key is not the account's and sends nothing; and everything comes back from the devices.
+/// The account reset by the operator while its devices use it: they are refused; the first to join again sets it up with a new salt and key, so that old settings sign in to nothing even when the password is the same again; and everything comes back from the devices.
 #[test]
 fn a_reset_under_running_devices_starts_the_account_again_with_a_new_key_and_loses_nothing() {
     let (scene, mut a, mut b) = devices();
@@ -289,27 +291,44 @@ fn a_reset_under_running_devices_starts_the_account_again_with_a_new_key_and_los
             .0,
         401
     );
-    // Set up again by the first device, with the same password: the same auth, a new key.
+    // Set up again by the first device, with the same password: a new account salt, so a new auth, and a new key.
     let (new_a, joined) = join(&server, PASSWORD, Some(&code)).unwrap();
     assert_eq!(joined, AccountJoined::SetUp);
-    assert_eq!(*new_a.auth, *old_a.auth);
+    assert_ne!(*new_a.auth, *old_a.auth);
     assert_ne!(*new_a.master_key, *old_a.master_key);
-    // A device holding the old key signs in, and is stopped before it sends anything.
+    // Whoever holds only an old device's settings (a thief) is refused: no round, no record under an event id it knows, no password change.
     review(&mut c.session);
-    assert!(matches!(round(&old_c, &mut c), Err(SyncError::KeyMismatch)));
+    assert!(matches!(
+        round(&old_c, &mut c),
+        Err(SyncError::CredentialsRefused)
+    ));
     let c_before = ids(&mut c);
-    assert_eq!(through(&new_a), 0, "nothing sent under the old key");
-    // Nor can it change the password, which would wrap its old key over the account's; refused by the server too, when asked directly.
+    let known = events.iter().next().unwrap();
+    let junk = json!([{"event_id": known, "record": base64_encode(&[0u8; 296])}]).to_string();
+    assert_eq!(
+        server
+            .request(
+                "POST",
+                "/v1/events",
+                Some(&basic("owner", &old_c.auth)),
+                Some(junk.as_bytes())
+            )
+            .0,
+        401
+    );
     assert!(matches!(
         account_password_change(&old_c, "test-password-stale-key"),
-        Err(SyncError::KeyMismatch)
+        Err(SyncError::CredentialsRefused)
     ));
+    assert_eq!(through(&new_a), 0, "nothing sent under the old key");
+    // A device holding a key that is not the account's, signed in all the same (a server's mistake), cannot wrap it over the account's: the server compares its key check.
     let stale_change = ezber_sync::protocol::ProtocolPasswordChange {
         auth_hash: ezber_sync::protocol::protocol_secret_hash("test-auth-stale"),
         wrapped_mk: "AAAA".repeat(18),
         key_check: hex::encode(old_c.master_key().keys().check),
+        account_salt: hex::encode([0x5b; 16]),
     };
-    let refused = HttpTransport::new(&server.base, "owner", &old_c.auth)
+    let refused = HttpTransport::new(&server.base, "owner", &new_a.auth)
         .unwrap()
         .password_change(&stale_change)
         .unwrap_err();
@@ -361,5 +380,82 @@ fn a_reset_under_running_devices_starts_the_account_again_with_a_new_key_and_los
     assert!(
         held.iter().all(|id| all.contains(id)),
         "and nothing else: nothing of the stale request"
+    );
+}
+
+/// The same user name and password on two servers give two `auth`s: neither operator holds a sign-in to the other.
+#[test]
+fn the_same_name_and_password_on_two_servers_sign_in_apart() {
+    let (one, two) = (Server::start(), Server::start());
+    let (code_one, code_two) = (one.user_add("owner"), two.user_add("owner"));
+    let (config_one, _) = join(&one, PASSWORD, Some(&code_one)).unwrap();
+    let (config_two, _) = join(&two, PASSWORD, Some(&code_two)).unwrap();
+    assert_ne!(*config_one.auth, *config_two.auth);
+    assert_eq!(
+        one.request(
+            "GET",
+            "/v1/info",
+            Some(&basic("owner", &config_two.auth)),
+            None
+        )
+        .0,
+        401
+    );
+}
+
+/// A salt is given to anyone, before signing in: for an account set up, its own; for a name with no account, or one waiting for its first device, a stand-in, the same at every asking and shaped as a real one.
+#[test]
+fn salts_are_given_alike_for_names_with_and_without_an_account() {
+    let server = Server::start();
+    let code = server.user_add("owner");
+    server.user_add("waiting");
+    let salt = |name: &str| {
+        let (status, body) = server.json("GET", &format!("/v1/salt?user={name}"), "", None);
+        assert_eq!(status, 200, "{name}");
+        body["account_salt"].as_str().unwrap().to_string()
+    };
+    let before = salt("owner");
+    join(&server, PASSWORD, Some(&code)).unwrap();
+    let after = salt("owner");
+    assert_ne!(before, after, "the account's own once set up");
+    for name in ["nobody", "waiting", "owner"] {
+        let first = salt(name);
+        assert_eq!(first, salt(name), "{name}: stable");
+        assert!(
+            first.len() == 32
+                && first
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+            "{first}"
+        );
+    }
+    assert_ne!(salt("nobody"), salt("waiting"));
+}
+
+/// A server handing a device the account's key as it was wrapped before the account was set up again (with today's salt) is refused by the device: the wrapping is bound to the salt.
+#[test]
+fn a_key_wrapped_under_another_account_salt_is_refused() {
+    let server = Server::start();
+    let code = server.user_add("owner");
+    join(&server, PASSWORD, Some(&code)).unwrap();
+    let db = rusqlite::Connection::open(server.data().join("server.db")).unwrap();
+    let old: Vec<u8> = db
+        .query_row(
+            "SELECT wrapped_mk FROM user WHERE name = 'owner'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let code = support::user_reset(&server.data(), "owner");
+    join(&server, PASSWORD, Some(&code)).unwrap();
+    db.execute(
+        "UPDATE user SET wrapped_mk = ?1 WHERE name = 'owner'",
+        [&old],
+    )
+    .unwrap();
+    let error = join(&server, PASSWORD, None).unwrap_err();
+    assert!(
+        matches!(&error, SyncError::Remote { detail } if detail.contains("does not open")),
+        "{error}"
     );
 }

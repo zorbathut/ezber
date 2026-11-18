@@ -33,13 +33,16 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use base64::Engine;
-use ezber_sync::crypt::{CRYPT_KEY_CHECK_LEN, blob_id, blob_id_valid, bytes_equal_constant_time};
+use ezber_sync::crypt::{
+    CRYPT_ACCOUNT_SALT_LEN, CRYPT_KEY_CHECK_LEN, blob_id, blob_id_valid, bytes_equal_constant_time,
+    salt_fake,
+};
 use ezber_sync::protocol::{
     PROTOCOL_BLOB_SIZE_MAX, PROTOCOL_EVENTS_BODY_MAX, PROTOCOL_EVENTS_LIMIT_MAX,
     PROTOCOL_EVENTS_PAGE_BYTES, PROTOCOL_HELD_IDS_MAX, PROTOCOL_LINK_SIZE_MAX, ProtocolAccount,
     ProtocolAccountSetup, ProtocolAppended, ProtocolError, ProtocolInfo, ProtocolLink,
-    ProtocolPasswordChange, ProtocolRecord, ProtocolRecordNew, protocol_event_id_valid,
-    protocol_secret_hash, protocol_user_name_valid,
+    ProtocolPasswordChange, ProtocolRecord, ProtocolRecordNew, ProtocolSalt,
+    protocol_event_id_valid, protocol_secret_hash, protocol_user_name_valid,
 };
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use serde::Deserialize;
@@ -254,6 +257,13 @@ pub fn server_open(paths: &ServerPaths) -> Result<Connection, ServerError> {
         [],
         |row| row.get(0),
     )?;
+    if version == SERVER_FORMAT_VERSION {
+        // The secret the stand-in salts of names with no account set up are made from (`salt_get`); drawn once, kept with the users.
+        transaction.execute(
+            "INSERT INTO meta (key, value) VALUES ('salt_secret', ?1) ON CONFLICT (key) DO NOTHING",
+            [hex::encode([random_bytes(), random_bytes()].concat())],
+        )?;
+    }
     transaction.commit()?;
     match version {
         SERVER_FORMAT_VERSION => Ok(connection),
@@ -495,6 +505,8 @@ impl UploadLog {
 /// What every request sees: the data directory, each account's mailbox id for this start, and the uploads counted today.
 struct ServerState {
     paths: ServerPaths,
+    /// `server.db`'s `salt_secret` (`salt_get`).
+    salt_secret: Vec<u8>,
     /// By name and generation.
     mailbox_ids: Mutex<HashMap<(String, String), String>>,
     body_timeout: Duration,
@@ -585,6 +597,10 @@ async fn auth_refused(request: Request) -> Response {
 }
 
 async fn auth(State(state): State<Shared>, mut request: Request, next: Next) -> Response {
+    // The one request made before a device can sign in.
+    if request.method() == Method::GET && request.uri().path() == "/v1/salt" {
+        return next.run(request).await;
+    }
     let credentials = request
         .headers()
         .get(header::AUTHORIZATION)
@@ -699,6 +715,41 @@ fn auth_hash_check(text: &str) -> Result<(), Failure> {
     ))
 }
 
+fn account_salt_parse(text: &str) -> Result<Vec<u8>, Failure> {
+    if !hex_valid(text, CRYPT_ACCOUNT_SALT_LEN) {
+        return Err(Failure::bad_request(format!(
+            "account_salt is {} lowercase hexadecimal digits",
+            2 * CRYPT_ACCOUNT_SALT_LEN
+        )));
+    }
+    Ok(hex::decode(text).expect("checked as hexadecimal"))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SaltQuery {
+    user: String,
+}
+
+/// The account salt of a user, to anyone, as a device needs it before it can sign in: the account's once it is set up; for a name with no account set up (unknown, or waiting for its first device), a stand-in made from the server's secret and the name (`crypt::salt_fake`), the same at every asking and shaped alike, so that the answer tells nothing of which names exist or are set up. Nothing is gained from a salt but the right to stretch guesses with it, which the account's wrapped key already offers whoever holds the server's data.
+async fn salt_get(
+    State(state): State<Shared>,
+    query: Result<Query<SaltQuery>, QueryRejection>,
+) -> Result<Json<ProtocolSalt>, Failure> {
+    let Query(query) = query.map_err(|rejection| Failure::bad_request(rejection.body_text()))?;
+    if !protocol_user_name_valid(&query.user) {
+        return Err(Failure::bad_request("not a user name"));
+    }
+    let held = {
+        let (paths, name) = (state.paths.clone(), query.user.clone());
+        blocking(move || Ok(user::account_salt_lookup(&server_db(&paths)?, &name)?)).await?
+    };
+    let salt = held.unwrap_or_else(|| salt_fake(&state.salt_secret, &query.user).to_vec());
+    Ok(Json(ProtocolSalt {
+        account_salt: hex::encode(salt),
+    }))
+}
+
 /// Sets the account up, once: the first device's request wins; any other finds it set up (409).
 async fn account_put(
     State(state): State<Shared>,
@@ -715,6 +766,7 @@ async fn account_put(
         )));
     }
     let key_check = hex::decode(&setup.key_check).expect("checked as hexadecimal");
+    let account_salt = account_salt_parse(&setup.account_salt)?;
     blocking(move || {
         let mut connection = server_db(&state.paths)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -725,6 +777,7 @@ async fn account_put(
             &setup.auth_hash,
             &wrapped_mk,
             &key_check,
+            &account_salt,
         )? {
             return Err(Failure::new(
                 StatusCode::CONFLICT,
@@ -755,6 +808,7 @@ async fn password_post(
     let change: ProtocolPasswordChange = body_json(&state, body, SERVER_ACCOUNT_BODY_MAX).await?;
     auth_hash_check(&change.auth_hash)?;
     let wrapped_mk = wrapped_mk_parse(&change.wrapped_mk)?;
+    let account_salt = account_salt_parse(&change.account_salt)?;
     // A device holding the key of an account since set up again (under the same password, so the same `auth`) would wrap its old key over the account's.
     if !bytes_equal_constant_time(
         change.key_check.as_bytes(),
@@ -773,6 +827,7 @@ async fn password_post(
             &account.auth_hash,
             &change.auth_hash,
             &wrapped_mk,
+            &account_salt,
         )? {
             return Err(Failure::new(
                 StatusCode::CONFLICT,
@@ -1074,6 +1129,7 @@ async fn link_put(
 /// The server's routes, every one behind the check of the user's credentials.
 fn router(shared: Shared) -> Router {
     Router::new()
+        .route("/v1/salt", get(salt_get))
         .route("/v1/account", get(account_get).put(account_put))
         .route("/v1/password", post(password_post))
         .route("/v1/info", get(info))
@@ -1180,6 +1236,19 @@ pub fn serve(
             "ezber-server: deleted {expired} blobs unused for more than {SERVER_BLOB_UNUSED_MAX_DAYS} days before the latest use of any"
         );
     }
+    let salt_secret: Vec<u8> = {
+        let text: String = server_open(&paths)?.query_row(
+            "SELECT value FROM meta WHERE key = 'salt_secret'",
+            [],
+            |row| row.get(0),
+        )?;
+        hex::decode(text).map_err(|error| {
+            ServerError::User(format!(
+                "{}: its salt_secret is not hexadecimal: {error}",
+                paths.db.display()
+            ))
+        })?
+    };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -1192,6 +1261,7 @@ pub fn serve(
         // Each account's mailbox id is new at every start (see the module's comment): `ServerState::mailbox_id`.
         let shared: Shared = Arc::new(ServerState {
             paths,
+            salt_secret,
             mailbox_ids: Mutex::new(HashMap::new()),
             body_timeout: limits.body_timeout,
             uploads: Mutex::new(UploadLog {

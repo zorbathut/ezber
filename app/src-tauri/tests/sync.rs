@@ -25,7 +25,7 @@ use ezber_core::test_support::{AnkiFixture, FIXTURE_DECK_TURKISH, RandomFake, Se
 use ezber_server::{ServerPaths, serve, user_add, user_reset};
 use ezber_sync::account::{account_join, account_password_change};
 use ezber_sync::config::{SyncConfig, sync_config_path, sync_config_read};
-use ezber_sync::crypt::{CRYPT_EVENT_VERSION, event_associated, password_keys, record_seal};
+use ezber_sync::crypt::{CRYPT_EVENT_VERSION, event_associated, record_seal};
 use ezber_sync::encrypted::EncryptedRemote;
 use ezber_sync::http::HttpTransport;
 use ezber_sync::protocol::protocol_setup_code_canonical;
@@ -1691,14 +1691,10 @@ fn nothing_secret_reaches_what_the_app_shows_or_logs() {
         assert!(printed.contains(expected), "{expected:?} in {printed}");
     }
     let config = sync_config_read(&ezber_core::store::StorePaths::new(&data)).unwrap();
+    // Each password's `auth` depends on the account salt it was stretched with, which each change draws anew: the last is in the settings, the others are gone with their salts.
     let mut secrets: Vec<String> = [PASSWORD, PASSWORD_NEW, PASSWORD_THIRD]
         .iter()
-        .flat_map(|password| {
-            [
-                password.to_string(),
-                password_keys(USER, password).auth_text().to_string(),
-            ]
-        })
+        .map(|password| password.to_string())
         .collect();
     secrets.extend([
         code.clone(),

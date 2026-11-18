@@ -123,6 +123,7 @@ pub fn account_setup_raw(
         auth_hash: protocol_secret_hash(secret),
         wrapped_mk: base64_encode(b"test-wrapped-key-of-no-password"),
         key_check: hex::encode(master.keys().check),
+        account_salt: hex::encode([0x5a; 16]),
     };
     let canonical = ezber_sync::protocol::protocol_setup_code_canonical(code);
     let (status, _, bytes) = request_full(

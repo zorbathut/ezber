@@ -10,7 +10,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::{ServerError, ServerPaths, dir_remove, random_bytes, server_open, time_now_ms};
 
-/// Part of `server.db`'s persisted format. `state` is `new` until the account's first device sets it up with the setup code, whose hash `setup_hash` holds; `ready` once it has, with `auth_hash` (the hash of the secret its devices sign in with), `wrapped_mk` (the account's key, wrapped on the device under the password's key) and `key_check` (by which a device tells its key is the account's). `generation` names the directory of the account's data.
+/// Part of `server.db`'s persisted format. `state` is `new` until the account's first device sets it up with the setup code, whose hash `setup_hash` holds; `ready` once it has, with `auth_hash` (the hash of the secret its devices sign in with), `wrapped_mk` (the account's key, wrapped on the device under the password's key) and `key_check` (by which a device tells its key is the account's) and `account_salt` (which the password was stretched with, given to any device about to sign in, `ezber_sync::crypt::AccountSalt`). `generation` names the directory of the account's data.
 pub(crate) const USER_SCHEMA: &str = "
 CREATE TABLE user (
     name TEXT PRIMARY KEY NOT NULL CHECK (length(name) BETWEEN 1 AND 32 AND name NOT GLOB '*[^a-z0-9_-]*'),
@@ -20,10 +20,11 @@ CREATE TABLE user (
     auth_hash TEXT CHECK (length(auth_hash) = 64 AND auth_hash NOT GLOB '*[^0-9a-f]*'),
     wrapped_mk BLOB CHECK (length(wrapped_mk) > 0),
     key_check BLOB CHECK (length(key_check) = 16),
+    account_salt BLOB CHECK (length(account_salt) = 16),
     created_ms INTEGER NOT NULL,
     CHECK (
-        (state = 'new' AND setup_hash IS NOT NULL AND auth_hash IS NULL AND wrapped_mk IS NULL AND key_check IS NULL)
-        OR (state = 'ready' AND setup_hash IS NULL AND auth_hash IS NOT NULL AND wrapped_mk IS NOT NULL AND key_check IS NOT NULL)
+        (state = 'new' AND setup_hash IS NOT NULL AND auth_hash IS NULL AND wrapped_mk IS NULL AND key_check IS NULL AND account_salt IS NULL)
+        OR (state = 'ready' AND setup_hash IS NULL AND auth_hash IS NOT NULL AND wrapped_mk IS NOT NULL AND key_check IS NOT NULL AND account_salt IS NOT NULL)
     )
 ) STRICT;
 ";
@@ -107,6 +108,21 @@ pub(crate) fn user_lookup(
         .optional()
 }
 
+/// The account salt of the user `name`, if their account is set up.
+pub(crate) fn account_salt_lookup(
+    connection: &Connection,
+    name: &str,
+) -> rusqlite::Result<Option<Vec<u8>>> {
+    Ok(connection
+        .query_row(
+            "SELECT account_salt FROM user WHERE name = ?1 AND state = 'ready'",
+            [name],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten())
+}
+
 /// Every user's generation, by name.
 pub(crate) fn user_generations(
     connection: &Connection,
@@ -125,10 +141,11 @@ pub(crate) fn account_ready_set(
     auth_hash: &str,
     wrapped_mk: &[u8],
     key_check: &[u8],
+    account_salt: &[u8],
 ) -> rusqlite::Result<bool> {
     Ok(connection.execute(
-        "UPDATE user SET state = 'ready', setup_hash = NULL, auth_hash = ?3, wrapped_mk = ?4, key_check = ?5 WHERE name = ?1 AND state = 'new' AND generation = ?2",
-        params![name, generation, auth_hash, wrapped_mk, key_check],
+        "UPDATE user SET state = 'ready', setup_hash = NULL, auth_hash = ?3, wrapped_mk = ?4, key_check = ?5, account_salt = ?6 WHERE name = ?1 AND state = 'new' AND generation = ?2",
+        params![name, generation, auth_hash, wrapped_mk, key_check, account_salt],
     )? == 1)
 }
 
@@ -140,10 +157,11 @@ pub(crate) fn account_auth_set(
     auth_hash: &str,
     auth_hash_new: &str,
     wrapped_mk: &[u8],
+    account_salt: &[u8],
 ) -> rusqlite::Result<bool> {
     Ok(connection.execute(
-        "UPDATE user SET auth_hash = ?4, wrapped_mk = ?5 WHERE name = ?1 AND generation = ?2 AND state = 'ready' AND auth_hash = ?3",
-        params![name, generation, auth_hash, auth_hash_new, wrapped_mk],
+        "UPDATE user SET auth_hash = ?4, wrapped_mk = ?5, account_salt = ?6 WHERE name = ?1 AND generation = ?2 AND state = 'ready' AND auth_hash = ?3",
+        params![name, generation, auth_hash, auth_hash_new, wrapped_mk, account_salt],
     )? == 1)
 }
 
@@ -224,7 +242,7 @@ pub fn user_reset(paths: &ServerPaths, name: &str) -> Result<String, ServerError
         return Err(ServerError::User(format!("there is no user {name:?}")));
     };
     transaction.execute(
-        "UPDATE user SET state = 'new', generation = ?2, setup_hash = ?3, auth_hash = NULL, wrapped_mk = NULL, key_check = NULL WHERE name = ?1",
+        "UPDATE user SET state = 'new', generation = ?2, setup_hash = ?3, auth_hash = NULL, wrapped_mk = NULL, key_check = NULL, account_salt = NULL WHERE name = ?1",
         params![name, generation_new(), setup_hash(&code)],
     )?;
     transaction.commit()?;
@@ -357,13 +375,22 @@ mod tests {
         let current = generation_of(&connection, "phone");
         let (hash, other) = (protocol_secret_hash("a"), protocol_secret_hash("b"));
         let set = |generation: &str| {
-            account_ready_set(&connection, "phone", generation, &hash, b"w", &[0; 16]).unwrap()
+            account_ready_set(
+                &connection,
+                "phone",
+                generation,
+                &hash,
+                b"w",
+                &[0; 16],
+                &[1; 16],
+            )
+            .unwrap()
         };
         assert!(!set(&old), "a generation since reset");
         assert!(set(&current));
         assert!(!set(&current), "set up already");
         let change = |generation: &str, from: &str, to: &str| {
-            account_auth_set(&connection, "phone", generation, from, to, b"w2").unwrap()
+            account_auth_set(&connection, "phone", generation, from, to, b"w2", &[2; 16]).unwrap()
         };
         assert!(!change(&old, &hash, &other), "a generation since reset");
         assert!(
@@ -373,7 +400,16 @@ mod tests {
         assert!(change(&current, &hash, &other));
         assert!(!change(&current, &hash, &other), "changed since");
         assert!(
-            !account_auth_set(&connection, "tablet", &current, &other, &hash, b"w").unwrap(),
+            !account_auth_set(
+                &connection,
+                "tablet",
+                &current,
+                &other,
+                &hash,
+                b"w",
+                &[2; 16]
+            )
+            .unwrap(),
             "no such user"
         );
     }

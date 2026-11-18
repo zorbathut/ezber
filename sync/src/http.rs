@@ -11,9 +11,10 @@ use ureq::Agent;
 use ureq::http::{Method, Request, Uri};
 use zeroize::Zeroizing;
 
+use crate::crypt::{AccountSalt, CRYPT_ACCOUNT_SALT_LEN};
 use crate::protocol::{
     ProtocolAccount, ProtocolAccountSetup, ProtocolAppended, ProtocolError, ProtocolInfo,
-    ProtocolLink, ProtocolPasswordChange, ProtocolRecord, ProtocolRecordNew,
+    ProtocolLink, ProtocolPasswordChange, ProtocolRecord, ProtocolRecordNew, ProtocolSalt,
 };
 use crate::remote::SyncError;
 use crate::transport::{LinkSealed, RecordSealed, SyncTransport, TransportInfo};
@@ -103,7 +104,8 @@ pub struct HttpTransport {
     /// For blobs, each body held to `HTTP_BODY_TIMEOUT`.
     agent_files: Agent,
     url: ServerUrl,
-    authorization: Zeroizing<String>,
+    /// None for the one request made before signing in (`salt_get`).
+    authorization: Option<Zeroizing<String>>,
 }
 
 fn base64_decode(path: &str, text: &str) -> Result<Vec<u8>, SyncError> {
@@ -152,11 +154,30 @@ impl HttpTransport {
                 .build()
                 .into(),
             url,
-            authorization: Zeroizing::new(format!(
+            authorization: Some(Zeroizing::new(format!(
                 "Basic {}",
                 base64_encode(credentials.as_bytes())
-            )),
+            ))),
         })
+    }
+
+    /// A client for the one request made without credentials, `salt_get`.
+    pub fn anonymous(server_url: &str) -> Result<HttpTransport, SyncError> {
+        let mut transport = HttpTransport::new(server_url, "", "")?;
+        transport.authorization = None;
+        Ok(transport)
+    }
+
+    /// The account salt of `user` (`GET /v1/salt`): the account's, or the server's stand-in for a name with no account set up, which then signs nothing in.
+    pub fn salt_get(&self, user: &str) -> Result<AccountSalt, SyncError> {
+        let path = format!("/v1/salt?user={user}");
+        let salt: ProtocolSalt = self.get_json(&path)?;
+        hex::decode(&salt.account_salt)
+            .ok()
+            .and_then(|bytes| AccountSalt::try_from(bytes).ok())
+            .ok_or_else(|| SyncError::Remote {
+                detail: format!("{path}: an answer no server sends: the salt is not {CRYPT_ACCOUNT_SALT_LEN} bytes in hexadecimal"),
+            })
     }
 
     /// Sends a request; its status and body, or what went wrong on the way. A 401 is `SyncError::CredentialsRefused`, whatever the request.
@@ -169,8 +190,11 @@ impl HttpTransport {
     ) -> Result<(u16, Vec<u8>), SyncError> {
         let request = Request::builder()
             .method(method.clone())
-            .uri(format!("{}{path}", self.url.base))
-            .header("Authorization", self.authorization.as_str());
+            .uri(format!("{}{path}", self.url.base));
+        let request = match &self.authorization {
+            Some(authorization) => request.header("Authorization", authorization.as_str()),
+            None => request,
+        };
         let request = match body {
             Some((content_type, _)) => request.header("Content-Type", content_type),
             None => request,

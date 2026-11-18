@@ -36,6 +36,7 @@ fn setup_body(secret: &str, wrapped: &[u8], check: &[u8; 16]) -> Vec<u8> {
         "auth_hash": protocol_secret_hash(secret),
         "wrapped_mk": base64_encode(wrapped),
         "key_check": hex::encode(check),
+        "account_salt": hex::encode([0x5a; 16]),
     })
     .to_string()
     .into_bytes()
@@ -220,6 +221,8 @@ fn a_setup_code_sets_its_account_up_once_with_what_the_device_sent() {
         ("key_check", json!("zz".repeat(16))),
         ("wrapped_mk", json!("not base64!")),
         ("wrapped_mk", json!("")),
+        ("account_salt", json!(hex::encode([5u8; 15]))),
+        ("account_salt", json!("ZZ".repeat(16))),
         ("unknown", json!(1)),
     ] {
         let mut body = good("test-secret");
@@ -325,14 +328,14 @@ fn a_new_password_s_auth_is_taken_at_once_and_the_old_key_wrapping_is_overwritte
         );
     }
     // A key whose key check is not the account's is refused, and changes nothing.
-    let other_key = json!({"auth_hash": protocol_secret_hash("test-new"), "wrapped_mk": base64_encode(b"test-new-wrapped"), "key_check": hex::encode([8u8; 16])});
+    let other_key = json!({"auth_hash": protocol_secret_hash("test-new"), "wrapped_mk": base64_encode(b"test-new-wrapped"), "key_check": hex::encode([8u8; 16]), "account_salt": hex::encode([0x5b; 16])});
     assert_eq!(
         server
             .json("POST", "/v1/password", &old, Some(&other_key))
             .0,
         409
     );
-    let change = json!({"auth_hash": protocol_secret_hash("test-new"), "wrapped_mk": base64_encode(b"test-new-wrapped"), "key_check": hex::encode(check)});
+    let change = json!({"auth_hash": protocol_secret_hash("test-new"), "wrapped_mk": base64_encode(b"test-new-wrapped"), "key_check": hex::encode(check), "account_salt": hex::encode([0x5b; 16])});
     assert_eq!(
         server.json("POST", "/v1/password", &old, Some(&change)),
         (204, Value::Null)

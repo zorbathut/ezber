@@ -4,7 +4,9 @@ use base64::Engine;
 use zeroize::Zeroizing;
 
 use crate::config::{SyncConfig, sync_server_url_check, sync_user_check};
-use crate::crypt::{MasterKey, PasswordKeys, bytes_equal_constant_time, password_keys};
+use crate::crypt::{
+    MasterKey, PasswordKeys, account_salt_random, bytes_equal_constant_time, password_keys,
+};
 use crate::http::HttpTransport;
 use crate::protocol::{
     ProtocolAccountSetup, ProtocolPasswordChange, protocol_secret_hash,
@@ -65,9 +67,8 @@ pub fn account_join(
     if setup_code.is_some() {
         account_password_check(password)?;
     }
-    let keys = password_keys(user, password);
     let Some(code) = setup_code else {
-        let master_key = account_sign_in(server_url, user, &keys).map_err(|error| match error {
+        let (keys, master_key) = account_sign_in(server_url, user, password).map_err(|error| match error {
             SyncError::CredentialsRefused => SyncError::Config {
                 detail: "the server did not take this user name and password: the password is wrong, or the account is not set up yet (its first device sets it up with the setup code)".to_string(),
             },
@@ -78,11 +79,14 @@ pub fn account_join(
             AccountJoined::SignedIn,
         ));
     };
+    let account_salt = account_salt_random();
+    let keys = password_keys(user, &account_salt, password);
     let master_key = MasterKey::random();
     let setup = ProtocolAccountSetup {
         auth_hash: protocol_secret_hash(&keys.auth_text()),
-        wrapped_mk: base64_encode(&master_key.wrap(&keys.kek, user)),
+        wrapped_mk: base64_encode(&master_key.wrap(&keys.kek, user, &account_salt)),
         key_check: hex::encode(master_key.keys().check),
+        account_salt: hex::encode(account_salt),
     };
     let code = Zeroizing::new(protocol_setup_code_canonical(code));
     if HttpTransport::new(server_url, user, &code)?.account_setup(&setup)? {
@@ -91,7 +95,7 @@ pub fn account_join(
             AccountJoined::SetUp,
         ));
     }
-    let master_key = account_sign_in(server_url, user, &keys).map_err(|error| match error {
+    let (keys, master_key) = account_sign_in(server_url, user, password).map_err(|error| match error {
         SyncError::CredentialsRefused => SyncError::Config {
             detail: "the server took neither the setup code (it is wrong, or was used already) nor this password (it is not the one the account was set up with)".to_string(),
         },
@@ -103,28 +107,32 @@ pub fn account_join(
     ))
 }
 
-/// Signs in with `keys` and opens the account's key the server gives.
+/// Signs in with `password`, stretched with the account salt the server gives (`GET /v1/salt`), and opens the account's key the server gives; the keys and the account's key.
 fn account_sign_in(
     server_url: &str,
     user: &str,
-    keys: &PasswordKeys,
-) -> Result<MasterKey, SyncError> {
+    password: &str,
+) -> Result<(PasswordKeys, MasterKey), SyncError> {
+    let account_salt = HttpTransport::anonymous(server_url)?.salt_get(user)?;
+    let keys = password_keys(user, &account_salt, password);
     let account = HttpTransport::new(server_url, user, &keys.auth_text())?.account_get()?;
     let damaged = |what: &str| SyncError::Remote {
-        detail: format!("the server's copy of the account's key {what}: its data is damaged"),
+        detail: format!(
+            "the server's copy of the account's key {what}: its data is damaged, or from before the account was set up again"
+        ),
     };
     let wrapped = base64::engine::general_purpose::STANDARD
         .decode(&account.wrapped_mk)
         .map_err(|_| damaged("is not base64"))?;
-    // The password signed in, so the key it stretched to opens the account's key, unless the server's copy was altered.
-    let master_key = MasterKey::unwrap(&keys.kek, user, &wrapped)
+    // The password signed in, so the key it stretched to opens the account's key, unless the server's copy was altered or wrapped under another account salt.
+    let master_key = MasterKey::unwrap(&keys.kek, user, &account_salt, &wrapped)
         .map_err(|_| damaged("does not open with this password"))?;
     let check = hex::decode(&account.key_check)
         .map_err(|_| damaged("has a key check that is not hexadecimal"))?;
     if !bytes_equal_constant_time(&check, &master_key.keys().check) {
         return Err(damaged("does not match its key check"));
     }
-    Ok(master_key)
+    Ok((keys, master_key))
 }
 
 /// Gives the account a new password, from a device set up with `config`: the same key, wrapped under the new password's key. The settings to write in place of `config`. Every other device's `auth` is refused from then on, until it is given the new password.
@@ -133,7 +141,8 @@ pub fn account_password_change(
     new_password: &str,
 ) -> Result<SyncConfig, SyncError> {
     account_password_check(new_password)?;
-    let keys = password_keys(&config.user, new_password);
+    let account_salt = account_salt_random();
+    let keys = password_keys(&config.user, &account_salt, new_password);
     let master_key = config.master_key();
     let check = master_key.keys().check;
     let mut transport = HttpTransport::new(&config.server_url, &config.user, &config.auth)?;
@@ -141,11 +150,24 @@ pub fn account_password_change(
     if !bytes_equal_constant_time(&transport.info()?.key_check, &check) {
         return Err(SyncError::KeyMismatch);
     }
-    transport.password_change(&ProtocolPasswordChange {
+    let changed = transport.password_change(&ProtocolPasswordChange {
         auth_hash: protocol_secret_hash(&keys.auth_text()),
-        wrapped_mk: base64_encode(&master_key.wrap(&keys.kek, &config.user)),
+        wrapped_mk: base64_encode(&master_key.wrap(&keys.kek, &config.user, &account_salt)),
         key_check: hex::encode(check),
-    })?;
+        account_salt: hex::encode(account_salt),
+    });
+    match changed {
+        Ok(()) => {}
+        // The answer lost on the way (a connection cut, a timeout): the server may have taken the change, which the new password then signs in to.
+        Err(error @ SyncError::Remote { .. }) => {
+            let (_, signed_in) = account_sign_in(&config.server_url, &config.user, new_password)
+                .map_err(|_| error)?;
+            if signed_in.bytes() != master_key.bytes() {
+                return Err(SyncError::KeyMismatch);
+            }
+        }
+        Err(error) => return Err(error),
+    }
     SyncConfig::new(&config.server_url, &config.user, &keys, &master_key)
 }
 
