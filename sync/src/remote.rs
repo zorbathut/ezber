@@ -9,7 +9,7 @@ use ezber_core::store_file::FileKind;
 /// Where the server's mailbox stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteInfo {
-    /// Names the mailbox; a new one after the server's mailbox is renewed, when every store starts again from its start.
+    /// Names the mailbox; a new one each time the server starts, when every store starts again from its first event.
     pub mailbox_id: String,
     /// The server's clock now.
     pub time_ms: i64,
@@ -54,7 +54,7 @@ pub enum SyncError {
     )]
     Conflict { event_id: String },
     #[error(
-        "the server holds fewer events ({server_through}) than this device has seen from its mailbox ({received_through}); if it was restored from a backup, renew its mailbox (`ezber-server mailbox-renew`)"
+        "the server holds fewer events ({server_through}) than this device has seen from its mailbox ({received_through}) under the same mailbox id: its data was replaced while it ran. Restart it; after a restart every device exchanges everything once, and nothing is lost"
     )]
     ServerBehind {
         server_through: i64,

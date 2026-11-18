@@ -6,8 +6,7 @@ use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
 use ezber_server::{
-    SERVER_LISTEN_DEFAULT, ServerError, ServerPaths, mailbox_renew, serve, token_add, token_labels,
-    token_revoke,
+    SERVER_LISTEN_DEFAULT, ServerError, ServerPaths, serve, token_add, token_labels, token_revoke,
 };
 
 #[derive(Parser)]
@@ -26,7 +25,7 @@ struct DataDir {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Serve plain HTTP on this machine, for a reverse proxy to put TLS in front of.
+    /// Serve plain HTTP on this machine, for a reverse proxy to put TLS in front of. Each start draws a new mailbox id, after which every device exchanges everything once. Never replace the data directory while it runs: stop, restore, start.
     Serve {
         #[command(flatten)]
         data: DataDir,
@@ -38,11 +37,6 @@ enum Command {
     Token {
         #[command(subcommand)]
         command: TokenCommand,
-    },
-    /// Give the mailbox a new id, keeping its events: every device starts again from its first event and sends every event it holds. Run it after restoring the data directory from a backup.
-    MailboxRenew {
-        #[command(flatten)]
-        data: DataDir,
     },
 }
 
@@ -103,13 +97,6 @@ fn run(command: &Command) -> Result<(), ServerError> {
                 Ok(())
             }
         },
-        Command::MailboxRenew { data } => {
-            let id = mailbox_renew(&paths(data)?)?;
-            println!(
-                "the mailbox is now {id}; every device starts again from its first event at its next sync"
-            );
-            Ok(())
-        }
     }
 }
 

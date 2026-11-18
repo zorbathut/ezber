@@ -459,9 +459,9 @@ fn an_event_no_store_can_hold_stops_the_round_with_its_reason() {
     assert_eq!(b.session.live_verify().unwrap(), Vec::<String>::new());
 }
 
+/// A server restored from a backup and started again (a new mailbox id, the backup's events): every device sends everything it holds and takes in everything, so no event is lost, those only one device still holds included.
 #[test]
-fn a_server_restored_from_a_backup_is_refused_until_its_mailbox_is_renewed_and_then_nothing_is_lost()
- {
+fn a_server_restored_from_a_backup_and_started_again_loses_nothing() {
     let World {
         scene,
         mut remote,
@@ -469,38 +469,65 @@ fn a_server_restored_from_a_backup_is_refused_until_its_mailbox_is_renewed_and_t
         mut b,
     } = world();
     let mut c = device(&scene, "c", SESSION_START_MS + 2 * HOUR_MS, 9);
-    settle(&mut remote, &mut [&mut a, &mut b, &mut c]);
+    let mut d = device(&scene, "d", SESSION_START_MS + 3 * HOUR_MS, 10);
+    settle(&mut remote, &mut [&mut a, &mut b, &mut c, &mut d]);
     let backup = remote.clone();
-    // After the backup: the third device reviews, syncs and is never seen again, and only the first takes its review in; the second reviews and has not synced.
-    review(&mut c.session, Grade::Good);
-    round(&mut remote, &mut c);
+    // After the backup: the first reviews and syncs, and the second takes that in; the fourth reviews, syncs and is never seen again, and only the third takes its review in.
+    review(&mut a.session, Grade::Good);
     round(&mut remote, &mut a);
-    review(&mut b.session, Grade::Easy);
-    let c_events: BTreeSet<String> = c.fold_ids().into_iter().collect();
-    let b_held: BTreeSet<String> = b.fold_ids().into_iter().collect();
-    assert!(!c_events.is_subset(&b_held));
-    drop(c);
-    // The server is restored from the backup. The first device has seen more of its mailbox than it now holds, and stops; the second has not, and has nothing the server lacks.
+    round(&mut remote, &mut b);
+    review(&mut d.session, Grade::Good);
+    round(&mut remote, &mut d);
+    round(&mut remote, &mut c);
+    // Its review, and what else it sent, the third device holds alone of those left.
+    let d_events: BTreeSet<String> = d.fold_ids().into_iter().collect();
+    let c_held: BTreeSet<String> = c.fold_ids().into_iter().collect();
+    let d_events: BTreeSet<String> = d_events.intersection(&c_held).cloned().collect();
+    assert!(!d_events.is_subset(&a.fold_ids().into_iter().collect()));
+    drop(d);
+    let before: BTreeSet<String> = [&mut a, &mut b, &mut c]
+        .into_iter()
+        .flat_map(|device| device.fold_ids())
+        .collect();
+    // Restored and started again: a new mailbox id. The third device writes and syncs first.
     remote = backup;
-    let result = sync_round(
+    remote.mailbox.id = "mailbox-started-again".to_string();
+    review(&mut c.session, Grade::Hard);
+    round(&mut remote, &mut c);
+    settle(&mut remote, &mut [&mut a, &mut b, &mut c]);
+    assert_alike(&remote, &mut [&mut a, &mut b, &mut c]);
+    let held: BTreeSet<String> = a.fold_ids().into_iter().collect();
+    assert!(before.is_subset(&held), "nothing any device held is lost");
+    assert!(
+        d_events.is_subset(&held),
+        "the gone device's events reached every device through the one that held them"
+    );
+}
+
+/// A server whose data was replaced while it ran (the same mailbox id, fewer events): a device that has seen more stops, saying so.
+#[test]
+fn a_server_holding_fewer_events_under_the_same_mailbox_id_is_refused() {
+    let World {
+        scene: _scene,
+        mut remote,
+        mut a,
+        ..
+    } = world();
+    round(&mut remote, &mut a);
+    let backup = remote.clone();
+    review(&mut a.session, Grade::Good);
+    round(&mut remote, &mut a);
+    round(&mut remote, &mut a);
+    remote = backup;
+    let error = sync_round(
         &mut RemoteFaulty {
             remote: &mut remote,
             faults: Faults::default(),
         },
         &mut a.session,
-    );
-    let error = result.unwrap_err();
+    )
+    .unwrap_err();
     assert!(matches!(error, SyncError::ServerBehind { .. }), "{error}");
-    assert!(error.to_string().contains("mailbox-renew"), "{error}");
-    // Renewed: a new mailbox id, the events kept.
-    remote.mailbox.id = "mailbox-renewed".to_string();
-    settle(&mut remote, &mut [&mut a, &mut b]);
-    assert_alike(&remote, &mut [&mut a, &mut b]);
-    let held: BTreeSet<String> = a.fold_ids().into_iter().collect();
-    assert!(
-        c_events.is_subset(&held),
-        "the third device's events reached the second through the first"
-    );
 }
 
 #[test]

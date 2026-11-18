@@ -843,7 +843,7 @@ impl Store {
         )
     }
 
-    /// What this store sends the mailbox `mailbox_id` next, in `seq` order: the events it wrote and has not sent it (`events_unsent`), or, on a mailbox it has neither sent to nor received from, every event it holds, so that a mailbox new or renewed after a restore receives other stores' events from it too. The mailbox passes over events it holds, so sending one twice is harmless.
+    /// What this store sends the mailbox `mailbox_id` next, in `seq` order: the events it wrote and has not sent it (`events_unsent`), or, on a mailbox it has neither sent to nor received from, every event it holds, so that a mailbox new, or under a new id after a server starts again, receives other stores' events from it too. The mailbox passes over events it holds, so sending one twice is harmless.
     pub fn events_outgoing(&self, mailbox_id: &str) -> Result<EventsOutgoing, Error> {
         let has_origin = self.log_format >= 2;
         let records = if self.mailbox_cursors(mailbox_id)? == MailboxCursors::default() {

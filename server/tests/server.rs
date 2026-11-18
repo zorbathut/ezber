@@ -517,24 +517,14 @@ fn events_come_back_numbered_in_arrival_order_with_their_payload_text_exactly_as
 }
 
 #[test]
-fn renewing_the_mailbox_gives_it_a_new_id_and_keeps_its_events() {
+fn the_server_tells_its_time() {
     let server = Server::start();
     let token = server.token_add("phone");
-    server.json(
-        "POST",
-        "/v1/events",
-        &token,
-        Some(&json!([event("test-a", 1, "{}")])),
-    );
-    let (_, before) = server.json("GET", "/v1/info", &token, None);
-    let output = command(&server.data(), &["mailbox-renew"]);
-    assert!(output.status.success(), "{output:?}");
-    let (_, after) = server.json("GET", "/v1/info", &token, None);
-    assert_ne!(after["mailbox_id"], before["mailbox_id"]);
-    assert_eq!(after["through"], 1);
+    let (_, info) = server.json("GET", "/v1/info", &token, None);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as i64;
-    assert!((after["time_ms"].as_i64().unwrap() - now).abs() < 60_000);
+    assert!((info["time_ms"].as_i64().unwrap() - now).abs() < 60_000);
+    assert_eq!(info["through"], 0);
 }

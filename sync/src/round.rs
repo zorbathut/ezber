@@ -273,7 +273,7 @@ fn files_upload(
     Ok(moved)
 }
 
-/// Sends the store's outgoing events (`ezber_core::store::Store::events_outgoing`) in pages, and records them sent once the server holds them all: recorded after a page, an interrupted first send to a renewed mailbox would leave the other stores' events in later pages unsent for good. How many were sent.
+/// Sends the store's outgoing events (`ezber_core::store::Store::events_outgoing`) in pages, and records them sent once the server holds them all: recorded after a page, an interrupted first send to a mailbox under a new id would leave the other stores' events in later pages unsent for good. How many were sent.
 fn events_send(
     remote: &mut impl SyncRemote,
     local: &mut impl SyncLocal,

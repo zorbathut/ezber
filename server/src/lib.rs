@@ -2,11 +2,13 @@
 //!
 //! One data directory is one user:
 //!
-//! - `server.db` — SQLite: `meta` (the format version and the mailbox id), `event` (every event received, numbered in arrival order) and `token` (the SHA-256 of each device's token, by label; never the token itself). Persisted format.
+//! - `server.db` — SQLite: `meta` (the format version), `event` (every event received, numbered in arrival order) and `token` (the SHA-256 of each device's token, by label; never the token itself). Persisted format.
 //! - `files/<kind>/<name>` — the files, each checked against its name before it is put there.
 //! - `tmp/` — files being received, each renamed into `files/` once checked; leftovers are removed when the server starts.
 //!
-//! Every request carries a token (`Authorization: Bearer <token>`), looked up by its hash in `server.db` on every request, so a token added or revoked, or the mailbox renewed, by another process takes effect at once. The server logs neither the token, nor payloads, nor file contents.
+//! Every request carries a token (`Authorization: Bearer <token>`), looked up by its hash in `server.db` on every request, so a token added or revoked by another process takes effect at once.
+//!
+//! The mailbox's id is drawn anew each time the server starts and kept nowhere. A device keeps its place in the mailbox by the id, so after every start each device sends every event it holds and takes in every event the server holds, passing over what it has: one whole exchange per start. That is what makes a restore safe: a server started on an older copy of its data has given numbers that devices have already seen to no event yet, and under a new id none of them counts. The data must never be replaced under a running server. The server logs neither the token, nor payloads, nor file contents.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -55,7 +57,7 @@ CREATE TABLE event (
 ) STRICT;
 ";
 
-/// How long a request waits for `server.db` while another process (a token added, the mailbox renewed) writes to it.
+/// How long a request waits for `server.db` while another process (a token added or revoked) writes to it.
 const SERVER_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Every file the server writes to `tmp/` is named with this, so that clearing it at start removes only its own.
@@ -118,7 +120,7 @@ fn time_now_ms() -> i64 {
         .map_or(0, |since| since.as_millis() as i64)
 }
 
-/// Opens `server.db`, creating the directory and the database (with a new mailbox id) if they are missing.
+/// Opens `server.db`, creating the directory and the database if they are missing.
 pub fn server_open(paths: &ServerPaths) -> Result<Connection, ServerError> {
     std::fs::create_dir_all(&paths.dir).map_err(io_error(&paths.dir))?;
     let mut connection = Connection::open(&paths.db)?;
@@ -132,8 +134,8 @@ pub fn server_open(paths: &ServerPaths) -> Result<Connection, ServerError> {
     if has_meta == 0 {
         transaction.execute_batch(SERVER_SCHEMA)?;
         transaction.execute(
-            "INSERT INTO meta (key, value) VALUES ('format_version', ?1), ('mailbox_id', ?2)",
-            params![SERVER_FORMAT_VERSION, hex::encode(random_bytes())],
+            "INSERT INTO meta (key, value) VALUES ('format_version', ?1)",
+            [SERVER_FORMAT_VERSION],
         )?;
     }
     let version: i64 = transaction.query_row(
@@ -227,14 +229,6 @@ pub fn token_labels(paths: &ServerPaths) -> Result<Vec<String>, ServerError> {
     Ok(labels)
 }
 
-/// Gives the mailbox a new id, keeping its events. Every device then starts again from the mailbox's first event, and sends every event it holds. For after the data directory was restored from a backup: the devices have seen numbers the restored mailbox gives again to other events.
-pub fn mailbox_renew(paths: &ServerPaths) -> Result<String, ServerError> {
-    let connection = server_open(paths)?;
-    let id = hex::encode(random_bytes());
-    connection.execute("UPDATE meta SET value = ?1 WHERE key = 'mailbox_id'", [&id])?;
-    Ok(id)
-}
-
 /// Removes the files a server left in `tmp/` (named with `SERVER_TMP_PREFIX`); anything else there is left alone.
 fn tmp_sweep(paths: &ServerPaths) -> Result<(), ServerError> {
     std::fs::create_dir_all(&paths.tmp).map_err(io_error(&paths.tmp))?;
@@ -319,7 +313,22 @@ fn db_open(paths: &ServerPaths) -> Result<Connection, Failure> {
     Ok(connection)
 }
 
-type Shared = Arc<ServerPaths>;
+/// What every request sees: the data directory, and the mailbox id drawn when the server started.
+struct ServerState {
+    paths: ServerPaths,
+    mailbox_id: String,
+}
+
+// The handlers mostly need the paths; this lets them use the state as the paths.
+impl std::ops::Deref for ServerState {
+    type Target = ServerPaths;
+
+    fn deref(&self) -> &ServerPaths {
+        &self.paths
+    }
+}
+
+type Shared = Arc<ServerState>;
 
 /// Lets a request through only with a token the server knows.
 async fn auth(State(paths): State<Shared>, request: Request, next: Next) -> Response {
@@ -353,11 +362,7 @@ async fn auth(State(paths): State<Shared>, request: Request, next: Next) -> Resp
 async fn info(State(paths): State<Shared>) -> Result<Json<ProtocolInfo>, Failure> {
     blocking(move || {
         let connection = db_open(&paths)?;
-        let mailbox_id: String = connection.query_row(
-            "SELECT value FROM meta WHERE key = 'mailbox_id'",
-            [],
-            |row| row.get(0),
-        )?;
+        let mailbox_id = paths.mailbox_id.clone();
         let through: i64 =
             connection.query_row("SELECT coalesce(max(number), 0) FROM event", [], |row| {
                 row.get(0)
@@ -596,8 +601,8 @@ async fn file_put(
 }
 
 /// The server's routes, every one behind the token check.
-pub fn router(paths: ServerPaths) -> Router {
-    let shared: Shared = Arc::new(paths);
+pub fn router(paths: ServerPaths, mailbox_id: String) -> Router {
+    let shared: Shared = Arc::new(ServerState { paths, mailbox_id });
     Router::new()
         .route("/v1/info", get(info))
         .route("/v1/events", get(events_get).post(events_post))
@@ -609,7 +614,7 @@ pub fn router(paths: ServerPaths) -> Router {
         .with_state(shared)
 }
 
-/// Serves the data directory at `paths` on `listen` until the process ends, calling `bound` with the address once listening (for `listen` with port 0, the port chosen).
+/// Serves the data directory at `paths` on `listen` until the process ends, under a mailbox id of its own, calling `bound` with the address once listening (for `listen` with port 0, the port chosen).
 pub fn serve(
     paths: ServerPaths,
     listen: &str,
@@ -627,7 +632,9 @@ pub fn serve(
             .map_err(|source| ServerError::User(format!("cannot listen on {listen}: {source}")))?;
         bound(listener.local_addr().map_err(io_error(&paths.dir))?);
         let dir = paths.dir.clone();
-        axum::serve(listener, router(paths))
+        // A new mailbox id for every start (see the module's comment).
+        let mailbox_id = hex::encode(random_bytes());
+        axum::serve(listener, router(paths, mailbox_id))
             .await
             .map_err(io_error(&dir))
     })

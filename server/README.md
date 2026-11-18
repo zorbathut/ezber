@@ -64,14 +64,8 @@ The whole data directory: `server.db` (the events and the token hashes) and `fil
 
 The devices hold every event too, so the server's copy is one of several; but the files are only on the server and the device that imported them.
 
-## After restoring from a backup: `mailbox-renew`
+## Restarts and restores
 
-A restored server holds fewer events than the devices have seen, and would give the numbers they have seen again to new events, which a device would then pass over. A device that has seen more than the server holds stops with an error that says so; but one that has seen less can be caught out later, after new events fill the numbers in. So after restoring the data directory, before any device syncs:
+The mailbox's id is drawn anew each time the server starts. A device keeps its place in the mailbox by that id, so at its first sync after a start it sends every event it holds and takes in every event the server holds, passing over what it already has: one whole exchange per start (about 1.4 s a device at 20,000 events, measured on loopback). **[measured]**
 
-```sh
-ezber-server mailbox-renew --data-dir /srv/ezber
-```
-
-It gives the mailbox a new id and keeps its events. Every device then starts again from the mailbox's first event and sends every event it holds, its own and those it received from other devices, so that events the backup lacked come back from whichever device still holds them. Nothing is lost while one device holds it; the first sync of each device after a renewal sends and receives the whole history.
-
-Renewing is harmless at any other time too, at the cost of that whole exchange.
+That makes a restore safe. To restore: **stop the server, restore the data directory, start it.** Events the copy lacks come back from whichever device still holds them, its own events or those it received from others. Never replace `server.db` or the directory under a running server: a device that has seen more than the replaced data holds stops with an error saying the server should be restarted, but one that has seen less would not notice. Moving or copying the data directory to another machine is a restore too: stop, copy, start.
