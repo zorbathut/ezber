@@ -1079,6 +1079,8 @@ dependencies = [
  "cairo-rs",
  "chrono",
  "ezber-core",
+ "ezber-server",
+ "ezber-sync",
  "getrandom 0.4.3",
  "libc",
  "schemars 1.2.3",

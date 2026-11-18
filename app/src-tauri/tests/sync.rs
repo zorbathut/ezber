@@ -1,0 +1,709 @@
+//! The app's syncing (`ezber_app::sync_run`) against a real server on a loopback port: rounds and sendings on threads of their own, never holding the session while they wait on the server; one round at a time; sending after answers held to its pace; an interrupted round taken as normal; the refit that waits for a round; the media of an import received served at once; two app states ending alike.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::channel;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
+
+use ezber_app::app_state::{AppState, BACKUP_EVERY_WRITES};
+use ezber_app::commands;
+use ezber_app::dto::{
+    DeckHandoverRequest, ErrorKind, ErrorReport, ImportRunRequest, RevealButton,
+    ReviewGradeRequest, ReviewNext, ReviewRevealRequest, ReviewShownRequest, SyncConfigState,
+    SyncLast, SyncRoundPhase, SyncSetupRequest, SyncState,
+};
+use ezber_app::media_scheme::{MEDIA_BASE_URL, media_respond};
+use ezber_app::model_fit_run::ModelFitRunner;
+use ezber_app::sync_run::{SYNC_PUSH_AFTER_ANSWER_MIN_MS, SyncRemoteOpen};
+use ezber_core::event_ledger::events_fold_order;
+use ezber_core::store_event::EventWire;
+use ezber_core::store_file::FileKind;
+use ezber_core::template::MediaBase;
+use ezber_core::test_support::{AnkiFixture, FIXTURE_DECK_TURKISH, RandomFake, SessionScene};
+use ezber_server::{ServerPaths, serve, user_add};
+use ezber_sync::config::{SyncConfig, sync_config_path};
+use ezber_sync::http::HttpRemote;
+use ezber_sync::{RemoteInfo, SyncError, SyncRemote};
+use tauri::http::{Method, Request, StatusCode};
+
+const USER: &str = "owner";
+const PASSWORD: &str = "test-password-for-sync";
+
+/// A server on a loopback port serving `dir`, with the test's user, for the rest of the test process; its base URL.
+fn server_start(dir: &Path) -> String {
+    let paths = ServerPaths::new(dir);
+    let (sender, receiver) = channel();
+    let serving = paths.clone();
+    std::thread::spawn(move || {
+        serve(
+            serving,
+            "127.0.0.1:0",
+            ezber_server::ServerLimits::DEFAULT,
+            Arc::new(ezber_server::ServerStats::default()),
+            move |address| sender.send(address).unwrap(),
+        )
+        .unwrap();
+    });
+    let base = format!("http://{}", receiver.recv().unwrap());
+    user_add(&paths, USER, PASSWORD).unwrap();
+    base
+}
+
+/// Called with the name of each call a remote makes, before it is made, on the thread making it.
+type CallHook = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// The HTTP client with `hook` called before each call.
+struct RemoteHooked {
+    inner: HttpRemote,
+    hook: CallHook,
+}
+
+impl SyncRemote for RemoteHooked {
+    fn unencrypted(&self) -> bool {
+        self.inner.unencrypted()
+    }
+
+    fn info(&mut self) -> Result<RemoteInfo, SyncError> {
+        (self.hook)("info");
+        self.inner.info()
+    }
+
+    fn events_after(
+        &mut self,
+        after: i64,
+        limit: usize,
+    ) -> Result<Vec<(i64, EventWire)>, SyncError> {
+        (self.hook)("events_after");
+        self.inner.events_after(after, limit)
+    }
+
+    fn events_append(&mut self, events: &[EventWire]) -> Result<(), SyncError> {
+        (self.hook)("events_append");
+        self.inner.events_append(events)
+    }
+
+    fn files_held(
+        &mut self,
+        kind: FileKind,
+    ) -> Result<std::collections::BTreeSet<String>, SyncError> {
+        (self.hook)("files_held");
+        self.inner.files_held(kind)
+    }
+
+    fn file_get(&mut self, kind: FileKind, name: &str) -> Result<Vec<u8>, SyncError> {
+        (self.hook)("file_get");
+        self.inner.file_get(kind, name)
+    }
+
+    fn file_put(&mut self, kind: FileKind, name: &str, bytes: &[u8]) -> Result<(), SyncError> {
+        (self.hook)("file_put");
+        self.inner.file_put(kind, name, bytes)
+    }
+}
+
+/// The HTTP client with `hook`, counting each remote opened (each round or sending) in `opened`.
+fn remote_open_hooked(hook: CallHook, opened: Arc<AtomicUsize>) -> SyncRemoteOpen {
+    Arc::new(move |config: &SyncConfig| {
+        opened.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(RemoteHooked {
+            inner: HttpRemote::new(&config.server_url, &config.user, &config.password)?,
+            hook: Arc::clone(&hook),
+        }) as Box<dyn SyncRemote + Send>)
+    })
+}
+
+/// A gate a remote's first call waits at until it is opened.
+#[derive(Clone, Default)]
+struct Gate(Arc<(Mutex<bool>, Condvar)>);
+
+impl Gate {
+    fn wait(&self) {
+        let (open, changed) = &*self.0;
+        let mut open = open.lock().unwrap();
+        while !*open {
+            open = changed.wait(open).unwrap();
+        }
+    }
+
+    fn open(&self) {
+        let (open, changed) = &*self.0;
+        *open.lock().unwrap() = true;
+        changed.notify_all();
+    }
+
+    fn close(&self) {
+        *self.0.0.lock().unwrap() = false;
+    }
+
+    /// A hook that waits at the gate before every call to `info`, the first of each round or sending.
+    fn hook(&self) -> CallHook {
+        let gate = self.clone();
+        Arc::new(move |call| {
+            if call == "info" {
+                gate.wait();
+            }
+        })
+    }
+}
+
+fn hook_none() -> CallHook {
+    Arc::new(|_| {})
+}
+
+fn fit_runner_unused() -> ModelFitRunner {
+    Arc::new(
+        |_| -> Result<ezber_core::session::SessionFitRun, ErrorReport> {
+            panic!("this test starts no fit")
+        },
+    )
+}
+
+fn state_open_in(
+    data: &Path,
+    scene: &SessionScene,
+    seed: u64,
+    fit: ModelFitRunner,
+    fit_automatic: bool,
+    remote_open: SyncRemoteOpen,
+) -> Arc<AppState> {
+    Arc::new(
+        AppState::open(
+            data,
+            Box::new(scene.clock.clone()),
+            Box::new(RandomFake::new(seed)),
+            false,
+            BACKUP_EVERY_WRITES,
+            None,
+            None,
+            fit,
+            fit_automatic,
+            remote_open,
+        )
+        .expect("the app state opens"),
+    )
+}
+
+/// The scene's review deck with media, its media folder filled.
+fn scene_media() -> SessionScene {
+    let scene = SessionScene::with_fixture(&AnkiFixture::review_deck().media_referenced());
+    scene.scene.media_files_put();
+    scene
+}
+
+/// Imported, the Turkish deck handed over and a model loaded: ready to review.
+fn ready(state: &AppState, scene: &SessionScene) {
+    commands::import_run(
+        state,
+        ImportRunRequest {
+            collection_path: scene.scene.collection.to_str().unwrap().to_string(),
+        },
+    )
+    .unwrap();
+    commands::deck_handover(
+        state,
+        DeckHandoverRequest {
+            deck_id: FIXTURE_DECK_TURKISH,
+        },
+    )
+    .unwrap();
+    state
+        .with_session(|session| session.model_load_frozen(&scene.frozen).map(|_| ()))
+        .unwrap()
+        .unwrap();
+}
+
+fn setup(state: &AppState, base: &str) -> SyncState {
+    commands::sync_setup(
+        state,
+        SyncSetupRequest {
+            server_url: base.to_string(),
+            user: USER.to_string(),
+            password: PASSWORD.to_string(),
+        },
+    )
+    .unwrap()
+}
+
+/// Puts the next card up and grades it Good; the answer's event time.
+fn review_one(state: &AppState) -> i64 {
+    let ReviewNext::Presented { .. } = commands::review_next(state).unwrap() else {
+        panic!("a card to review")
+    };
+    commands::review_shown(state, ReviewShownRequest { shown_ms: 1 }).unwrap();
+    commands::review_reveal(
+        state,
+        ReviewRevealRequest {
+            button: RevealButton::Show,
+            reveal_ms: 2,
+            focus_lapses: vec![],
+        },
+    )
+    .unwrap();
+    commands::review_grade(
+        state,
+        ReviewGradeRequest {
+            grade: 3,
+            guessed: false,
+            answer_shown_ms: 2,
+            answered_ms: 3,
+            focus_lapses: vec![],
+        },
+    )
+    .unwrap()
+    .time_ms
+}
+
+fn fold_ids(state: &AppState) -> Vec<String> {
+    let events = state.lock_recovered().session.store().events().unwrap();
+    events_fold_order(&events)
+        .into_iter()
+        .map(|event| event.event_id.clone())
+        .collect()
+}
+
+fn last(state: &AppState) -> SyncLast {
+    commands::sync_state(state)
+        .unwrap()
+        .last
+        .expect("a round has ended")
+}
+
+fn finished(state: &AppState) -> bool {
+    matches!(last(state), SyncLast::Finished { .. })
+}
+
+#[test]
+fn a_round_never_holds_the_session_while_it_waits_on_the_server() {
+    let scene = scene_media();
+    let base = server_start(&scene.scene.root.path().join("server"));
+    // Before each call to the server, another thread takes the session's lock, and must get it at once.
+    let state_seen: Arc<OnceLock<Arc<AppState>>> = Arc::new(OnceLock::new());
+    let probes = Arc::new(AtomicUsize::new(0));
+    let refusals = Arc::new(Mutex::new(Vec::new()));
+    let hook: CallHook = {
+        let state_seen = Arc::clone(&state_seen);
+        let probes = Arc::clone(&probes);
+        let refusals = Arc::clone(&refusals);
+        Arc::new(move |call| {
+            let state = Arc::clone(state_seen.get().unwrap());
+            let (sender, receiver) = channel();
+            std::thread::spawn(move || {
+                let taken = state.lock().is_ok();
+                sender.send(taken).unwrap();
+            });
+            match receiver.recv_timeout(Duration::from_secs(10)) {
+                Ok(true) => {
+                    probes.fetch_add(1, Ordering::SeqCst);
+                }
+                other => refusals.lock().unwrap().push(format!("{call}: {other:?}")),
+            }
+        })
+    };
+    let state = state_open_in(
+        &scene.scene.data,
+        &scene,
+        11,
+        fit_runner_unused(),
+        false,
+        remote_open_hooked(hook, Arc::new(AtomicUsize::new(0))),
+    );
+    state_seen.set(Arc::clone(&state)).ok().unwrap();
+    ready(&state, &scene);
+    setup(&state, &base);
+    state.sync().join();
+    assert!(finished(&state), "{:?}", last(&state));
+    commands::sync_push(&state).unwrap();
+    state.sync().join();
+    assert_eq!(*refusals.lock().unwrap(), Vec::<String>::new());
+    // Info, the three kinds' file lists, the uploads, the events sent and asked for, and the media: every kind of call was probed.
+    assert!(probes.load(Ordering::SeqCst) > 10, "{probes:?}");
+}
+
+#[test]
+fn two_app_states_sync_through_the_server_and_the_one_joining_serves_the_media_at_once() {
+    let scene = scene_media();
+    let base = server_start(&scene.scene.root.path().join("server"));
+    let desktop = state_open_in(
+        &scene.scene.data,
+        &scene,
+        11,
+        fit_runner_unused(),
+        false,
+        remote_open_hooked(hook_none(), Arc::new(AtomicUsize::new(0))),
+    );
+    ready(&desktop, &scene);
+    review_one(&desktop);
+    setup(&desktop, &base);
+    desktop.sync().join();
+    assert!(finished(&desktop), "{:?}", last(&desktop));
+    // The phone joins with nothing; setting up starts its first round.
+    let phone = state_open_in(
+        &scene.scene.root.path().join("phone"),
+        &scene,
+        12,
+        fit_runner_unused(),
+        false,
+        remote_open_hooked(hook_none(), Arc::new(AtomicUsize::new(0))),
+    );
+    let before = commands::sync_state(&phone).unwrap();
+    assert_eq!(before.config, SyncConfigState::None);
+    setup(&phone, &base);
+    phone.sync().join();
+    let joined = commands::sync_state(&phone).unwrap();
+    match &joined.last {
+        Some(SyncLast::Finished { counts, .. }) => assert!(counts.received > 0, "{counts:?}"),
+        other => panic!("a finished round: {other:?}"),
+    }
+    let media = joined.media.expect("the media counted");
+    assert_eq!((media.here, media.wanted), (3, 3));
+    assert!(joined.generation >= 2);
+    // The media scheme serves the import received at once, as it does an import made here.
+    let resolver = phone.media_resolver();
+    let url = MediaBase::new(MEDIA_BASE_URL)
+        .unwrap()
+        .with_versions(resolver.versions())
+        .url("house.jpg");
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(url.replace(MEDIA_BASE_URL, ezber_app::media_scheme::MEDIA_BASE_WEBKIT))
+        .body(Vec::new())
+        .unwrap();
+    let response = media_respond(&resolver, phone.media_base(), &request);
+    assert_eq!(response.status(), StatusCode::OK);
+    // The phone reviews; both sync until neither has anything new, and end with the same events in the same order.
+    review_one(&phone);
+    phone.sync().join();
+    for state in [&desktop, &phone].repeat(3) {
+        commands::sync_now(state).unwrap();
+        state.sync().join();
+        assert!(finished(state), "{:?}", last(state));
+    }
+    assert_eq!(fold_ids(&desktop), fold_ids(&phone));
+}
+
+#[test]
+fn one_round_runs_at_a_time_and_what_is_asked_for_meanwhile_runs_once_after() {
+    let scene = scene_media();
+    let base = server_start(&scene.scene.root.path().join("server"));
+    let gate = Gate::default();
+    let opened = Arc::new(AtomicUsize::new(0));
+    let state = state_open_in(
+        &scene.scene.data,
+        &scene,
+        11,
+        fit_runner_unused(),
+        false,
+        remote_open_hooked(gate.hook(), Arc::clone(&opened)),
+    );
+    ready(&state, &scene);
+    let set_up = setup(&state, &base);
+    assert_eq!(
+        set_up.round,
+        Some(SyncRoundPhase::Exchanging),
+        "setting up starts a round"
+    );
+    assert!(set_up.round_since_ms.is_some());
+    for _ in 0..3 {
+        assert!(commands::sync_now(&state).unwrap().round.is_some());
+    }
+    // No sending while a round takes events in.
+    for _ in 0..2 {
+        assert!(!commands::sync_push(&state).unwrap().pushing);
+    }
+    gate.open();
+    state.sync().join();
+    // The round; the sending, beside its media; one more round for the three asked for, after the sending.
+    assert_eq!(opened.load(Ordering::SeqCst), 3);
+    let ended = commands::sync_state(&state).unwrap();
+    assert_eq!((ended.round, ended.pushing), (None, false));
+    assert!(finished(&state));
+    assert!(ended.finished_ms.is_some());
+}
+
+#[test]
+fn sending_after_answers_is_asked_for_at_most_every_so_often_and_never_runs_twice_at_once() {
+    // Many cards due, so that each answer finds another.
+    let scene = SessionScene::with_fixture(&AnkiFixture::review_deck_wide(20));
+    let base = server_start(&scene.scene.root.path().join("server"));
+    let gate = Gate::default();
+    let opened = Arc::new(AtomicUsize::new(0));
+    let state = state_open_in(
+        &scene.scene.data,
+        &scene,
+        11,
+        fit_runner_unused(),
+        false,
+        remote_open_hooked(gate.hook(), Arc::clone(&opened)),
+    );
+    ready(&state, &scene);
+    // Not set up: answers send nothing.
+    review_one(&state);
+    assert_eq!(opened.load(Ordering::SeqCst), 0);
+    setup(&state, &base);
+    gate.open();
+    state.sync().join();
+    let opened_now = || opened.load(Ordering::SeqCst);
+    assert_eq!(opened_now(), 1, "the round setting up starts");
+    let first = review_one(&state);
+    state.sync().join();
+    assert_eq!(opened_now(), 2, "the first answer sends");
+    // Another answer within the pace sends nothing; one past it does.
+    let second = review_one(&state);
+    assert!(second - first < SYNC_PUSH_AFTER_ANSWER_MIN_MS);
+    state.sync().join();
+    assert_eq!(opened_now(), 2);
+    scene.clock.advance(SYNC_PUSH_AFTER_ANSWER_MIN_MS);
+    review_one(&state);
+    state.sync().join();
+    assert_eq!(opened_now(), 3);
+    // While a sending waits on the server, an answer past the pace starts no second one beside it, but one after it.
+    gate.close();
+    assert!(commands::sync_push(&state).unwrap().pushing);
+    scene.clock.advance(SYNC_PUSH_AFTER_ANSWER_MIN_MS);
+    review_one(&state);
+    assert_eq!(opened_now(), 4);
+    gate.open();
+    state.sync().join();
+    assert_eq!(opened_now(), 5);
+    assert!(!commands::sync_state(&state).unwrap().pushing);
+}
+
+#[test]
+fn sending_as_the_app_goes_to_the_background_reaches_the_server() {
+    let scene = SessionScene::with_fixture(&AnkiFixture::review_deck_wide(20));
+    let base = server_start(&scene.scene.root.path().join("server"));
+    let state = state_open_in(
+        &scene.scene.data,
+        &scene,
+        11,
+        fit_runner_unused(),
+        false,
+        remote_open_hooked(hook_none(), Arc::new(AtomicUsize::new(0))),
+    );
+    ready(&state, &scene);
+    setup(&state, &base);
+    state.sync().join();
+    review_one(&state);
+    state.sync().join();
+    // Within the pace after the first answer: this one is sent only as the app goes to the background.
+    review_one(&state);
+    state.sync().join();
+    let last_review = state
+        .lock_recovered()
+        .session
+        .store()
+        .events()
+        .unwrap()
+        .last()
+        .unwrap()
+        .event_id
+        .clone();
+    let mut server = HttpRemote::new(&base, USER, PASSWORD).unwrap();
+    let held = |server: &mut HttpRemote| {
+        server
+            .events_after(0, 1000)
+            .unwrap()
+            .into_iter()
+            .any(|(_, event)| event.event_id == last_review)
+    };
+    assert!(!held(&mut server));
+    let pushing = commands::sync_push(&state).unwrap();
+    assert!(pushing.pushing && pushing.round.is_none());
+    state.sync().join();
+    assert!(held(&mut server));
+    assert_eq!(commands::sync_state(&state).unwrap().push_failed, None);
+}
+
+#[test]
+fn a_round_interrupted_by_a_card_going_up_is_not_a_failure_and_the_next_resumes() {
+    let scene = scene_media();
+    let base = server_start(&scene.scene.root.path().join("server"));
+    let open = |data: &Path, seed| {
+        state_open_in(
+            data,
+            &scene,
+            seed,
+            fit_runner_unused(),
+            false,
+            remote_open_hooked(hook_none(), Arc::new(AtomicUsize::new(0))),
+        )
+    };
+    let desktop = open(&scene.scene.data, 11);
+    ready(&desktop, &scene);
+    setup(&desktop, &base);
+    desktop.sync().join();
+    let phone = open(&scene.scene.root.path().join("phone"), 12);
+    setup(&phone, &base);
+    phone.sync().join();
+    assert!(finished(&phone));
+    // The desktop reviews (and sends it); the phone has a card up when its round would merge it.
+    review_one(&desktop);
+    desktop.sync().join();
+    let ReviewNext::Presented { .. } = commands::review_next(&phone).unwrap() else {
+        panic!("a card to review")
+    };
+    commands::sync_now(&phone).unwrap();
+    phone.sync().join();
+    assert!(
+        matches!(last(&phone), SyncLast::Interrupted { .. }),
+        "{:?}",
+        last(&phone)
+    );
+    // The phone answers; its next round takes the desktop's review in.
+    commands::review_shown(&phone, ReviewShownRequest { shown_ms: 1 }).unwrap();
+    commands::review_reveal(
+        &phone,
+        ReviewRevealRequest {
+            button: RevealButton::Show,
+            reveal_ms: 2,
+            focus_lapses: vec![],
+        },
+    )
+    .unwrap();
+    commands::review_grade(
+        &phone,
+        ReviewGradeRequest {
+            grade: 3,
+            guessed: false,
+            answer_shown_ms: 2,
+            answered_ms: 3,
+            focus_lapses: vec![],
+        },
+    )
+    .unwrap();
+    phone.sync().join();
+    commands::sync_now(&phone).unwrap();
+    phone.sync().join();
+    match last(&phone) {
+        SyncLast::Finished { counts, .. } => assert!(counts.received > 0, "{counts:?}"),
+        other => panic!("a finished round: {other:?}"),
+    }
+}
+
+#[test]
+fn the_sync_state_never_holds_the_password_and_setting_up_checks_as_the_command_line_does() {
+    let scene = SessionScene::new();
+    let base = server_start(&scene.scene.root.path().join("server"));
+    let state = state_open_in(
+        &scene.scene.data,
+        &scene,
+        11,
+        fit_runner_unused(),
+        false,
+        remote_open_hooked(hook_none(), Arc::new(AtomicUsize::new(0))),
+    );
+    let request = SyncSetupRequest {
+        server_url: base.clone(),
+        user: USER.to_string(),
+        password: PASSWORD.to_string(),
+    };
+    assert!(!format!("{request:?}").contains(PASSWORD));
+    let set_up = commands::sync_setup(&state, request).unwrap();
+    state.sync().join();
+    for shown in [set_up, commands::sync_state(&state).unwrap()] {
+        assert!(!serde_json::to_string(&shown).unwrap().contains(PASSWORD));
+        assert!(!format!("{shown:?}").contains(PASSWORD));
+        assert_eq!(
+            shown.config,
+            SyncConfigState::SetUp {
+                server_url: base.clone(),
+                user: USER.to_string(),
+                unencrypted: false,
+            }
+        );
+    }
+    // What the command line refuses, setting up refuses with the same words, as the user's to fix, and writes nothing.
+    let forgotten = commands::sync_forget(&state).unwrap();
+    assert_eq!(forgotten.config, SyncConfigState::None);
+    for (server_url, user, password) in [
+        ("ftp://sync.example.org", USER, PASSWORD),
+        ("https://user:pw@sync.example.org", USER, PASSWORD),
+        ("https://sync.example.org", "Owner", PASSWORD),
+        ("https://sync.example.org", USER, ""),
+    ] {
+        let refused = commands::sync_setup(
+            &state,
+            SyncSetupRequest {
+                server_url: server_url.to_string(),
+                user: user.to_string(),
+                password: password.to_string(),
+            },
+        )
+        .unwrap_err();
+        let expected = SyncConfig::new(server_url, user, password).unwrap_err();
+        assert_eq!(
+            (refused.kind, refused.message),
+            (ErrorKind::User, expected.to_string())
+        );
+        assert!(!sync_config_path(state.paths()).exists());
+    }
+    // Plain HTTP to another machine is taken, and marked.
+    let plain = commands::sync_setup(
+        &state,
+        SyncSetupRequest {
+            server_url: "http://192.0.2.1:8470".to_string(),
+            user: USER.to_string(),
+            password: PASSWORD.to_string(),
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        plain.config,
+        SyncConfigState::SetUp {
+            unencrypted: true,
+            ..
+        }
+    ));
+    commands::sync_forget(&state).unwrap();
+    state.sync().join();
+}
+
+#[test]
+fn forgetting_the_server_leaves_the_store_and_its_events() {
+    let scene = scene_media();
+    let base = server_start(&scene.scene.root.path().join("server"));
+    let state = state_open_in(
+        &scene.scene.data,
+        &scene,
+        11,
+        fit_runner_unused(),
+        false,
+        remote_open_hooked(hook_none(), Arc::new(AtomicUsize::new(0))),
+    );
+    ready(&state, &scene);
+    setup(&state, &base);
+    state.sync().join();
+    let before = fold_ids(&state);
+    let forgotten = commands::sync_forget(&state).unwrap();
+    assert_eq!(forgotten.config, SyncConfigState::None);
+    assert_eq!(forgotten.last, None);
+    assert!(!sync_config_path(state.paths()).exists());
+    assert_eq!(fold_ids(&state), before);
+    assert!(state.paths().log.exists());
+    // Nothing runs without settings: Home shown again starts no round.
+    assert_eq!(commands::sync_now(&state).unwrap().round, None);
+    // A second press finds nothing to remove, which is no failure.
+    commands::sync_forget(&state).unwrap();
+}
+
+#[test]
+fn a_round_under_way_when_the_server_is_forgotten_records_nothing() {
+    let scene = scene_media();
+    let base = server_start(&scene.scene.root.path().join("server"));
+    let gate = Gate::default();
+    let state = state_open_in(
+        &scene.scene.data,
+        &scene,
+        11,
+        fit_runner_unused(),
+        false,
+        remote_open_hooked(gate.hook(), Arc::new(AtomicUsize::new(0))),
+    );
+    setup(&state, &base);
+    commands::sync_forget(&state).unwrap();
+    gate.open();
+    state.sync().join();
+    let after = commands::sync_state(&state).unwrap();
+    assert_eq!((after.config, after.last), (SyncConfigState::None, None));
+}

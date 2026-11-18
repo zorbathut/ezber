@@ -14,6 +14,7 @@ pub mod media_scheme;
 pub mod model_fit_run;
 #[cfg(selfdrive)]
 pub mod selfdrive;
+pub mod sync_run;
 
 use std::path::Path;
 
@@ -27,6 +28,7 @@ use crate::dto::ErrorReport;
 use crate::efficiency_build::efficiency_runner_default;
 use crate::media_scheme::{MEDIA_SCHEME, media_respond};
 use crate::model_fit_run::model_fit_runner_default;
+use crate::sync_run::sync_remote_open_http;
 
 struct ClockSystem;
 
@@ -105,6 +107,7 @@ fn app_open_in(
         efficiency_builds_on(selfdrive).then(efficiency_runner_default),
         model_fit_runner_default(),
         fits_automatic_on(selfdrive),
+        sync_remote_open_http(),
     )?;
     state.info_mut().selfdrive = selfdrive.map(str::to_string);
     Ok(state)
@@ -167,12 +170,13 @@ fn signals_watch(app: tauri::AppHandle) {
     });
 }
 
-/// Reports why the app could not start, or starts the fit its store may be due.
+/// Reports why the app could not start, or starts a round of sync if it is set up, and the fit its store may be due.
 fn startup_kick(startup: &AppStartup) {
     match startup.get() {
         Err(error) => eprintln!("ezber: cannot start: {}", error.message),
-        // Off the window's thread: reading whether a fit is due reads the whole log.
         Ok(state) => {
+            state.sync().round_start();
+            // Off the window's thread: reading whether a fit is due reads the whole log.
             let state = std::sync::Arc::clone(state);
             std::thread::spawn(move || state.model_fit_kick_automatic());
         }

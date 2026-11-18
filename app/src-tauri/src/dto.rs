@@ -1311,6 +1311,190 @@ pub struct ReviewCorrectRequest {
     pub guessed: Option<bool>,
 }
 
+// Sync
+
+/// The settings to sync with a server, as the user typed them; checked as `ezber-cli sync-setup` checks them (`ezber_sync::config::SyncConfig::new`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SyncSetupRequest {
+    pub server_url: String,
+    pub user: String,
+    pub password: String,
+}
+
+// Never shows the password, so that a debug print or a log cannot leak it.
+impl std::fmt::Debug for SyncSetupRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SyncSetupRequest")
+            .field("server_url", &self.server_url)
+            .field("user", &self.user)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Where this device's sync stands: its settings (never the password), what is under way, and what the last round did. Not part of `Status`, which can fail on a broken store while sync is the way to repair it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct SyncState {
+    pub config: SyncConfigState,
+    /// The round under way, and how far it is; absent when none is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<SyncRoundPhase>,
+    /// When the round under way started, so that one stuck on a connection that went quiet shows as such.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_since_ms: Option<i64>,
+    /// Whether this store's events are being sent on their own (after answers, or as the app went to the background).
+    pub pushing: bool,
+    /// The last round since the app started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<SyncLast>,
+    /// When a round last took in everything the server held, since the app started: kept when a later round fails.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_ms: Option<i64>,
+    /// The last sending on its own, if it failed and no round or sending has finished since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_failed: Option<SyncFailed>,
+    /// The media the latest import's cards reference, as the last round that fetched them left them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<SyncMediaHere>,
+    /// What the last round that exchanged events noticed.
+    pub warnings: Vec<SyncWarning>,
+    /// Events of kinds this version does not know, as the last round that exchanged events counted them: a later version wrote them on another device.
+    pub events_unknown: u64,
+    /// Goes up each time a round has taken events in or ended, so that Home reads the status again when it changes.
+    pub generation: u64,
+}
+
+/// The device's sync settings (`sync.json` beside the store).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[schemars(deny_unknown_fields)]
+pub enum SyncConfigState {
+    None,
+    /// `unencrypted`: plain HTTP to another machine (`ezber_sync::http::server_url_check`).
+    SetUp {
+        server_url: String,
+        user: String,
+        unencrypted: bool,
+    },
+    /// The file is there but cannot be used (edited by hand, say); `message` says why.
+    Unusable {
+        message: String,
+    },
+}
+
+/// How far the round under way is: exchanging events, or fetching the media the cards reference once the events are in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum SyncRoundPhase {
+    Exchanging,
+    Media,
+}
+
+/// How the last round ended. `finished`: the store holds every event the server held (its media may still be coming: `SyncState::round`); `interrupted`: a card went up while it took events in, which is normal, and the next round resumes; `failed`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[schemars(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub enum SyncLast {
+    Finished {
+        time_ms: i64,
+        counts: SyncCounts,
+    },
+    Interrupted {
+        time_ms: i64,
+        counts: SyncCounts,
+    },
+    Failed {
+        time_ms: i64,
+        message: String,
+        /// Receiving stopped at an import whose snapshot or media list neither this device nor the server holds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        import_stopped: Option<SyncImportStopped>,
+    },
+}
+
+/// What a round moved.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SyncCounts {
+    pub sent: u64,
+    /// Events new to this store.
+    pub received: u64,
+    pub files_up: u64,
+    pub files_down: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SyncImportStopped {
+    pub event_id: String,
+    pub file_kind: SyncFileKind,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SyncFailed {
+    pub time_ms: i64,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SyncMediaHere {
+    pub here: u64,
+    pub wanted: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum SyncFileKind {
+    Snapshot,
+    Manifest,
+    Media,
+}
+
+/// Something a round noticed that did not stop it. A file is named by its kind and its name (its SHA-256).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[schemars(deny_unknown_fields)]
+pub enum SyncWarning {
+    /// This device's clock and the server's differ by more than `ezber_sync::SYNC_CLOCK_SKEW_WARN_MS`.
+    ClockSkew { local_ms: i64, server_ms: i64 },
+    /// Larger than a server takes, so not sent.
+    FileTooLarge {
+        file_kind: SyncFileKind,
+        name: String,
+        bytes: u64,
+    },
+    /// Damaged on this device (not what its name names), so not sent.
+    FileDamaged {
+        file_kind: SyncFileKind,
+        name: String,
+        detail: String,
+    },
+    FileRefused {
+        file_kind: SyncFileKind,
+        name: String,
+        detail: String,
+    },
+    /// Needed by an import, and neither here nor on the server.
+    FileLacking {
+        file_kind: SyncFileKind,
+        name: String,
+    },
+    /// Media files the cards reference that no device has sent.
+    MediaAbsent { count: u64 },
+    /// Media files here of another size than their list says.
+    MediaDamaged { count: u64 },
+    /// Fetching the media stopped; the events are in.
+    MediaFailed { message: String },
+    /// The media of what was received cannot be served until the app restarts.
+    MediaUnserved { message: String },
+}
+
 // Self-drive (development builds only)
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]

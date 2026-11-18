@@ -665,6 +665,97 @@ scheduler_event_id?: string, indicator_event_id?: string, };
 
 export type StatusUnsupported = { reason: string, cards: number, };
 
+/**
+ * The device's sync settings (`sync.json` beside the store).
+ */
+export type SyncConfigState = { "kind": "none" } | { "kind": "set-up", server_url: string, user: string, unencrypted: boolean, } | { "kind": "unusable", message: string, };
+
+/**
+ * What a round moved.
+ */
+export type SyncCounts = { sent: number, 
+/**
+ * Events new to this store.
+ */
+received: number, files_up: number, files_down: number, };
+
+export type SyncFailed = { time_ms: number, message: string, };
+
+export type SyncFileKind = "snapshot" | "manifest" | "media";
+
+export type SyncImportStopped = { event_id: string, file_kind: SyncFileKind, name: string, };
+
+/**
+ * How the last round ended. `finished`: the store holds every event the server held (its media may still be coming: `SyncState::round`); `interrupted`: a card went up while it took events in, which is normal, and the next round resumes; `failed`.
+ */
+export type SyncLast = { "kind": "finished", time_ms: number, counts: SyncCounts, } | { "kind": "interrupted", time_ms: number, counts: SyncCounts, } | { "kind": "failed", time_ms: number, message: string, 
+/**
+ * Receiving stopped at an import whose snapshot or media list neither this device nor the server holds.
+ */
+import_stopped?: SyncImportStopped, };
+
+export type SyncMediaHere = { here: number, wanted: number, };
+
+/**
+ * How far the round under way is: exchanging events, or fetching the media the cards reference once the events are in.
+ */
+export type SyncRoundPhase = "exchanging" | "media";
+
+/**
+ * The settings to sync with a server, as the user typed them; checked as `ezber-cli sync-setup` checks them (`ezber_sync::config::SyncConfig::new`).
+ */
+export type SyncSetupRequest = { server_url: string, user: string, password: string, };
+
+/**
+ * Where this device's sync stands: its settings (never the password), what is under way, and what the last round did. Not part of `Status`, which can fail on a broken store while sync is the way to repair it.
+ */
+export type SyncState = { config: SyncConfigState, 
+/**
+ * The round under way, and how far it is; absent when none is.
+ */
+round?: SyncRoundPhase, 
+/**
+ * When the round under way started, so that one stuck on a connection that went quiet shows as such.
+ */
+round_since_ms?: number, 
+/**
+ * Whether this store's events are being sent on their own (after answers, or as the app went to the background).
+ */
+pushing: boolean, 
+/**
+ * The last round since the app started.
+ */
+last?: SyncLast, 
+/**
+ * When a round last took in everything the server held, since the app started: kept when a later round fails.
+ */
+finished_ms?: number, 
+/**
+ * The last sending on its own, if it failed and no round or sending has finished since.
+ */
+push_failed?: SyncFailed, 
+/**
+ * The media the latest import's cards reference, as the last round that fetched them left them.
+ */
+media?: SyncMediaHere, 
+/**
+ * What the last round that exchanged events noticed.
+ */
+warnings: Array<SyncWarning>, 
+/**
+ * Events of kinds this version does not know, as the last round that exchanged events counted them: a later version wrote them on another device.
+ */
+events_unknown: number, 
+/**
+ * Goes up each time a round has taken events in or ended, so that Home reads the status again when it changes.
+ */
+generation: number, };
+
+/**
+ * Something a round noticed that did not stop it. A file is named by its kind and its name (its SHA-256).
+ */
+export type SyncWarning = { "kind": "clock-skew", local_ms: number, server_ms: number, } | { "kind": "file-too-large", file_kind: SyncFileKind, name: string, bytes: number, } | { "kind": "file-damaged", file_kind: SyncFileKind, name: string, detail: string, } | { "kind": "file-refused", file_kind: SyncFileKind, name: string, detail: string, } | { "kind": "file-lacking", file_kind: SyncFileKind, name: string, } | { "kind": "media-absent", count: number, } | { "kind": "media-damaged", count: number, } | { "kind": "media-failed", message: string, } | { "kind": "media-unserved", message: string, };
+
 /** Every command, with the type of its `request` argument (null for one that takes none) and of its response. */
 export type Commands = {
   app_info: { request: null; response: AppInfo };
@@ -673,6 +764,10 @@ export type Commands = {
   review_new: { request: null; response: ReviewNext };
   review_previous: { request: null; response: ReviewPrevious };
   model_fit_start: { request: null; response: ModelFitRun };
+  sync_state: { request: null; response: SyncState };
+  sync_forget: { request: null; response: SyncState };
+  sync_now: { request: null; response: SyncState };
+  sync_push: { request: null; response: SyncState };
   import_run: { request: ImportRunRequest; response: ImportRun };
   deck_handover: { request: DeckHandoverRequest; response: EventWritten };
   settings_set: { request: SettingsSetRequest; response: EventWritten };
@@ -682,6 +777,7 @@ export type Commands = {
   review_continue: { request: ReviewContinueRequest; response: EventWritten };
   review_abandon: { request: ReviewAbandonRequest; response: ReviewAbandoned };
   review_correct: { request: ReviewCorrectRequest; response: EventWritten };
+  sync_setup: { request: SyncSetupRequest; response: SyncState };
   selfdrive_snapshot: { request: SelfdriveSnapshotRequest; response: null };
   selfdrive_close: { request: SelfdriveCloseRequest; response: null };
 };
@@ -695,6 +791,10 @@ export const COMMAND_NAMES: readonly CommandName[] = [
   "review_new",
   "review_previous",
   "model_fit_start",
+  "sync_state",
+  "sync_forget",
+  "sync_now",
+  "sync_push",
   "import_run",
   "deck_handover",
   "settings_set",
@@ -704,6 +804,7 @@ export const COMMAND_NAMES: readonly CommandName[] = [
   "review_continue",
   "review_abandon",
   "review_correct",
+  "sync_setup",
   "selfdrive_snapshot",
   "selfdrive_close",
 ];

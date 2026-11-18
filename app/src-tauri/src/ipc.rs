@@ -13,7 +13,7 @@ use crate::dto::{
     ModelFitRun, ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer, ReviewContinueRequest,
     ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPrevious, ReviewRevealRequest,
     ReviewShownRequest, SelfdriveCloseRequest, SelfdriveSnapshotRequest, SettingsSetRequest,
-    Status,
+    Status, SyncSetupRequest, SyncState,
 };
 use crate::generate::CommandSpec;
 
@@ -81,6 +81,10 @@ commands! {
         review_new => ReviewNext;
         review_previous => ReviewPrevious;
         model_fit_start => ModelFitRun;
+        sync_state => SyncState;
+        sync_forget => SyncState;
+        sync_now => SyncState;
+        sync_push => SyncState;
     }
     request {
         import_run: ImportRunRequest => ImportRun;
@@ -92,6 +96,7 @@ commands! {
         review_continue: ReviewContinueRequest => EventWritten;
         review_abandon: ReviewAbandonRequest => ReviewAbandoned;
         review_correct: ReviewCorrectRequest => EventWritten;
+        sync_setup: SyncSetupRequest => SyncState;
     }
     debug {
         selfdrive_snapshot: SelfdriveSnapshotRequest => ();

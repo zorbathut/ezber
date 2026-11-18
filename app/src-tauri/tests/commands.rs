@@ -30,6 +30,7 @@ fn state_open(scene: &SessionScene, scripted: bool, backup_every_writes: u32) ->
         None,
         fit_runner_unused(),
         false,
+        ezber_app::sync_run::sync_remote_open_http(),
     )
     .expect("the app state opens")
 }
@@ -1748,6 +1749,7 @@ fn state_building(scene: &SessionScene, runner: EfficiencyRunner) -> AppState {
         Some(runner),
         fit_runner_unused(),
         false,
+        ezber_app::sync_run::sync_remote_open_http(),
     )
     .unwrap();
     import(&state, scene);

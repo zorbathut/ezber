@@ -26,6 +26,7 @@ use crate::model_fit_run::{
     ModelFitControl, ModelFitRule, ModelFitRunner, ModelFitRunning, ModelFitWorked, model_fit_loop,
     model_fit_run_caught, model_fit_stored_summary,
 };
+use crate::sync_run::{SyncRemoteOpen, SyncStarter};
 
 /// How many events the app appends between backups of the log, beside the backups at start and at close. **[guess]**: about one study session's worth.
 pub const BACKUP_EVERY_WRITES: u32 = 50;
@@ -74,7 +75,9 @@ pub struct AppState {
     fit_automatic: bool,
     /// The thread of the fit started last, for `model_fit_join`.
     fit_worker: Mutex<Option<JoinHandle<()>>>,
-    media: RwLock<MediaResolver>,
+    /// Shared with the threads that sync, which renew it once a round has taken events in.
+    media: Arc<RwLock<MediaResolver>>,
+    sync: SyncStarter,
     media_base: MediaBase,
     paths: StorePaths,
     import_running: AtomicBool,
@@ -166,7 +169,7 @@ fn poisoned() -> ErrorReport {
 }
 
 impl AppState {
-    /// Opens (creating it if the directory is missing or empty) the store in `data_dir` and a session over it. `scripted` marks every review the session writes as driven by a script; `collection_path_default` is what the import field suggests before anything has been imported; `efficiency_runner` builds the efficiency table, None for no builds; `fit_runner` fits the model, by itself when `fit_automatic`.
+    /// Opens (creating it if the directory is missing or empty) the store in `data_dir` and a session over it. `scripted` marks every review the session writes as driven by a script; `collection_path_default` is what the import field suggests before anything has been imported; `efficiency_runner` builds the efficiency table, None for no builds; `fit_runner` fits the model, by itself when `fit_automatic`; `sync_remote_open` opens the way to the server sync is set up with.
     #[allow(clippy::too_many_arguments)]
     pub fn open(
         data_dir: &Path,
@@ -178,6 +181,7 @@ impl AppState {
         efficiency_runner: Option<EfficiencyRunner>,
         fit_runner: ModelFitRunner,
         fit_automatic: bool,
+        sync_remote_open: SyncRemoteOpen,
     ) -> Result<AppState, ErrorReport> {
         let store = Store::open(
             data_dir,
@@ -210,7 +214,14 @@ impl AppState {
             backup_every_writes,
         }));
         let fit = Arc::new(Mutex::new(ModelFitControl::default()));
+        let media = Arc::new(RwLock::new(media));
         Ok(AppState {
+            sync: SyncStarter::new(
+                Arc::clone(&session),
+                Arc::clone(&media),
+                paths.clone(),
+                sync_remote_open,
+            ),
             efficiency: EfficiencyStarter {
                 session: Arc::clone(&session),
                 state: Arc::new(Mutex::new(EfficiencyBuildState::Idle)),
@@ -224,7 +235,7 @@ impl AppState {
             fit_automatic,
             fit_worker: Mutex::new(None),
             session,
-            media: RwLock::new(media),
+            media,
             media_base,
             paths,
             import_running: AtomicBool::new(false),
@@ -444,6 +455,11 @@ impl AppState {
     ) -> Result<(), ErrorReport> {
         self.lock()?.session.efficiency_recipe_set(recipe);
         Ok(())
+    }
+
+    /// The app's syncing (`sync_run`).
+    pub fn sync(&self) -> &SyncStarter {
+        &self.sync
     }
 
     /// The media of the latest import; never waits for the session.

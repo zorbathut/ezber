@@ -48,23 +48,27 @@ use ezber_core::session::{
 use ezber_core::settings::SettingsChange;
 use ezber_core::store::anki_import_prepare;
 
+use ezber_sync::SyncError;
+use ezber_sync::config::{SyncConfig, sync_config_remove, sync_config_write};
+
 use crate::app_state::{AppSession, AppState};
 use crate::dto::{
     AnswerSecondsSource, AppInfo, CardNotice, CardProblem, DeckHandoverRequest, EfficiencyBuild,
-    EfficiencyNotReadyWhy, ErrorReport, EventSkipped, EventUnreadable, EventWritten, FocusLapse,
-    GuessableCommon, ImportRun, ImportRunRequest, ImportSnapshot, ImportSummary, Indicator,
-    IndicatorAnswerSeconds, IndicatorBand, IndicatorDeck, IndicatorEfficiency as DtoEfficiency,
-    IndicatorLevel, IndicatorMinimum, IndicatorReason, IndicatorReasonGuessable,
-    IndicatorReasonNew, IndicatorReasonRaise, IndicatorReasonSum, IndicatorReference,
-    IndicatorReturning, IndicatorUnfinished, LearningConfirm, MediaSkipKind, MediaSkipped,
-    MediaSound, ModelDue, ModelFitDue, ModelFitRun, ModelFitSince, ModelKind, ModelSource,
-    OutlookIntake, OutlookLearners, ReferenceOver, ReferenceUnknownWhy, RevealButton,
+    EfficiencyNotReadyWhy, ErrorKind, ErrorReport, EventSkipped, EventUnreadable, EventWritten,
+    FocusLapse, GuessableCommon, ImportRun, ImportRunRequest, ImportSnapshot, ImportSummary,
+    Indicator, IndicatorAnswerSeconds, IndicatorBand, IndicatorDeck,
+    IndicatorEfficiency as DtoEfficiency, IndicatorLevel, IndicatorMinimum, IndicatorReason,
+    IndicatorReasonGuessable, IndicatorReasonNew, IndicatorReasonRaise, IndicatorReasonSum,
+    IndicatorReference, IndicatorReturning, IndicatorUnfinished, LearningConfirm, MediaSkipKind,
+    MediaSkipped, MediaSound, ModelDue, ModelFitDue, ModelFitRun, ModelFitSince, ModelKind,
+    ModelSource, OutlookIntake, OutlookLearners, ReferenceOver, ReferenceUnknownWhy, RevealButton,
     ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer, ReviewCard, ReviewContinueRequest,
     ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPick, ReviewPrevious,
     ReviewPreviousCard, ReviewReason, ReviewRevealRequest, ReviewShownRequest, SchedulerAnomaly,
     SchedulerAnomalyKind as AnomalyKind, SettingsSetRequest, Status, StatusCardLeft, StatusDeck,
     StatusMedia, StatusModel, StatusModelComparison, StatusModelFingerprint, StatusModelFit,
     StatusModelKept, StatusModelReplaced, StatusOutlook, StatusSettings, StatusUnsupported,
+    SyncSetupRequest, SyncState,
 };
 
 pub fn app_info(state: &AppState) -> Result<AppInfo, ErrorReport> {
@@ -1157,7 +1161,10 @@ pub fn review_grade(
         request.answered_ms,
         lapses(request.focus_lapses),
     )?;
-    Ok(written(&mut locked, outcome))
+    let written = written(&mut locked, outcome);
+    drop(locked);
+    state.sync().push_after_answer(written.time_ms);
+    Ok(written)
 }
 
 pub fn review_continue(
@@ -1170,7 +1177,10 @@ pub fn review_continue(
         request.continued_ms,
         lapses(request.focus_lapses),
     )?;
-    Ok(written(&mut locked, outcome))
+    let written = written(&mut locked, outcome);
+    drop(locked);
+    state.sync().push_after_answer(written.time_ms);
+    Ok(written)
 }
 
 pub fn review_abandon(
@@ -1230,6 +1240,49 @@ pub fn review_correct(
             .session
             .review_correct(&request.review_event_id, grade, request.guessed)?;
     Ok(written(&mut locked, outcome))
+}
+
+/// Where syncing stands (`sync_run`), without the session's lock.
+pub fn sync_state(state: &AppState) -> Result<SyncState, ErrorReport> {
+    Ok(state.sync().state())
+}
+
+/// Sets sync up with a server, checked as `ezber-cli sync-setup` checks it, in place of any settings there were, and starts a round.
+pub fn sync_setup(state: &AppState, request: SyncSetupRequest) -> Result<SyncState, ErrorReport> {
+    let failed = |error: SyncError| match error {
+        SyncError::Config { detail } => {
+            ErrorReport::app(ErrorKind::User, "sync-setup-invalid", detail)
+        }
+        other => ErrorReport::internal(other.to_string()),
+    };
+    let config =
+        SyncConfig::new(&request.server_url, &request.user, &request.password).map_err(failed)?;
+    sync_config_write(state.paths(), &config).map_err(failed)?;
+    state.sync().settings_changed();
+    Ok(state.sync().state())
+}
+
+/// Removes the sync settings; the store and every event in it stay, and so does what the server holds.
+pub fn sync_forget(state: &AppState) -> Result<SyncState, ErrorReport> {
+    // None to remove is a second press after the first removed them: an expected race.
+    if sync_config_remove(state.paths())
+        .map_err(|error| ErrorReport::internal(error.to_string()))?
+    {
+        state.sync().settings_changed();
+    }
+    Ok(state.sync().state())
+}
+
+/// Asks for a round when sync is set up (`sync_run::SyncStarter::round_start`): Home asks for one each time it is shown, and so does the Sync now button.
+pub fn sync_now(state: &AppState) -> Result<SyncState, ErrorReport> {
+    state.sync().round_start();
+    Ok(state.sync().state())
+}
+
+/// Asks for this store's events to be sent when sync is set up: the page asks for it as it goes to the background.
+pub fn sync_push(state: &AppState) -> Result<SyncState, ErrorReport> {
+    state.sync().push_start();
+    Ok(state.sync().state())
 }
 
 /// What the app does as it exits: takes down a card left up (the front end abandons it first, with its focus lapses; this catches one it could not) and backs the log up. Returns a line for each thing done or failed, for the log.
