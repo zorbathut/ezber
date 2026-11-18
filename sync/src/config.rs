@@ -49,7 +49,7 @@ impl SyncConfig {
         }
         let password =
             protocol_password_from_file(password_text).ok_or_else(|| SyncError::Config {
-                detail: "the password file is empty".to_string(),
+                detail: "the password is empty".to_string(),
             })?;
         Ok(SyncConfig {
             server_url,
