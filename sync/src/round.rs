@@ -47,6 +47,8 @@ impl SyncLocal for Session {
 /// Something a round noticed that does not stop it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SyncWarning {
+    /// The server is reached over plain HTTP on another machine: the credentials and the data are sent in clear.
+    Unencrypted,
     /// The server's clock and this device's differ by more than `SYNC_CLOCK_SKEW_WARN_MS`: events this device writes are put where its clock says.
     ClockSkew { local_ms: i64, server_ms: i64 },
 }
@@ -129,6 +131,9 @@ pub fn sync_push(
         });
     }
     let mut warnings = Vec::new();
+    if remote.unencrypted() {
+        warnings.push(SyncWarning::Unencrypted);
+    }
     if (info.time_ms - local_ms).abs() > SYNC_CLOCK_SKEW_WARN_MS {
         warnings.push(SyncWarning::ClockSkew {
             local_ms,

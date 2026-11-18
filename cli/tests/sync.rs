@@ -185,13 +185,13 @@ fn two_stores_sync_through_the_server_and_end_alike() {
 }
 
 #[test]
-fn plain_http_to_another_machine_is_refused_before_any_request() {
+fn plain_http_to_another_machine_is_taken_with_a_warning() {
     let root = tempfile::tempdir().unwrap();
     let token = root.path().join("token");
     std::fs::write(&token, "abcd-efgh\n").unwrap();
     let data = root.path().join("data");
-    // 192.0.2.1 is reserved for documentation: a request there would hang until it timed out.
-    let refused = cli(&[
+    // 192.0.2.1 is reserved for documentation; nothing here connects to it.
+    let set_up = cli(&[
         "sync-setup",
         "--data-dir",
         text(&data),
@@ -200,30 +200,23 @@ fn plain_http_to_another_machine_is_refused_before_any_request() {
         "--token-file",
         text(&token),
     ])
-    .unwrap_err();
-    assert!(refused.contains("plain HTTP"), "{refused}");
-    assert!(!data.exists(), "no store created");
-    // A setting edited by hand to plain HTTP is refused when sync reads it.
-    cli(&[
-        "sync-setup",
-        "--data-dir",
-        text(&data),
-        "--server",
-        "https://192.0.2.1",
-        "--token-file",
-        text(&token),
-    ])
     .unwrap();
-    std::fs::write(
-        data.join("sync.json"),
-        r#"{"server_url": "http://192.0.2.1:8470", "token": "abcdefgh"}"#,
-    )
-    .unwrap();
-    let started = std::time::Instant::now();
-    let refused = cli(&["sync", "--data-dir", text(&data)]).unwrap_err();
-    assert!(refused.contains("plain HTTP"), "{refused}");
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(10),
-        "no connection tried"
-    );
+    assert!(set_up.contains("not encrypted"), "{set_up}");
+    for (server, data) in [
+        ("https://192.0.2.1", "https"),
+        ("http://127.0.0.1:8470", "loopback"),
+    ] {
+        let data = root.path().join(data);
+        let set_up = cli(&[
+            "sync-setup",
+            "--data-dir",
+            text(&data),
+            "--server",
+            server,
+            "--token-file",
+            text(&token),
+        ])
+        .unwrap();
+        assert!(!set_up.contains("not encrypted"), "{set_up}");
+    }
 }

@@ -1,4 +1,4 @@
-//! The server over HTTPS (`SyncRemote` for `ezber-server`, `protocol`): blocking, with its own TLS and certificate roots (rustls and the Mozilla roots built in), so that it asks nothing of the platform and runs alike on a desktop and on Android.
+//! The server over HTTPS (`SyncRemote` for `ezber-server`, `protocol`): blocking, with its own TLS and certificate roots (rustls and the Mozilla roots built in), so that it asks nothing of the platform and runs alike on a desktop and on Android. Plain HTTP is taken too, and a round over it to another machine warns (`SyncWarning::Unencrypted`).
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -21,11 +21,25 @@ const HTTP_BODY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// The most a response body may hold: the largest file, with room to spare; an event page is far smaller.
 const HTTP_RESPONSE_MAX: u64 = 2 * FILE_SNAPSHOT_SIZE_MAX;
 
-/// The hosts a server may be reached at over plain HTTP: this machine only, where nothing travels over a network.
-const HTTP_PLAIN_HOSTS: [&str; 3] = ["127.0.0.1", "::1", "localhost"];
+/// Whether `host` (as a URL names it, an IPv6 address without its brackets) is this machine, where nothing travels over a network.
+fn host_is_loopback(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
+}
 
-/// Checks a server's URL and returns it as the base its paths are put after: `https://` with a host, or `http://` only to this machine, so that a token and private data never cross a network in clear; no user name or password, query or fragment. What is wrong, otherwise.
-pub fn server_url_check(url: &str) -> Result<String, String> {
+/// A server's URL checked (`server_url_check`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerUrl {
+    /// The base the protocol's paths are put after: scheme, host, port and any path, without a trailing `/`.
+    pub base: String,
+    /// Plain HTTP to another machine: the password and the data cross a network in clear, unless something on the way (a VPN, say) protects them.
+    pub unencrypted: bool,
+}
+
+/// Checks a server's URL: `https://`, or `http://` (taken, but `unencrypted` unless the host is this machine), with a host; no user name or password, query or fragment. What is wrong, otherwise.
+pub fn server_url_check(url: &str) -> Result<ServerUrl, String> {
     let uri: Uri = url
         .parse()
         .map_err(|error| format!("{url:?} is not a URL: {error}"))?;
@@ -37,7 +51,7 @@ pub fn server_url_check(url: &str) -> Result<String, String> {
         .ok_or_else(|| format!("{url:?} names no host"))?;
     if authority.as_str().contains('@') {
         return Err(format!(
-            "{url:?} holds a user name; the token goes in the token file"
+            "{url:?} holds a user name or password; give them apart from the URL"
         ));
     }
     if uri.query().is_some() || url.contains('#') {
@@ -49,37 +63,32 @@ pub fn server_url_check(url: &str) -> Result<String, String> {
         .host()
         .trim_start_matches('[')
         .trim_end_matches(']');
-    match scheme {
-        "https" => {}
-        "http"
-            if HTTP_PLAIN_HOSTS
-                .iter()
-                .any(|plain| plain.eq_ignore_ascii_case(host)) => {}
-        "http" => {
-            return Err(format!(
-                "{url:?} is plain HTTP to another machine, which would send the token and the reviews in clear; use https://"
-            ));
-        }
+    let unencrypted = match scheme {
+        "https" => false,
+        "http" => !host_is_loopback(host),
         other => return Err(format!("{url:?} is {other}://, not https://")),
-    }
-    Ok(format!(
-        "{scheme}://{}{}",
-        authority.as_str(),
-        uri.path().trim_end_matches('/')
-    ))
+    };
+    Ok(ServerUrl {
+        base: format!(
+            "{scheme}://{}{}",
+            authority.as_str(),
+            uri.path().trim_end_matches('/')
+        ),
+        unencrypted,
+    })
 }
 
 /// A server reached over HTTP(S).
 pub struct HttpRemote {
     agent: Agent,
-    base: String,
+    url: ServerUrl,
     authorization: String,
 }
 
 impl HttpRemote {
     /// A client for the server at `server_url` (refused unless `server_url_check` takes it), sending `token` with every request.
     pub fn new(server_url: &str, token: &str) -> Result<HttpRemote, SyncError> {
-        let base = server_url_check(server_url).map_err(|detail| SyncError::Config { detail })?;
+        let url = server_url_check(server_url).map_err(|detail| SyncError::Config { detail })?;
         let agent: Agent = Agent::config_builder()
             .http_status_as_error(false)
             // A redirect would carry the token elsewhere.
@@ -94,7 +103,7 @@ impl HttpRemote {
             .into();
         Ok(HttpRemote {
             agent,
-            base,
+            url,
             authorization: format!("Bearer {token}"),
         })
     }
@@ -108,7 +117,7 @@ impl HttpRemote {
     ) -> Result<(u16, Vec<u8>), SyncError> {
         let request = Request::builder()
             .method(method.clone())
-            .uri(format!("{}{path}", self.base))
+            .uri(format!("{}{path}", self.url.base))
             .header("Authorization", &self.authorization);
         let request = match body {
             Some((content_type, _)) => request.header("Content-Type", content_type),
@@ -169,6 +178,10 @@ impl HttpRemote {
 }
 
 impl SyncRemote for HttpRemote {
+    fn unencrypted(&self) -> bool {
+        self.url.unencrypted
+    }
+
     fn info(&mut self) -> Result<RemoteInfo, SyncError> {
         let info: ProtocolInfo = self.get_json("/v1/info")?;
         Ok(RemoteInfo {
@@ -240,29 +253,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_server_is_reached_over_https_or_over_plain_http_only_on_this_machine() {
-        for (url, base) in [
-            ("https://sync.example.org", "https://sync.example.org"),
+    fn a_server_url_is_checked_and_plain_http_to_another_machine_is_marked() {
+        for (url, base, unencrypted) in [
+            (
+                "https://sync.example.org",
+                "https://sync.example.org",
+                false,
+            ),
             (
                 "https://sync.example.org:8443/ezber/",
                 "https://sync.example.org:8443/ezber",
+                false,
             ),
-            ("http://127.0.0.1:8470", "http://127.0.0.1:8470"),
-            ("http://localhost:8470/", "http://localhost:8470"),
-            ("http://LOCALHOST:8470", "http://LOCALHOST:8470"),
-            ("http://[::1]:8470", "http://[::1]:8470"),
+            ("http://127.0.0.1:8470", "http://127.0.0.1:8470", false),
+            ("http://127.1.2.3:8470", "http://127.1.2.3:8470", false),
+            ("http://localhost:8470/", "http://localhost:8470", false),
+            ("http://LOCALHOST:8470", "http://LOCALHOST:8470", false),
+            ("http://[::1]:8470", "http://[::1]:8470", false),
+            ("http://sync.example.org", "http://sync.example.org", true),
+            ("http://192.168.1.10:8470", "http://192.168.1.10:8470", true),
+            (
+                "http://127.0.0.1.example.org",
+                "http://127.0.0.1.example.org",
+                true,
+            ),
+            (
+                "http://localhost.example.org",
+                "http://localhost.example.org",
+                true,
+            ),
+            ("http://[::2]:8470", "http://[::2]:8470", true),
         ] {
-            assert_eq!(server_url_check(url).as_deref(), Ok(base), "{url}");
-            assert!(HttpRemote::new(url, "test-token").is_ok());
+            let checked = server_url_check(url).unwrap();
+            assert_eq!(
+                (checked.base.as_str(), checked.unencrypted),
+                (base, unencrypted),
+                "{url}"
+            );
+            assert_eq!(
+                HttpRemote::new(url, "test-token").unwrap().unencrypted(),
+                unencrypted
+            );
         }
         for url in [
-            "http://sync.example.org",
-            "http://192.168.1.10:8470",
-            "http://127.0.0.1.example.org",
-            "http://localhost.example.org",
             "http://localhost@example.org",
             "https://user:password@sync.example.org",
-            "http://[::2]:8470",
             "ftp://sync.example.org",
             "sync.example.org",
             "https://sync.example.org/?token=x",

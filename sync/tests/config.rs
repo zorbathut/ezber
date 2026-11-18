@@ -48,10 +48,10 @@ fn settings_are_written_beside_the_store_for_its_owner_only_and_read_back() {
         std::fs::read_dir(&paths.tmp).unwrap().next().is_none(),
         "nothing left in tmp"
     );
-    // Edited by hand: a key nothing reads, or plain HTTP to another machine, is refused when read.
+    // Edited by hand: a key nothing reads, or a URL no server has, is refused when read.
     for text in [
         r#"{"server_url": "https://sync.example.org", "token": "abcd", "tokne": "abcd"}"#,
-        r#"{"server_url": "http://sync.example.org", "token": "abcd"}"#,
+        r#"{"server_url": "ftp://sync.example.org", "token": "abcd"}"#,
         r#"{"server_url": "https://sync.example.org", "token": "not a token!"}"#,
     ] {
         std::fs::write(sync_config_path(&paths), text).unwrap();

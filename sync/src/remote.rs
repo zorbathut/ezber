@@ -19,6 +19,11 @@ pub struct RemoteInfo {
 
 /// A server, as a round uses it: a mailbox that numbers events as they arrive, from 1, in arrival order, never reusing a number under one mailbox id; and a store of files by kind and name.
 pub trait SyncRemote {
+    /// Whether what passes between this device and the server crosses a network in clear.
+    fn unencrypted(&self) -> bool {
+        false
+    }
+
     fn info(&mut self) -> Result<RemoteInfo, SyncError>;
 
     /// Up to `limit` of the events after the mailbox's number `after`, each with its number, in arrival order; possibly fewer than `limit` though more follow, and none when there are none after `after`.

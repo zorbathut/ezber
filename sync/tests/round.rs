@@ -732,6 +732,12 @@ fn a_server_clock_far_from_the_device_s_is_warned_of() {
         ..
     } = world();
     assert!(round(&mut remote, &mut a).pushed.warnings.is_empty());
+    remote.unencrypted = true;
+    assert_eq!(
+        round(&mut remote, &mut a).pushed.warnings,
+        [SyncWarning::Unencrypted]
+    );
+    remote.unencrypted = false;
     remote.time_ms = a.clock.peek() + SYNC_CLOCK_SKEW_WARN_MS + 60_000;
     let warned = round(&mut remote, &mut a);
     assert!(matches!(

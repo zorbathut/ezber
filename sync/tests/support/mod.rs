@@ -110,6 +110,8 @@ pub struct MemoryRemote {
     pub page_max: usize,
     /// How many files it has given.
     pub gets: usize,
+    /// Whether it stands for a server reached in clear.
+    pub unencrypted: bool,
 }
 
 impl MemoryRemote {
@@ -120,6 +122,7 @@ impl MemoryRemote {
             time_ms,
             page_max: usize::MAX,
             gets: 0,
+            unencrypted: false,
         }
     }
 
@@ -140,6 +143,10 @@ pub struct RemoteFaulty<'a> {
 }
 
 impl SyncRemote for RemoteFaulty<'_> {
+    fn unencrypted(&self) -> bool {
+        self.remote.unencrypted
+    }
+
     fn info(&mut self) -> Result<RemoteInfo, SyncError> {
         let remote = &*self.remote;
         self.faults.run(

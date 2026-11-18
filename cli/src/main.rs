@@ -57,7 +57,7 @@ use ezber_core::store_event::{EventRecord, event_export_jsonl};
 use ezber_core::store_file::{FileKind, FileRef};
 use ezber_core::template::MediaBase;
 use ezber_sync::config::{SyncConfig, sync_config_read, sync_config_write};
-use ezber_sync::http::HttpRemote;
+use ezber_sync::http::{HttpRemote, server_url_check};
 use ezber_sync::{SyncEnd, SyncError, SyncRound, SyncWarning, sync_round};
 
 /// The CLI shows no card frames; media URLs in what it renders only need to be well-formed.
@@ -539,11 +539,18 @@ fn sync_setup_run(data: &DataDir, server: &str, token_file: &Path) -> Result<(),
     let config = SyncConfig::new(server, &token)?;
     let store = store_open(data, StoreOpenMode::CreateIfMissing)?;
     sync_config_write(store.paths(), &config)?;
-    stdout_write(&format!(
+    let mut out = format!(
         "sync set up with {}; run `ezber-cli sync` to sync\n",
         config.server_url
-    ))
+    );
+    if server_url_check(&config.server_url).is_ok_and(|url| url.unencrypted) {
+        out_line!(out, "{UNENCRYPTED_TEXT}");
+    }
+    stdout_write(&out)
 }
+
+/// The warning for a server reached over plain HTTP on another machine.
+const UNENCRYPTED_TEXT: &str = "warning: this connection is not encrypted: the password and your data are sent in the clear; use an https:// address";
 
 fn sync_run(data: &DataDir) -> Result<(), Failure> {
     let mut session = session_open(data, StoreOpenMode::Existing)?;
@@ -575,6 +582,7 @@ fn sync_text(round: &SyncRound) -> String {
     out_line!(out, "server mailbox {}", pushed.mailbox_id);
     for warning in &pushed.warnings {
         match warning {
+            SyncWarning::Unencrypted => out_line!(out, "{UNENCRYPTED_TEXT}"),
             SyncWarning::ClockSkew {
                 local_ms,
                 server_ms,

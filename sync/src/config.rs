@@ -38,8 +38,9 @@ pub fn token_canonical(text: &str) -> Option<String> {
 impl SyncConfig {
     /// Settings from what the user gave, checked: the URL by `http::server_url_check`, the token by `token_canonical`.
     pub fn new(server_url: &str, token_text: &str) -> Result<SyncConfig, SyncError> {
-        let server_url =
-            server_url_check(server_url).map_err(|detail| SyncError::Config { detail })?;
+        let server_url = server_url_check(server_url)
+            .map_err(|detail| SyncError::Config { detail })?
+            .base;
         let token = token_canonical(token_text).ok_or_else(|| SyncError::Config {
             detail: "the token file holds no token: give the file holding what `ezber-server token add` printed".to_string(),
         })?;
