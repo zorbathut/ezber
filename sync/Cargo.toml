@@ -6,14 +6,23 @@ description = "Sync between Ezber stores through a server: one round over a smal
 publish = false
 
 [dependencies]
+# Device-side encryption (`crypt`), all RustCrypto and pure Rust, so that it builds alike for Android: argon2id stretches the password; XChaCha20-Poly1305 seals keys, records and files; HMAC-SHA-256 splits keys; SHA-256 makes the salt; SHA3-256 makes media keys and blob ids.
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
 base64 = "0.23.1"
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
 ezber-core = { version = "0.1.0", path = "../core" }
+getrandom = "0.4.3"
+hex = "0.4.3"
+hmac = { version = "0.13.0", features = ["zeroize"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+sha2 = "0.11.1"
+sha3 = { version = "0.12.0", default-features = false, features = ["zeroize"] }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 # Blocking HTTP with rustls and the Mozilla roots built in (its default features): nothing asked of the platform, so the same client runs on Android.
 ureq = "3.4.2"
+zeroize = "1.9.1"
 
 [dev-dependencies]
 ezber-core = { version = "0.1.0", path = "../core", features = ["test-support"] }

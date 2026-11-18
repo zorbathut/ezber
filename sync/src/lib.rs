@@ -3,6 +3,7 @@
 //! The server numbers events as they arrive and keeps files by name; a store sends what it wrote, takes in what it has not seen (`ezber_core::session::Session::events_merge`) and fetches the files the events name. One round of that is written once (`round`), against a small interface to the server (`remote::SyncRemote`), so that the same round runs against the HTTP client and against the in-memory server the tests use.
 
 pub mod config;
+pub mod crypt;
 pub mod http;
 pub mod protocol;
 pub mod remote;
