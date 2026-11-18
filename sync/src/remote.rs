@@ -60,10 +60,16 @@ pub enum SyncError {
         server_through: i64,
         received_through: i64,
     },
-    #[error(
-        "the sync server does not hold {kind} {name}, which this device needs; the device that has it uploads it when it next syncs"
-    )]
+    #[error("the sync server does not hold {kind} {name}")]
     FileAbsent { kind: FileKind, name: String },
+    #[error(
+        "import {event_id} needs {kind} {name}, which neither this device nor the server holds, so this device takes in nothing the server holds after that import. It goes on once a device that holds the file syncs; if none does (the file was lost on the device that made the import), receiving stays stopped at that import"
+    )]
+    ImportFileAbsent {
+        event_id: String,
+        kind: FileKind,
+        name: String,
+    },
     #[error(
         "{kind} {name} is {size} bytes, more than a sync server takes ({max}), so the import that names it cannot be shared"
     )]

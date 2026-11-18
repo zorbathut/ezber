@@ -140,7 +140,7 @@ pub fn sync_push(
     })
 }
 
-/// One round: `sync_push`, then the server's events taken in page by page, each page's files fetched before it is merged, then the wanted media fetched one file at a time.
+/// One round: `sync_push`, then the server's events taken in page by page, the files of each page's events new to the store fetched before it is merged, then the wanted media fetched one file at a time.
 pub fn sync_round(
     remote: &mut impl SyncRemote,
     local: &mut impl SyncLocal,
@@ -165,10 +165,29 @@ pub fn sync_round(
         let Some(&(through, _)) = page.last() else {
             break;
         };
-        let events: Vec<EventWire> = page.iter().map(|(_, event)| event.clone()).collect();
-        round
-            .files_down
-            .extend(files_fetch(remote, &paths, files_required(&events))?);
+        // Only the events the store does not hold need their files: a merge passes over the rest.
+        let new: Vec<EventWire> = local.with_session(|session| {
+            let store = session.store();
+            let mut new = Vec::new();
+            for (_, event) in &page {
+                if !store.event_held(&event.event_id)? {
+                    new.push(event.clone());
+                }
+            }
+            Ok(new)
+        })?;
+        for event in &new {
+            let fetched = files_fetch(remote, &paths, files_required(std::slice::from_ref(event)))
+                .map_err(|error| match error {
+                    SyncError::FileAbsent { kind, name } => SyncError::ImportFileAbsent {
+                        event_id: event.event_id.clone(),
+                        kind,
+                        name,
+                    },
+                    other => other,
+                })?;
+            round.files_down.extend(fetched);
+        }
         match local.with_session(|session| session.events_merge(&page, &mailbox_id, through)) {
             Ok(merged) => round.merged.push(merged),
             // A card came up while the round waited on the server: expected, and the merge refused touched nothing. The next round resumes here.

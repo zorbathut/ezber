@@ -460,6 +460,49 @@ fn an_event_no_store_can_hold_stops_the_round_with_its_reason() {
 }
 
 /// A server restored from a backup and started again (a new mailbox id, the backup's events): every device sends everything it holds and takes in everything, so no event is lost, those only one device still holds included.
+/// An import whose snapshot was lost on the device that made it, before it synced: that device still syncs whole (its own import is held, and needs no file to merge); another device takes in everything up to the import and stops there, naming the import and the file.
+#[test]
+fn an_import_whose_files_exist_nowhere_stops_receiving_at_it_and_says_so() {
+    let World {
+        scene,
+        mut remote,
+        mut a,
+        mut b,
+    } = world();
+    settle(&mut remote, &mut [&mut a, &mut b]);
+    let mut fixture = AnkiFixture::review_deck().media_referenced();
+    fixture.cards[0].queue = -1;
+    fixture.write(&scene.scene.collection);
+    let imported = a.session.anki_import(&scene.scene.collection).unwrap();
+    let snapshot = imported.summary.snapshot_sha256.clone();
+    std::fs::remove_file(ezber_core::store_file::file_path(
+        a.session.store().paths(),
+        FileKind::Snapshot,
+        &snapshot,
+    ))
+    .unwrap();
+    let own = round(&mut remote, &mut a);
+    assert_eq!(own.pushed.files.lacking.len(), 1);
+    media(&own);
+    let error = sync_round(
+        &mut RemoteFaulty {
+            remote: &mut remote,
+            faults: Faults::default(),
+        },
+        &mut b.session,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&error, SyncError::ImportFileAbsent { event_id, kind: FileKind::Snapshot, name } if *event_id == imported.event.event_id && *name == snapshot),
+        "{error:?}"
+    );
+    let text = error.to_string();
+    assert!(
+        text.contains(&imported.event.event_id) && text.contains(&snapshot),
+        "{text}"
+    );
+}
+
 #[test]
 fn a_server_restored_from_a_backup_and_started_again_loses_nothing() {
     let World {

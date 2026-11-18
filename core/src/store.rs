@@ -824,6 +824,11 @@ impl Store {
         event_read_all(&self.log, self.log_format >= 2)
     }
 
+    /// Whether the log holds the event `event_id`.
+    pub fn event_held(&self, event_id: &str) -> Result<bool, Error> {
+        Ok(event_by_id(&self.log, self.log_format >= 2, event_id)?.is_some())
+    }
+
     /// Where this store stands with the mailbox `mailbox_id`.
     pub fn mailbox_cursors(&self, mailbox_id: &str) -> Result<MailboxCursors, Error> {
         Ok(MailboxCursors {
