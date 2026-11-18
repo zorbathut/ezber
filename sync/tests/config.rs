@@ -3,7 +3,9 @@
 use ezber_core::store::StorePaths;
 use ezber_core::test_support::store_open;
 use ezber_sync::SyncError;
-use ezber_sync::config::{SyncConfig, sync_config_path, sync_config_read, sync_config_write};
+use ezber_sync::config::{
+    SyncConfig, sync_config_path, sync_config_read, sync_config_remove, sync_config_write,
+};
 
 #[test]
 fn settings_are_written_beside_the_store_for_its_owner_only_and_read_back() {
@@ -93,4 +95,18 @@ fn a_user_name_and_a_password_are_checked_when_given() {
             "{user:?} {password:?}"
         );
     }
+}
+
+#[test]
+fn removing_the_settings_leaves_the_store_and_says_whether_there_were_any() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    let paths = StorePaths::new(&data);
+    drop(store_open(&data));
+    let config = SyncConfig::new("https://sync.example.org", "phone", "test-password").unwrap();
+    sync_config_write(&paths, &config).unwrap();
+    assert!(sync_config_remove(&paths).unwrap());
+    assert!(!sync_config_path(&paths).exists());
+    assert!(paths.log.exists());
+    assert!(!sync_config_remove(&paths).unwrap());
 }

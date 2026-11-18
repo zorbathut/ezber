@@ -124,3 +124,15 @@ pub fn sync_config_write(paths: &StorePaths, config: &SyncConfig) -> Result<(), 
         .map_err(|error| io(error.error))?;
     Ok(())
 }
+
+/// Removes the store's sync settings; whether there were any. The store and its events stay.
+pub fn sync_config_remove(paths: &StorePaths) -> Result<bool, SyncError> {
+    let path = sync_config_path(paths);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(SyncError::Config {
+            detail: format!("removing {}: {error}", path.display()),
+        }),
+    }
+}
