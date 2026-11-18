@@ -1,7 +1,7 @@
 //! What the client and the server send each other: JSON under `/v1`, a bearer token on every request.
 //!
 //! - `GET /v1/info` → `ProtocolInfo`.
-//! - `GET /v1/events?after=N&limit=M` → `[ProtocolEvent]`, in arrival order, at most `PROTOCOL_EVENTS_LIMIT_MAX`.
+//! - `GET /v1/events?after=N&limit=M` → `[ProtocolEvent]`, in arrival order, at most `PROTOCOL_EVENTS_LIMIT_MAX` and, past the first, `PROTOCOL_EVENTS_PAGE_BYTES` of payload.
 //! - `POST /v1/events` with `[EventWire]` → `ProtocolAppended`; 409 with `ProtocolError` naming the event when one is held with other content, and then nothing is appended.
 //! - `GET /v1/files/<kind>` → the names held, sorted. `HEAD`, `GET`, `PUT /v1/files/<kind>/<name>`: the kind one of `ezber_core::store_file::FileKind`'s words, the name 64 lowercase hexadecimal digits; a file is taken only once it checks out against its name, at most `FileKind::size_max` bytes.
 //!
@@ -15,6 +15,9 @@ pub const PROTOCOL_EVENTS_BODY_MAX: usize = 32 << 20;
 
 /// The most events `GET /v1/events` gives at once, whatever `limit` asks.
 pub const PROTOCOL_EVENTS_LIMIT_MAX: usize = 1000;
+
+/// The most payload text `GET /v1/events` gives at once, beyond the first event: a page of unusually large events stays small enough to hold.
+pub const PROTOCOL_EVENTS_PAGE_BYTES: usize = 8 << 20;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -21,6 +21,7 @@ use std::time::Duration;
 use axum::Json;
 use axum::Router;
 use axum::body::Body;
+use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{DefaultBodyLimit, Path as UrlPath, Query, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
@@ -29,8 +30,8 @@ use axum::routing::get;
 use ezber_core::store_event::{EventWire, event_payload_valid};
 use ezber_core::store_file::{FileKind, file_check, file_name_valid};
 use ezber_sync::protocol::{
-    PROTOCOL_EVENTS_BODY_MAX, PROTOCOL_EVENTS_LIMIT_MAX, ProtocolAppended, ProtocolError,
-    ProtocolEvent, ProtocolInfo,
+    PROTOCOL_EVENTS_BODY_MAX, PROTOCOL_EVENTS_LIMIT_MAX, PROTOCOL_EVENTS_PAGE_BYTES,
+    ProtocolAppended, ProtocolError, ProtocolEvent, ProtocolInfo,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Deserialize;
@@ -438,8 +439,10 @@ const EVENT_COLUMNS: &str = "number, event_id, device_id, format_version, time_m
 
 async fn events_get(
     State(paths): State<Shared>,
-    Query(query): Query<EventsQuery>,
+    query: Result<Query<EventsQuery>, QueryRejection>,
 ) -> Result<Json<Vec<ProtocolEvent>>, Failure> {
+    let Query(query) =
+        query.map_err(|rejection| Failure::new(StatusCode::BAD_REQUEST, rejection.body_text()))?;
     let limit = query
         .limit
         .unwrap_or(PROTOCOL_EVENTS_LIMIT_MAX)
@@ -449,15 +452,20 @@ async fn events_get(
         let mut statement = connection.prepare(&format!(
             "SELECT {EVENT_COLUMNS} FROM event WHERE number > ?1 ORDER BY number LIMIT ?2"
         ))?;
-        let events = statement
-            .query_map(params![query.after, limit as i64], event_row)?
-            .map(|row| {
-                row.map(|(mailbox_number, event)| ProtocolEvent {
-                    mailbox_number,
-                    event,
-                })
-            })
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut events = Vec::new();
+        let mut bytes = 0;
+        for row in statement.query_map(params![query.after, limit as i64], event_row)? {
+            let (mailbox_number, event) = row?;
+            // A page holds at least one event, however large.
+            bytes += event.payload.len();
+            if !events.is_empty() && bytes > PROTOCOL_EVENTS_PAGE_BYTES {
+                break;
+            }
+            events.push(ProtocolEvent {
+                mailbox_number,
+                event,
+            });
+        }
         Ok(Json(events))
     })
     .await
@@ -544,10 +552,16 @@ fn file_parse(word: &str, name: &str) -> Result<(FileKind, String), Failure> {
     Ok((kind, name.to_string()))
 }
 
+/// A path a route matched but could not take apart (a name that is not UTF-8 once decoded, say).
+fn path_refused(rejection: PathRejection) -> Failure {
+    Failure::new(StatusCode::BAD_REQUEST, rejection.body_text())
+}
+
 async fn files_list(
     State(paths): State<Shared>,
-    UrlPath(word): UrlPath<String>,
+    word: Result<UrlPath<String>, PathRejection>,
 ) -> Result<Json<Vec<String>>, Failure> {
+    let UrlPath(word) = word.map_err(path_refused)?;
     let kind = kind_parse(&word)?;
     blocking(move || {
         let dir = paths.files.join(kind.word());
@@ -575,10 +589,35 @@ async fn files_list(
     .await
 }
 
+/// A file's size, from its metadata only.
+async fn file_head(
+    State(paths): State<Shared>,
+    path: Result<UrlPath<(String, String)>, PathRejection>,
+) -> Result<Response, Failure> {
+    let UrlPath((word, name)) = path.map_err(path_refused)?;
+    let (kind, name) = file_parse(&word, &name)?;
+    let path = paths.file(kind, &name);
+    match tokio::fs::metadata(&path).await {
+        Ok(metadata) => Ok((
+            [
+                (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+                (header::CONTENT_LENGTH, metadata.len().to_string()),
+            ],
+            (),
+        )
+            .into_response()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(Failure::new(StatusCode::NOT_FOUND, "no such file"))
+        }
+        Err(error) => Err(Failure::internal(format!("{}: {error}", path.display()))),
+    }
+}
+
 async fn file_get(
     State(paths): State<Shared>,
-    UrlPath((word, name)): UrlPath<(String, String)>,
+    path: Result<UrlPath<(String, String)>, PathRejection>,
 ) -> Result<Response, Failure> {
+    let UrlPath((word, name)) = path.map_err(path_refused)?;
     let (kind, name) = file_parse(&word, &name)?;
     let path = paths.file(kind, &name);
     match tokio::fs::read(&path).await {
@@ -595,9 +634,10 @@ async fn file_get(
 /// Stores a file once it checks out against its name; one held already is left as it is.
 async fn file_put(
     State(paths): State<Shared>,
-    UrlPath((word, name)): UrlPath<(String, String)>,
+    path: Result<UrlPath<(String, String)>, PathRejection>,
     body: Body,
 ) -> Result<StatusCode, Failure> {
+    let UrlPath((word, name)) = path.map_err(path_refused)?;
     let (kind, name) = file_parse(&word, &name)?;
     let target = paths.file(kind, &name);
     if tokio::fs::try_exists(&target)
@@ -641,7 +681,17 @@ pub fn router(paths: ServerPaths, mailbox_id: String) -> Router {
         .route("/v1/info", get(info))
         .route("/v1/events", get(events_get).post(events_post))
         .route("/v1/files/{kind}", get(files_list))
-        .route("/v1/files/{kind}/{name}", get(file_get).put(file_put))
+        .route(
+            "/v1/files/{kind}/{name}",
+            get(file_get).head(file_head).put(file_put),
+        )
+        .fallback(|| async { Failure::new(StatusCode::NOT_FOUND, "no such route") })
+        .method_not_allowed_fallback(|| async {
+            Failure::new(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "no such method on this route",
+            )
+        })
         // Each route reads its body with its own limit.
         .layer(DefaultBodyLimit::disable())
         .layer(middleware::from_fn_with_state(shared.clone(), auth))

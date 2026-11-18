@@ -557,3 +557,65 @@ fn the_data_directory_is_private_and_served_by_one_server_at_a_time() {
         "the first still serves"
     );
 }
+
+#[test]
+fn every_failure_carries_the_protocol_s_error_body() {
+    let server = Server::start();
+    let token = server.token_add("phone");
+    for (method, path, status) in [
+        ("GET", "/v1/nothing", 404),
+        ("GET", "/", 404),
+        ("PATCH", "/v1/info", 405),
+        ("DELETE", "/v1/events", 405),
+        ("GET", "/v1/events?after=x", 400),
+        ("GET", "/v1/events?unknown=1", 400),
+        ("GET", "/v1/files/media/%FF", 400),
+    ] {
+        let (got, bytes) = server.request(method, path, Some(&token), None);
+        assert_eq!(got, status, "{method} {path}");
+        let body: Value = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| panic!("{method} {path}: {}", String::from_utf8_lossy(&bytes)));
+        assert!(body["error"].is_string(), "{method} {path}: {body}");
+    }
+}
+
+#[test]
+fn head_gives_a_file_s_size_and_a_page_of_events_is_limited_in_bytes() {
+    let server = Server::start();
+    let token = server.token_add("phone");
+    let name = sha256_hex(b"twelve bytes");
+    let path = format!("/v1/files/media/{name}");
+    assert_eq!(
+        server
+            .request("PUT", &path, Some(&token), Some(b"twelve bytes"))
+            .0,
+        201
+    );
+    let response = server
+        .agent
+        .head(format!("{}{path}", server.base))
+        .header("Authorization", format!("Bearer {token}"))
+        .call()
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    assert_eq!(response.headers()["content-length"], "12");
+    // Three events of 5 MiB of payload each: a page gives one at a time.
+    let large = format!("{{\"x\":\"{}\"}}", "x".repeat(5 << 20));
+    for number in 1..=3 {
+        let (status, _) = server.json(
+            "POST",
+            "/v1/events",
+            &token,
+            Some(&json!([event(
+                &format!("test-large-{number}"),
+                number,
+                &large
+            )])),
+        );
+        assert_eq!(status, 200);
+    }
+    for after in 0..3 {
+        let (_, got) = server.json("GET", &format!("/v1/events?after={after}"), &token, None);
+        assert_eq!(got.as_array().unwrap().len(), 1, "after {after}");
+    }
+}
