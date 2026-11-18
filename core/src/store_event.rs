@@ -149,6 +149,15 @@ pub(crate) fn event_by_id(
     Ok(event_read(connection, has_origin, "WHERE event_id = ?1", [event_id])?.pop())
 }
 
+/// Whether `payload` is one the table's CHECK takes (`EVENT_SCHEMA`): RFC 8259 JSON whose top level is an object. Asked of SQLite, as the CHECK is, so that a check made before an insert, here or by a server, agrees with the table (a test pins the two together). `connection` is any SQLite connection.
+pub fn event_payload_valid(connection: &Connection, payload: &str) -> Result<bool, Error> {
+    Ok(connection.query_row(
+        "SELECT CASE WHEN json_valid(?1) THEN json_type(?1) = 'object' ELSE 0 END",
+        [payload],
+        |row| row.get(0),
+    )?)
+}
+
 /// Stores an event received from another store, verbatim, its writer's number as its `origin_seq`. Nothing is checked beyond the table's own guards: it is the writer's event, and a reader takes what it can (see `event`).
 pub(crate) fn event_insert_received(
     connection: &Connection,

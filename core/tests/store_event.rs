@@ -310,3 +310,36 @@ fn event_export_states_an_origin_only_for_an_event_received_from_another_store()
     assert!(lines[0].get("origin_seq").is_none(), "{}", lines[0]);
     assert_eq!(lines[1]["origin_seq"], 41);
 }
+
+/// The check made before an insert (by a merge, or by a server) takes exactly the payloads the table's CHECK takes.
+#[test]
+fn event_payload_check_agrees_with_the_table() {
+    let scene = scene_with_one_import();
+    let connection = log_connection(&scene);
+    let payloads = [
+        "{}",
+        " {\"a\": 1} \n",
+        "{\"a\":1,\"a\":2}",
+        "{\"s\":\"\\ud800\"}",
+        "{\"n\":1.5e3}",
+        "[]",
+        "\"text\"",
+        "1",
+        "null",
+        "",
+        "{",
+        "{\"a\":1}{}",
+        "{'a':1}",
+        "{\"a\":NaN}",
+    ];
+    for (index, payload) in payloads.iter().enumerate() {
+        let valid = ezber_core::store_event::event_payload_valid(&connection, payload).unwrap();
+        let inserted = connection
+            .execute(
+                "INSERT INTO event (event_id, device_id, format_version, time_ms, utc_offset_minutes, kind, payload) VALUES (?1, 'other-device', 1, 1900000000000, 0, 'test-kind', ?2)",
+                rusqlite::params![format!("test-payload-{index}"), payload],
+            )
+            .is_ok();
+        assert_eq!(valid, inserted, "{payload:?}");
+    }
+}

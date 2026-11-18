@@ -756,6 +756,81 @@ fn a_batch_numbered_out_of_step_with_the_mailbox_is_refused() {
     assert_eq!(merged.arrived.len(), 2);
 }
 
+/// An event no store can hold (its payload not a JSON object) refuses the batch with a reason, merging nothing; a payload with whitespace around it is a JSON object, and is kept byte for byte.
+#[test]
+fn an_event_whose_payload_is_not_an_object_refuses_the_batch() {
+    let World {
+        mailbox: _mailbox,
+        mut a,
+        scene: _scene,
+        ..
+    } = world();
+    let crafted = |id: &str, payload: &str| EventWire {
+        number: 1,
+        event_id: id.to_string(),
+        device_id: "crafted-device".to_string(),
+        format_version: 1,
+        time_ms: SESSION_START_MS,
+        utc_offset_minutes: 0,
+        kind: "test-crafted".to_string(),
+        payload: payload.to_string(),
+    };
+    let events = a.session.store().events().unwrap();
+    for payload in ["[]", "\"text\"", "not json"] {
+        let batch = [
+            (1, crafted("crafted-fine", "{}")),
+            (2, crafted("crafted-bad", payload)),
+        ];
+        let error = support::error_user(a.session.events_merge(&batch, "crafted-mailbox", 2));
+        assert!(
+            matches!(&error, ErrorUser::SyncEventInvalid { event_id, .. } if event_id == "crafted-bad"),
+            "{error:?}"
+        );
+        assert_eq!(
+            a.session.store().events().unwrap(),
+            events,
+            "nothing merged"
+        );
+    }
+    let padded = " \n {\"a\": 1}\t ";
+    a.session
+        .events_merge(
+            &[(1, crafted("crafted-padded", padded))],
+            "crafted-mailbox",
+            1,
+        )
+        .unwrap();
+    let held = a.session.store().events().unwrap();
+    assert!(
+        held.iter()
+            .any(|event| event.event_id == "crafted-padded" && event.payload == padded)
+    );
+}
+
+/// A mailbox numbers its events from 1: a batch numbered from 0 is refused.
+#[test]
+fn a_batch_numbered_from_0_is_refused() {
+    let World {
+        mut a,
+        scene: _scene,
+        ..
+    } = world();
+    let event = EventWire {
+        number: 1,
+        event_id: "crafted-zero".to_string(),
+        device_id: "crafted-device".to_string(),
+        format_version: 1,
+        time_ms: SESSION_START_MS,
+        utc_offset_minutes: 0,
+        kind: "test-crafted".to_string(),
+        payload: "{}".to_string(),
+    };
+    assert!(matches!(
+        support::error_user(a.session.events_merge(&[(0, event)], "crafted-mailbox", 0)),
+        ErrorUser::SyncMailboxNumbers { .. }
+    ));
+}
+
 #[test]
 fn merging_is_refused_while_a_card_is_up() {
     let World {

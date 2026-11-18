@@ -41,7 +41,8 @@ use crate::event_ledger::{EventLater, EventLedger, EventNotInForce, events_fold_
 use crate::media::{MediaImported, media_blob_path, media_dir_of, media_import};
 use crate::store_event::{
     EVENT_SCHEMA, EVENT_SCHEMA_ORIGIN_ADD, EventRecord, EventWire, event_append, event_by_id,
-    event_insert_received, event_read_all, event_read_written_after, event_seq_max,
+    event_insert_received, event_payload_valid, event_read_all, event_read_written_after,
+    event_seq_max,
 };
 use crate::store_file::{FileRef, file_name_valid, file_path, import_files};
 use crate::{Error, ErrorUser};
@@ -906,6 +907,14 @@ impl Store {
                     .map(|earlier| (*earlier).clone()),
             };
             match held {
+                // An honest store never sends what its own log refused; checked here so that such an event refuses the batch with a reason, not as a failed insert.
+                None if !event_payload_valid(&self.log, &event.payload)? => {
+                    return Err(ErrorUser::SyncEventInvalid {
+                        event_id: event.event_id.clone(),
+                        detail: "its payload is not a JSON object".to_string(),
+                    }
+                    .into());
+                }
                 None => new.push(event),
                 Some(held) if held == *event => {}
                 Some(held) => {
