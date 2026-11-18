@@ -63,3 +63,57 @@ fn selfdrive_scene_fit_write() {
     std::fs::create_dir_all(&out).unwrap();
     selfdrive_scene_on(AnkiFixture::trainable()).write(&out.join("collection.anki2"));
 }
+
+/// A picture for the media scene: a coloured square with its number, big enough to see on a phone.
+fn scene_picture(number: usize) -> String {
+    let hue = number * 67 % 360;
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"240\" height=\"160\"><rect width=\"240\" height=\"160\" fill=\"hsl({hue},70%,55%)\"/><text x=\"120\" y=\"105\" font-size=\"80\" text-anchor=\"middle\" fill=\"white\">{number}</text></svg>"
+    )
+}
+
+/// A second of a 440 Hz tone, as 8-bit mono WAV at 8 kHz.
+fn scene_tone() -> Vec<u8> {
+    let rate: u32 = 8_000;
+    let samples: Vec<u8> = (0..rate)
+        .map(|n| {
+            (128.0 + 100.0 * (n as f64 * 440.0 * std::f64::consts::TAU / rate as f64).sin()) as u8
+        })
+        .collect();
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + samples.len() as u32).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&rate.to_le_bytes());
+    wav.extend_from_slice(&rate.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&8u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&(samples.len() as u32).to_le_bytes());
+    wav.extend_from_slice(&samples);
+    wav
+}
+
+/// Writes the scene for trying sync with media likewise, into `collection.anki2` and its media folder `collection.media`: the `stage4` scene with a picture on every note's front and a sound on the first note's back: `EZBER_SELFDRIVE_SCENE_OUT=<dir> cargo test -p ezber-app --test selfdrive_scene -- --ignored selfdrive_scene_media_write`. Import it with `ezber-cli`, hand over deck 1700000000001 and load a model, then sync it up; a device joining shows the cards with their pictures once the media have arrived.
+#[test]
+#[ignore = "writes the self-drive scene where it is asked to"]
+fn selfdrive_scene_media_write() {
+    let out = std::path::PathBuf::from(
+        std::env::var("EZBER_SELFDRIVE_SCENE_OUT")
+            .expect("set EZBER_SELFDRIVE_SCENE_OUT to a directory"),
+    );
+    let media = out.join("collection.media");
+    std::fs::create_dir_all(&media).unwrap();
+    let mut scene = selfdrive_scene();
+    for (number, note) in scene.notes.iter_mut().enumerate() {
+        let name = format!("picture-{number}.svg");
+        std::fs::write(media.join(&name), scene_picture(number)).unwrap();
+        note.fields[0] = format!("{} <img src=\"{name}\">", note.fields[0]);
+    }
+    scene.notes[0].fields[1] = format!("{} [sound:tone.wav]", scene.notes[0].fields[1]);
+    std::fs::write(media.join("tone.wav"), scene_tone()).unwrap();
+    scene.write(&out.join("collection.anki2"));
+}
