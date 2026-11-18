@@ -143,7 +143,8 @@ pub struct SyncStarter {
     media: Arc<RwLock<MediaResolver>>,
     paths: StorePaths,
     control: Arc<Mutex<SyncControl>>,
-    remote_open: SyncRemoteOpen,
+    /// None for an app that never syncs, as while self-driving any script but `sync`.
+    remote_open: Option<SyncRemoteOpen>,
     /// The threads started, for `join`.
     workers: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
@@ -153,7 +154,7 @@ impl SyncStarter {
         session: Arc<Mutex<AppSession>>,
         media: Arc<RwLock<MediaResolver>>,
         paths: StorePaths,
-        remote_open: SyncRemoteOpen,
+        remote_open: Option<SyncRemoteOpen>,
     ) -> SyncStarter {
         SyncStarter {
             session,
@@ -172,6 +173,11 @@ impl SyncStarter {
     /// Whether sync is set up: `sync.json` is beside the store, usable or not.
     pub fn configured(&self) -> bool {
         sync_config_path(&self.paths).exists()
+    }
+
+    /// Whether this app syncs: sync is set up, and the app was opened to sync.
+    pub fn active(&self) -> bool {
+        self.remote_open.is_some() && self.configured()
     }
 
     /// Where syncing stands, for Home. Takes no lock of the session's, so that it answers while the store cannot.
@@ -219,31 +225,32 @@ impl SyncStarter {
             control.warnings.clear();
             control.events_unknown = 0;
             control.generation += 1;
+            // Asked for under the old settings; with none now, nothing is to run.
+            control.round_wanted = false;
+            control.push_wanted = false;
         }
         self.round_start();
     }
 
     /// Asks for a round. It starts on a thread of its own when sync is set up and neither a round nor a sending runs; otherwise it starts once they have ended, one round for however many were asked for meanwhile.
     pub fn round_start(&self) {
-        if !self.configured() {
+        if !self.active() {
             return;
         }
-        self.control().round_wanted = true;
-        self.dispatch();
+        self.dispatch(|control| control.round_wanted = true);
     }
 
     /// Asks for this store's events to be sent. It starts on a thread of its own when sync is set up, no sending runs, and no round is taking events in; otherwise it starts once it can, one for however many were asked for meanwhile, or not at all if a round starts first, which sends them too.
     pub fn push_start(&self) {
-        if !self.configured() {
+        if !self.active() {
             return;
         }
-        self.control().push_wanted = true;
-        self.dispatch();
+        self.dispatch(|control| control.push_wanted = true);
     }
 
     /// `push_start` after an answer recorded at `answer_ms`, unless one was asked for after an answer less than `SYNC_PUSH_AFTER_ANSWER_MIN_MS` before it: the answers meanwhile go with the next sending or round.
     pub fn push_after_answer(&self, answer_ms: i64) {
-        if !self.configured() {
+        if !self.active() {
             return;
         }
         {
@@ -260,9 +267,11 @@ impl SyncStarter {
     }
 
     /// Starts what is asked for and can start now. A sending never runs while a round takes events in: a merge between the sending's reading of the server and of the store's cursors would read as a server that lost events. Beside a round's media it may: no merge happens then.
-    fn dispatch(&self) {
+    /// `update` is applied to the control under the same lock as the decision, so that nobody reading in between sees a run ended and none started.
+    fn dispatch(&self, update: impl FnOnce(&mut SyncControl)) {
         let (round, push) = {
             let mut control = self.control();
+            update(&mut control);
             let round = control.round_wanted && control.round.is_none() && !control.pushing;
             if round {
                 control.round_wanted = false;
@@ -326,11 +335,12 @@ impl SyncStarter {
             .name(name.to_string())
             .spawn(work)
         {
-            Ok(worker) => self
-                .workers
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(worker),
+            Ok(worker) => {
+                let mut workers = self.workers.lock().unwrap_or_else(PoisonError::into_inner);
+                // Those ended are let go, so that the list does not grow with every round.
+                workers.retain(|worker| !worker.is_finished());
+                workers.push(worker);
+            }
             Err(error) => {
                 eprintln!("ezber: the {name} thread could not be started: {error}");
                 failed(self);
@@ -360,7 +370,10 @@ impl SyncStarter {
 
     fn remote(&self) -> Result<RemoteBoxed, SyncError> {
         let config = sync_config_read(&self.paths)?;
-        Ok(RemoteBoxed((self.remote_open)(&config)?))
+        let remote_open = self.remote_open.as_ref().ok_or_else(|| SyncError::Config {
+            detail: "this app does not sync".to_string(),
+        })?;
+        Ok(RemoteBoxed(remote_open(&config)?))
     }
 
     /// The store's clock now, to stamp what Home shows; read even after a panic poisoned the lock, as reading the clock changes nothing.
@@ -435,7 +448,7 @@ impl SyncStarter {
             control.round = Some(SyncRoundPhase::Media);
         }
         // A sending asked for while the events were exchanged may run beside the media.
-        self.dispatch();
+        self.dispatch(|_| {});
         let media = sync_media(&mut remote, &mut self.local());
         let mut control = self.control();
         if control.epoch != epoch {
@@ -482,8 +495,7 @@ impl SyncStarter {
                 },
             }
         });
-        {
-            let mut control = self.control();
+        self.dispatch(|control| {
             if let Some(failed) = failed
                 && control.epoch == epoch
             {
@@ -493,8 +505,7 @@ impl SyncStarter {
             control.round = None;
             control.round_since_ms = None;
             control.generation += 1;
-        }
-        self.dispatch();
+        });
     }
 
     fn push_run(&self, epoch: u64) {
@@ -518,14 +529,12 @@ impl SyncStarter {
                 message: error.to_string(),
             }
         });
-        {
-            let mut control = self.control();
+        self.dispatch(|control| {
             if control.epoch == epoch {
                 control.push_failed = failed;
             }
             control.pushing = false;
-        }
-        self.dispatch();
+        });
     }
 
     /// Gives the media scheme the media of the latest import as the store now holds it; a failure is a warning, as the events received stand.

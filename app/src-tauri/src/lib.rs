@@ -80,6 +80,11 @@ fn fits_automatic_on(selfdrive: Option<&str>) -> bool {
     selfdrive.is_none_or(|script| script.split(':').next() == Some("autofit"))
 }
 
+/// Whether the app syncs: always, but while self-driving a script other than `sync`, so that a script run on a copy of a store set up to sync never reaches its server.
+fn syncs_on(selfdrive: Option<&str>) -> bool {
+    selfdrive.is_none_or(|script| script.split(':').next() == Some("sync"))
+}
+
 #[cfg(not(target_os = "android"))]
 fn app_open(selfdrive: Option<&str>) -> Result<AppState, ErrorReport> {
     let env = DataDirEnv::current();
@@ -107,7 +112,7 @@ fn app_open_in(
         efficiency_builds_on(selfdrive).then(efficiency_runner_default),
         model_fit_runner_default(),
         fits_automatic_on(selfdrive),
-        sync_remote_open_http(),
+        syncs_on(selfdrive).then(sync_remote_open_http),
     )?;
     state.info_mut().selfdrive = selfdrive.map(str::to_string);
     Ok(state)
@@ -306,6 +311,14 @@ mod tests {
         assert!(efficiency_builds_on(Some("efficiency")));
         assert!(!efficiency_builds_on(Some("indicator")));
         assert!(!efficiency_builds_on(Some("stage4:threshold=0.9")));
+    }
+
+    #[test]
+    fn a_self_driving_app_syncs_only_for_the_sync_script() {
+        assert!(syncs_on(None));
+        assert!(syncs_on(Some("sync:port=8470")));
+        assert!(!syncs_on(Some("stage4")));
+        assert!(!syncs_on(Some("home")));
     }
 
     #[test]

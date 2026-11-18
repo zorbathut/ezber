@@ -169,7 +169,7 @@ fn poisoned() -> ErrorReport {
 }
 
 impl AppState {
-    /// Opens (creating it if the directory is missing or empty) the store in `data_dir` and a session over it. `scripted` marks every review the session writes as driven by a script; `collection_path_default` is what the import field suggests before anything has been imported; `efficiency_runner` builds the efficiency table, None for no builds; `fit_runner` fits the model, by itself when `fit_automatic`; `sync_remote_open` opens the way to the server sync is set up with.
+    /// Opens (creating it if the directory is missing or empty) the store in `data_dir` and a session over it. `scripted` marks every review the session writes as driven by a script; `collection_path_default` is what the import field suggests before anything has been imported; `efficiency_runner` builds the efficiency table, None for no builds; `fit_runner` fits the model, by itself when `fit_automatic`; `sync_remote_open` opens the way to the server sync is set up with, None for an app that never syncs.
     #[allow(clippy::too_many_arguments)]
     pub fn open(
         data_dir: &Path,
@@ -181,7 +181,7 @@ impl AppState {
         efficiency_runner: Option<EfficiencyRunner>,
         fit_runner: ModelFitRunner,
         fit_automatic: bool,
-        sync_remote_open: SyncRemoteOpen,
+        sync_remote_open: Option<SyncRemoteOpen>,
     ) -> Result<AppState, ErrorReport> {
         let store = Store::open(
             data_dir,
@@ -336,7 +336,7 @@ impl AppState {
 
     /// While sync is set up, an automatic fit waits until a round since start has taken the server's events in, or failed, so that it fits what the other devices did too and does not race a fit one of them made (DESIGN.md section 18, "Refits"). Home's next reading after that starts it: the round's end makes Home read the status again.
     fn model_fit_waits_for_sync(&self) -> bool {
-        self.sync.configured() && !self.sync.control().settled()
+        self.sync.active() && !self.sync.control().settled()
     }
 
     /// `model_fit_kick` after reading the rule, which reads the whole log under the session's lock, so it is called off the window's thread: at start-up and after an import.

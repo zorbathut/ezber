@@ -178,7 +178,7 @@ fn state_open_in(
             None,
             fit,
             fit_automatic,
-            remote_open,
+            Some(remote_open),
         )
         .expect("the app state opens"),
     )
