@@ -528,3 +528,32 @@ fn the_server_tells_its_time() {
     assert!((info["time_ms"].as_i64().unwrap() - now).abs() < 60_000);
     assert_eq!(info["through"], 0);
 }
+
+#[test]
+fn the_data_directory_is_private_and_served_by_one_server_at_a_time() {
+    let server = Server::start();
+    server.token_add("phone");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&server.data()), 0o700);
+        // One made open to others is closed again.
+        std::fs::set_permissions(server.data(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        server.token_add("desktop");
+        assert_eq!(mode(&server.data()), 0o700);
+    }
+    let second = Command::new(BINARY)
+        .args(["serve", "--listen", "127.0.0.1:0", "--data-dir"])
+        .arg(server.data())
+        .output()
+        .unwrap();
+    assert!(!second.status.success());
+    let said = String::from_utf8_lossy(&second.stderr);
+    assert!(said.contains("another ezber-server"), "{said}");
+    assert_eq!(
+        server.request("GET", "/v1/info", Some("x"), None).0,
+        401,
+        "the first still serves"
+    );
+}

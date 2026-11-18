@@ -5,6 +5,9 @@
 //! - `server.db` — SQLite: `meta` (the format version), `event` (every event received, numbered in arrival order) and `token` (the SHA-256 of each device's token, by label; never the token itself). Persisted format.
 //! - `files/<kind>/<name>` — the files, each checked against its name before it is put there.
 //! - `tmp/` — files being received, each renamed into `files/` once checked; leftovers are removed when the server starts.
+//! - `lock` — held by the server serving the directory, so that a second one refuses to start.
+//!
+//! The directory is made its owner's alone (mode 700).
 //!
 //! Every request carries a token (`Authorization: Bearer <token>`), looked up by its hash in `server.db` on every request, so a token added or revoked by another process takes effect at once.
 //!
@@ -120,9 +123,40 @@ fn time_now_ms() -> i64 {
         .map_or(0, |since| since.as_millis() as i64)
 }
 
+/// Creates the data directory if it is missing, and makes it its owner's alone (mode 700), tightening one that is not: everything in it (the events, the token hashes, the files) is private, and a directory closed to others keeps every file in it so whatever mode the file was made with.
+fn dir_private(dir: &Path) -> Result<(), ServerError> {
+    std::fs::create_dir_all(dir).map_err(io_error(dir))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(io_error(dir))?;
+    }
+    Ok(())
+}
+
+/// Takes the data directory's lock for as long as the returned file is kept: two servers on one directory would number events apart and clear each other's files in `tmp/`.
+fn dir_lock(paths: &ServerPaths) -> Result<std::fs::File, ServerError> {
+    let path = paths.dir.join("lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(io_error(&path))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(ServerError::User(format!(
+            "another ezber-server is serving {}",
+            paths.dir.display()
+        ))),
+        Err(std::fs::TryLockError::Error(error)) => Err(io_error(&path)(error)),
+    }
+}
+
 /// Opens `server.db`, creating the directory and the database if they are missing.
 pub fn server_open(paths: &ServerPaths) -> Result<Connection, ServerError> {
-    std::fs::create_dir_all(&paths.dir).map_err(io_error(&paths.dir))?;
+    dir_private(&paths.dir)?;
     let mut connection = Connection::open(&paths.db)?;
     connection.busy_timeout(SERVER_BUSY_TIMEOUT)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -621,6 +655,8 @@ pub fn serve(
     bound: impl FnOnce(SocketAddr),
 ) -> Result<(), ServerError> {
     server_open(&paths)?;
+    // Held until the server ends.
+    let _lock = dir_lock(&paths)?;
     tmp_sweep(&paths)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
