@@ -84,3 +84,38 @@ fn a_proxy_s_too_large_page_is_reported_as_such() {
         "{text}"
     );
 }
+
+/// A server that answers every request's head and then sends nothing more.
+fn server_stalling() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            std::thread::spawn(move || {
+                use std::io::{Read, Write};
+                let mut buffer = [0u8; 4096];
+                let read = stream.read(&mut buffer).unwrap();
+                assert!(read > 0);
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100000\r\n\r\n{\"mailbox_id\"")
+                    .unwrap();
+                // Held open, silent, until the test process ends.
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+            });
+        }
+    });
+    format!("http://{address}")
+}
+
+#[test]
+fn a_call_to_a_server_that_goes_silent_fails_within_its_time() {
+    let call = std::time::Duration::from_secs(2);
+    let mut remote =
+        HttpRemote::with_call_timeout(&server_stalling(), "test-user", "test-password", call)
+            .unwrap();
+    let started = std::time::Instant::now();
+    let error = remote.info().unwrap_err();
+    assert!(matches!(&error, SyncError::Remote { .. }), "{error:?}");
+    assert!(started.elapsed() < call * 3, "{:?}", started.elapsed());
+}

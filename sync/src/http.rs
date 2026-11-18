@@ -13,11 +13,13 @@ use ureq::http::{Method, Request, Uri};
 use crate::protocol::{ProtocolAppended, ProtocolError, ProtocolEvent, ProtocolInfo};
 use crate::remote::{RemoteInfo, SyncError, SyncRemote};
 
+/// How long one call that sends or receives JSON (all but a file) may take in all, from connecting to the last byte of its answer: the largest page of events at a slow connection's pace, so that a server or a network that goes silent fails the round rather than holding it. **[guess]**
+pub const HTTP_CALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long a connection may take to open.
 const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long the server may take to start answering: it checks a snapshot it is sent before it answers.
 const HTTP_RESPONSE_TIMEOUT: Duration = Duration::from_secs(120);
-/// How long sending or receiving one body may take: the largest file at a slow phone connection's pace. **[guess]**
+/// How long sending or receiving one file may take: the largest file at a slow phone connection's pace. **[guess]** The HTTP library has no limit on a pause within a body, so a transfer that stalls holds its round until this runs out.
 const HTTP_BODY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// The most a response body may hold: the largest file, with room to spare; an event page is far smaller.
 const HTTP_RESPONSE_MAX: u64 = 2 * FILE_SNAPSHOT_SIZE_MAX;
@@ -91,7 +93,10 @@ pub fn server_url_check(url: &str) -> Result<ServerUrl, String> {
 
 /// A server reached over HTTP(S).
 pub struct HttpRemote {
-    agent: Agent,
+    /// For the calls that move JSON, each held to `HTTP_CALL_TIMEOUT` in all.
+    agent_json: Agent,
+    /// For files, each body held to `HTTP_BODY_TIMEOUT`.
+    agent_files: Agent,
     url: ServerUrl,
     authorization: String,
 }
@@ -99,21 +104,35 @@ pub struct HttpRemote {
 impl HttpRemote {
     /// A client for the server at `server_url` (refused unless `server_url_check` takes it), sending the user's name and password (HTTP Basic) with every request.
     pub fn new(server_url: &str, user: &str, password: &str) -> Result<HttpRemote, SyncError> {
+        HttpRemote::with_call_timeout(server_url, user, password, HTTP_CALL_TIMEOUT)
+    }
+
+    /// `new` with each JSON call held to `call` in all: a test seam, so that a test sees a silent server fail in seconds.
+    #[doc(hidden)]
+    pub fn with_call_timeout(
+        server_url: &str,
+        user: &str,
+        password: &str,
+        call: Duration,
+    ) -> Result<HttpRemote, SyncError> {
         let url = server_url_check(server_url).map_err(|detail| SyncError::Config { detail })?;
-        let agent: Agent = Agent::config_builder()
-            .http_status_as_error(false)
-            // A redirect would carry the password elsewhere.
-            .max_redirects(0)
-            // No proxy from the environment: the server is reached directly, as on a phone.
-            .proxy(None)
-            .timeout_connect(Some(HTTP_CONNECT_TIMEOUT))
-            .timeout_recv_response(Some(HTTP_RESPONSE_TIMEOUT))
-            .timeout_send_body(Some(HTTP_BODY_TIMEOUT))
-            .timeout_recv_body(Some(HTTP_BODY_TIMEOUT))
-            .build()
-            .into();
+        let config = || {
+            Agent::config_builder()
+                .http_status_as_error(false)
+                // A redirect would carry the password elsewhere.
+                .max_redirects(0)
+                // No proxy from the environment: the server is reached directly, as on a phone.
+                .proxy(None)
+                .timeout_connect(Some(HTTP_CONNECT_TIMEOUT))
+                .timeout_recv_response(Some(HTTP_RESPONSE_TIMEOUT))
+        };
         Ok(HttpRemote {
-            agent,
+            agent_json: config().timeout_global(Some(call)).build().into(),
+            agent_files: config()
+                .timeout_send_body(Some(HTTP_BODY_TIMEOUT))
+                .timeout_recv_body(Some(HTTP_BODY_TIMEOUT))
+                .build()
+                .into(),
             url,
             authorization: format!(
                 "Basic {}",
@@ -125,6 +144,7 @@ impl HttpRemote {
     /// Sends a request; its status and body, or what went wrong on the way.
     fn call(
         &self,
+        agent: &Agent,
         method: Method,
         path: &str,
         body: Option<(&str, &[u8])>,
@@ -141,12 +161,8 @@ impl HttpRemote {
             detail: format!("{method} {path}: {error}"),
         };
         let mut response = match body {
-            Some((_, bytes)) => self
-                .agent
-                .run(request.body(bytes).map_err(|error| failed(&error))?),
-            None => self
-                .agent
-                .run(request.body(()).map_err(|error| failed(&error))?),
+            Some((_, bytes)) => agent.run(request.body(bytes).map_err(|error| failed(&error))?),
+            None => agent.run(request.body(()).map_err(|error| failed(&error))?),
         }
         .map_err(|error| failed(&error))?;
         let status = response.status().as_u16();
@@ -190,7 +206,7 @@ impl HttpRemote {
     }
 
     fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, SyncError> {
-        match self.call(Method::GET, path, None)? {
+        match self.call(&self.agent_json, Method::GET, path, None)? {
             (200, bytes) => HttpRemote::json(path, &bytes),
             (status, bytes) => Err(HttpRemote::refused("GET", path, status, &bytes)),
         }
@@ -227,7 +243,12 @@ impl SyncRemote for HttpRemote {
     fn events_append(&mut self, events: &[EventWire]) -> Result<(), SyncError> {
         let body = serde_json::to_vec(events).map_err(|error| SyncError::Core(error.into()))?;
         let path = "/v1/events";
-        match self.call(Method::POST, path, Some(("application/json", &body)))? {
+        match self.call(
+            &self.agent_json,
+            Method::POST,
+            path,
+            Some(("application/json", &body)),
+        )? {
             (200, bytes) => HttpRemote::json::<ProtocolAppended>(path, &bytes).map(|_| ()),
             (409, bytes) => Err(SyncError::Conflict {
                 event_id: HttpRemote::json::<ProtocolError>(path, &bytes)?
@@ -245,7 +266,7 @@ impl SyncRemote for HttpRemote {
 
     fn file_get(&mut self, kind: FileKind, name: &str) -> Result<Vec<u8>, SyncError> {
         let path = format!("/v1/files/{}/{name}", kind.word());
-        match self.call(Method::GET, &path, None)? {
+        match self.call(&self.agent_files, Method::GET, &path, None)? {
             (200, bytes) => Ok(bytes),
             (404, _) => Err(SyncError::FileAbsent {
                 kind,
@@ -258,6 +279,7 @@ impl SyncRemote for HttpRemote {
     fn file_put(&mut self, kind: FileKind, name: &str, bytes: &[u8]) -> Result<(), SyncError> {
         let path = format!("/v1/files/{}/{name}", kind.word());
         match self.call(
+            &self.agent_files,
             Method::PUT,
             &path,
             Some(("application/octet-stream", bytes)),
