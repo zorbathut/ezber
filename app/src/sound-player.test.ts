@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MediaSound } from "./generated/ipc";
-import { type SoundDeps, soundPlayerCreate } from "./sound-player";
+import { type SoundDeps, soundDepsBrowser, soundPlayerCreate } from "./sound-player";
 
 function sound(name: string): MediaSound {
   return { name, url: `ezbermedia://localhost/${name}` };
@@ -109,5 +109,23 @@ describe("the sound player", () => {
     await settle();
     expect(errors).toEqual([]);
     expect(events).toEqual(["fetch ezbermedia://localhost/later.mp3", "fetch ezbermedia://localhost/b.mp3", "play blob:1"]);
+  });
+});
+
+describe("the browser's media for the sound player", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("takes a 404 as a sound not here, and any other failure as an error", async () => {
+    const errors: unknown[] = [];
+    const deps = soundDepsBrowser((error) => errors.push(error));
+    vi.stubGlobal("fetch", async () => new Response(null, { status: 404 }));
+    await expect(deps.fetchBlob("ezbermedia://localhost/later.mp3")).resolves.toBeUndefined();
+    vi.stubGlobal("fetch", async () => new Response(null, { status: 500 }));
+    await expect(deps.fetchBlob("ezbermedia://localhost/broken.mp3")).rejects.toThrow("500");
+    vi.stubGlobal("fetch", async () => new Response("sound", { status: 200 }));
+    await expect(deps.fetchBlob("ezbermedia://localhost/here.mp3")).resolves.toBeInstanceOf(Blob);
+    expect(errors).toEqual([]);
   });
 });

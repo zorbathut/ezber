@@ -61,6 +61,7 @@ import {
   syncOffText,
   syncRunning,
   syncSetUpText,
+  syncSetupTake,
   syncWarningLines,
   timeLocalText,
 } from "./home-model";
@@ -827,6 +828,21 @@ describe("Home's Sync block", () => {
       expect(text).toBeTruthy();
     }
     expect(new Set(texts).size).toBe(texts.length);
+  });
+
+  it("sends what the setup form holds, and clears the password from it", () => {
+    const taken = syncSetupTake({ serverUrl: " https://sync.example.org ", user: "owner ", password: " test password " });
+    expect(taken.request).toEqual({ server_url: "https://sync.example.org", user: "owner", password: " test password " });
+    expect(taken.fields.password).toBe("");
+    expect(taken.fields.serverUrl).toBe(" https://sync.example.org ");
+  });
+
+  it("ends a failure's own words as a sentence before what follows", () => {
+    const failed = syncLastText(
+      syncStateFixture({ last: { kind: "failed", time_ms: NOW, message: "test-failure (os error 111)" }, finished_ms: NOW - 1 }),
+      NOW,
+    );
+    expect(failed).toContain("test-failure (os error 111). ");
   });
 
   it("reads differently for each way a round stands or ended", () => {

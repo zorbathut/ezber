@@ -31,6 +31,7 @@ import {
   syncLastText,
   syncOffText,
   syncSetUpText,
+  syncSetupTake,
   syncWarningLines,
   timeLocalText,
 } from "./home-model";
@@ -109,9 +110,9 @@ function settingsSave(): void {
 }
 
 function syncSetup(): void {
-  const request = { server_url: syncServerUrl.trim(), user: syncUser.trim(), password: syncPassword };
-  syncPassword = "";
-  run(app.syncSetup(request));
+  const taken = syncSetupTake({ serverUrl: syncServerUrl, user: syncUser, password: syncPassword });
+  syncPassword = taken.fields.password;
+  run(app.syncSetup(taken.request));
 }
 
 function run(task: Promise<void>): void {

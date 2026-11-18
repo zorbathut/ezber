@@ -28,6 +28,7 @@ import type {
   StatusOutlook,
   StatusSettings,
   SyncFileKind,
+  SyncSetupRequest,
   SyncState,
   SyncWarning,
 } from "./generated/ipc";
@@ -1043,6 +1044,22 @@ export function latestOnly() {
   };
 }
 
+/** `text` ending as a sentence does, so that another may follow it. */
+function sentenceEnded(text: string): string {
+  return /[.!?]$/.test(text) ? text : `${text}.`;
+}
+
+/** The setup form's fields. */
+export type SyncSetupFields = { readonly serverUrl: string; readonly user: string; readonly password: string };
+
+/** The request the setup form sends, and the fields as they stand once it is sent: the password cleared, so that it stays no longer than it must. */
+export function syncSetupTake(fields: SyncSetupFields): { readonly request: SyncSetupRequest; readonly fields: SyncSetupFields } {
+  return {
+    request: { server_url: fields.serverUrl.trim(), user: fields.user.trim(), password: fields.password },
+    fields: { ...fields, password: "" },
+  };
+}
+
 /** While a round or a sending runs, Home reads where syncing stands this often, to follow it. */
 export const HOME_SYNC_POLL_MS = 2_000;
 
@@ -1122,7 +1139,7 @@ export function syncLastText(state: SyncState, nowMs: number): string | undefine
         const stopped = last.import_stopped;
         return `Receiving stopped at ${timeLocalText(last.time_ms, nowMs)}: an import needs the ${syncFileText(stopped.file_kind, stopped.name)}, which no device has sent; it goes on once the device that made the import syncs.${before}`;
       }
-      return `Sync failed at ${timeLocalText(last.time_ms, nowMs)}: ${last.message}${before}`;
+      return `Sync failed at ${timeLocalText(last.time_ms, nowMs)}: ${sentenceEnded(last.message)}${before}`;
     }
     default:
       return unreachable(last);
@@ -1161,7 +1178,9 @@ export function syncWarningLines(state: SyncState, nowMs: number): string[] {
     lines.push("The connection is not encrypted: the password and your data are sent in the clear. Use an https:// address.");
   }
   if (state.push_failed !== undefined) {
-    lines.push(`Sending at ${timeLocalText(state.push_failed.time_ms, nowMs)} failed: ${state.push_failed.message}`);
+    lines.push(
+      `Sending at ${timeLocalText(state.push_failed.time_ms, nowMs)} failed: ${sentenceEnded(state.push_failed.message)} It is tried again at the next sync; nothing is lost.`,
+    );
   }
   if (state.events_unknown > 0) {
     lines.push("A newer version of Ezber wrote some of this history: update this device.");
