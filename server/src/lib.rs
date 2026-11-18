@@ -755,6 +755,16 @@ async fn password_post(
     let change: ProtocolPasswordChange = body_json(&state, body, SERVER_ACCOUNT_BODY_MAX).await?;
     auth_hash_check(&change.auth_hash)?;
     let wrapped_mk = wrapped_mk_parse(&change.wrapped_mk)?;
+    // A device holding the key of an account since set up again (under the same password, so the same `auth`) would wrap its old key over the account's.
+    if !bytes_equal_constant_time(
+        change.key_check.as_bytes(),
+        hex::encode(&account.key_check).as_bytes(),
+    ) {
+        return Err(Failure::new(
+            StatusCode::CONFLICT,
+            "the key wrapped is not the account's: this device's key is from before the account was set up again",
+        ));
+    }
     blocking(move || {
         if !user::account_auth_set(
             &server_db(&state.paths)?,

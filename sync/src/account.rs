@@ -11,6 +11,7 @@ use crate::protocol::{
     protocol_setup_code_canonical,
 };
 use crate::remote::SyncError;
+use crate::transport::SyncTransport;
 
 /// The shortest password a device takes when one is chosen: whoever holds the server's data can try passwords against the wrapped key at the stretching's pace, so it must be too long to guess. **[guess]**
 pub const ACCOUNT_PASSWORD_LEN_MIN: usize = 12;
@@ -134,12 +135,17 @@ pub fn account_password_change(
     account_password_check(new_password)?;
     let keys = password_keys(&config.user, new_password);
     let master_key = config.master_key();
-    HttpTransport::new(&config.server_url, &config.user, &config.auth)?.password_change(
-        &ProtocolPasswordChange {
-            auth_hash: protocol_secret_hash(&keys.auth_text()),
-            wrapped_mk: base64_encode(&master_key.wrap(&keys.kek, &config.user)),
-        },
-    )?;
+    let check = master_key.keys().check;
+    let mut transport = HttpTransport::new(&config.server_url, &config.user, &config.auth)?;
+    // Asked first so that a key no longer the account's is told as such; the server refuses one all the same.
+    if !bytes_equal_constant_time(&transport.info()?.key_check, &check) {
+        return Err(SyncError::KeyMismatch);
+    }
+    transport.password_change(&ProtocolPasswordChange {
+        auth_hash: protocol_secret_hash(&keys.auth_text()),
+        wrapped_mk: base64_encode(&master_key.wrap(&keys.kek, &config.user)),
+        key_check: hex::encode(check),
+    })?;
     SyncConfig::new(&config.server_url, &config.user, &keys, &master_key)
 }
 

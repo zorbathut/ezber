@@ -2,7 +2,7 @@
 //!
 //! - `PUT /v1/account` with `ProtocolAccountSetup`, under the setup code: sets the account up, once (204); 409 when another request set it up first, 401 when the code is not the account's (wrong, or used already).
 //! - `GET /v1/account` → `ProtocolAccount`: the account's key, wrapped, for a device signing in.
-//! - `POST /v1/password` with `ProtocolPasswordChange`: the new password's `auth` hash and the key wrapped anew (204); 409 when the account changed since the request's credentials were checked.
+//! - `POST /v1/password` with `ProtocolPasswordChange`: the new password's `auth` hash and the key wrapped anew (204); 409 when the account changed since the request's credentials were checked, or the key is not the account's.
 //! - `GET /v1/info` → `ProtocolInfo`.
 //! - `GET /v1/events?after=N&limit=M` → `[ProtocolRecord]`, in arrival order, at most `PROTOCOL_EVENTS_LIMIT_MAX` and, past the first, `PROTOCOL_EVENTS_PAGE_BYTES` of records.
 //! - `POST /v1/events` with `[ProtocolRecordNew]` → `ProtocolAppended`: the records whose event ids the mailbox does not hold are appended in order, the others passed over whatever they hold.
@@ -112,6 +112,8 @@ pub struct ProtocolPasswordChange {
     pub auth_hash: String,
     /// Base64.
     pub wrapped_mk: String,
+    /// The key-check value of the key wrapped, hexadecimal: the server refuses a change whose key is not the account's (409), as a device still holding the key of an account since set up again would otherwise wrap its old key over the account's.
+    pub key_check: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

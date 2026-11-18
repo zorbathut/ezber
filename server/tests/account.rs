@@ -299,6 +299,28 @@ fn a_reset_under_running_devices_starts_the_account_again_with_a_new_key_and_los
     assert!(matches!(round(&old_c, &mut c), Err(SyncError::KeyMismatch)));
     let c_before = ids(&mut c);
     assert_eq!(through(&new_a), 0, "nothing sent under the old key");
+    // Nor can it change the password, which would wrap its old key over the account's; refused by the server too, when asked directly.
+    assert!(matches!(
+        account_password_change(&old_c, "test-password-stale-key"),
+        Err(SyncError::KeyMismatch)
+    ));
+    let stale_change = ezber_sync::protocol::ProtocolPasswordChange {
+        auth_hash: ezber_sync::protocol::protocol_secret_hash("test-auth-stale"),
+        wrapped_mk: "AAAA".repeat(18),
+        key_check: hex::encode(old_c.master_key().keys().check),
+    };
+    let refused = HttpTransport::new(&server.base, "owner", &old_c.auth)
+        .unwrap()
+        .password_change(&stale_change)
+        .unwrap_err();
+    assert!(
+        matches!(refused, SyncError::Refused { ref detail } if detail.contains("409")),
+        "{refused}"
+    );
+    assert!(
+        join(&server, PASSWORD, None).is_ok(),
+        "the account's key is still the one set up"
+    );
     let (new_b, _) = join(&server, PASSWORD, None).unwrap();
     assert_eq!(*new_b.master_key, *new_a.master_key);
     let (new_c, _) = join(&server, PASSWORD, None).unwrap();

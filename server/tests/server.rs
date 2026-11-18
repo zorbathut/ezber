@@ -324,7 +324,15 @@ fn a_new_password_s_auth_is_taken_at_once_and_the_old_key_wrapping_is_overwritte
             "{body}"
         );
     }
-    let change = json!({"auth_hash": protocol_secret_hash("test-new"), "wrapped_mk": base64_encode(b"test-new-wrapped")});
+    // A key whose key check is not the account's is refused, and changes nothing.
+    let other_key = json!({"auth_hash": protocol_secret_hash("test-new"), "wrapped_mk": base64_encode(b"test-new-wrapped"), "key_check": hex::encode([8u8; 16])});
+    assert_eq!(
+        server
+            .json("POST", "/v1/password", &old, Some(&other_key))
+            .0,
+        409
+    );
+    let change = json!({"auth_hash": protocol_secret_hash("test-new"), "wrapped_mk": base64_encode(b"test-new-wrapped"), "key_check": hex::encode(check)});
     assert_eq!(
         server.json("POST", "/v1/password", &old, Some(&change)),
         (204, Value::Null)
