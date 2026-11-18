@@ -7,3 +7,7 @@ exclude = ["research/fsrs-driver"]
 # Dependencies optimised in development builds: the model's arithmetic lives in fsrs-rs, and the session tests that build efficiency tables take about 60% of the time with it optimised. Our own crates stay unoptimised, for debugging.
 [profile.dev.package."*"]
 opt-level = 2
+
+# The sync crate too: the ciphers and hashes it uses are generic code that is compiled into it, so unoptimised it seals about 10 MB/s, and a first sync of a collection's media takes minutes.
+[profile.dev.package.ezber-sync]
+opt-level = 2
