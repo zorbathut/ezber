@@ -562,6 +562,28 @@ struct AccountReady {
 }
 
 /// Lets a request through only with a user's name and the secret their account's state takes: the setup code for `PUT /v1/account` while the account waits for its first device, and `auth` for every other route once it is set up. Every refusal reads alike, whether the name is unknown, the secret wrong or the route not one the account's state takes.
+/// The most of a refused request's body read before it is answered: a client sends its whole body before it reads the answer, and one answered and cut off while it sends may lose the answer (a reset), so a small body is taken in first; a larger one, from someone not signed in, is not read further.
+const AUTH_REFUSED_BODY_READ_MAX: usize = 64 << 10;
+
+/// How long a refused request's body is waited for: a small one comes at once.
+const AUTH_REFUSED_BODY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The answer to a request whose credentials are not taken, once its body is read as far as `AUTH_REFUSED_BODY_READ_MAX` allows.
+async fn auth_refused(request: Request) -> Response {
+    // Too large, cut off or slow: refused all the same, and the connection may then end under the client, which is all a client sending that much unauthenticated gets.
+    #[allow(clippy::single_match)]
+    match tokio::time::timeout(
+        AUTH_REFUSED_BODY_TIMEOUT,
+        axum::body::to_bytes(request.into_body(), AUTH_REFUSED_BODY_READ_MAX),
+    )
+    .await
+    {
+        Ok(Ok(_)) => {}
+        Ok(Err(_)) | Err(_) => {}
+    }
+    Failure::unauthorized().into_response()
+}
+
 async fn auth(State(state): State<Shared>, mut request: Request, next: Next) -> Response {
     let credentials = request
         .headers()
@@ -571,7 +593,7 @@ async fn auth(State(state): State<Shared>, mut request: Request, next: Next) -> 
     // The name is checked before it is looked up or put in any path.
     let Some((name, secret)) = credentials.filter(|(name, _)| protocol_user_name_valid(name))
     else {
-        return Failure::unauthorized().into_response();
+        return auth_refused(request).await;
     };
     let row = {
         let (paths, name) = (state.paths.clone(), name.clone());
@@ -607,7 +629,7 @@ async fn auth(State(state): State<Shared>, mut request: Request, next: Next) -> 
                 key_check,
             });
         }
-        _ => return Failure::unauthorized().into_response(),
+        _ => return auth_refused(request).await,
     }
     next.run(request).await
 }
