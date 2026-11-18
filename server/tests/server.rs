@@ -475,6 +475,31 @@ fn events_come_back_numbered_in_arrival_order_with_their_payload_text_exactly_as
     assert_eq!(got[0]["event"]["event_id"], "test-d");
     assert_eq!(got[0]["mailbox_number"], 4);
     assert_eq!(server.json("GET", "/v1/info", &token, None).1["through"], 4);
+    // A payload no store can hold: refused whole, naming the event, nothing appended.
+    for payload in ["[]", "\"text\"", "not json", ""] {
+        let (status, refused) = server.json(
+            "POST",
+            "/v1/events",
+            &token,
+            Some(&json!([
+                event("test-e", 5, "{}"),
+                event("test-bad", 6, payload)
+            ])),
+        );
+        assert_eq!(status, 400, "{payload:?}");
+        assert_eq!(refused["event_id"], "test-bad");
+    }
+    assert_eq!(server.json("GET", "/v1/info", &token, None).1["through"], 4);
+    // Whitespace around the payload is the writer's text, and kept.
+    let padded = " \n {\"a\": 1}\t ";
+    server.json(
+        "POST",
+        "/v1/events",
+        &token,
+        Some(&json!([event("test-padded", 5, padded)])),
+    );
+    let (_, got) = server.json("GET", "/v1/events?after=4", &token, None);
+    assert_eq!(got[0]["event"]["payload"].as_str().unwrap(), padded);
     // Not a list of events.
     assert_eq!(
         server

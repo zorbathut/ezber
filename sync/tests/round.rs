@@ -420,6 +420,45 @@ fn a_file_neither_here_nor_on_the_server_is_reported_and_the_events_still_go() {
     assert_eq!(pushed.sent, a.session.store().events().unwrap().len());
 }
 
+/// A server giving an event no store can hold (one stored before servers checked, say): the round stops with that reason, and the store is as it was.
+#[test]
+fn an_event_no_store_can_hold_stops_the_round_with_its_reason() {
+    let World {
+        scene: _scene,
+        mut remote,
+        mut a,
+        mut b,
+    } = world();
+    round(&mut remote, &mut a);
+    remote.mailbox.put(&[EventWire {
+        number: 1,
+        event_id: "crafted-bad".to_string(),
+        device_id: "crafted-device".to_string(),
+        format_version: 1,
+        time_ms: SESSION_START_MS,
+        utc_offset_minutes: 0,
+        kind: "test-crafted".to_string(),
+        payload: "[]".to_string(),
+    }]);
+    let error = sync_round(
+        &mut RemoteFaulty {
+            remote: &mut remote,
+            faults: Faults::default(),
+        },
+        &mut b.session,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            SyncError::Core(ezber_core::Error::User(ezber_core::ErrorUser::SyncEventInvalid { event_id, .. })) if event_id == "crafted-bad"
+        ),
+        "{error:?}"
+    );
+    assert!(!error.is_bug());
+    assert_eq!(b.session.live_verify().unwrap(), Vec::<String>::new());
+}
+
 #[test]
 fn a_server_restored_from_a_backup_is_refused_until_its_mailbox_is_renewed_and_then_nothing_is_lost()
  {

@@ -549,11 +549,22 @@ fn sync_run(data: &DataDir) -> Result<(), Failure> {
     let mut session = session_open(data, StoreOpenMode::Existing)?;
     let config = sync_config_read(session.store().paths())?;
     let mut remote = HttpRemote::new(&config.server_url, &config.token)?;
-    let round = sync_round(&mut remote, &mut session)?;
+    let round = sync_round(&mut remote, &mut session).map_err(sync_failure)?;
     stdout_write(&sync_text(&round))?;
     match round.end {
-        SyncEnd::Finished { media: Err(error) } => Err(error.into()),
+        SyncEnd::Finished { media: Err(error) } => Err(sync_failure(error)),
         _ => Ok(()),
+    }
+}
+
+/// A sync that failed, reported however it failed: what the server sent is outside this program, so even a failure the store calls a bug (a merge refused by the database, say) is said and not panicked on. A failed round leaves the store as it was.
+fn sync_failure(error: SyncError) -> Failure {
+    if error.is_bug() {
+        Failure::User(format!(
+            "sync stopped on an internal error, and the store is as it was: {error}"
+        ))
+    } else {
+        Failure::from(error)
     }
 }
 

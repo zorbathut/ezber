@@ -21,7 +21,7 @@ use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use ezber_core::store_event::EventWire;
+use ezber_core::store_event::{EventWire, event_payload_valid};
 use ezber_core::store_file::{FileKind, file_check, file_name_valid};
 use ezber_sync::protocol::{
     PROTOCOL_EVENTS_BODY_MAX, PROTOCOL_EVENTS_LIMIT_MAX, ProtocolAppended, ProtocolError,
@@ -50,7 +50,8 @@ CREATE TABLE event (
     utc_offset_minutes INTEGER NOT NULL,
     kind TEXT NOT NULL,
     writer_number INTEGER NOT NULL,
-    payload TEXT NOT NULL
+    -- What a store's log takes (`ezber_core::store_event::event_payload_valid`), so that no event is relayed that no store can hold.
+    payload TEXT NOT NULL CHECK (json_valid(payload) AND json_type(payload) = 'object')
 ) STRICT;
 ";
 
@@ -432,7 +433,7 @@ async fn body_read(body: Body, limit: usize) -> Result<axum::body::Bytes, Failur
     })
 }
 
-/// Appends the events not held, in the order given; one held alike is passed over, one held with other content refuses the whole batch. One transaction, so a refusal appends nothing and gives no number away.
+/// Appends the events not held, in the order given; one held alike is passed over, and one held with other content, or with a payload no store can hold, refuses the whole batch. One transaction, so a refusal appends nothing and gives no number away.
 async fn events_post(
     State(paths): State<Shared>,
     body: Body,
@@ -462,6 +463,13 @@ async fn events_post(
                     return Err(Failure {
                         status: StatusCode::CONFLICT,
                         error: "an event of this id is held with other content; nothing was appended".to_string(),
+                        event_id: Some(event.event_id.clone()),
+                    });
+                }
+                None if !event_payload_valid(&transaction, &event.payload).map_err(Failure::internal)? => {
+                    return Err(Failure {
+                        status: StatusCode::BAD_REQUEST,
+                        error: "an event's payload is not a JSON object, which no store can hold; nothing was appended".to_string(),
                         event_id: Some(event.event_id.clone()),
                     });
                 }
