@@ -47,6 +47,7 @@ const SHORT: ServerLimits = ServerLimits {
     header_timeout: Duration::from_millis(500),
     body_timeout: Duration::from_millis(500),
     connection_timeout: Duration::from_secs(30),
+    links_max: ServerLimits::DEFAULT.links_max,
 };
 
 fn info_status(started: &Started, auth: &str) -> u16 {
@@ -184,4 +185,23 @@ fn the_basic_scheme_is_taken_in_any_case() {
         );
     }
     assert_eq!(info_status(&started, &format!("Bearer {encoded}")), 401);
+}
+
+/// A user's links are held to `ServerLimits::links_max`: one more is refused, saying why, and one put again in place of one held is taken.
+#[test]
+fn links_beyond_the_most_a_user_may_hold_are_refused() {
+    let started = server_start(ServerLimits {
+        links_max: 3,
+        ..ServerLimits::DEFAULT
+    });
+    let base = format!("http://{}", started.address);
+    let auth = started.auth.clone();
+    let agent = support::agent();
+    let put = |n: u8| {
+        let path = format!("/v1/links/{}", ezber_sync::crypt::blob_id(&[n]));
+        support::request_full(&agent, &base, "PUT", &path, Some(&auth), Some(b"link")).0
+    };
+    assert_eq!([put(1), put(2), put(3)], [201, 201, 201]);
+    assert_eq!(put(4), 422);
+    assert_eq!(put(2), 204, "replacing one held adds none");
 }

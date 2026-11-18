@@ -28,8 +28,11 @@ const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const HTTP_RESPONSE_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long sending or receiving one file may take: the largest file at a slow phone connection's pace. **[guess]** The HTTP library has no limit on a pause within a body, so a transfer that stalls holds its round until this runs out.
 const HTTP_BODY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
-/// The most a response body may hold: the largest file, with room to spare; an event page is far smaller.
-const HTTP_RESPONSE_MAX: u64 = 2 * FILE_SNAPSHOT_SIZE_MAX;
+/// The most a blob's answer may hold: the largest file, with room to spare.
+const HTTP_FILE_RESPONSE_MAX: u64 = 2 * FILE_SNAPSHOT_SIZE_MAX;
+
+/// The most any other answer (JSON) may hold, far below a file's: the largest honest ones are a page of records (`PROTOCOL_EVENTS_PAGE_BYTES` and one record more, in base64: tens of MiB at most) and a user's links (`ezber-server`'s `links_max`, 100,000 of about 500 bytes each as JSON: about 50 MiB), so that a server sending without end is cut off before the device runs out of memory.
+pub const HTTP_JSON_RESPONSE_MAX: u64 = 64 << 20;
 
 /// Whether `host` (as a URL names it, an IPv6 address without its brackets) is this machine, where nothing travels over a network.
 fn host_is_loopback(host: &str) -> bool {
@@ -100,9 +103,9 @@ pub fn server_url_check(url: &str) -> Result<ServerUrl, String> {
 
 /// A server reached over HTTP(S), below encryption (`SyncTransport`), and the account's own requests (`account`).
 pub struct HttpTransport {
-    /// For the calls that move JSON, each held to `HTTP_CALL_TIMEOUT` in all.
+    /// For the calls that move JSON, each held to `HTTP_CALL_TIMEOUT` in all and its answer to `HTTP_JSON_RESPONSE_MAX`.
     agent_json: Agent,
-    /// For blobs, each body held to `HTTP_BODY_TIMEOUT`.
+    /// For blobs, each body held to `HTTP_BODY_TIMEOUT` and its answer to `HTTP_FILE_RESPONSE_MAX`.
     agent_files: Agent,
     url: ServerUrl,
     /// None for the one request made before signing in (`salt_get`).
@@ -189,6 +192,11 @@ impl HttpTransport {
         path: &str,
         body: Option<(&str, &[u8])>,
     ) -> Result<(u16, Vec<u8>), SyncError> {
+        let limit = if std::ptr::eq(agent, &self.agent_files) {
+            HTTP_FILE_RESPONSE_MAX
+        } else {
+            HTTP_JSON_RESPONSE_MAX
+        };
         let request = Request::builder()
             .method(method.clone())
             .uri(format!("{}{path}", self.url.base));
@@ -212,7 +220,7 @@ impl HttpTransport {
         let bytes = response
             .body_mut()
             .with_config()
-            .limit(HTTP_RESPONSE_MAX)
+            .limit(limit)
             .read_to_vec()
             .map_err(|error| failed(&error))?;
         if status == 401 {

@@ -143,3 +143,32 @@ fn a_refused_sign_in_is_told_apart_from_other_failures() {
         HttpTransport::new(&format!("http://{address}"), "test-user", "test-secret").unwrap();
     assert!(matches!(remote.info(), Err(SyncError::CredentialsRefused)));
 }
+
+/// A server answering a JSON request with more than any honest answer holds (a links listing grown without end, say): the client stops reading at its cap for JSON, far below what it takes for a file, and says so.
+#[test]
+fn a_json_answer_larger_than_any_honest_one_is_refused_unread() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buffer = [0u8; 4096];
+        assert!(stream.read(&mut buffer).unwrap() > 0);
+        let total = ezber_sync::http::HTTP_JSON_RESPONSE_MAX + (1 << 20);
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {total}\r\n\r\n["
+        )
+        .unwrap();
+        let chunk = vec![b' '; 1 << 20];
+        let mut sent = 1;
+        // Stops once the client hangs up.
+        while sent < total && stream.write_all(&chunk).is_ok() {
+            sent += chunk.len() as u64;
+        }
+    });
+    let mut remote =
+        HttpTransport::new(&format!("http://{address}"), "test-user", "test-secret").unwrap();
+    let error = remote.links().unwrap_err();
+    assert!(matches!(&error, SyncError::Remote { .. }), "{error:?}");
+}

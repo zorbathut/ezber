@@ -511,6 +511,7 @@ struct ServerState {
     /// By name and generation.
     mailbox_ids: Mutex<HashMap<(String, String), String>>,
     body_timeout: Duration,
+    links_max: usize,
     uploads: Mutex<UploadLog>,
 }
 
@@ -1131,16 +1132,26 @@ async fn link_put(
         .upload_read(&account, body, PROTOCOL_LINK_SIZE_MAX)
         .await?;
     mailbox_id_check(&state, &account, query)?;
+    let links_max = state.links_max;
     mailbox_step(&state, &account, move |connection| {
-        let held: bool = connection.query_row(
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let held: bool = transaction.query_row(
             "SELECT EXISTS (SELECT 1 FROM link WHERE id = ?1)",
             [&id],
             |row| row.get(0),
         )?;
-        connection.execute(
+        let count: i64 = transaction.query_row("SELECT count(*) FROM link", [], |row| row.get(0))?;
+        if !held && count as usize >= links_max {
+            return Err(Failure::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("this user holds the most links a user may, {links_max}: one for each file"),
+            ));
+        }
+        transaction.execute(
             "INSERT INTO link (id, record) VALUES (?1, ?2) ON CONFLICT (id) DO UPDATE SET record = excluded.record",
             params![id, bytes.to_vec()],
         )?;
+        transaction.commit()?;
         Ok(if !held {
             StatusCode::CREATED
         } else {
@@ -1186,6 +1197,8 @@ pub struct ServerLimits {
     pub body_timeout: Duration,
     /// How long a connection may last in all, whatever it is doing: the end for one whose client reads an answer too slowly.
     pub connection_timeout: Duration,
+    /// The most links a user may hold: each is one file (a snapshot, a manifest, a media file) of theirs, and every round lists them all, so that a user holding `auth` alone cannot grow the listing past what a device reads (`ezber_sync::http::HTTP_JSON_RESPONSE_MAX`).
+    pub links_max: usize,
 }
 
 impl ServerLimits {
@@ -1197,6 +1210,8 @@ impl ServerLimits {
         // The largest file at a slow phone connection's pace, as the client allows. **[guess]**
         body_timeout: Duration::from_secs(30 * 60),
         connection_timeout: Duration::from_secs(60 * 60),
+        // A media folder of a hundred thousand files, as a manifest's limit allows (`FILE_MANIFEST_SIZE_MAX`), and its imports' snapshots and manifests; about 50 MiB listed as JSON, within a device's cap.
+        links_max: 100_000,
     };
 }
 
@@ -1288,6 +1303,7 @@ pub fn serve(
             salt_secret,
             mailbox_ids: Mutex::new(HashMap::new()),
             body_timeout: limits.body_timeout,
+            links_max: limits.links_max,
             uploads: Mutex::new(UploadLog {
                 day: blob::day_of(SystemTime::now()),
                 bytes: BTreeMap::new(),
