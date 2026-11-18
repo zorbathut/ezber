@@ -1,4 +1,4 @@
-//! What the client and the server send each other: JSON under `/v1`, a bearer token on every request.
+//! What the client and the server send each other: JSON under `/v1`, a user's name and password (HTTP Basic) on every request.
 //!
 //! - `GET /v1/info` → `ProtocolInfo`.
 //! - `GET /v1/events?after=N&limit=M` → `[ProtocolEvent]`, in arrival order, at most `PROTOCOL_EVENTS_LIMIT_MAX` and, past the first, `PROTOCOL_EVENTS_PAGE_BYTES` of payload.

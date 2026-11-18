@@ -121,7 +121,7 @@ fn two_stores_sync_through_the_server_and_end_alike() {
     let joined = cli(&["sync", "--data-dir", text(&b)]).unwrap();
     assert!(
         joined.contains("media: 2 of 3 media files here (2 fetched now)")
-            && joined.contains("1 not on the server yet"),
+            && joined.contains("1 not on the server;"),
         "{joined}"
     );
     // The desktop's next sync uploads it again.

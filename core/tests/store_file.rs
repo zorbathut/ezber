@@ -199,7 +199,10 @@ fn an_import_needs_its_snapshot_and_manifest_and_wants_only_the_media_its_cards_
         needed.manifest_latest.as_deref(),
         Some(imported.media.manifest_sha256.as_str())
     );
-    let wanted = media_wanted(store.paths(), &imported.media.manifest_sha256).unwrap();
+    let wanted: BTreeSet<String> = media_wanted(store.paths(), &imported.media.manifest_sha256)
+        .unwrap()
+        .into_keys()
+        .collect();
     assert_eq!(
         wanted,
         BTreeSet::from([
@@ -231,7 +234,10 @@ fn a_format_1_manifest_wants_every_file_it_lists() {
     let paths = StorePaths::new(root.path());
     file_write(&paths, FileKind::Manifest, &name, &bytes).unwrap();
     assert_eq!(
-        media_wanted(&paths, &name).unwrap(),
+        media_wanted(&paths, &name)
+            .unwrap()
+            .into_keys()
+            .collect::<BTreeSet<_>>(),
         BTreeSet::from([sha256_hex(MEDIA_HOUSE)])
     );
 }

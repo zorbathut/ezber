@@ -272,8 +272,11 @@ pub fn files_required(events: &[EventWire]) -> BTreeSet<FileRef> {
         .collect()
 }
 
-/// The media files (by name) a store wants of the import whose media manifest is `manifest_sha256`: those of the names its cards referenced. A manifest of format 1 lists only referenced names that had a file, so all of its files. A file no card references never leaves the store that imported it.
-pub fn media_wanted(paths: &StorePaths, manifest_sha256: &str) -> Result<BTreeSet<String>, Error> {
+/// The media files a store wants of the import whose media manifest is `manifest_sha256`, by name, each with its size: those of the names its cards referenced. A manifest of format 1 lists only referenced names that had a file, so all of its files. A file no card references never leaves the store that imported it.
+pub fn media_wanted(
+    paths: &StorePaths,
+    manifest_sha256: &str,
+) -> Result<std::collections::BTreeMap<String, u64>, Error> {
     let manifest = media_manifest_read(paths, manifest_sha256)?;
     Ok(manifest
         .media
@@ -282,6 +285,6 @@ pub fn media_wanted(paths: &StorePaths, manifest_sha256: &str) -> Result<BTreeSe
             Some(referenced) => referenced.binary_search(&entry.name).is_ok(),
             None => true,
         })
-        .map(|entry| entry.sha256.clone())
+        .map(|entry| (entry.sha256.clone(), entry.size))
         .collect())
 }

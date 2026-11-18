@@ -43,3 +43,44 @@ fn a_server_whose_certificate_no_public_root_signed_is_refused() {
     );
     assert_eq!(accepted.join().unwrap(), 0, "no request reached the server");
 }
+
+/// A proxy refusing a request as too large answers with a page of its own: the error says what happened, not the page.
+#[test]
+fn a_proxy_s_too_large_page_is_reported_as_such() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        use std::io::{BufRead, Read, Write};
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = std::io::BufReader::new(stream);
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap();
+            }
+            if line == "\r\n" {
+                break;
+            }
+        }
+        let mut body = vec![0u8; length];
+        reader.read_exact(&mut body).unwrap();
+        let page = "<html><body>413 Request Entity Too Large</body></html>";
+        write!(
+            reader.get_mut(),
+            "HTTP/1.1 413 Request Entity Too Large\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+            page.len()
+        )
+        .unwrap();
+    });
+    let mut remote =
+        HttpRemote::new(&format!("http://{address}"), "test-user", "test-password").unwrap();
+    let error = remote.events_append(&[]).unwrap_err();
+    let text = error.to_string();
+    assert!(matches!(error, SyncError::Refused { .. }), "{error:?}");
+    assert!(
+        text.contains("too large (HTTP 413)") && !text.contains("<html"),
+        "{text}"
+    );
+}

@@ -92,7 +92,7 @@ impl HttpRemote {
         let url = server_url_check(server_url).map_err(|detail| SyncError::Config { detail })?;
         let agent: Agent = Agent::config_builder()
             .http_status_as_error(false)
-            // A redirect would carry the token elsewhere.
+            // A redirect would carry the password elsewhere.
             .max_redirects(0)
             // No proxy from the environment: the server is reached directly, as on a phone.
             .proxy(None)
@@ -156,10 +156,16 @@ impl HttpRemote {
 
     /// A failure the server reported, with what it said.
     fn refused(method: &str, path: &str, status: u16, bytes: &[u8]) -> SyncError {
-        let said = serde_json::from_slice::<ProtocolError>(bytes)
-            .map(|error| error.error)
-            .unwrap_or_else(|_| String::from_utf8_lossy(bytes).chars().take(200).collect());
-        let detail = format!("{method} {path}: HTTP {status}: {said}");
+        let detail = match serde_json::from_slice::<ProtocolError>(bytes) {
+            Ok(error) => format!("{method} {path}: HTTP {status}: {}", error.error),
+            // Not the server's own answer: a proxy in front of it, whose page is no use to show.
+            Err(_) if status == 413 => format!(
+                "{method} {path}: the server or a proxy in front of it refused the request as too large (HTTP 413)"
+            ),
+            Err(_) => {
+                format!("{method} {path}: HTTP {status} from the server or a proxy in front of it")
+            }
+        };
         if (400..500).contains(&status) {
             SyncError::Refused { detail }
         } else {

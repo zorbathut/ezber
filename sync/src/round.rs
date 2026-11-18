@@ -88,6 +88,8 @@ pub struct SyncMedia {
     pub wanted: usize,
     /// Wanted, not held, and not on the server either (by name).
     pub absent: Vec<String>,
+    /// Wanted and held, but not of the size the manifest says (damaged on this device; by name): not counted here, and not replaced.
+    pub damaged: Vec<String>,
 }
 
 /// How a round ended.
@@ -264,7 +266,7 @@ fn files_upload(
         .collect();
     let media = match &needed.manifest_latest {
         Some(manifest) if held_here[&FileKind::Manifest].contains(manifest) => {
-            media_wanted(paths, manifest)?
+            media_wanted(paths, manifest)?.into_keys().collect()
         }
         // The latest manifest is lacking, and reported so: which media its cards reference cannot be known, and the events still go.
         _ => BTreeSet::new(),
@@ -348,23 +350,41 @@ fn media_fetch(
         local.with_session(|session| Ok(session.store().files_needed()?.manifest_latest))?;
     let wanted = match &manifest {
         Some(manifest) => media_wanted(paths, manifest)?,
-        None => BTreeSet::new(),
+        None => BTreeMap::new(),
     };
     let held = files_held(paths, FileKind::Media)?;
     let mut media = SyncMedia {
         fetched: 0,
-        here: wanted.intersection(&held).count(),
+        here: 0,
         wanted: wanted.len(),
         absent: Vec::new(),
+        damaged: Vec::new(),
     };
-    for name in wanted.difference(&held) {
+    let mut missing = Vec::new();
+    for (name, size) in &wanted {
+        if !held.contains(name) {
+            missing.push(name);
+            continue;
+        }
+        // A file of another size than its manifest says is damaged, and not counted here; one damaged without changing size is not seen (checking each file's content every round would read every file).
+        let path = file_path(paths, FileKind::Media, name);
+        let held_size = std::fs::metadata(&path)
+            .map_err(|source| SyncError::Core(Error::Io { path, source }))?
+            .len();
+        if held_size == *size {
+            media.here += 1;
+        } else {
+            media.damaged.push(name.clone());
+        }
+    }
+    for name in missing {
         match remote.file_get(FileKind::Media, name) {
             Ok(bytes) => {
                 file_write(paths, FileKind::Media, name, &bytes)?;
                 media.fetched += 1;
                 media.here += 1;
             }
-            // Not uploaded yet, or too large to be: the cards show without it until it is there.
+            // Not uploaded (yet, or ever, if no device that has it syncs), or too large to be: the cards show without it.
             Err(SyncError::FileAbsent { .. }) => media.absent.push(name.clone()),
             Err(error) => return Err(error),
         }

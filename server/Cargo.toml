@@ -2,7 +2,7 @@
 name = "ezber-server"
 version = "0.1.0"
 edition = "2024"
-description = "The Ezber sync server: a mailbox numbering events as they arrive, and a store of files by name, for one user's devices."
+description = "The Ezber sync server: for each user, a mailbox numbering events as they arrive and a store of files by name."
 publish = false
 
 [dependencies]

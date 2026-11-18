@@ -157,7 +157,8 @@ fn a_new_store_without_the_anki_files_receives_an_import_and_shows_its_cards_wit
             fetched: 3,
             here: 3,
             wanted: 3,
-            absent: Vec::new()
+            absent: Vec::new(),
+            damaged: Vec::new()
         }
     );
     settle(&mut remote, &mut [&mut a, &mut b]);
@@ -537,7 +538,11 @@ fn a_file_that_cannot_be_uploaded_is_reported_and_the_events_still_go() {
         .unwrap()
         .set_len(large)
         .unwrap();
-    let pushed = round(&mut remote, &mut a).pushed;
+    let done = round(&mut remote, &mut a);
+    // Not of its manifest's size, so not counted as here.
+    assert_eq!(media(&done).damaged, std::slice::from_ref(&damaged));
+    assert_eq!((media(&done).here, media(&done).wanted), (2, 3));
+    let pushed = done.pushed;
     assert_eq!(pushed.sent, a.session.store().events().unwrap().len());
     assert_eq!(pushed.files.too_large, [(snapshot, large)]);
     assert_eq!(pushed.files.damaged.len(), 1);
@@ -579,7 +584,7 @@ fn media_wanted_first(
     let manifest = needed.manifest_latest.as_ref().unwrap();
     ezber_core::store_file::media_wanted(paths, manifest)
         .unwrap()
-        .into_iter()
+        .into_keys()
         .next()
         .unwrap()
 }

@@ -58,7 +58,7 @@ use ezber_core::store_file::{FileKind, FileRef};
 use ezber_core::template::MediaBase;
 use ezber_sync::config::{SyncConfig, sync_config_read, sync_config_write};
 use ezber_sync::http::{HttpRemote, server_url_check};
-use ezber_sync::{SyncEnd, SyncError, SyncRound, SyncWarning, sync_round};
+use ezber_sync::{SyncEnd, SyncError, SyncRemote, SyncRound, SyncWarning, sync_round};
 
 /// The CLI shows no card frames; media URLs in what it renders only need to be well-formed.
 const CLI_MEDIA_BASE: &str = "ezbermedia://localhost/";
@@ -563,6 +563,10 @@ fn sync_run(data: &DataDir) -> Result<(), Failure> {
     let mut session = session_open(data, StoreOpenMode::Existing)?;
     let config = sync_config_read(session.store().paths())?;
     let mut remote = HttpRemote::new(&config.server_url, &config.user, &config.password)?;
+    // Said before anything is sent, so that it stands even if the round then fails.
+    if remote.unencrypted() {
+        eprintln!("ezber-cli: {UNENCRYPTED_TEXT}");
+    }
     let round = sync_round(&mut remote, &mut session).map_err(sync_failure)?;
     stdout_write(&sync_text(&round))?;
     match round.end {
@@ -589,7 +593,8 @@ fn sync_text(round: &SyncRound) -> String {
     out_line!(out, "server mailbox {}", pushed.mailbox_id);
     for warning in &pushed.warnings {
         match warning {
-            SyncWarning::Unencrypted => out_line!(out, "{UNENCRYPTED_TEXT}"),
+            // Said before the round, by `sync_run`.
+            SyncWarning::Unencrypted => {}
             SyncWarning::ClockSkew {
                 local_ms,
                 server_ms,
@@ -679,8 +684,15 @@ fn sync_text(round: &SyncRound) -> String {
                     if !media.absent.is_empty() {
                         out_line!(
                             out,
-                            "  {} not on the server yet; the device that imported them uploads them when it next syncs",
+                            "  {} not on the server; they come once a device that has them syncs, if one does",
                             media.absent.len()
+                        );
+                    }
+                    if !media.damaged.is_empty() {
+                        out_line!(
+                            out,
+                            "  {} damaged on this device (not of the size their manifest says), not counted here",
+                            media.damaged.len()
                         );
                     }
                 }
