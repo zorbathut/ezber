@@ -152,10 +152,9 @@ pub fn sync_push(
     })
 }
 
-/// What a round did up to the point where it holds everything the server held, or stopped short (`sync_exchange`).
+/// What taking in the server's events did (`sync_receive`).
 #[derive(Debug)]
-pub struct SyncExchanged {
-    pub pushed: SyncPushed,
+pub struct SyncReceived {
     /// Files fetched for the events taken in.
     pub files_down: Vec<FileRef>,
     /// Each merge, in order.
@@ -164,13 +163,14 @@ pub struct SyncExchanged {
     pub interrupted: bool,
 }
 
-/// One round: `sync_exchange`, then, unless it stopped short, `sync_media`.
+/// One round: `sync_push`, `sync_receive`, then, unless that stopped short, `sync_media`.
 pub fn sync_round(
     remote: &mut impl SyncRemote,
     local: &mut impl SyncLocal,
 ) -> Result<SyncRound, SyncError> {
-    let exchanged = sync_exchange(remote, local)?;
-    let end = if exchanged.interrupted {
+    let pushed = sync_push(remote, local)?;
+    let received = sync_receive(remote, local, &pushed.mailbox_id)?;
+    let end = if received.interrupted {
         SyncEnd::Interrupted
     } else {
         SyncEnd::Finished {
@@ -178,35 +178,33 @@ pub fn sync_round(
         }
     };
     Ok(SyncRound {
-        pushed: exchanged.pushed,
-        files_down: exchanged.files_down,
-        merged: exchanged.merged,
+        pushed,
+        files_down: received.files_down,
+        merged: received.merged,
         end,
     })
 }
 
-/// The events of a round: `sync_push`, then the server's events taken in page by page, the files of each page's events new to the store fetched before it is merged.
-pub fn sync_exchange(
+/// Takes in the server's events after this store's cursor for the mailbox `mailbox_id` (as `sync_push` found it), page by page, the files of each page's events new to the store fetched before it is merged.
+pub fn sync_receive(
     remote: &mut impl SyncRemote,
     local: &mut impl SyncLocal,
-) -> Result<SyncExchanged, SyncError> {
-    let pushed = sync_push(remote, local)?;
+    mailbox_id: &str,
+) -> Result<SyncReceived, SyncError> {
     let paths = local.with_session(|session| Ok(session.store().paths().clone()))?;
-    let mailbox_id = pushed.mailbox_id.clone();
-    let mut exchanged = SyncExchanged {
-        pushed,
+    let mut received = SyncReceived {
         files_down: Vec::new(),
         merged: Vec::new(),
         interrupted: false,
     };
     loop {
-        let received = local.with_session(|session| {
+        let after = local.with_session(|session| {
             Ok(session
                 .store()
-                .mailbox_cursors(&mailbox_id)?
+                .mailbox_cursors(mailbox_id)?
                 .received_through)
         })?;
-        let page = remote.events_after(received, SYNC_EVENTS_PAGE)?;
+        let page = remote.events_after(after, SYNC_EVENTS_PAGE)?;
         let Some(&(through, _)) = page.last() else {
             break;
         };
@@ -231,19 +229,19 @@ pub fn sync_exchange(
                     },
                     other => other,
                 })?;
-            exchanged.files_down.extend(fetched);
+            received.files_down.extend(fetched);
         }
-        match local.with_session(|session| session.events_merge(&page, &mailbox_id, through)) {
-            Ok(merged) => exchanged.merged.push(merged),
+        match local.with_session(|session| session.events_merge(&page, mailbox_id, through)) {
+            Ok(merged) => received.merged.push(merged),
             // A card came up while the round waited on the server: expected, and the merge refused touched nothing. The next round resumes here.
             Err(Error::SessionTransition { .. }) => {
-                exchanged.interrupted = true;
-                return Ok(exchanged);
+                received.interrupted = true;
+                return Ok(received);
             }
             Err(error) => return Err(error.into()),
         }
     }
-    Ok(exchanged)
+    Ok(received)
 }
 
 /// The names of the files of every kind the store holds.

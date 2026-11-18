@@ -4,7 +4,7 @@
 //!
 //! **At most one round and one sending at once** (`SyncStarter::dispatch`). One asked for while it cannot start is started once it can, one for however many were asked for meanwhile. A sending never runs while a round takes events in, and a round waits for a sending to end; a sending may run beside a round's media, as both pass the server only what it lacks. When the settings are set up anew or forgotten, a run under way records nothing of what it did.
 //!
-//! **A round's events, then its media.** Once the events are in (`ezber_sync::sync_exchange`), the app's media resolver is renewed (a received import's media would otherwise be refused until a restart), the round counts as settled for the refit that waits for one (`AppState::model_fit_kick`), and `generation` goes up so that Home reads the status again; then the media its cards reference are fetched (`ezber_sync::sync_media`), which on a device joining takes far longer, and the cards show without their files meanwhile. A round interrupted because a card went up is normal: what was merged stays, and the next round resumes. A failed round is shown on Home and stops nothing else.
+//! **A round's events, then its media.** Once the events are in (`ezber_sync::sync_push`, then `ezber_sync::sync_receive`), the app's media resolver is renewed (a received import's media would otherwise be refused until a restart), the round counts as settled for the refit that waits for one (`AppState::model_fit_kick`), and `generation` goes up so that Home reads the status again; then the media its cards reference are fetched (`ezber_sync::sync_media`), which on a device joining takes far longer, and the cards show without their files meanwhile. A round interrupted because a card went up is normal: what was merged stays, and the next round resumes. A failed round is shown on Home and stops nothing else.
 
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
@@ -19,8 +19,8 @@ use ezber_core::store_file::{FileKind, FileRef};
 use ezber_sync::config::{SyncConfig, sync_config_path, sync_config_read};
 use ezber_sync::http::{HttpRemote, server_url_check};
 use ezber_sync::{
-    RemoteInfo, SyncError, SyncLocal, SyncMedia, SyncPushed, SyncRemote, sync_exchange, sync_media,
-    sync_push,
+    RemoteInfo, SyncError, SyncLocal, SyncMedia, SyncPushed, SyncRemote, sync_media, sync_push,
+    sync_receive,
 };
 
 use crate::app_state::AppSession;
@@ -425,23 +425,24 @@ impl SyncStarter {
     /// Exchanges the events and records where the round stands at that point, then, unless a card going up interrupted it, fetches the media. `warnings` gathers what the round noticed, for Home.
     fn round_work(&self, epoch: u64, warnings: &mut Vec<SyncWarning>) -> Result<(), SyncError> {
         let mut remote = self.remote()?;
-        let exchanged = sync_exchange(&mut remote, &mut self.local());
+        let pushed = sync_push(&mut remote, &mut self.local())?;
+        let received = sync_receive(&mut remote, &mut self.local(), &pushed.mailbox_id);
         // Even after a failure: pages merged before it may have brought an import in.
         warnings.extend(self.media_renew());
-        let exchanged = exchanged?;
-        warnings.extend(warnings_pushed(&exchanged.pushed));
+        let received = received?;
+        warnings.extend(warnings_pushed(&pushed));
         let events_unknown = self
             .local()
             .with_session(|session| Ok(session.store().ledger()?.unknown))?;
         let counts = SyncCounts {
-            sent: exchanged.pushed.sent as u64,
-            received: exchanged
+            sent: pushed.sent as u64,
+            received: received
                 .merged
                 .iter()
                 .map(|merged| merged.arrived.len() as u64)
                 .sum(),
-            files_up: exchanged.pushed.files.up.len() as u64,
-            files_down: (exchanged.pushed.files.down.len() + exchanged.files_down.len()) as u64,
+            files_up: pushed.files.up.len() as u64,
+            files_down: (pushed.files.down.len() + received.files_down.len()) as u64,
         };
         let time_ms = self.now_ms();
         {
@@ -452,7 +453,7 @@ impl SyncStarter {
             control.warnings = warnings.clone();
             control.events_unknown = events_unknown;
             control.generation += 1;
-            if exchanged.interrupted {
+            if received.interrupted {
                 control.last = Some(SyncLast::Interrupted { time_ms, counts });
                 return Ok(());
             }
