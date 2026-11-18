@@ -1,6 +1,6 @@
 //! `ezber-server`: serve a data directory, and manage its users. See `server/README.md` for running it behind an HTTPS proxy.
 
-use std::io::{Read as _, Write as _};
+use std::io::{IsTerminal as _, Read as _, Write as _};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand};
 use ezber_server::{
-    SERVER_LISTEN_DEFAULT, ServerError, ServerLimits, ServerPaths, ServerStats, serve, user_add,
-    user_names, user_password, user_remove,
+    SERVER_LISTEN_DEFAULT, ServerError, ServerLimits, ServerPaths, ServerStats,
+    USER_PASSWORD_LEN_MIN, serve, user_add, user_names, user_password, user_remove,
 };
 use ezber_sync::protocol::protocol_password_from_file;
 
@@ -101,6 +101,20 @@ fn password_read(from: &PasswordFrom) -> Result<String, ServerError> {
         })?,
         None => {
             let mut text = String::new();
+            // Asked for when a person is at the terminal; it shows as it is typed (hiding it would need a terminal library).
+            if std::io::stdin().is_terminal() {
+                eprint!(
+                    "password (shown as you type; at least {USER_PASSWORD_LEN_MIN} characters): "
+                );
+                std::io::stdin()
+                    .read_line(&mut text)
+                    .map_err(|source| ServerError::Io {
+                        path: Path::new("standard input").to_path_buf(),
+                        source,
+                    })?;
+                return protocol_password_from_file(&text)
+                    .ok_or_else(|| ServerError::User("the password is empty".to_string()));
+            }
             std::io::stdin()
                 .read_to_string(&mut text)
                 .map_err(|source| ServerError::Io {

@@ -8,10 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use base64::Engine;
-use ezber_server::{
-    LoginLimits, ServerLimits, ServerPaths, ServerStats, serve, user_add, user_password,
-    user_remove,
-};
+use ezber_server::{ServerLimits, ServerPaths, ServerStats, serve, user_add, user_remove};
 
 fn basic(name: &str, password: &str) -> String {
     format!(
@@ -56,7 +53,6 @@ const SHORT: ServerLimits = ServerLimits {
     header_timeout: Duration::from_millis(500),
     body_timeout: Duration::from_millis(500),
     connection_timeout: Duration::from_secs(30),
-    login: LoginLimits::DEFAULT,
 };
 
 fn agent() -> ureq::Agent {
@@ -156,66 +152,94 @@ fn a_password_is_verified_once_and_later_requests_with_it_cost_nothing() {
     );
 }
 
+/// A flood of wrong passwords under ever new names: at most `SERVER_VERIFICATIONS_MAX` are hashed at once, each one costing its memory once, and a device already signed in is answered at once all the while.
 #[test]
-fn failed_attempts_refuse_a_user_s_credentials_for_a_while_but_not_on_a_device_already_in_use() {
-    let limits = ServerLimits {
-        login: LoginLimits {
-            failures_free: 3,
-            lock_first: Duration::from_millis(400),
-            lock_max: Duration::from_secs(2),
-        },
-        ..ServerLimits::DEFAULT
-    };
-    let started = server_start(limits);
-    let count = || started.stats.password_verifications.load(Ordering::SeqCst);
-    let guess = || info_status(&started, &basic("test-user", "guess"));
-    assert_eq!(info_status(&started, &started.auth), 200, "a device in use");
-    for _ in 0..4 {
-        assert_eq!(guess(), 401);
+fn password_checks_run_two_at_a_time_and_leave_signed_in_devices_unhindered() {
+    let started = server_start(ServerLimits::DEFAULT);
+    assert_eq!(info_status(&started, &started.auth), 200);
+    let address = started.address;
+    let flooding = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let floods: Vec<_> = (0..16)
+        .map(|thread| {
+            let flooding = std::sync::Arc::clone(&flooding);
+            std::thread::spawn(move || {
+                let agent = agent();
+                let mut tries = 0;
+                while flooding.load(Ordering::SeqCst) {
+                    let status = agent
+                        .get(format!("http://{address}/v1/info"))
+                        .header(
+                            "Authorization",
+                            basic(&format!("guess-{thread}-{tries}"), "wrong-password"),
+                        )
+                        .call()
+                        .unwrap()
+                        .status()
+                        .as_u16();
+                    assert_eq!(status, 401);
+                    tries += 1;
+                }
+                tries
+            })
+        })
+        .collect();
+    std::thread::sleep(Duration::from_millis(300));
+    let mut slowest = Duration::ZERO;
+    for _ in 0..10 {
+        let asked = Instant::now();
+        assert_eq!(info_status(&started, &started.auth), 200);
+        slowest = slowest.max(asked.elapsed());
     }
+    flooding.store(false, Ordering::SeqCst);
+    let tries: u64 = floods.into_iter().map(|flood| flood.join().unwrap()).sum();
+    assert!(tries > 4, "the flood got going: {tries}");
     assert_eq!(
-        info_status(&started, &started.auth),
-        200,
-        "the device in use is not locked out"
+        started
+            .stats
+            .password_verifications_running_max
+            .load(Ordering::SeqCst),
+        ezber_server::SERVER_VERIFICATIONS_MAX as u64
     );
-    // A password right but never verified is refused for now, without hashing.
-    user_password(&started.paths, "test-user", "test-password-new").unwrap();
-    let new = basic("test-user", "test-password-new");
-    let before = count();
-    assert_eq!(
-        info_status(&started, &new),
-        401,
-        "refused for now, right as it is"
+    assert!(
+        slowest < Duration::from_millis(200),
+        "a signed-in device waits on no hash: {slowest:?}"
     );
-    assert_eq!(guess(), 401);
-    assert_eq!(count(), before, "refused without hashing");
-    assert_eq!(
-        info_status(&started, &started.auth),
-        401,
-        "the old password is gone"
+}
+
+/// What a flood of wrong passwords can get through: the most guesses a second. Run with `--ignored --nocapture`.
+#[test]
+#[ignore]
+fn measure_the_guesses_a_second_a_flood_gets() {
+    let started = server_start(ServerLimits::DEFAULT);
+    let address = started.address;
+    let begun = Instant::now();
+    let floods: Vec<_> = (0..32)
+        .map(|thread| {
+            std::thread::spawn(move || {
+                let agent = agent();
+                let mut tries = 0;
+                while begun.elapsed() < Duration::from_secs(10) {
+                    agent
+                        .get(format!("http://{address}/v1/info"))
+                        .header(
+                            "Authorization",
+                            basic(&format!("guess-{thread}"), &format!("wrong-{tries}")),
+                        )
+                        .call()
+                        .unwrap();
+                    tries += 1;
+                }
+                tries
+            })
+        })
+        .collect();
+    let tries: u64 = floods.into_iter().map(|flood| flood.join().unwrap()).sum();
+    let hashed = started.stats.password_verifications.load(Ordering::SeqCst);
+    eprintln!(
+        "{tries} refused in {:.1} s: {:.1} guesses a second, {hashed} hashed",
+        begun.elapsed().as_secs_f64(),
+        tries as f64 / begun.elapsed().as_secs_f64()
     );
-    std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(
-        info_status(&started, &new),
-        200,
-        "taken once the while is over"
-    );
-    // Failures start again from nothing after a success; a failure after a lock makes the next lock twice as long.
-    for _ in 0..4 {
-        assert_eq!(guess(), 401);
-    }
-    std::thread::sleep(Duration::from_millis(450));
-    assert_eq!(guess(), 401);
-    user_password(&started.paths, "test-user", "test-password-third").unwrap();
-    let third = basic("test-user", "test-password-third");
-    std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(
-        info_status(&started, &third),
-        401,
-        "the second lock is longer"
-    );
-    std::thread::sleep(Duration::from_millis(400));
-    assert_eq!(info_status(&started, &third), 200);
 }
 
 /// A user removed and added again under the same name, by another process while the server runs: the old password is refused, the new one taken.

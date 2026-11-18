@@ -40,7 +40,10 @@ use ezber_sync::protocol::{
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use serde::Deserialize;
-pub use user::{LoginLimits, ServerStats, user_add, user_names, user_password, user_remove};
+pub use user::{
+    SERVER_REFUSED_REPORTED_FROM, SERVER_VERIFICATIONS_MAX, ServerStats, USER_PASSWORD_LEN_MIN,
+    user_add, user_names, user_password, user_remove,
+};
 
 /// Where `serve` listens unless told otherwise: this machine only, for a proxy in front to reach.
 pub const SERVER_LISTEN_DEFAULT: &str = "127.0.0.1:8470";
@@ -344,7 +347,7 @@ impl std::ops::Deref for ServerState {
 
 type Shared = Arc<ServerState>;
 
-/// Lets a request through only with a user's name and password, naming the user for the handler. Every refusal reads alike, whether the name is unknown, the password wrong or the user's attempts are being slowed.
+/// Lets a request through only with a user's name and password, naming the user for the handler. Every refusal reads alike, whether the name is unknown or the password wrong.
 async fn auth(State(state): State<Shared>, mut request: Request, next: Next) -> Response {
     let header = request
         .headers()
@@ -674,7 +677,7 @@ fn router(paths: ServerPaths, limits: ServerLimits, stats: Arc<ServerStats>) -> 
         paths,
         mailbox_ids: Mutex::new(HashMap::new()),
         body_timeout: limits.body_timeout,
-        logins: user::Logins::new(limits.login, stats),
+        logins: user::Logins::new(stats),
     });
     Router::new()
         .route("/v1/info", get(info))
@@ -708,7 +711,6 @@ pub struct ServerLimits {
     pub body_timeout: Duration,
     /// How long a connection may last in all, whatever it is doing: the end for one whose client reads an answer too slowly.
     pub connection_timeout: Duration,
-    pub login: LoginLimits,
 }
 
 impl ServerLimits {
@@ -720,7 +722,6 @@ impl ServerLimits {
         // The largest file at a slow phone connection's pace, as the client allows. **[guess]**
         body_timeout: Duration::from_secs(30 * 60),
         connection_timeout: Duration::from_secs(60 * 60),
-        login: LoginLimits::DEFAULT,
     };
 }
 

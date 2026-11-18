@@ -148,7 +148,7 @@ impl HttpRemote {
             .map_err(|error| failed(&error))?;
         if status == 401 {
             return Err(SyncError::Remote {
-                detail: "the server did not accept the user name and password (wrong, changed or removed; or, after many failed attempts, refused for a while: wait and try again)".to_string(),
+                detail: "the server did not accept the user name and password (wrong, changed, or the user removed)".to_string(),
             });
         }
         Ok((status, bytes))

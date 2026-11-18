@@ -1,6 +1,6 @@
 //! Users: who may use the server, each with a password and data of their own, and the check of a request's credentials (HTTP Basic).
 //!
-//! A password is kept only as an argon2id hash (`password_hash`). Hashing is slow on purpose, so a request does not hash: once a user's credentials have been verified, a digest of them is kept in memory for the life of the process, with the stored hash they were verified against; a request whose credentials match the digest while the user's stored hash is still that one is let through without hashing. Every new hash has a new random salt, so a password changed, or a user removed and added again, takes effect at the next request. Guessing is slowed by refusing, for a growing while, the credentials of a user with too many failed attempts (`LoginLimits`); credentials already verified keep working, so a device in use is not locked out by someone guessing.
+//! A password is kept only as an argon2id hash (`password_hash`). Hashing is slow on purpose, so a request does not hash: once a user's credentials have been verified, a digest of them is kept in memory for the life of the process, with the stored hash they were verified against; a request whose credentials match the digest while the user's stored hash is still that one is let through without hashing. Every new hash has a new random salt, so a password changed, or a user removed and added again, takes effect at the next request. Guessing is bounded by hashing at most `SERVER_VERIFICATIONS_MAX` passwords at once, for everyone together, which also bounds the memory hashing takes; nothing refuses a right password unchecked, so no one who knows a user's name can keep that user's devices out. The password is the only secret, so it must be long (`USER_PASSWORD_LEN_MIN`). Many refused sign-ins are reported by name (`RefusedReport`), so that guessing shows.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -46,6 +46,22 @@ fn password_verify(phc: &str, password: &str) -> bool {
     }
 }
 
+/// The shortest password taken: the password is the only secret, and a guesser is held only to the server's pace (`SERVER_VERIFICATIONS_MAX`), so it must be too long to guess. **[guess]**
+pub const USER_PASSWORD_LEN_MIN: usize = 12;
+
+/// Refuses a password too short to keep guessers out, or one of more than one line (which no password file or prompt gives).
+fn password_check(password: &str) -> Result<(), ServerError> {
+    if password.contains(['\n', '\r']) {
+        return Err(ServerError::User("a password is one line".to_string()));
+    }
+    if password.chars().count() < USER_PASSWORD_LEN_MIN {
+        return Err(ServerError::User(format!(
+            "a password must be at least {USER_PASSWORD_LEN_MIN} characters; anyone who knows the user name can try passwords, so use a long random one (`openssl rand -base64 18`, say)"
+        )));
+    }
+    Ok(())
+}
+
 fn name_check(name: &str) -> Result<(), ServerError> {
     if protocol_user_name_valid(name) {
         return Ok(());
@@ -58,6 +74,7 @@ fn name_check(name: &str) -> Result<(), ServerError> {
 /// Adds a user with `password`.
 pub fn user_add(paths: &ServerPaths, name: &str, password: &str) -> Result<(), ServerError> {
     name_check(name)?;
+    password_check(password)?;
     let connection = server_open(paths)?;
     let added = connection.execute(
         "INSERT INTO user (name, password_phc, created_ms) VALUES (?1, ?2, ?3) ON CONFLICT (name) DO NOTHING",
@@ -74,6 +91,7 @@ pub fn user_add(paths: &ServerPaths, name: &str, password: &str) -> Result<(), S
 /// Gives a user a new password; the old one is refused from the next request on, on every device.
 pub fn user_password(paths: &ServerPaths, name: &str, password: &str) -> Result<(), ServerError> {
     name_check(name)?;
+    password_check(password)?;
     let connection = server_open(paths)?;
     let changed = connection.execute(
         "UPDATE user SET password_phc = ?2 WHERE name = ?1",
@@ -105,30 +123,25 @@ pub fn user_names(paths: &ServerPaths) -> Result<Vec<String>, ServerError> {
     Ok(names)
 }
 
-/// How failed logins are slowed.
-#[derive(Clone, Copy, Debug)]
-pub struct LoginLimits {
-    /// Failed attempts allowed before the user's credentials are refused for a while: room for a few typing mistakes.
-    pub failures_free: u32,
-    /// How long they are refused after the first failure beyond those; each further failure doubles it.
-    pub lock_first: Duration,
-    /// The longest they are refused at once: an online guesser gets a few hundred tries a day at most, while the owner who mistyped waits minutes, not days.
-    pub lock_max: Duration,
-}
+/// The most passwords hashed at once, for every request together; the others wait their turn, in order. Each hash takes 19 MiB, so hashing never takes more than about 40 MiB, and a flood of guesses gets through at 2 hashes' pace: about 160 guesses a second, measured on a desktop over loopback (debug build, dependencies optimised) (`measure_the_guesses_a_second_a_flood_gets`). **[measured]** A device already signed in waits on none of them.
+pub const SERVER_VERIFICATIONS_MAX: usize = 2;
 
-impl LoginLimits {
-    pub const DEFAULT: LoginLimits = LoginLimits {
-        failures_free: 5,
-        lock_first: Duration::from_secs(2),
-        lock_max: Duration::from_secs(10 * 60),
-    };
-}
+/// Refused sign-ins for one name within a minute from which they are reported.
+pub const SERVER_REFUSED_REPORTED_FROM: u32 = 10;
+
+/// The most names whose refusals are counted within a minute, and so the most reported; refusals for further names are counted together.
+const REFUSED_NAMES_COUNTED_MAX: usize = 32;
 
 /// What the server counts, for tests and for looking at.
 #[derive(Debug, Default)]
 pub struct ServerStats {
     /// Passwords verified against their slow hash.
     pub password_verifications: AtomicU64,
+    /// The most verifications that ran at once.
+    pub password_verifications_running_max: AtomicU64,
+    /// Users looked up in `server.db` for a request.
+    pub user_lookups: AtomicU64,
+    password_verifications_running: AtomicU64,
 }
 
 struct Verified {
@@ -137,30 +150,62 @@ struct Verified {
     phc: String,
 }
 
-struct Failures {
-    count: u32,
-    until: Option<Instant>,
+/// Refused sign-ins in the current minute, by name, so that guessing shows on the server's output: a line once a name passes `SERVER_REFUSED_REPORTED_FROM`, at most once a minute each, naming only the name.
+struct RefusedReport {
+    since: Instant,
+    counts: HashMap<String, u32>,
+    /// Refusals for names beyond `REFUSED_NAMES_COUNTED_MAX`, and for no valid name.
+    others: u32,
 }
 
-/// How many names' failures are remembered before those no longer refused are forgotten, so that guessing many names cannot fill memory.
-const LOGIN_FAILURES_KEPT_MAX: usize = 4096;
+impl RefusedReport {
+    fn record(&mut self, name: Option<&str>) {
+        if self.since.elapsed() >= Duration::from_secs(60) {
+            self.since = Instant::now();
+            self.counts.clear();
+            self.others = 0;
+        }
+        let names = self.counts.len();
+        let count = match name {
+            Some(name) if names < REFUSED_NAMES_COUNTED_MAX || self.counts.contains_key(name) => {
+                self.counts.entry(name.to_string()).or_insert(0)
+            }
+            _ => &mut self.others,
+        };
+        *count += 1;
+        if *count == SERVER_REFUSED_REPORTED_FROM {
+            match name {
+                Some(name) if self.counts.contains_key(name) => eprintln!(
+                    "ezber-server: {SERVER_REFUSED_REPORTED_FROM} refused sign-ins for user '{name}' in the last minute"
+                ),
+                _ => eprintln!(
+                    "ezber-server: {SERVER_REFUSED_REPORTED_FROM} refused sign-ins for other names in the last minute"
+                ),
+            }
+        }
+    }
+}
 
 /// The credentials checked so far in this process.
 pub(crate) struct Logins {
-    limits: LoginLimits,
     verified: Mutex<HashMap<String, Verified>>,
-    failures: Mutex<HashMap<String, Failures>>,
+    verifying: tokio::sync::Semaphore,
+    refused: Mutex<RefusedReport>,
     /// A hash of no password, verified for a name that has none, so that an unknown name costs what a wrong password does.
     phc_none: String,
     stats: std::sync::Arc<ServerStats>,
 }
 
 impl Logins {
-    pub(crate) fn new(limits: LoginLimits, stats: std::sync::Arc<ServerStats>) -> Logins {
+    pub(crate) fn new(stats: std::sync::Arc<ServerStats>) -> Logins {
         Logins {
-            limits,
             verified: Mutex::new(HashMap::new()),
-            failures: Mutex::new(HashMap::new()),
+            verifying: tokio::sync::Semaphore::new(SERVER_VERIFICATIONS_MAX),
+            refused: Mutex::new(RefusedReport {
+                since: Instant::now(),
+                counts: HashMap::new(),
+                others: 0,
+            }),
             phc_none: password_hash(&hex::encode(random_bytes())),
             stats,
         }
@@ -183,9 +228,12 @@ impl Logins {
         let Some((name, password)) = header.and_then(basic_parse) else {
             return Ok(None);
         };
+        // Checked before the name is looked up or used in any path.
         if !protocol_user_name_valid(&name) {
+            self.refused.lock().expect("never poisoned").record(None);
             return Ok(None);
         }
+        self.stats.user_lookups.fetch_add(1, Ordering::SeqCst);
         let stored = {
             let paths = paths.clone();
             let name = name.clone();
@@ -211,16 +259,32 @@ impl Logins {
                 return Ok(Some(name));
             }
         }
-        if self.refused_now(&name) {
-            return Ok(None);
-        }
         let phc = stored.clone().unwrap_or_else(|| self.phc_none.clone());
-        self.stats
-            .password_verifications
-            .fetch_add(1, Ordering::SeqCst);
-        let matches = tokio::task::spawn_blocking(move || password_verify(&phc, &password))
-            .await
-            .expect("verifying does not panic");
+        let matches = {
+            let _turn = self
+                .verifying
+                .acquire()
+                .await
+                .expect("the semaphore is never closed");
+            self.stats
+                .password_verifications
+                .fetch_add(1, Ordering::SeqCst);
+            let running = self
+                .stats
+                .password_verifications_running
+                .fetch_add(1, Ordering::SeqCst)
+                + 1;
+            self.stats
+                .password_verifications_running_max
+                .fetch_max(running, Ordering::SeqCst);
+            let matches = tokio::task::spawn_blocking(move || password_verify(&phc, &password))
+                .await
+                .expect("verifying does not panic");
+            self.stats
+                .password_verifications_running
+                .fetch_sub(1, Ordering::SeqCst);
+            matches
+        };
         match stored {
             Some(stored) if matches => {
                 self.verified.lock().expect("never poisoned").insert(
@@ -230,50 +294,25 @@ impl Logins {
                         phc: stored,
                     },
                 );
-                self.failures.lock().expect("never poisoned").remove(&name);
                 Ok(Some(name))
             }
             _ => {
-                self.failure_record(&name);
+                self.refused
+                    .lock()
+                    .expect("never poisoned")
+                    .record(Some(&name));
                 Ok(None)
             }
         }
     }
-
-    /// Whether the name's credentials are refused for now, after too many failures.
-    fn refused_now(&self, name: &str) -> bool {
-        let failures = self.failures.lock().expect("never poisoned");
-        failures
-            .get(name)
-            .and_then(|failures| failures.until)
-            .is_some_and(|until| Instant::now() < until)
-    }
-
-    fn failure_record(&self, name: &str) {
-        let mut failures = self.failures.lock().expect("never poisoned");
-        if failures.len() >= LOGIN_FAILURES_KEPT_MAX {
-            let now = Instant::now();
-            failures.retain(|_, failures| failures.until.is_some_and(|until| now < until));
-        }
-        let entry = failures.entry(name.to_string()).or_insert(Failures {
-            count: 0,
-            until: None,
-        });
-        entry.count += 1;
-        if let Some(beyond) = entry.count.checked_sub(self.limits.failures_free + 1) {
-            let lock = self
-                .limits
-                .lock_first
-                .saturating_mul(2u32.saturating_pow(beyond.min(30)))
-                .min(self.limits.lock_max);
-            entry.until = Some(Instant::now() + lock);
-        }
-    }
 }
 
-/// The name and password of an HTTP Basic `Authorization` header.
+/// The name and password of an HTTP Basic `Authorization` header; the scheme's name in any case, as HTTP has it.
 fn basic_parse(header: &str) -> Option<(String, String)> {
-    let encoded = header.strip_prefix("Basic ")?;
+    let (scheme, encoded) = header.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("basic") {
+        return None;
+    }
     let decoded = base64::engine::general_purpose::STANDARD
         .decode(encoded.trim())
         .ok()?;

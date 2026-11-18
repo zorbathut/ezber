@@ -135,17 +135,24 @@ impl Server {
 
     /// Everything the server printed so far.
     fn printed(&mut self) -> String {
-        self.child.kill().unwrap();
-        self.child.wait().unwrap();
-        // The readers end when the pipes close.
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        let printed = String::from_utf8_lossy(&self.output.lock().unwrap()).into_owned();
+        let printed = self.printed_all();
         assert_eq!(
             printed.lines().count(),
             1,
             "only where it listens: {printed}"
         );
         printed
+    }
+
+    /// Everything the server printed, once it has ended.
+    fn printed_all(&mut self) -> String {
+        if self.child.try_wait().unwrap().is_none() {
+            self.child.kill().unwrap();
+            self.child.wait().unwrap();
+            // The readers end when the pipes close.
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        String::from_utf8_lossy(&self.output.lock().unwrap()).into_owned()
     }
 }
 
@@ -271,7 +278,8 @@ fn every_endpoint_refuses_a_request_without_credentials_it_knows() {
     assert!(output.status.success(), "{output:?}");
     unauthorized(&server, Some(&renewed), "removed user");
     assert_eq!(server.request("GET", "/v1/info", Some(&other), None).0, 200);
-    let printed = server.printed();
+    // It reports the many refusals, by name only.
+    let printed = server.printed_all();
     for secret in [
         password_of("phone"),
         "test-new-password".to_string(),
@@ -780,4 +788,102 @@ fn a_user_removed_and_added_again_by_another_process_has_only_the_new_password()
     assert_eq!(server.request("GET", "/v1/info", Some(&old), None).0, 401);
     let new = basic("phone", "test-password-added-again");
     assert_eq!(server.request("GET", "/v1/info", Some(&new), None).0, 200);
+}
+
+#[test]
+fn a_password_is_long_and_one_line() {
+    let server = Server::start();
+    for (password, label) in [
+        ("short-pass\n", "11 characters"),
+        ("first line\nsecond line\n", "two lines"),
+        ("\n", "empty"),
+    ] {
+        let file = server.dir.path().join("rule.password");
+        std::fs::write(&file, password).unwrap();
+        let output = command(
+            &server.data(),
+            &[
+                "user",
+                "add",
+                "phone",
+                "--password-file",
+                file.to_str().unwrap(),
+            ],
+        );
+        assert!(!output.status.success(), "{label}");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            said.contains("ezber-server:") && !said.contains("panicked"),
+            "{label}: {said}"
+        );
+    }
+    let file = server.dir.path().join("rule.password");
+    std::fs::write(&file, "twelve chars\r\n").unwrap();
+    let output = command(
+        &server.data(),
+        &[
+            "user",
+            "add",
+            "phone",
+            "--password-file",
+            file.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        server
+            .request(
+                "GET",
+                "/v1/info",
+                Some(&basic("phone", "twelve chars")),
+                None
+            )
+            .0,
+        200
+    );
+    // From standard input, as from a file.
+    let mut child = Command::new(BINARY)
+        .args(["user", "password", "phone", "--data-dir"])
+        .arg(server.data())
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write as _;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"from standard input\n")
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(
+        server
+            .request(
+                "GET",
+                "/v1/info",
+                Some(&basic("phone", "from standard input")),
+                None
+            )
+            .0,
+        200
+    );
+}
+
+/// Refused sign-ins past a threshold are reported, once a minute per name, by name only.
+#[test]
+fn many_refused_sign_ins_are_reported_by_name_only() {
+    let mut server = Server::start();
+    server.user_add("phone");
+    for attempt in 0..ezber_server::SERVER_REFUSED_REPORTED_FROM + 3 {
+        let wrong = basic("phone", &format!("test-guess-{attempt}"));
+        assert_eq!(server.request("GET", "/v1/info", Some(&wrong), None).0, 401);
+    }
+    let printed = server.printed_all();
+    let reports: Vec<&str> = printed
+        .lines()
+        .filter(|line| line.contains("refused sign-ins"))
+        .collect();
+    assert_eq!(reports.len(), 1, "{printed}");
+    assert!(reports[0].contains("'phone'"), "{printed}");
+    assert!(!printed.contains("test-guess"), "{printed}");
 }
