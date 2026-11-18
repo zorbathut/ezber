@@ -480,10 +480,7 @@ impl AppState {
     }
 
     pub fn media_resolver_set(&self, resolver: MediaResolver) {
-        match self.media.write() {
-            Ok(mut media) => *media = resolver,
-            Err(poisoned) => *poisoned.into_inner() = resolver,
-        }
+        media_resolver_put(&self.media, resolver);
     }
 
     /// Claims the right to run an import; refused while another is running.
@@ -498,6 +495,15 @@ impl AppState {
         Ok(ImportClaim {
             running: &self.import_running,
         })
+    }
+}
+
+/// Puts `resolver` in place of the media resolver the media scheme reads.
+pub(crate) fn media_resolver_put(media: &RwLock<MediaResolver>, resolver: MediaResolver) {
+    match media.write() {
+        Ok(mut media) => *media = resolver,
+        // A writer panicked mid-assignment of a cheap clone; the value there is still a whole resolver.
+        Err(poisoned) => *poisoned.into_inner() = resolver,
     }
 }
 

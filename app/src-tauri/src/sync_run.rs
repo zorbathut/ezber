@@ -1,8 +1,8 @@
-//! The app syncs with the server set up in `sync.json` (`ezber_sync`) on threads of its own, the session's lock taken for each short local step of a round and never while it waits on the server (`SessionLocal`), so that reviewing goes on meanwhile.
+//! The app syncs with the server set up in `sync.json` (`ezber_sync`) on threads of its own, the session's lock taken for each short local step of a round and never while it waits on the server (`RunSides`), so that reviewing goes on meanwhile.
 //!
 //! **When.** A whole round at start-up, each time Home is shown and when asked for (`sync_round_start`); this store's events sent on their own (`ezber_sync::sync_push`) after an answer is recorded, at most every `SYNC_PUSH_AFTER_ANSWER_MIN_MS`, and when the app goes to the background, so that reviews made on the phone leave it even if Home is never shown again (`sync_push_start`). Nothing runs on a timer.
 //!
-//! **At most one round and one sending at once** (`SyncStarter::dispatch`). One asked for while it cannot start is started once it can, one for however many were asked for meanwhile. A sending never runs while a round takes events in, and a round waits for a sending to end; a sending may run beside a round's media, as both pass the server only what it lacks. When the settings are set up anew or forgotten, a run under way records nothing of what it did.
+//! **At most one round and one sending at once** (`SyncStarter::dispatch`). One asked for while it cannot start is started once it can, one for however many were asked for meanwhile. A sending never runs while a round takes events in, and a round waits for a sending to end; a sending may run beside a round's media, as both pass the server only what it lacks. When the settings are set up anew or forgotten, a run under way gives up at its next step, touching neither the store nor the server again and recording nothing, and a run under the new settings may start at once beside it (`RunSides`). What a round noticed before it failed is kept for Home.
 //!
 //! **A round's events, then its media.** Once the events are in (`ezber_sync::sync_push`, then `ezber_sync::sync_receive`), the app's media resolver is renewed (a received import's media would otherwise be refused until a restart), the round counts as settled for the refit that waits for one (`AppState::model_fit_kick`), and `generation` goes up so that Home reads the status again; then the media its cards reference are fetched (`ezber_sync::sync_media`), which on a device joining takes far longer, and the cards show without their files meanwhile. A round interrupted because a card went up is normal: what was merged stays, and the next round resumes. A failed round is shown on Home and stops nothing else.
 
@@ -23,7 +23,7 @@ use ezber_sync::{
     sync_receive,
 };
 
-use crate::app_state::AppSession;
+use crate::app_state::{AppSession, media_resolver_put};
 use crate::commands::panic_text;
 use crate::dto::{
     SyncConfigState, SyncCounts, SyncFailed, SyncFileKind, SyncImportStopped, SyncLast,
@@ -53,16 +53,47 @@ pub fn sync_remote_open_http() -> SyncRemoteOpen {
     })
 }
 
-/// A boxed remote as the round takes one.
-struct RemoteBoxed(Box<dyn SyncRemote + Send>);
+/// What a run asks of the server and of the store, given up once the settings it started under are set up anew or forgotten (`SyncStarter::settings_changed`): every step first checks the settings' epoch, so that a run that outlives its settings, waiting on a slow server say, does nothing further when it wakes.
+struct RunSides<'a> {
+    starter: &'a SyncStarter,
+    epoch: u64,
+}
 
-impl SyncRemote for RemoteBoxed {
+impl RunSides<'_> {
+    fn current(&self) -> bool {
+        self.starter.control().epoch == self.epoch
+    }
+}
+
+/// The message of a run given up; never shown, as a run given up records nothing.
+const SYNC_ABANDONED: &str = "the sync settings changed while this ran";
+
+/// The server as a run uses it (`RunSides`).
+struct RemoteRun<'a> {
+    remote: Box<dyn SyncRemote + Send>,
+    sides: RunSides<'a>,
+}
+
+impl RemoteRun<'_> {
+    fn current(&self) -> Result<(), SyncError> {
+        if self.sides.current() {
+            Ok(())
+        } else {
+            Err(SyncError::Remote {
+                detail: SYNC_ABANDONED.to_string(),
+            })
+        }
+    }
+}
+
+impl SyncRemote for RemoteRun<'_> {
     fn unencrypted(&self) -> bool {
-        self.0.unencrypted()
+        self.remote.unencrypted()
     }
 
     fn info(&mut self) -> Result<RemoteInfo, SyncError> {
-        self.0.info()
+        self.current()?;
+        self.remote.info()
     }
 
     fn events_after(
@@ -70,42 +101,48 @@ impl SyncRemote for RemoteBoxed {
         after: i64,
         limit: usize,
     ) -> Result<Vec<(i64, EventWire)>, SyncError> {
-        self.0.events_after(after, limit)
+        self.current()?;
+        self.remote.events_after(after, limit)
     }
 
     fn events_append(&mut self, events: &[EventWire]) -> Result<(), SyncError> {
-        self.0.events_append(events)
+        self.current()?;
+        self.remote.events_append(events)
     }
 
     fn files_held(
         &mut self,
         kind: FileKind,
     ) -> Result<std::collections::BTreeSet<String>, SyncError> {
-        self.0.files_held(kind)
+        self.current()?;
+        self.remote.files_held(kind)
     }
 
     fn file_get(&mut self, kind: FileKind, name: &str) -> Result<Vec<u8>, SyncError> {
-        self.0.file_get(kind, name)
+        self.current()?;
+        self.remote.file_get(kind, name)
     }
 
     fn file_put(&mut self, kind: FileKind, name: &str, bytes: &[u8]) -> Result<(), SyncError> {
-        self.0.file_put(kind, name, bytes)
+        self.current()?;
+        self.remote.file_put(kind, name, bytes)
     }
 }
 
-/// The app's session as a round's local side: the lock is taken for each step and let go before the round goes back to the server. A lock poisoned by a panic fails the step: the session's state in memory cannot be trusted then.
-pub struct SessionLocal<'a>(pub &'a Mutex<AppSession>);
-
-impl SyncLocal for SessionLocal<'_> {
+/// The app's session as a run's local side: the lock is taken for each step and let go before the run goes back to the server, and the step is refused, under the lock, once the run's settings are gone. A lock poisoned by a panic fails the step: the session's state in memory cannot be trusted then.
+impl SyncLocal for RunSides<'_> {
     fn with_session<T>(
         &mut self,
         step: impl FnOnce(&mut Session) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        let mut locked = self.0.lock().map_err(|_| {
+        let mut locked = self.starter.session.lock().map_err(|_| {
             Error::Internal(
                 "a bug left the session's state untrustworthy; restart the app".to_string(),
             )
         })?;
+        if !self.current() {
+            return Err(Error::Internal(SYNC_ABANDONED.to_string()));
+        }
         step(&mut locked.session)
     }
 }
@@ -130,7 +167,8 @@ pub struct SyncControl {
     push_failed: Option<SyncFailed>,
     media: Option<SyncMediaHere>,
     warnings: Vec<SyncWarning>,
-    events_unknown: u64,
+    /// None until a round since start has counted them.
+    events_unknown: Option<u64>,
     generation: u64,
 }
 
@@ -221,7 +259,7 @@ impl SyncStarter {
             push_failed: control.push_failed.clone(),
             media: control.media.clone(),
             warnings: control.warnings.clone(),
-            events_unknown: control.events_unknown,
+            events_unknown: control.events_unknown.unwrap_or(0),
             generation: control.generation,
         }
     }
@@ -236,11 +274,15 @@ impl SyncStarter {
             control.push_failed = None;
             control.media = None;
             control.warnings.clear();
-            control.events_unknown = 0;
+            control.events_unknown = None;
             control.generation += 1;
             // Asked for under the old settings; with none now, nothing is to run.
             control.round_wanted = false;
             control.push_wanted = false;
+            // A run under the old settings gives up at its next step and records nothing; one under the new may start at once, beside it.
+            control.round = None;
+            control.round_since_ms = None;
+            control.pushing = false;
         }
         self.round_start();
     }
@@ -305,7 +347,8 @@ impl SyncStarter {
             )
         };
         if let Some(epoch) = round {
-            self.control().round_since_ms = Some(self.now_ms());
+            let now_ms = self.now_ms();
+            self.control().round_since_ms = Some(now_ms);
             let starter = self.clone();
             self.spawn(
                 "sync-round",
@@ -316,6 +359,7 @@ impl SyncStarter {
                         Err(SyncError::Remote {
                             detail: "the round could not be started".to_string(),
                         }),
+                        Vec::new(),
                     )
                 },
             );
@@ -377,18 +421,24 @@ impl SyncStarter {
         }
     }
 
-    fn local(&self) -> SessionLocal<'_> {
-        SessionLocal(&self.session)
+    fn sides(&self, epoch: u64) -> RunSides<'_> {
+        RunSides {
+            starter: self,
+            epoch,
+        }
     }
 
-    fn remote(&self) -> Result<RemoteBoxed, SyncError> {
-        let config = sync_config_read(&self.paths)?;
+    fn remote(&self, epoch: u64) -> Result<RemoteRun<'_>, SyncError> {
         let SyncAllowance::Allowed(remote_open) = &*self.allowance else {
             return Err(SyncError::Config {
                 detail: "this app does not sync".to_string(),
             });
         };
-        Ok(RemoteBoxed(remote_open(&config)?))
+        let config = sync_config_read(&self.paths)?;
+        Ok(RemoteRun {
+            remote: remote_open(&config)?,
+            sides: self.sides(epoch),
+        })
     }
 
     /// The store's clock now, to stamp what Home shows; read even after a panic poisoned the lock, as reading the clock changes nothing.
@@ -402,7 +452,7 @@ impl SyncStarter {
             .time_ms
     }
 
-    /// The round's work, a panic in it caught as its failure.
+    /// The round's work, a panic in it caught as its failure; what it noticed, failed or not, is kept for Home.
     fn round_run(&self, epoch: u64) {
         let mut warnings = Vec::new();
         let outcome =
@@ -413,34 +463,35 @@ impl SyncStarter {
                         panic_text(&*panic)
                     ))))
                 });
-        if outcome.is_err() {
-            let mut control = self.control();
-            if control.epoch == epoch {
-                control.warnings = warnings;
-            }
-        }
-        self.round_ended(epoch, outcome);
+        self.round_ended(epoch, outcome, warnings);
     }
 
-    /// Exchanges the events and records where the round stands at that point, then, unless a card going up interrupted it, fetches the media. `warnings` gathers what the round noticed, for Home.
+    /// Sends, takes in the server's events and records where the round stands at that point, then, unless a card going up interrupted it, fetches the media. `warnings` gathers what the round noticed, for Home.
     fn round_work(&self, epoch: u64, warnings: &mut Vec<SyncWarning>) -> Result<(), SyncError> {
-        let mut remote = self.remote()?;
-        let pushed = sync_push(&mut remote, &mut self.local())?;
-        let received = sync_receive(&mut remote, &mut self.local(), &pushed.mailbox_id);
-        // Even after a failure: pages merged before it may have brought an import in.
-        warnings.extend(self.media_renew());
-        let received = received?;
+        let mut remote = self.remote(epoch)?;
+        let pushed = sync_push(&mut remote, &mut self.sides(epoch))?;
         warnings.extend(warnings_pushed(&pushed));
-        let events_unknown = self
-            .local()
-            .with_session(|session| Ok(session.store().ledger()?.unknown))?;
+        let received = sync_receive(&mut remote, &mut self.sides(epoch), &pushed.mailbox_id);
+        // Even after a failure: pages merged before it may have brought an import in.
+        warnings.extend(self.media_renew(epoch));
+        let received = received?;
+        let arrived: u64 = received
+            .merged
+            .iter()
+            .map(|merged| merged.arrived.len() as u64)
+            .sum();
+        // Read only when something arrived, or at the first round since start: reading the log is slow on a long one, and is done under the session's lock.
+        let events_unknown = if arrived > 0 || self.control().events_unknown.is_none() {
+            Some(
+                self.sides(epoch)
+                    .with_session(|session| Ok(session.store().ledger()?.unknown))?,
+            )
+        } else {
+            None
+        };
         let counts = SyncCounts {
             sent: pushed.sent as u64,
-            received: received
-                .merged
-                .iter()
-                .map(|merged| merged.arrived.len() as u64)
-                .sum(),
+            received: arrived,
             files_up: pushed.files.up.len() as u64,
             files_down: (pushed.files.down.len() + received.files_down.len()) as u64,
         };
@@ -451,7 +502,9 @@ impl SyncStarter {
                 return Ok(());
             }
             control.warnings = warnings.clone();
-            control.events_unknown = events_unknown;
+            if events_unknown.is_some() {
+                control.events_unknown = events_unknown;
+            }
             control.generation += 1;
             if received.interrupted {
                 control.last = Some(SyncLast::Interrupted { time_ms, counts });
@@ -465,22 +518,22 @@ impl SyncStarter {
         }
         // A sending asked for while the events were exchanged may run beside the media.
         self.dispatch(|_| {});
-        let media = sync_media(&mut remote, &mut self.local());
-        let mut control = self.control();
-        if control.epoch != epoch {
-            return Ok(());
-        }
-        match media {
+        match sync_media(&mut remote, &mut self.sides(epoch)) {
             Ok(media) => {
-                control.warnings.extend(warnings_media(&media));
-                control.media = Some(SyncMediaHere {
-                    here: media.here as u64,
-                    wanted: media.wanted as u64,
-                });
+                warnings.extend(warnings_media(&media));
+                let mut control = self.control();
+                if control.epoch == epoch {
+                    control.media = Some(SyncMediaHere {
+                        here: media.here as u64,
+                        wanted: media.wanted as u64,
+                    });
+                }
             }
             Err(error) => {
-                eprintln!("ezber: sync: fetching media stopped: {error}");
-                control.warnings.push(SyncWarning::MediaFailed {
+                if self.sides(epoch).current() {
+                    eprintln!("ezber: sync: fetching media stopped: {error}");
+                }
+                warnings.push(SyncWarning::MediaFailed {
                     message: error.to_string(),
                 });
             }
@@ -488,34 +541,35 @@ impl SyncStarter {
         Ok(())
     }
 
-    fn round_ended(&self, epoch: u64, outcome: Result<(), SyncError>) {
-        let failed = outcome.err().map(|error| {
-            eprintln!(
-                "ezber: sync: the round failed{}: {error}",
-                if error.is_bug() { " on a bug" } else { "" }
-            );
-            SyncLast::Failed {
-                time_ms: self.now_ms(),
-                message: error.to_string(),
-                import_stopped: match &error {
-                    SyncError::ImportFileAbsent {
-                        event_id,
-                        kind,
-                        name,
-                    } => Some(SyncImportStopped {
-                        event_id: event_id.clone(),
-                        file_kind: file_kind(*kind),
-                        name: name.clone(),
-                    }),
-                    _ => None,
-                },
-            }
-        });
+    /// Records how a round ended, with what it noticed, unless its settings are gone: a round that outlived them records nothing, which is expected after the user set sync up anew or forgot it.
+    fn round_ended(&self, epoch: u64, outcome: Result<(), SyncError>, warnings: Vec<SyncWarning>) {
+        let time_ms = self.now_ms();
         self.dispatch(|control| {
-            if let Some(failed) = failed
-                && control.epoch == epoch
-            {
-                control.last = Some(failed);
+            if control.epoch != epoch {
+                return;
+            }
+            control.warnings = warnings;
+            if let Err(error) = outcome {
+                eprintln!(
+                    "ezber: sync: the round failed{}: {error}",
+                    if error.is_bug() { " on a bug" } else { "" }
+                );
+                control.last = Some(SyncLast::Failed {
+                    time_ms,
+                    message: error.to_string(),
+                    import_stopped: match &error {
+                        SyncError::ImportFileAbsent {
+                            event_id,
+                            kind,
+                            name,
+                        } => Some(SyncImportStopped {
+                            event_id: event_id.clone(),
+                            file_kind: file_kind(*kind),
+                            name: name.clone(),
+                        }),
+                        _ => None,
+                    },
+                });
                 control.settled = true;
             }
             control.round = None;
@@ -526,7 +580,7 @@ impl SyncStarter {
 
     fn push_run(&self, epoch: u64) {
         let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            sync_push(&mut self.remote()?, &mut self.local())
+            sync_push(&mut self.remote(epoch)?, &mut self.sides(epoch))
         }))
         .unwrap_or_else(|panic| {
             Err(SyncError::Core(Error::Internal(format!(
@@ -537,33 +591,32 @@ impl SyncStarter {
         self.push_ended(epoch, outcome);
     }
 
+    /// Records how a sending ended, unless its settings are gone (as `round_ended`).
     fn push_ended(&self, epoch: u64, outcome: Result<SyncPushed, SyncError>) {
-        let failed = outcome.err().map(|error| {
-            eprintln!("ezber: sync: sending failed: {error}");
-            SyncFailed {
-                time_ms: self.now_ms(),
-                message: error.to_string(),
-            }
-        });
+        let time_ms = self.now_ms();
         self.dispatch(|control| {
-            if control.epoch == epoch {
-                control.push_failed = failed;
+            if control.epoch != epoch {
+                return;
             }
+            control.push_failed = outcome.err().map(|error| {
+                eprintln!("ezber: sync: sending failed: {error}");
+                SyncFailed {
+                    time_ms,
+                    message: error.to_string(),
+                }
+            });
             control.pushing = false;
         });
     }
 
     /// Gives the media scheme the media of the latest import as the store now holds it; a failure is a warning, as the events received stand.
-    fn media_renew(&self) -> Option<SyncWarning> {
-        let renewed = self
-            .local()
-            .with_session(|session| session.media_resolver());
-        match renewed {
+    fn media_renew(&self, epoch: u64) -> Option<SyncWarning> {
+        match self
+            .sides(epoch)
+            .with_session(|session| session.media_resolver())
+        {
             Ok(resolver) => {
-                match self.media.write() {
-                    Ok(mut media) => *media = resolver,
-                    Err(poisoned) => *poisoned.into_inner() = resolver,
-                }
+                media_resolver_put(&self.media, resolver);
                 None
             }
             Err(error) => {

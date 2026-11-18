@@ -821,25 +821,156 @@ fn forgetting_the_server_leaves_the_store_and_its_events() {
     commands::sync_forget(&state).unwrap();
 }
 
+/// A hook that counts each call named `name` in `calls`, and waits at `gate` from the call numbered `from` on (counting from 0).
+fn hook_holding(name: &'static str, from: usize, calls: Arc<AtomicUsize>, gate: Gate) -> CallHook {
+    Arc::new(move |call| {
+        if call == name && calls.fetch_add(1, Ordering::SeqCst) >= from {
+            gate.wait();
+        }
+    })
+}
+
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let start = std::time::Instant::now();
+    while !done() {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
-fn a_round_under_way_when_the_server_is_forgotten_records_nothing() {
+fn a_round_taking_events_in_when_the_server_is_forgotten_merges_nothing_more_and_records_nothing() {
     let scene = scene_media();
     let base = server_start(&scene.scene.root.path().join("server"));
+    let desktop = state_open_in(
+        &scene.scene.data,
+        &scene,
+        11,
+        fit_runner_unused(),
+        false,
+        remote_open_hooked(hook_none(), Arc::new(AtomicUsize::new(0))),
+    );
+    ready(&desktop, &scene);
+    setup(&desktop, &base);
+    desktop.sync().join();
+    // The phone's round waits at its first page of events.
+    let pages = Arc::new(AtomicUsize::new(0));
     let gate = Gate::default();
+    let phone = state_open_in(
+        &scene.scene.root.path().join("phone"),
+        &scene,
+        12,
+        fit_runner_unused(),
+        false,
+        remote_open_hooked(
+            hook_holding("events_after", 0, Arc::clone(&pages), gate.clone()),
+            Arc::new(AtomicUsize::new(0)),
+        ),
+    );
+    setup(&phone, &base);
+    wait_until("the first page asked for", || {
+        pages.load(Ordering::SeqCst) == 1
+    });
+    commands::sync_forget(&phone).unwrap();
+    gate.open();
+    phone.sync().join();
+    assert_eq!(pages.load(Ordering::SeqCst), 1, "no page asked for after");
+    assert_eq!(fold_ids(&phone), Vec::<String>::new(), "nothing merged");
+    let after = commands::sync_state(&phone).unwrap();
+    assert_eq!(
+        (after.config, after.last, after.round),
+        (SyncConfigState::None, None, None)
+    );
+}
+
+#[test]
+fn a_round_fetching_media_when_the_server_is_forgotten_fetches_nothing_more() {
+    let scene = scene_media();
+    let base = server_start(&scene.scene.root.path().join("server"));
+    let desktop = state_open_in(
+        &scene.scene.data,
+        &scene,
+        11,
+        fit_runner_unused(),
+        false,
+        remote_open_hooked(hook_none(), Arc::new(AtomicUsize::new(0))),
+    );
+    ready(&desktop, &scene);
+    setup(&desktop, &base);
+    desktop.sync().join();
+    // The phone's round waits at its third file (a media file: the snapshot and the media list come first).
+    let gets = Arc::new(AtomicUsize::new(0));
+    let gate = Gate::default();
+    let phone = state_open_in(
+        &scene.scene.root.path().join("phone"),
+        &scene,
+        12,
+        fit_runner_unused(),
+        false,
+        remote_open_hooked(
+            hook_holding("file_get", 2, Arc::clone(&gets), gate.clone()),
+            Arc::new(AtomicUsize::new(0)),
+        ),
+    );
+    setup(&phone, &base);
+    wait_until("the third file asked for", || {
+        gets.load(Ordering::SeqCst) == 3
+    });
+    // The events are in before the media: Home has been told, and reads the status again.
+    let fetching = commands::sync_state(&phone).unwrap();
+    assert_eq!(fetching.round, Some(SyncRoundPhase::Media));
+    assert!(matches!(fetching.last, Some(SyncLast::Finished { .. })));
+    assert!(fetching.generation >= 2, "{}", fetching.generation);
+    commands::sync_forget(&phone).unwrap();
+    gate.open();
+    phone.sync().join();
+    assert_eq!(gets.load(Ordering::SeqCst), 3, "no file fetched after");
+    assert_eq!(commands::sync_state(&phone).unwrap().media, None);
+}
+
+#[test]
+fn a_new_server_set_up_while_a_round_waits_on_the_old_one_syncs_at_once() {
+    let scene = SessionScene::with_fixture(&AnkiFixture::review_deck_wide(20));
+    let good = server_start(&scene.scene.root.path().join("server"));
+    // Only the first remote opened (the round with the old settings) waits, at its first call.
+    let opened = Arc::new(AtomicUsize::new(0));
+    let gate = Gate::default();
+    let hook: CallHook = {
+        let gate = gate.clone();
+        let opened = Arc::clone(&opened);
+        Arc::new(move |_| {
+            if opened.load(Ordering::SeqCst) == 1 {
+                gate.wait();
+            }
+        })
+    };
     let state = state_open_in(
         &scene.scene.data,
         &scene,
         11,
         fit_runner_unused(),
         false,
-        remote_open_hooked(gate.hook(), Arc::new(AtomicUsize::new(0))),
+        remote_open_hooked(hook, Arc::clone(&opened)),
     );
-    setup(&state, &base);
+    ready(&state, &scene);
+    setup(&state, &base_closed());
+    wait_until("the old round to wait", || {
+        opened.load(Ordering::SeqCst) == 1
+    });
     commands::sync_forget(&state).unwrap();
+    setup(&state, &good);
+    wait_until("the new round to finish", || {
+        matches!(
+            commands::sync_state(&state).unwrap().last,
+            Some(SyncLast::Finished { .. })
+        )
+    });
     gate.open();
     state.sync().join();
-    let after = commands::sync_state(&state).unwrap();
-    assert_eq!((after.config, after.last), (SyncConfigState::None, None));
+    assert!(finished(&state), "the old round recorded nothing over it");
 }
 
 #[test]
@@ -886,4 +1017,89 @@ fn an_app_whose_sync_is_withheld_reaches_no_server_though_its_store_is_set_up() 
         0,
         "the server holds nothing"
     );
+}
+
+#[test]
+fn a_round_that_fails_receiving_keeps_what_its_sending_noticed() {
+    let scene = scene_media();
+    let base = server_start(&scene.scene.root.path().join("server"));
+    let open = |data: &Path, seed| {
+        state_open_in(
+            data,
+            &scene,
+            seed,
+            fit_runner_unused(),
+            false,
+            remote_open_hooked(hook_none(), Arc::new(AtomicUsize::new(0))),
+        )
+    };
+    // The desktop lost its import's snapshot before it ever synced: no device can supply it.
+    let desktop = open(&scene.scene.data, 11);
+    ready(&desktop, &scene);
+    let snapshot = desktop
+        .with_session(|session| session.store().files_needed().unwrap())
+        .unwrap()
+        .required
+        .into_iter()
+        .find(|file| file.kind == FileKind::Snapshot)
+        .unwrap();
+    std::fs::remove_file(ezber_core::store_file::file_path(
+        desktop.paths(),
+        FileKind::Snapshot,
+        &snapshot.name,
+    ))
+    .unwrap();
+    setup(&desktop, &base);
+    desktop.sync().join();
+    // The phone's receiving stops at that import; its clock, the test's, is far from the server's, and it says so.
+    let phone = open(&scene.scene.root.path().join("phone"), 12);
+    setup(&phone, &base);
+    phone.sync().join();
+    let state = commands::sync_state(&phone).unwrap();
+    assert!(
+        matches!(
+            state.last,
+            Some(SyncLast::Failed {
+                import_stopped: Some(_),
+                ..
+            })
+        ),
+        "{:?}",
+        state.last
+    );
+    assert!(
+        state
+            .warnings
+            .iter()
+            .any(|warning| matches!(warning, ezber_app::dto::SyncWarning::ClockSkew { .. })),
+        "{:?}",
+        state.warnings
+    );
+}
+
+#[test]
+fn a_round_interrupted_by_a_card_up_does_not_let_an_automatic_fit_go() {
+    let scene = scene_media();
+    let base = server_start(&scene.scene.root.path().join("server"));
+    let state = state_open_in(
+        &scene.scene.data,
+        &scene,
+        11,
+        fit_runner_unused(),
+        false,
+        remote_open_hooked(hook_none(), Arc::new(AtomicUsize::new(0))),
+    );
+    ready(&state, &scene);
+    // A card up before the first round: its own events come back from the server, and their merge waits for the card.
+    let ReviewNext::Presented { .. } = commands::review_next(&state).unwrap() else {
+        panic!("a card to review")
+    };
+    setup(&state, &base);
+    state.sync().join();
+    assert!(
+        matches!(last(&state), SyncLast::Interrupted { .. }),
+        "{:?}",
+        last(&state)
+    );
+    assert!(!state.sync().control().settled());
 }
