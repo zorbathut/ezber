@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { selfdriveScriptParse } from "./selfdrive";
+import { selfdriveScriptLogged, selfdriveScriptParse } from "./selfdrive";
 
 describe("the self-drive script", () => {
   it("imports only from a collection named in the script, by an absolute path", () => {
@@ -14,6 +14,7 @@ describe("the self-drive script", () => {
       import: undefined,
       cards: 10,
       port: undefined,
+      code: undefined,
     });
     expect(selfdriveScriptParse("stage4:learn=yes").learn).toBe(true);
     expect(selfdriveScriptParse("indicator").name).toBe("indicator");
@@ -31,10 +32,25 @@ describe("the self-drive script", () => {
     }
   });
 
-  it("takes the sync script's server port, which it needs", () => {
-    expect(selfdriveScriptParse("sync:port=8470").port).toBe(8470);
-    for (const refused of ["sync", "sync:port=0", "sync:port=70000", "sync:port=http://x", "sync:port="]) {
+  it("takes the sync script's server port and setup code, which it needs, and logs the script without the code", () => {
+    const script = selfdriveScriptParse("sync:port=8470:code=test-code-1234");
+    expect([script.port, script.code]).toEqual([8470, "test-code-1234"]);
+    for (const refused of [
+      "sync:code=c",
+      "sync:port=8470",
+      "sync:port=8470:code=",
+      "sync:port=0:code=c",
+      "sync:port=70000:code=c",
+      "sync:port=http://x:code=c",
+      "sync:port=:code=c",
+    ]) {
       expect(() => selfdriveScriptParse(refused), refused).toThrow();
     }
+    for (const text of ["sync:port=8470:code=test-code-1234", "sync:code=test-code-1234:port=8470"]) {
+      const logged = selfdriveScriptLogged(text);
+      expect(logged).not.toContain("test-code-1234");
+      expect(logged).toContain("port=8470");
+    }
+    expect(selfdriveScriptLogged("stage4:threshold=0.8")).toBe("stage4:threshold=0.8");
   });
 });

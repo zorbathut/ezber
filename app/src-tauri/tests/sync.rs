@@ -1,4 +1,4 @@
-//! The app's syncing (`ezber_app::sync_run`) against a real server on a loopback port: rounds and sendings on threads of their own, never holding the session while they wait on the server; one round at a time; sending after answers held to its pace; an interrupted round taken as normal; the refit that waits for a round; the media of an import received served at once; two app states ending alike.
+//! The app's syncing (`ezber_app::sync_run`) against a real server on a loopback port: rounds and sendings on threads of their own, never holding the session while they wait on the server; one round at a time; sending after answers held to its pace; an interrupted round taken as normal; the refit that waits for a round; the media of an import received served at once; two app states ending alike; joining the account and changing its password off the command's thread; nothing running while the password must be entered again; records no device could have written counted; nothing secret in what the app shows or logs.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -10,8 +10,9 @@ use ezber_app::app_state::{AppState, BACKUP_EVERY_WRITES};
 use ezber_app::commands;
 use ezber_app::dto::{
     DeckHandoverRequest, ErrorKind, ErrorReport, ImportRunRequest, ModelFitRun, RevealButton,
-    ReviewGradeRequest, ReviewNext, ReviewRevealRequest, ReviewShownRequest, SyncConfigState,
-    SyncLast, SyncOff, SyncRoundPhase, SyncSetupRequest, SyncState,
+    ReviewGradeRequest, ReviewNext, ReviewRevealRequest, ReviewShownRequest, SyncAccount,
+    SyncConfigState, SyncJoined, SyncLast, SyncOff, SyncPasswordChangeRequest, SyncRoundPhase,
+    SyncSetupRequest, SyncState, SyncWarning,
 };
 use ezber_app::media_scheme::{MEDIA_BASE_URL, media_respond};
 use ezber_app::model_fit_run::ModelFitRunner;
@@ -21,19 +22,32 @@ use ezber_core::store_event::EventWire;
 use ezber_core::store_file::FileKind;
 use ezber_core::template::MediaBase;
 use ezber_core::test_support::{AnkiFixture, FIXTURE_DECK_TURKISH, RandomFake, SessionScene};
-use ezber_server::{ServerPaths, serve, user_add};
-use ezber_sync::account::account_join;
-use ezber_sync::config::{SyncConfig, sync_config_path};
+use ezber_server::{ServerPaths, serve, user_add, user_reset};
+use ezber_sync::account::{account_join, account_password_change};
+use ezber_sync::config::{SyncConfig, sync_config_path, sync_config_read};
+use ezber_sync::crypt::{CRYPT_EVENT_VERSION, event_associated, password_keys, record_seal};
 use ezber_sync::encrypted::EncryptedRemote;
 use ezber_sync::http::HttpTransport;
+use ezber_sync::protocol::protocol_setup_code_canonical;
+use ezber_sync::transport::{RecordSealed, SyncTransport};
 use ezber_sync::{RemoteInfo, RemotePage, SyncError, SyncRemote};
 use tauri::http::{Method, Request, StatusCode};
 
 const USER: &str = "owner";
 const PASSWORD: &str = "test-password-for-sync";
+const PASSWORD_NEW: &str = "test-password-changed";
 
 /// A server on a loopback port serving `dir`, with the test's user and its account set up, for the rest of the test process; its base URL.
 fn server_start(dir: &Path) -> String {
+    let (base, paths) = server_serve(dir);
+    // Set up here, as its first device would, so that the app states under test join it with the password.
+    let code = user_add(&paths, USER).unwrap();
+    account_join(&base, USER, PASSWORD, Some(&code)).unwrap();
+    base
+}
+
+/// A server on a loopback port serving `dir`, with no user, for the rest of the test process; its base URL and its paths.
+fn server_serve(dir: &Path) -> (String, ServerPaths) {
     let paths = ServerPaths::new(dir);
     let (sender, receiver) = channel();
     let serving = paths.clone();
@@ -46,11 +60,7 @@ fn server_start(dir: &Path) -> String {
         )
         .unwrap();
     });
-    let base = format!("http://{}", receiver.recv().unwrap());
-    // Set up here, as its first device would, so that the app states under test join it with the password.
-    let code = user_add(&paths, USER).unwrap();
-    account_join(&base, USER, PASSWORD, Some(&code)).unwrap();
-    base
+    (format!("http://{}", receiver.recv().unwrap()), paths)
 }
 
 /// The server as a device of the test's user sees it, for a test to look at what it holds.
@@ -221,17 +231,45 @@ fn ready(state: &AppState, scene: &SessionScene) {
         .unwrap();
 }
 
+/// Signs in with the test's password, as setting up on Home does, and waits for the join to end; where syncing stands then, with the round it starts.
 fn setup(state: &AppState, base: &str) -> SyncState {
+    let joined = setup_with(state, base, PASSWORD, None);
+    assert_eq!(
+        joined.account,
+        Some(SyncAccount::Joined {
+            joined: SyncJoined::SignedIn
+        })
+    );
+    joined
+}
+
+/// Sets sync up as Home does and waits for the join to end, which runs on a thread of its own; where syncing stands then.
+fn setup_with(state: &AppState, base: &str, password: &str, setup_code: Option<&str>) -> SyncState {
     commands::sync_setup(
         state,
         SyncSetupRequest {
             server_url: base.to_string(),
             user: USER.to_string(),
-            password: PASSWORD.to_string(),
-            setup_code: None,
+            password: password.to_string(),
+            setup_code: setup_code.map(str::to_string),
         },
     )
-    .unwrap()
+    .unwrap();
+    account_settled(state)
+}
+
+/// Waits until no join or password change runs (never for a round, which a closed gate may hold); where syncing stands then.
+fn account_settled(state: &AppState) -> SyncState {
+    let busy = |shown: &SyncState| {
+        matches!(
+            shown.account,
+            Some(SyncAccount::Joining | SyncAccount::PasswordChanging)
+        )
+    };
+    wait_until("the step on the account to end", || {
+        !busy(&commands::sync_state(state).unwrap())
+    });
+    commands::sync_state(state).unwrap()
 }
 
 /// Puts the next card up and grades it Good; the answer's event time.
@@ -744,10 +782,15 @@ fn the_sync_state_never_holds_the_password_and_setting_up_checks_as_the_command_
         server_url: base.clone(),
         user: USER.to_string(),
         password: PASSWORD.to_string(),
-        setup_code: None,
+        setup_code: Some("test-setup-code-in-debug".to_string()),
     };
     assert!(!format!("{request:?}").contains(PASSWORD));
-    let set_up = commands::sync_setup(&state, request).unwrap();
+    assert!(!format!("{request:?}").contains("test-setup-code-in-debug"));
+    let change = SyncPasswordChangeRequest {
+        new_password: PASSWORD_NEW.to_string(),
+    };
+    assert!(!format!("{change:?}").contains(PASSWORD_NEW));
+    let set_up = setup(&state, &base);
     state.sync().join();
     for shown in [set_up, commands::sync_state(&state).unwrap()] {
         assert!(!serde_json::to_string(&shown).unwrap().contains(PASSWORD));
@@ -764,11 +807,13 @@ fn the_sync_state_never_holds_the_password_and_setting_up_checks_as_the_command_
     // What the command line refuses, setting up refuses with the same words, as the user's to fix, and writes nothing.
     let forgotten = commands::sync_forget(&state).unwrap();
     assert_eq!(forgotten.config, SyncConfigState::None);
-    for (server_url, user, password) in [
-        ("ftp://sync.example.org", USER, PASSWORD),
-        ("https://user:pw@sync.example.org", USER, PASSWORD),
-        ("https://sync.example.org", "Owner", PASSWORD),
-        ("https://sync.example.org", USER, ""),
+    for (server_url, user, password, setup_code) in [
+        ("ftp://sync.example.org", USER, PASSWORD, None),
+        ("https://user:pw@sync.example.org", USER, PASSWORD, None),
+        ("https://sync.example.org", "Owner", PASSWORD, None),
+        ("https://sync.example.org", USER, "", None),
+        ("https://sync.example.org", USER, "", Some("abcd")),
+        ("https://sync.example.org", USER, "short", Some("abcd")),
     ] {
         let refused = commands::sync_setup(
             &state,
@@ -776,11 +821,11 @@ fn the_sync_state_never_holds_the_password_and_setting_up_checks_as_the_command_
                 server_url: server_url.to_string(),
                 user: user.to_string(),
                 password: password.to_string(),
-                setup_code: None,
+                setup_code: setup_code.map(str::to_string),
             },
         )
         .unwrap_err();
-        let expected = account_join(server_url, user, password, None).unwrap_err();
+        let expected = account_join(server_url, user, password, setup_code).unwrap_err();
         assert_eq!(
             (refused.kind, refused.message),
             (ErrorKind::User, expected.to_string())
@@ -1046,6 +1091,32 @@ fn an_app_whose_sync_is_withheld_reaches_no_server_though_its_store_is_set_up() 
         0,
         "the server holds nothing"
     );
+    // Nor does it reach the account: neither a password change nor a join (which would use a setup code up) is sent.
+    let changed = commands::sync_password_change(
+        &state,
+        SyncPasswordChangeRequest {
+            new_password: PASSWORD_NEW.to_string(),
+        },
+    )
+    .unwrap_err();
+    assert_eq!(changed.kind, ErrorKind::User);
+    let joined = commands::sync_setup(
+        &state,
+        SyncSetupRequest {
+            server_url: base.clone(),
+            user: USER.to_string(),
+            password: PASSWORD.to_string(),
+            setup_code: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(joined.kind, ErrorKind::User);
+    state.sync().join();
+    assert_eq!(commands::sync_state(&state).unwrap().account, None);
+    assert!(
+        account_join(&base, USER, PASSWORD, None).is_ok(),
+        "the password is unchanged"
+    );
 }
 
 #[test]
@@ -1131,4 +1202,511 @@ fn a_round_interrupted_by_a_card_up_does_not_let_an_automatic_fit_go() {
         last(&state)
     );
     assert!(!state.sync().control().settled());
+}
+
+#[test]
+fn setting_up_sets_the_account_up_with_the_code_signs_in_without_and_signs_in_when_the_code_is_used()
+ {
+    let scene = scene_media();
+    let (base, paths) = server_serve(&scene.scene.root.path().join("server"));
+    let code = user_add(&paths, USER).unwrap();
+    let open = |name: &str, seed| {
+        state_open_in(
+            &scene.scene.root.path().join(name),
+            &scene,
+            seed,
+            fit_runner_unused(),
+            false,
+            remote_open_hooked(hook_none(), Arc::new(AtomicUsize::new(0))),
+        )
+    };
+    // Not yet set up: the password alone signs nobody in, and nothing is written.
+    let early = open("early", 10);
+    let refused = setup_with(&early, &base, PASSWORD, None);
+    assert!(
+        matches!(&refused.account, Some(SyncAccount::JoinFailed { message, bug: false }) if !message.is_empty()),
+        "{:?}",
+        refused.account
+    );
+    assert_eq!(refused.config, SyncConfigState::None);
+    assert!(!refused.password_needed);
+    assert!(!sync_config_path(early.paths()).exists());
+    // The first device, with the code; it syncs at once.
+    let desktop = open("desktop", 11);
+    ready(&desktop, &scene);
+    let first = setup_with(&desktop, &base, PASSWORD, Some(&code));
+    assert_eq!(
+        first.account,
+        Some(SyncAccount::Joined {
+            joined: SyncJoined::SetUp
+        })
+    );
+    assert!(matches!(first.config, SyncConfigState::SetUp { .. }));
+    desktop.sync().join();
+    assert!(finished(&desktop), "{:?}", last(&desktop));
+    // Another, with the password only; and one given the code again, which is used up, signs in with the password.
+    for (name, setup_code, joined) in [
+        ("phone", None, SyncJoined::SignedIn),
+        (
+            "tablet",
+            Some(code.as_str()),
+            SyncJoined::SignedInCodeRefused,
+        ),
+    ] {
+        let state = open(name, 12);
+        let shown = setup_with(&state, &base, PASSWORD, setup_code);
+        assert_eq!(
+            shown.account,
+            Some(SyncAccount::Joined { joined }),
+            "{name}"
+        );
+        state.sync().join();
+        assert!(finished(&state), "{name}: {:?}", last(&state));
+        let held = fold_ids(&state);
+        assert!(
+            fold_ids(&desktop).iter().all(|id| held.contains(id)),
+            "{name}"
+        );
+    }
+    // The used code with another password: neither is taken.
+    let shown = setup_with(&early, &base, PASSWORD_NEW, Some(&code));
+    assert!(
+        matches!(
+            shown.account,
+            Some(SyncAccount::JoinFailed { bug: false, .. })
+        ),
+        "{:?}",
+        shown.account
+    );
+    assert!(!sync_config_path(early.paths()).exists());
+}
+
+/// A loopback server that takes connections and answers none, holding each until `gate` opens and closing it then; its base URL, and how many connections it took.
+fn server_silent(gate: Gate) -> (String, Arc<AtomicUsize>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let counting = Arc::clone(&accepted);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let stream = stream.unwrap();
+            counting.fetch_add(1, Ordering::SeqCst);
+            gate.wait();
+            drop(stream);
+        }
+    });
+    (base, accepted)
+}
+
+#[test]
+fn setting_up_runs_on_a_thread_of_its_own_without_the_session_and_a_second_press_meanwhile_is_dropped()
+ {
+    let scene = SessionScene::with_fixture(&AnkiFixture::review_deck_wide(20));
+    let gate = Gate::default();
+    let (base, accepted) = server_silent(gate.clone());
+    let state = state_open_in(
+        &scene.scene.data,
+        &scene,
+        11,
+        fit_runner_unused(),
+        false,
+        remote_open_hooked(hook_none(), Arc::new(AtomicUsize::new(0))),
+    );
+    ready(&state, &scene);
+    let request = || SyncSetupRequest {
+        server_url: base.clone(),
+        user: USER.to_string(),
+        password: PASSWORD.to_string(),
+        setup_code: None,
+    };
+    let joining = commands::sync_setup(&state, request()).unwrap();
+    assert_eq!(joining.account, Some(SyncAccount::Joining));
+    assert_eq!(joining.config, SyncConfigState::None);
+    wait_until("the join to reach the server", || {
+        accepted.load(Ordering::SeqCst) == 1
+    });
+    // While it waits on the server, reviewing goes on, and a second press changes nothing.
+    review_one(&state);
+    assert_eq!(
+        commands::sync_setup(&state, request()).unwrap().account,
+        Some(SyncAccount::Joining)
+    );
+    gate.open();
+    let ended = account_settled(&state);
+    assert!(
+        matches!(&ended.account, Some(SyncAccount::JoinFailed { message, bug: false }) if !message.is_empty()),
+        "{:?}",
+        ended.account
+    );
+    assert_eq!(ended.config, SyncConfigState::None);
+    assert_eq!(ended.round, None);
+    state.sync().join();
+    assert_eq!(accepted.load(Ordering::SeqCst), 1, "one join reached it");
+}
+
+/// What makes the server stop taking a device that joined with the test's password, done from another device.
+#[derive(Clone, Copy, Debug)]
+enum Cutoff {
+    /// The password is changed: the device's `auth` is refused.
+    PasswordChanged,
+    /// The account is reset and set up again with the same password: the device's `auth` is taken, but its key is not the account's.
+    AccountSetUpAgain,
+}
+
+#[test]
+fn once_the_server_stops_taking_this_device_nothing_runs_until_the_password_is_entered_again() {
+    for cutoff in [Cutoff::PasswordChanged, Cutoff::AccountSetUpAgain] {
+        let scene = scene_media();
+        let (base, paths) = server_serve(&scene.scene.root.path().join("server"));
+        let code = user_add(&paths, USER).unwrap();
+        let opened = Arc::new(AtomicUsize::new(0));
+        let desktop = state_open_in(
+            &scene.scene.data,
+            &scene,
+            11,
+            fit_runner_unused(),
+            false,
+            remote_open_hooked(hook_none(), Arc::clone(&opened)),
+        );
+        ready(&desktop, &scene);
+        setup_with(&desktop, &base, PASSWORD, Some(&code));
+        desktop.sync().join();
+        assert!(finished(&desktop), "{cutoff:?}");
+        let password = match cutoff {
+            Cutoff::PasswordChanged => {
+                let other = account_join(&base, USER, PASSWORD, None).unwrap().0;
+                account_password_change(&other, PASSWORD_NEW).unwrap();
+                PASSWORD_NEW
+            }
+            Cutoff::AccountSetUpAgain => {
+                let code = user_reset(&paths, USER).unwrap();
+                account_join(&base, USER, PASSWORD, Some(&code)).unwrap();
+                PASSWORD
+            }
+        };
+        // Another device of the account's, on the server as it stands now, joined with nothing.
+        let phone = state_open_in(
+            &scene.scene.root.path().join("phone"),
+            &scene,
+            12,
+            fit_runner_unused(),
+            false,
+            remote_open_hooked(hook_none(), Arc::new(AtomicUsize::new(0))),
+        );
+        setup_with(&phone, &base, password, None);
+        phone.sync().join();
+        // The desktop's next sending (for one cutoff) or round (for the other) is refused, and says to enter the password again.
+        match cutoff {
+            Cutoff::PasswordChanged => {
+                commands::sync_push(&desktop).unwrap();
+                desktop.sync().join();
+                let stopped = commands::sync_state(&desktop).unwrap();
+                assert!(stopped.push_failed.is_some(), "{cutoff:?}");
+            }
+            Cutoff::AccountSetUpAgain => {
+                commands::sync_now(&desktop).unwrap();
+                desktop.sync().join();
+                let stopped = commands::sync_state(&desktop).unwrap();
+                assert!(
+                    matches!(stopped.last, Some(SyncLast::Failed { .. })),
+                    "{cutoff:?}"
+                );
+            }
+        }
+        let stopped = commands::sync_state(&desktop).unwrap();
+        assert!(stopped.password_needed, "{cutoff:?}: {:?}", stopped.last);
+        // Its key may no longer be the account's, which a password change would put back: refused.
+        let change = commands::sync_password_change(
+            &desktop,
+            SyncPasswordChangeRequest {
+                new_password: "test-password-refused".to_string(),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(change.kind, ErrorKind::User, "{cutoff:?}");
+        assert!(matches!(stopped.config, SyncConfigState::SetUp { .. }));
+        // Nothing starts meanwhile: not Home shown, not the app going to the background, not answers.
+        let opened_before = opened.load(Ordering::SeqCst);
+        commands::sync_now(&desktop).unwrap();
+        commands::sync_push(&desktop).unwrap();
+        review_one(&desktop);
+        scene.clock.advance(SYNC_PUSH_AFTER_ANSWER_MIN_MS);
+        review_one(&desktop);
+        desktop.sync().round_start();
+        desktop.sync().join();
+        assert_eq!(opened.load(Ordering::SeqCst), opened_before, "{cutoff:?}");
+        let still = commands::sync_state(&desktop).unwrap();
+        assert!(still.password_needed);
+        assert_eq!((still.round, still.pushing), (None, false));
+        // The password entered again (no code): it syncs again, sending what it did meanwhile and taking in what the server holds.
+        let resumed = setup_with(&desktop, &base, password, None);
+        assert_eq!(
+            resumed.account,
+            Some(SyncAccount::Joined {
+                joined: SyncJoined::SignedIn
+            }),
+            "{cutoff:?}"
+        );
+        assert!(!resumed.password_needed, "{cutoff:?}");
+        desktop.sync().join();
+        assert!(finished(&desktop), "{cutoff:?}: {:?}", last(&desktop));
+        // Until neither has anything new: a round may itself write an event.
+        for state in [&phone, &desktop].repeat(2) {
+            commands::sync_now(state).unwrap();
+            state.sync().join();
+            assert!(finished(state), "{cutoff:?}");
+        }
+        assert_eq!(fold_ids(&desktop), fold_ids(&phone), "{cutoff:?}");
+    }
+}
+
+#[test]
+fn changing_the_password_from_the_app_cuts_the_old_one_off_and_a_round_holding_the_old_auth_records_nothing()
+ {
+    let scene = scene_media();
+    let base = server_start(&scene.scene.root.path().join("server"));
+    let gate = Gate::default();
+    let infos = Arc::new(AtomicUsize::new(0));
+    let state = state_open_in(
+        &scene.scene.data,
+        &scene,
+        11,
+        fit_runner_unused(),
+        false,
+        remote_open_hooked(
+            hook_holding("info", 0, Arc::clone(&infos), gate.clone()),
+            Arc::new(AtomicUsize::new(0)),
+        ),
+    );
+    ready(&state, &scene);
+    let set_up = setup(&state, &base);
+    gate.open();
+    state.sync().join();
+    assert!(finished(&state));
+    // Refused at once: a password too short to choose.
+    let refused = commands::sync_password_change(
+        &state,
+        SyncPasswordChangeRequest {
+            new_password: "short".to_string(),
+        },
+    )
+    .unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::User);
+    assert_eq!(
+        commands::sync_state(&state).unwrap().account,
+        set_up.account
+    );
+    // A round waits at the server with the old `auth` while the password changes.
+    gate.close();
+    let arrived = Arc::clone(&infos);
+    let before = arrived.load(Ordering::SeqCst);
+    commands::sync_now(&state).unwrap();
+    wait_until("the round to hold the old auth", || {
+        arrived.load(Ordering::SeqCst) == before + 1
+    });
+    let auth_before = sync_config_read(state.paths()).unwrap().auth;
+    let changing = commands::sync_password_change(
+        &state,
+        SyncPasswordChangeRequest {
+            new_password: PASSWORD_NEW.to_string(),
+        },
+    )
+    .unwrap();
+    assert_eq!(changing.account, Some(SyncAccount::PasswordChanging));
+    let changed = account_settled(&state);
+    assert_eq!(changed.account, Some(SyncAccount::PasswordChanged));
+    assert_ne!(sync_config_read(state.paths()).unwrap().auth, auth_before);
+    // The old round, its settings gone, records nothing (whether the server refuses it or its next step gives up); the round under the new settings syncs.
+    gate.open();
+    state.sync().join();
+    let after = commands::sync_state(&state).unwrap();
+    assert!(!after.password_needed);
+    assert!(finished(&state), "{:?}", after.last);
+    assert_eq!(after.account, Some(SyncAccount::PasswordChanged));
+    // Another device signs in with the new password only.
+    assert!(account_join(&base, USER, PASSWORD, None).is_err());
+    assert!(account_join(&base, USER, PASSWORD_NEW, None).is_ok());
+}
+
+#[test]
+fn records_no_device_of_the_account_could_read_are_passed_over_and_counted_until_the_settings_change()
+ {
+    let scene = scene_media();
+    let base = server_start(&scene.scene.root.path().join("server"));
+    let state = state_open_in(
+        &scene.scene.data,
+        &scene,
+        11,
+        fit_runner_unused(),
+        false,
+        remote_open_hooked(hook_none(), Arc::new(AtomicUsize::new(0))),
+    );
+    ready(&state, &scene);
+    setup(&state, &base);
+    state.sync().join();
+    // Put on the server under the account's sign-in: bytes sealed under no key, and a record sealed under the account's key by a newer version.
+    let config = sync_config_read(state.paths()).unwrap();
+    let mut transport = HttpTransport::new(&base, USER, &config.auth).unwrap();
+    let newer_id = "test-record-newer";
+    let mut newer = vec![CRYPT_EVENT_VERSION + 1];
+    newer.extend_from_slice(b"{}");
+    transport
+        .records_append(&[
+            RecordSealed {
+                event_id: "test-record-junk".to_string(),
+                sealed: vec![7; 64],
+            },
+            RecordSealed {
+                event_id: newer_id.to_string(),
+                sealed: record_seal(
+                    &config.master_key().keys().record,
+                    &event_associated(newer_id),
+                    &newer,
+                ),
+            },
+        ])
+        .unwrap();
+    let counted = |state: &AppState| {
+        let shown = commands::sync_state(state).unwrap();
+        let unreadable = shown
+            .warnings
+            .iter()
+            .filter(|warning| **warning == SyncWarning::RecordsUnreadable { count: 1 })
+            .count();
+        let newer = shown
+            .warnings
+            .iter()
+            .filter(|warning| **warning == SyncWarning::RecordsNewer { count: 1 })
+            .count();
+        (unreadable, newer)
+    };
+    // The round that meets them counts them, and a later round, which no longer meets them, keeps the count.
+    for _ in 0..2 {
+        commands::sync_now(&state).unwrap();
+        state.sync().join();
+        assert!(finished(&state), "{:?}", last(&state));
+        assert_eq!(counted(&state), (1, 1));
+    }
+    // Set up anew: the counts are of the settings before.
+    setup(&state, &base);
+    state.sync().join();
+    assert_eq!(counted(&state), (0, 0));
+}
+
+/// Set for the child process of `nothing_secret_reaches_what_the_app_shows_or_logs`: the server's base URL, the setup code and the data directory, separated by newlines.
+const SECRETS_CHILD_ENV: &str = "EZBER_TEST_SECRETS_CHILD";
+const SECRETS_TEST: &str = "nothing_secret_reaches_what_the_app_shows_or_logs";
+const PASSWORD_THIRD: &str = "test-password-third-one";
+
+/// Where syncing stands, printed as Home receives it and as a debug print shows it, for the parent to search.
+fn secrets_shown(state: &AppState) {
+    let shown = commands::sync_state(state).unwrap();
+    eprintln!("test: state {}", serde_json::to_string(&shown).unwrap());
+    eprintln!("test: state {shown:?}");
+}
+
+/// The child's part: sets the account up with the code, has its password changed elsewhere (so a round is refused and logged), fails to join with a wrong password, joins with the new one, changes it again; printing where syncing stands at each step.
+fn secrets_child(spec: &str) {
+    let mut lines = spec.lines();
+    let (base, code, data) = (
+        lines.next().unwrap(),
+        lines.next().unwrap(),
+        Path::new(lines.next().unwrap()),
+    );
+    let scene = scene_media();
+    let state = state_open_in(
+        data,
+        &scene,
+        11,
+        fit_runner_unused(),
+        false,
+        remote_open_hooked(hook_none(), Arc::new(AtomicUsize::new(0))),
+    );
+    ready(&state, &scene);
+    let set_up = setup_with(&state, base, PASSWORD, Some(code));
+    assert!(matches!(set_up.account, Some(SyncAccount::Joined { .. })));
+    state.sync().join();
+    secrets_shown(&state);
+    let other = account_join(base, USER, PASSWORD, None).unwrap().0;
+    account_password_change(&other, PASSWORD_NEW).unwrap();
+    commands::sync_now(&state).unwrap();
+    state.sync().join();
+    assert!(commands::sync_state(&state).unwrap().password_needed);
+    secrets_shown(&state);
+    let wrong = setup_with(&state, base, PASSWORD, None);
+    assert!(matches!(
+        wrong.account,
+        Some(SyncAccount::JoinFailed { .. })
+    ));
+    secrets_shown(&state);
+    setup_with(&state, base, PASSWORD_NEW, None);
+    state.sync().join();
+    commands::sync_password_change(
+        &state,
+        SyncPasswordChangeRequest {
+            new_password: PASSWORD_THIRD.to_string(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        account_settled(&state).account,
+        Some(SyncAccount::PasswordChanged)
+    );
+    state.sync().join();
+    assert!(finished(&state));
+    secrets_shown(&state);
+}
+
+#[test]
+fn nothing_secret_reaches_what_the_app_shows_or_logs() {
+    if let Ok(spec) = std::env::var(SECRETS_CHILD_ENV) {
+        secrets_child(&spec);
+        return;
+    }
+    // The app logs to its error output, which only a process of its own can read whole: this test runs its part in a child, this same test binary, and reads all it printed.
+    let root = tempfile::tempdir().unwrap();
+    let (base, paths) = server_serve(&root.path().join("server"));
+    let code = user_add(&paths, USER).unwrap();
+    let data = root.path().join("data");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([SECRETS_TEST, "--exact", "--nocapture", "--test-threads=1"])
+        .env(
+            SECRETS_CHILD_ENV,
+            format!("{base}\n{code}\n{}", data.display()),
+        )
+        .output()
+        .unwrap();
+    let printed = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "{printed}");
+    // What it printed is what is to be searched: the states, a round refused, and a join refused.
+    for expected in [
+        "test: state {",
+        "ezber: sync: the round failed",
+        "ezber: sync: a step on the account failed",
+    ] {
+        assert!(printed.contains(expected), "{expected:?} in {printed}");
+    }
+    let config = sync_config_read(&ezber_core::store::StorePaths::new(&data)).unwrap();
+    let mut secrets: Vec<String> = [PASSWORD, PASSWORD_NEW, PASSWORD_THIRD]
+        .iter()
+        .flat_map(|password| {
+            [
+                password.to_string(),
+                password_keys(USER, password).auth_text().to_string(),
+            ]
+        })
+        .collect();
+    secrets.extend([
+        code.clone(),
+        protocol_setup_code_canonical(&code),
+        config.auth.to_string(),
+        config.master_key.to_string(),
+    ]);
+    for secret in &secrets {
+        assert!(!printed.contains(secret.as_str()), "a secret in {printed}");
+    }
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Runs the app's self-drive `sync` script (`app/src/selfdrive.ts`) against a throwaway `ezber-server`: `scripts/selfdrive-sync.sh <absolute shots dir>`. Builds the server; the app must be built for self-driving first (`app/src-tauri/src/selfdrive.rs` says how), at `target/selfdrive/debug/ezber-app`.
+# Runs the app's self-drive `sync` script (`app/src/selfdrive.ts`) against a throwaway `ezber-server`: `scripts/selfdrive-sync.sh <absolute shots dir>`. Builds the server and the command-line tool; the app must be built for self-driving first (`app/src-tauri/src/selfdrive.rs` says how), at `target/selfdrive/debug/ezber-app`.
 #
-# Everything lives in a temporary directory, deleted at the end: the server's data, with a user the script signs in as and a throwaway password made from the port (`selfdriveSyncPassword`), and a fresh store. The server listens on 127.0.0.1 only. As the page's snapshots appear in the shots directory, this script changes the server: after `sync-synced` it puts an event of a kind no version knows on it, after `sync-warning` it stops it. The app runs under its own Xvfb display from :120 up. Exits with the app's status: 1 when the script failed. The app's and the server's output are kept in the shots directory.
+# Everything lives in a temporary directory, deleted at the end: the server's data, with a user whose setup code this script passes to the page and throwaway passwords made from the port (`selfdriveSyncPassword`), a fresh store, and a command-line device of the same user's. The server listens on 127.0.0.1 only. As the page's snapshots appear in the shots directory, this script changes the server: after `sync-synced` it puts a record no device could have written on it, signed in with the store's `auth`; after `sync-records-unreadable` it changes the password from the command-line device; after `sync-password-changed` it stops it. The app runs under its own Xvfb display from :120 up. Exits with the app's status: 1 when the script failed, and 1 when a password, the setup code, an `auth` or the account's key appears in the app's or the server's output, which are kept in the shots directory.
 set -euo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -10,8 +10,9 @@ shots=${1:?usage: $0 <absolute shots dir>}
 mkdir -p "$shots"
 app="$repo/target/selfdrive/debug/ezber-app"
 [ -x "$app" ] || { echo "selfdrive-sync.sh: no $app; build it as app/src-tauri/src/selfdrive.rs says" >&2; exit 2; }
-cargo build --quiet --manifest-path "$repo/Cargo.toml" -p ezber-server
+cargo build --quiet --manifest-path "$repo/Cargo.toml" -p ezber-server -p ezber-cli
 server="$repo/target/debug/ezber-server"
+cli="$repo/target/debug/ezber-cli"
 
 work=$(mktemp -d)
 server_pid=
@@ -29,20 +30,28 @@ fail() {
 
 port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 user=selfdrive
-printf 'selfdrive-sync-password-%s\n' "$port" >"$work/password"
-# curl reads the credentials from a file, never from its command line.
-printf 'user = "%s:selfdrive-sync-password-%s"\n' "$user" "$port" >"$work/curl.conf"
-"$server" user add --data-dir "$work/server" "$user" --password-file "$work/password"
+base="http://127.0.0.1:$port"
+# The passwords as the page makes them (`selfdriveSyncPassword`).
+password() { printf 'selfdrive-sync-password-%s-%s' "$port" "$1"; }
+password first >"$work/password-first"
+password changed >"$work/password-changed"
+# Everything secret, one per line, to look for in the output at the end.
+secrets="$work/secrets"
+for which in first changed page; do password "$which" >>"$secrets"; echo >>"$secrets"; done
+added=$("$server" user add --data-dir "$work/server" "$user")
+code=${added%%$'\n'*}
+printf '%s\n' "$code" "$(printf '%s' "$code" | tr -cd '[:alnum:]' | tr '[:upper:]' '[:lower:]')" >>"$secrets"
 "$server" serve --data-dir "$work/server" --listen "127.0.0.1:$port" >"$shots/server.log" 2>&1 &
 server_pid=$!
+# Any answer will do (with no account set up, every request is refused): the server is up.
 for _ in $(seq 100); do
-    curl -sf -K "$work/curl.conf" "http://127.0.0.1:$port/v1/info" >/dev/null && break
+    curl -s -o /dev/null "$base/v1/info" && break
     sleep 0.1
 done
-curl -sf -K "$work/curl.conf" "http://127.0.0.1:$port/v1/info" >/dev/null || fail "the server did not come up"
+curl -s -o /dev/null "$base/v1/info" || fail "the server did not come up"
 
 # A development build syncs only when allowed for the run; the store is fresh, as the script refuses one already set up to sync.
-EZBER_SYNC_ALLOW=1 EZBER_DATA_DIR="$work/store" EZBER_SELFDRIVE="sync:port=$port" EZBER_SELFDRIVE_SHOTS="$shots" WEBKIT_DISABLE_COMPOSITING_MODE=1 \
+EZBER_SYNC_ALLOW=1 EZBER_DATA_DIR="$work/store" EZBER_SELFDRIVE="sync:port=$port:code=$code" EZBER_SELFDRIVE_SHOTS="$shots" WEBKIT_DISABLE_COMPOSITING_MODE=1 \
     xvfb-run -a -n 120 "$app" >"$shots/app.log" 2>&1 &
 app_pid=$!
 
@@ -56,17 +65,45 @@ shot_wait() {
     fail "no snapshot $1 after two minutes; see $shots/app.log"
 }
 
+# A field of the sync settings in data directory `$1` (the store's, written anew each time it joins or changes the password; or the command-line device's); noted among the secrets.
+settings_secret() {
+    local value
+    value=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$1/sync.json" "$2")
+    printf '%s\n' "$value" >>"$secrets"
+    printf '%s' "$value"
+}
+
 shot_wait sync-synced
-now_ms=$(date +%s%3N)
+auth=$(settings_secret "$work/store" auth)
+settings_secret "$work/store" master_key >/dev/null
+# curl reads the credentials from a file, never from its command line.
+printf 'user = "%s:%s"\n' "$user" "$auth" >"$work/curl.conf"
+junk=$(head -c 296 /dev/urandom | base64 -w0)
 curl -sf -K "$work/curl.conf" -X POST -H 'Content-Type: application/json' \
-    --data "[{\"number\":1,\"event_id\":\"selfdrive-newer-$now_ms\",\"device_id\":\"selfdrive-newer-device\",\"format_version\":1,\"time_ms\":$now_ms,\"utc_offset_minutes\":0,\"kind\":\"selfdrive-newer-kind\",\"payload\":\"{}\"}]" \
-    "http://127.0.0.1:$port/v1/events" >/dev/null || fail "the server did not take the event of a newer kind"
-shot_wait sync-warning
+    --data "[{\"event_id\":\"selfdrive-junk-$(date +%s%3N)\",\"record\":\"$junk\"}]" \
+    "$base/v1/events" >/dev/null || fail "the server did not take the junk record"
+shot_wait sync-records-unreadable
+# Another device of the user's, on the command line, changes the password: the server no longer takes the app's.
+"$cli" sync-setup --data-dir "$work/cli" --server "$base" --user "$user" --password-file "$work/password-first" >"$work/cli.log" 2>&1 || fail "the command-line device did not join: $(cat "$work/cli.log")"
+"$cli" sync-password --data-dir "$work/cli" --new-password-file "$work/password-changed" >>"$work/cli.log" 2>&1 || fail "the command-line device did not change the password: $(cat "$work/cli.log")"
+# The store signs in again with the same password, so with the same `auth`.
+settings_secret "$work/cli" auth >/dev/null
+shot_wait sync-signed-in-again
+shot_wait sync-password-changed
+settings_secret "$work/store" auth >/dev/null
 kill "$server_pid"
 wait "$server_pid" || true
 server_pid=
 status=0
 wait "$app_pid" || status=$?
 app_pid=
+# Nothing secret in what the app and the server printed (the snapshots' descriptions are in the app's).
+while IFS= read -r secret; do
+    [ -n "$secret" ] || continue
+    if grep -qF -- "$secret" "$shots/app.log" "$shots/server.log"; then
+        echo "selfdrive-sync.sh: a secret appears in the app's or the server's output" >&2
+        status=1
+    fi
+done <"$secrets"
 echo "selfdrive-sync.sh: the app exited with $status; snapshots and logs in $shots" >&2
 exit "$status"

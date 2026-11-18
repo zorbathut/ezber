@@ -5,6 +5,10 @@
 //! **At most one round and one sending at once** (`SyncStarter::dispatch`). One asked for while it cannot start is started once it can, one for however many were asked for meanwhile. A sending never runs while a round takes events in, and a round waits for a sending to end; a sending may run beside a round's media, as both pass the server only what it lacks. When the settings are set up anew or forgotten, a run under way gives up at its next step, touching neither the store nor the server again and recording nothing, and a run under the new settings may start at once beside it (`RunSides`). What a round noticed before it failed is kept for Home.
 //!
 //! **A round's events, then its media.** Once the events are in (`ezber_sync::sync_push`, then `ezber_sync::sync_receive`), the app's media resolver is renewed (a received import's media would otherwise be refused until a restart), the round counts as settled for the refit that waits for one (`AppState::model_fit_kick`), and `generation` goes up so that Home reads the status again; then the media its cards reference are fetched (`ezber_sync::sync_media`), which on a device joining takes far longer, and the cards show without their files meanwhile. A round interrupted because a card went up is normal: what was merged stays, and the next round resumes. A failed round is shown on Home and stops nothing else.
+//!
+//! **The account.** Joining it (setting sync up, or the password entered again) and changing its password run on a thread of their own too, as stretching the password takes up to a second or more on a phone and the server may be slow, and never take the session's lock; one at a time (`SyncControl::account`). Each writes `sync.json` only if the settings are still those it started under, and then counts as the settings set up anew (`SyncStarter::settings_changed`), so that a run under way with the old `auth` records nothing.
+//!
+//! **"Enter your password again."** A round or a sending refused because the server no longer takes this device's `auth`, or because the account's key is no longer this device's, sets `password_needed`; while it stands no round or sending starts (`SyncStarter::dispatch`), and only new settings clear it.
 
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
@@ -16,18 +20,22 @@ use ezber_core::session::Session;
 use ezber_core::store::StorePaths;
 use ezber_core::store_event::EventWire;
 use ezber_core::store_file::{FileKind, FileRef};
-use ezber_sync::config::{SyncConfig, sync_config_path, sync_config_read};
+use ezber_sync::account::{AccountJoined, account_join, account_password_change};
+use ezber_sync::config::{
+    SyncConfig, sync_config_path, sync_config_read, sync_config_remove, sync_config_write,
+};
 use ezber_sync::http::server_url_check;
 use ezber_sync::{
     RemoteInfo, RemotePage, SyncError, SyncLocal, SyncMedia, SyncPushed, SyncRemote, sync_media,
     sync_push, sync_receive,
 };
+use zeroize::Zeroizing;
 
 use crate::app_state::{AppSession, media_resolver_put};
 use crate::commands::panic_text;
 use crate::dto::{
-    SyncConfigState, SyncCounts, SyncFailed, SyncFileKind, SyncImportStopped, SyncLast,
-    SyncMediaHere, SyncOff, SyncRoundPhase, SyncState, SyncWarning,
+    SyncAccount, SyncConfigState, SyncCounts, SyncFailed, SyncFileKind, SyncImportStopped,
+    SyncJoined, SyncLast, SyncMediaHere, SyncOff, SyncRoundPhase, SyncState, SyncWarning,
 };
 
 /// The least time between two sendings started after answers, by the answers' own times: reviews leave the device within this of being made, and a sitting does not keep the network busy. **[guess]**
@@ -159,13 +167,43 @@ pub struct SyncControl {
     warnings: Vec<SyncWarning>,
     /// None until a round since start has counted them.
     events_unknown: Option<u64>,
+    /// Records passed over by the rounds under these settings: each is passed over for good under its mailbox id, so only the round that first meets it counts it.
+    records_unreadable: u64,
+    records_newer: u64,
     generation: u64,
+    /// A join or a password change under way, or how the last ended.
+    account: Option<SyncAccount>,
+    /// The server refused this device's credentials or key: nothing runs until new settings are written.
+    password_needed: bool,
 }
 
 impl SyncControl {
     /// Whether a round has taken the events in, or failed, since the app started.
     pub fn settled(&self) -> bool {
         self.settled
+    }
+
+    fn account_busy(&self) -> bool {
+        matches!(
+            self.account,
+            Some(SyncAccount::Joining | SyncAccount::PasswordChanging)
+        )
+    }
+}
+
+/// Whether a run's failure means the device must be given the password again: its `auth` was refused (the password changed or the account set up again elsewhere), or its key is not the account's.
+fn error_password_needed(error: &SyncError) -> bool {
+    matches!(
+        error,
+        SyncError::CredentialsRefused | SyncError::KeyMismatch
+    )
+}
+
+fn joined_of(joined: AccountJoined) -> SyncJoined {
+    match joined {
+        AccountJoined::SetUp => SyncJoined::SetUp,
+        AccountJoined::SignedIn => SyncJoined::SignedIn,
+        AccountJoined::SignedInCodeRefused => SyncJoined::SignedInCodeRefused,
     }
 }
 
@@ -180,6 +218,8 @@ pub struct SyncStarter {
     allowance: Arc<SyncAllowance>,
     /// The threads started, for `join`.
     workers: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    /// Held while `sync.json` is written or removed together with the epoch going up, so that a join ending and the settings being forgotten cannot interleave.
+    settings: Arc<Mutex<()>>,
 }
 
 impl SyncStarter {
@@ -196,6 +236,7 @@ impl SyncStarter {
             control: Arc::new(Mutex::new(SyncControl::default())),
             allowance: Arc::new(allowance),
             workers: Arc::new(Mutex::new(Vec::new())),
+            settings: Arc::new(Mutex::new(())),
         }
     }
 
@@ -213,7 +254,8 @@ impl SyncStarter {
         matches!(*self.allowance, SyncAllowance::Allowed(_)) && self.configured()
     }
 
-    fn off(&self) -> Option<SyncOff> {
+    /// Why this app does not sync, if it does not.
+    pub fn off(&self) -> Option<SyncOff> {
         match &*self.allowance {
             SyncAllowance::Allowed(_) => None,
             SyncAllowance::Withheld(off) => Some(*off),
@@ -238,6 +280,17 @@ impl SyncStarter {
             SyncConfigState::None
         };
         let control = self.control();
+        let mut warnings = control.warnings.clone();
+        if control.records_unreadable > 0 {
+            warnings.push(SyncWarning::RecordsUnreadable {
+                count: control.records_unreadable,
+            });
+        }
+        if control.records_newer > 0 {
+            warnings.push(SyncWarning::RecordsNewer {
+                count: control.records_newer,
+            });
+        }
         SyncState {
             config,
             off: self.off(),
@@ -248,16 +301,23 @@ impl SyncStarter {
             finished_ms: control.finished_ms,
             push_failed: control.push_failed.clone(),
             media: control.media.clone(),
-            warnings: control.warnings.clone(),
+            warnings,
             events_unknown: control.events_unknown.unwrap_or(0),
             generation: control.generation,
+            account: control.account.clone(),
+            password_needed: control.password_needed,
         }
     }
 
     /// The settings were set up anew or removed: what the rounds under the old ones did is forgotten, and a run under way records nothing; with settings, a round under them is asked for.
     pub fn settings_changed(&self) {
-        {
-            let mut control = self.control();
+        self.settings_changed_with(|_| {});
+    }
+
+    /// `settings_changed`, with `update` applied to the control under the same lock as the round under the new settings is started, so that nobody reading in between sees them set up and nothing under way.
+    fn settings_changed_with(&self, update: impl FnOnce(&mut SyncControl)) {
+        let active = self.active();
+        self.dispatch(|control| {
             control.epoch += 1;
             control.last = None;
             control.finished_ms = None;
@@ -265,16 +325,190 @@ impl SyncStarter {
             control.media = None;
             control.warnings.clear();
             control.events_unknown = None;
+            control.records_unreadable = 0;
+            control.records_newer = 0;
+            control.password_needed = false;
+            if !control.account_busy() {
+                control.account = None;
+            }
             control.generation += 1;
             // Asked for under the old settings; with none now, nothing is to run.
-            control.round_wanted = false;
             control.push_wanted = false;
+            control.round_wanted = active;
             // A run under the old settings gives up at its next step and records nothing; one under the new may start at once, beside it.
             control.round = None;
             control.round_since_ms = None;
             control.pushing = false;
+            update(control);
+        });
+    }
+
+    /// Writes `config` as the settings and counts them as set up anew (`settings_changed_with`, with `update`), unless the settings changed since `epoch`: then nothing, and false.
+    fn settings_write(
+        &self,
+        epoch: u64,
+        config: &SyncConfig,
+        update: impl FnOnce(&mut SyncControl),
+    ) -> Result<bool, SyncError> {
+        let _settings = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.control().epoch != epoch {
+            return Ok(false);
         }
-        self.round_start();
+        sync_config_write(&self.paths, config)?;
+        self.settings_changed_with(update);
+        Ok(true)
+    }
+
+    /// Removes the settings, and counts that as a change if there were any.
+    pub fn settings_forget(&self) -> Result<(), SyncError> {
+        let _settings = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
+        // None to remove is a second press after the first removed them: an expected race.
+        if sync_config_remove(&self.paths)? {
+            self.settings_changed();
+        }
+        Ok(())
+    }
+
+    /// Joins the account on a thread of its own (`ezber_sync::account::account_join`), and with what that gives sets sync up anew; Home follows it in `SyncState::account`. One asked for while a step on the account runs is a second press of the button, an expected race, and is dropped.
+    pub fn account_join_start(
+        &self,
+        server_url: String,
+        user: String,
+        password: Zeroizing<String>,
+        setup_code: Option<Zeroizing<String>>,
+    ) {
+        let failed = |message: String, bug: bool| SyncAccount::JoinFailed { message, bug };
+        self.account_start("setting up", SyncAccount::Joining, failed, move || {
+            let (config, joined) = account_join(
+                &server_url,
+                &user,
+                &password,
+                setup_code.as_ref().map(|code| code.as_str()),
+            )?;
+            Ok((
+                config,
+                SyncAccount::Joined {
+                    joined: joined_of(joined),
+                },
+            ))
+        });
+    }
+
+    /// Gives the account a new password on a thread of its own (`ezber_sync::account::account_password_change`), from the settings written, and writes the settings that gives; as `account_join_start`.
+    pub fn password_change_start(&self, new_password: Zeroizing<String>) {
+        let failed =
+            |message: String, bug: bool| SyncAccount::PasswordChangeFailed { message, bug };
+        let paths = self.paths.clone();
+        self.account_start(
+            "changing the password",
+            SyncAccount::PasswordChanging,
+            failed,
+            move || {
+                // Read after the step's epoch is taken, so that settings forgotten meanwhile are not written back.
+                let config = sync_config_read(&paths)?;
+                Ok((
+                    account_password_change(&config, &new_password)?,
+                    SyncAccount::PasswordChanged,
+                ))
+            },
+        );
+    }
+
+    /// Runs `work`, the step on the account `what` shown as `running` meanwhile, on a thread of its own, unless a step runs already. `work` gives the settings to write and what to show once they are; `failed` what to show of a failure, from its message and whether it is a bug.
+    fn account_start(
+        &self,
+        what: &'static str,
+        running: SyncAccount,
+        failed: fn(String, bool) -> SyncAccount,
+        work: impl FnOnce() -> Result<(SyncConfig, SyncAccount), SyncError> + Send + 'static,
+    ) {
+        let epoch = {
+            let mut control = self.control();
+            // A second press while one runs: an expected race.
+            if control.account_busy() {
+                return;
+            }
+            control.account = Some(running);
+            control.generation += 1;
+            control.epoch
+        };
+        let starter = self.clone();
+        self.spawn(
+            "sync-account",
+            move || {
+                let outcome =
+                    std::panic::catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|panic| {
+                        Err(SyncError::Core(Error::Internal(format!(
+                            "a bug stopped {what}: {}",
+                            panic_text(&*panic)
+                        ))))
+                    });
+                starter.account_ended(epoch, outcome, failed);
+            },
+            |starter| {
+                starter.account_ended(
+                    epoch,
+                    Err(SyncError::Remote {
+                        detail: format!("{what} could not be started"),
+                    }),
+                    failed,
+                );
+            },
+        );
+    }
+
+    /// Records how a step on the account ended: on success, the settings it gave written and set up anew, with what it gave shown; on failure, `failed`, and a refusal of the credentials asks for the password again. A step that outlived the settings it started under (they were forgotten meanwhile) records nothing.
+    fn account_ended(
+        &self,
+        epoch: u64,
+        outcome: Result<(SyncConfig, SyncAccount), SyncError>,
+        failed: fn(String, bool) -> SyncAccount,
+    ) {
+        let error = match outcome {
+            Ok((config, shown)) => {
+                let changed = shown == SyncAccount::PasswordChanged;
+                match self.settings_write(epoch, &config, |control| control.account = Some(shown)) {
+                    Ok(true) => return,
+                    // The settings were forgotten meanwhile, an expected race: a join is dropped, but a password changed on the server stays changed, and is said so.
+                    Ok(false) => {
+                        self.control().account = changed.then_some(SyncAccount::PasswordChanged);
+                        return;
+                    }
+                    // The server holds the new password, which this device could not keep: it must be given it again.
+                    Err(error) if changed => {
+                        eprintln!(
+                            "ezber: sync: the password changed, but its settings could not be written: {error}"
+                        );
+                        let mut control = self.control();
+                        control.account = Some(SyncAccount::PasswordChangeFailed {
+                            message: format!(
+                                "the server took the new password, but this device could not keep it ({error}); enter the new password again"
+                            ),
+                            bug: false,
+                        });
+                        control.password_needed = true;
+                        control.generation += 1;
+                        return;
+                    }
+                    Err(error) => error,
+                }
+            }
+            Err(error) => error,
+        };
+        eprintln!(
+            "ezber: sync: a step on the account failed{}: {error}",
+            if error.is_bug() { " on a bug" } else { "" }
+        );
+        let mut control = self.control();
+        if control.epoch != epoch {
+            control.account = None;
+            return;
+        }
+        control.account = Some(failed(error.to_string(), error.is_bug()));
+        if error_password_needed(&error) {
+            control.password_needed = true;
+        }
+        control.generation += 1;
     }
 
     /// Asks for a round. It starts on a thread of its own when sync is set up and neither a round nor a sending runs; otherwise it starts once they have ended, one round for however many were asked for meanwhile.
@@ -317,14 +551,18 @@ impl SyncStarter {
         let (round, push) = {
             let mut control = self.control();
             update(&mut control);
-            let round = control.round_wanted && control.round.is_none() && !control.pushing;
+            // While the server refuses this device's credentials or key, every run would be refused too.
+            let blocked = control.password_needed;
+            let round =
+                !blocked && control.round_wanted && control.round.is_none() && !control.pushing;
             if round {
                 control.round_wanted = false;
                 // The round sends them.
                 control.push_wanted = false;
                 control.round = Some(SyncRoundPhase::Exchanging);
             }
-            let push = control.push_wanted
+            let push = !blocked
+                && control.push_wanted
                 && !control.pushing
                 && control.round != Some(SyncRoundPhase::Exchanging);
             if push {
@@ -492,6 +730,8 @@ impl SyncStarter {
                 return Ok(());
             }
             control.warnings = warnings.clone();
+            control.records_unreadable += received.skipped_unreadable as u64;
+            control.records_newer += received.skipped_newer as u64;
             if events_unknown.is_some() {
                 control.events_unknown = events_unknown;
             }
@@ -560,6 +800,9 @@ impl SyncStarter {
                         _ => None,
                     },
                 });
+                if error_password_needed(&error) {
+                    control.password_needed = true;
+                }
                 control.settled = true;
             }
             control.round = None;
@@ -588,12 +831,16 @@ impl SyncStarter {
             if control.epoch != epoch {
                 return;
             }
-            control.push_failed = outcome.err().map(|error| {
+            let error = outcome.err();
+            if let Some(error) = &error {
                 eprintln!("ezber: sync: sending failed: {error}");
-                SyncFailed {
-                    time_ms,
-                    message: error.to_string(),
+                if error_password_needed(error) {
+                    control.password_needed = true;
                 }
+            }
+            control.push_failed = error.map(|error| SyncFailed {
+                time_ms,
+                message: error.to_string(),
             });
             control.pushing = false;
         });

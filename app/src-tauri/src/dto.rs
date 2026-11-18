@@ -1338,7 +1338,22 @@ impl std::fmt::Debug for SyncSetupRequest {
     }
 }
 
-/// Where this device's sync stands: its settings (never the password), what is under way, and what the last round did. Not part of `Status`, which can fail on a broken store while sync is the way to repair it.
+/// A new password for the account, as the user typed it (twice, compared on Home); checked as `ezber-cli sync-password` checks it (`ezber_sync::account::account_password_change`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SyncPasswordChangeRequest {
+    pub new_password: String,
+}
+
+// Never shows the password, so that a debug print or a log cannot leak it.
+impl std::fmt::Debug for SyncPasswordChangeRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SyncPasswordChangeRequest")
+            .finish_non_exhaustive()
+    }
+}
+
+/// Where this device's sync stands: its settings (never the password, the setup code, `auth` or the account's key), what is under way, and what the last round did. Not part of `Status`, which can fail on a broken store while sync is the way to repair it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[ts(optional_fields)]
@@ -1367,12 +1382,41 @@ pub struct SyncState {
     /// The media the latest import's cards reference, as the last round that fetched them left them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<SyncMediaHere>,
-    /// What the last round that exchanged events noticed.
+    /// What the last round that exchanged events noticed, and the records the rounds under these settings passed over.
     pub warnings: Vec<SyncWarning>,
     /// Events of kinds this version does not know, as the last round that exchanged events counted them: a later version wrote them on another device.
     pub events_unknown: u64,
     /// Goes up each time a round has taken events in or ended, so that Home reads the status again when it changes.
     pub generation: u64,
+    /// Joining the account (setting sync up, or the password entered again) or changing its password: under way, or how the last one ended, since the app started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<SyncAccount>,
+    /// The server refused this device's credentials, or its key is no longer the account's (the password was changed or the account set up again elsewhere): no round or sending starts until the password is entered again.
+    pub password_needed: bool,
+}
+
+/// A step on the account: joining it, or changing its password. `bug`: the failure is a bug, not something the user can act on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[schemars(deny_unknown_fields)]
+pub enum SyncAccount {
+    Joining,
+    Joined { joined: SyncJoined },
+    JoinFailed { message: String, bug: bool },
+    PasswordChanging,
+    PasswordChanged,
+    PasswordChangeFailed { message: String, bug: bool },
+}
+
+/// How the device joined the account (`ezber_sync::account::AccountJoined`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum SyncJoined {
+    /// It set the account up with the setup code: the first device.
+    SetUp,
+    SignedIn,
+    /// The setup code was not taken (used already), and the password signed in.
+    SignedInCodeRefused,
 }
 
 /// The device's sync settings (`sync.json` beside the store).
@@ -1511,6 +1555,10 @@ pub enum SyncWarning {
     MediaFailed { message: String },
     /// The media of what was received cannot be served until the app restarts.
     MediaUnserved { message: String },
+    /// Records on the server no device of this account could have written (damaged, or not sealed under its key), passed over by the rounds since the app started or the settings last changed.
+    RecordsUnreadable { count: u64 },
+    /// Records written by a newer version of Ezber, passed over likewise.
+    RecordsNewer { count: u64 },
 }
 
 // Self-drive (development builds only)

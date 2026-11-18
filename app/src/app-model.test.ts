@@ -28,6 +28,7 @@ function scene(status: Status = statusFixture(), backKey = false) {
     sync_push: () => syncNow,
     sync_forget: () => syncNow,
     sync_setup: () => syncNow,
+    sync_password_change: () => syncNow,
   };
   const deps: AppDeps = {
     run: async <K extends CommandName>(name: K, request: Commands[K]["request"]): Promise<Commands[K]["response"]> => {
@@ -315,12 +316,31 @@ describe("syncing", () => {
     expect(s.statuses()).toBe(1);
   });
 
-  it("keeps the password typed out of the app's state", async () => {
+  it("keeps the passwords and the code typed out of the app's state", async () => {
     const s = scene(statusReady());
     await s.app.start();
     s.syncSet(syncStateFixture());
-    await s.app.syncSetup({ server_url: "https://sync.example.org", user: "owner", password: "test-secret-password" });
+    await s.app.syncSetup({ server_url: "https://sync.example.org", user: "owner", password: "test-secret-password", setup_code: "test-secret-code" });
+    await s.app.syncPasswordChange({ new_password: "test-secret-new-password" });
     expect(s.app.model.sync?.config.kind).toBe("set-up");
-    expect(JSON.stringify(s.app.model)).not.toContain("test-secret-password");
+    for (const secret of ["test-secret-password", "test-secret-code", "test-secret-new-password"]) {
+      expect(JSON.stringify(s.app.model)).not.toContain(secret);
+    }
+  });
+
+  it("follows a join on Home until it ends", async () => {
+    const s = scene(statusReady());
+    await s.app.start();
+    s.syncSet(syncStateFixture({ config: { kind: "none" }, account: { kind: "joining" } }));
+    await s.app.syncSetup({ server_url: "https://sync.example.org", user: "owner", password: "test-password" });
+    const read = s.count("sync_state");
+    await s.advance(2_000);
+    expect(s.count("sync_state")).toBe(read + 1);
+    s.syncSet(syncStateFixture({ account: { kind: "joined", joined: "signed-in" } }));
+    await s.advance(2_000);
+    expect(s.app.model.sync?.account?.kind).toBe("joined");
+    // Nothing runs: no more reading.
+    await s.advance(10_000);
+    expect(s.count("sync_state")).toBe(read + 2);
   });
 });

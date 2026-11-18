@@ -6100,6 +6100,109 @@
     },
     "sync_forget": {
       "$defs": {
+        "SyncAccount": {
+          "description": "A step on the account: joining it, or changing its password. `bug`: the failure is a bug, not something the user can act on.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "joining",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "joined": {
+                  "$ref": "#/$defs/SyncJoined"
+                },
+                "kind": {
+                  "const": "joined",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "joined"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "bug": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "const": "join-failed",
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "message",
+                "bug"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "password-changing",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "password-changed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "bug": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "const": "password-change-failed",
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "message",
+                "bug"
+              ],
+              "type": "object"
+            }
+          ]
+        },
         "SyncConfigState": {
           "description": "The device's sync settings (`sync.json` beside the store).",
           "oneOf": [
@@ -6240,6 +6343,27 @@
             "name"
           ],
           "type": "object"
+        },
+        "SyncJoined": {
+          "description": "How the device joined the account (`ezber_sync::account::AccountJoined`).",
+          "oneOf": [
+            {
+              "enum": [
+                "signed-in"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "set-up",
+              "description": "It set the account up with the setup code: the first device.",
+              "type": "string"
+            },
+            {
+              "const": "signed-in-code-refused",
+              "description": "The setup code was not taken (used already), and the password signed in.",
+              "type": "string"
+            }
+          ]
         },
         "SyncLast": {
           "description": "How the last round ended. `finished`: the store holds every event the server held (its media may still be coming: `SyncState::round`); `interrupted`: a card went up while it took events in, which is normal, and the next round resumes; `failed`.",
@@ -6556,14 +6680,58 @@
                 "message"
               ],
               "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Records on the server no device of this account could have written (damaged, or not sealed under its key), passed over by the rounds since the app started or the settings last changed.",
+              "properties": {
+                "count": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "records-unreadable",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "count"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Records written by a newer version of Ezber, passed over likewise.",
+              "properties": {
+                "count": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "records-newer",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "count"
+              ],
+              "type": "object"
             }
           ]
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
-      "description": "Where this device's sync stands: its settings (never the password), what is under way, and what the last round did. Not part of `Status`, which can fail on a broken store while sync is the way to repair it.",
+      "description": "Where this device's sync stands: its settings (never the password, the setup code, `auth` or the account's key), what is under way, and what the last round did. Not part of `Status`, which can fail on a broken store while sync is the way to repair it.",
       "properties": {
+        "account": {
+          "$ref": "#/$defs/SyncAccount",
+          "description": "Joining the account (setting sync up, or the password entered again) or changing its password: under way, or how the last one ended, since the app started."
+        },
         "config": {
           "$ref": "#/$defs/SyncConfigState"
         },
@@ -6596,6 +6764,10 @@
           "$ref": "#/$defs/SyncOff",
           "description": "Why this app does not sync, set up or not; absent when it does."
         },
+        "password_needed": {
+          "description": "The server refused this device's credentials, or its key is no longer the account's (the password was changed or the account set up again elsewhere): no round or sending starts until the password is entered again.",
+          "type": "boolean"
+        },
         "push_failed": {
           "$ref": "#/$defs/SyncFailed",
           "description": "The last sending on its own, if it failed and no round or sending has finished since."
@@ -6614,7 +6786,7 @@
           "type": "integer"
         },
         "warnings": {
-          "description": "What the last round that exchanged events noticed.",
+          "description": "What the last round that exchanged events noticed, and the records the rounds under these settings passed over.",
           "items": {
             "$ref": "#/$defs/SyncWarning"
           },
@@ -6626,13 +6798,117 @@
         "pushing",
         "warnings",
         "events_unknown",
-        "generation"
+        "generation",
+        "password_needed"
       ],
       "title": "SyncState",
       "type": "object"
     },
     "sync_now": {
       "$defs": {
+        "SyncAccount": {
+          "description": "A step on the account: joining it, or changing its password. `bug`: the failure is a bug, not something the user can act on.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "joining",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "joined": {
+                  "$ref": "#/$defs/SyncJoined"
+                },
+                "kind": {
+                  "const": "joined",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "joined"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "bug": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "const": "join-failed",
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "message",
+                "bug"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "password-changing",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "password-changed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "bug": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "const": "password-change-failed",
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "message",
+                "bug"
+              ],
+              "type": "object"
+            }
+          ]
+        },
         "SyncConfigState": {
           "description": "The device's sync settings (`sync.json` beside the store).",
           "oneOf": [
@@ -6773,6 +7049,27 @@
             "name"
           ],
           "type": "object"
+        },
+        "SyncJoined": {
+          "description": "How the device joined the account (`ezber_sync::account::AccountJoined`).",
+          "oneOf": [
+            {
+              "enum": [
+                "signed-in"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "set-up",
+              "description": "It set the account up with the setup code: the first device.",
+              "type": "string"
+            },
+            {
+              "const": "signed-in-code-refused",
+              "description": "The setup code was not taken (used already), and the password signed in.",
+              "type": "string"
+            }
+          ]
         },
         "SyncLast": {
           "description": "How the last round ended. `finished`: the store holds every event the server held (its media may still be coming: `SyncState::round`); `interrupted`: a card went up while it took events in, which is normal, and the next round resumes; `failed`.",
@@ -7089,14 +7386,58 @@
                 "message"
               ],
               "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Records on the server no device of this account could have written (damaged, or not sealed under its key), passed over by the rounds since the app started or the settings last changed.",
+              "properties": {
+                "count": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "records-unreadable",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "count"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Records written by a newer version of Ezber, passed over likewise.",
+              "properties": {
+                "count": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "records-newer",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "count"
+              ],
+              "type": "object"
             }
           ]
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
-      "description": "Where this device's sync stands: its settings (never the password), what is under way, and what the last round did. Not part of `Status`, which can fail on a broken store while sync is the way to repair it.",
+      "description": "Where this device's sync stands: its settings (never the password, the setup code, `auth` or the account's key), what is under way, and what the last round did. Not part of `Status`, which can fail on a broken store while sync is the way to repair it.",
       "properties": {
+        "account": {
+          "$ref": "#/$defs/SyncAccount",
+          "description": "Joining the account (setting sync up, or the password entered again) or changing its password: under way, or how the last one ended, since the app started."
+        },
         "config": {
           "$ref": "#/$defs/SyncConfigState"
         },
@@ -7129,6 +7470,10 @@
           "$ref": "#/$defs/SyncOff",
           "description": "Why this app does not sync, set up or not; absent when it does."
         },
+        "password_needed": {
+          "description": "The server refused this device's credentials, or its key is no longer the account's (the password was changed or the account set up again elsewhere): no round or sending starts until the password is entered again.",
+          "type": "boolean"
+        },
         "push_failed": {
           "$ref": "#/$defs/SyncFailed",
           "description": "The last sending on its own, if it failed and no round or sending has finished since."
@@ -7147,7 +7492,7 @@
           "type": "integer"
         },
         "warnings": {
-          "description": "What the last round that exchanged events noticed.",
+          "description": "What the last round that exchanged events noticed, and the records the rounds under these settings passed over.",
           "items": {
             "$ref": "#/$defs/SyncWarning"
           },
@@ -7159,13 +7504,823 @@
         "pushing",
         "warnings",
         "events_unknown",
-        "generation"
+        "generation",
+        "password_needed"
+      ],
+      "title": "SyncState",
+      "type": "object"
+    },
+    "sync_password_change": {
+      "$defs": {
+        "SyncAccount": {
+          "description": "A step on the account: joining it, or changing its password. `bug`: the failure is a bug, not something the user can act on.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "joining",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "joined": {
+                  "$ref": "#/$defs/SyncJoined"
+                },
+                "kind": {
+                  "const": "joined",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "joined"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "bug": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "const": "join-failed",
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "message",
+                "bug"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "password-changing",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "password-changed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "bug": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "const": "password-change-failed",
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "message",
+                "bug"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "SyncConfigState": {
+          "description": "The device's sync settings (`sync.json` beside the store).",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "none",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "`unencrypted`: plain HTTP to another machine (`ezber_sync::http::server_url_check`).",
+              "properties": {
+                "kind": {
+                  "const": "set-up",
+                  "type": "string"
+                },
+                "server_url": {
+                  "type": "string"
+                },
+                "unencrypted": {
+                  "type": "boolean"
+                },
+                "user": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "server_url",
+                "user",
+                "unencrypted"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "The file is there but cannot be used (edited by hand, say); `message` says why.",
+              "properties": {
+                "kind": {
+                  "const": "unusable",
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "message"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "SyncCounts": {
+          "additionalProperties": false,
+          "description": "What a round moved.",
+          "properties": {
+            "files_down": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "files_up": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "received": {
+              "description": "Events new to this store.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sent": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "sent",
+            "received",
+            "files_up",
+            "files_down"
+          ],
+          "type": "object"
+        },
+        "SyncFailed": {
+          "additionalProperties": false,
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "time_ms": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "time_ms",
+            "message"
+          ],
+          "type": "object"
+        },
+        "SyncFileKind": {
+          "enum": [
+            "snapshot",
+            "manifest",
+            "media"
+          ],
+          "type": "string"
+        },
+        "SyncImportStopped": {
+          "additionalProperties": false,
+          "properties": {
+            "event_id": {
+              "type": "string"
+            },
+            "file_kind": {
+              "$ref": "#/$defs/SyncFileKind"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "event_id",
+            "file_kind",
+            "name"
+          ],
+          "type": "object"
+        },
+        "SyncJoined": {
+          "description": "How the device joined the account (`ezber_sync::account::AccountJoined`).",
+          "oneOf": [
+            {
+              "enum": [
+                "signed-in"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "set-up",
+              "description": "It set the account up with the setup code: the first device.",
+              "type": "string"
+            },
+            {
+              "const": "signed-in-code-refused",
+              "description": "The setup code was not taken (used already), and the password signed in.",
+              "type": "string"
+            }
+          ]
+        },
+        "SyncLast": {
+          "description": "How the last round ended. `finished`: the store holds every event the server held (its media may still be coming: `SyncState::round`); `interrupted`: a card went up while it took events in, which is normal, and the next round resumes; `failed`.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "counts": {
+                  "$ref": "#/$defs/SyncCounts"
+                },
+                "kind": {
+                  "const": "finished",
+                  "type": "string"
+                },
+                "time_ms": {
+                  "format": "int64",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "kind",
+                "time_ms",
+                "counts"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "counts": {
+                  "$ref": "#/$defs/SyncCounts"
+                },
+                "kind": {
+                  "const": "interrupted",
+                  "type": "string"
+                },
+                "time_ms": {
+                  "format": "int64",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "kind",
+                "time_ms",
+                "counts"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "import_stopped": {
+                  "$ref": "#/$defs/SyncImportStopped",
+                  "description": "Receiving stopped at an import whose snapshot or media list neither this device nor the server holds."
+                },
+                "kind": {
+                  "const": "failed",
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "time_ms": {
+                  "format": "int64",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "kind",
+                "time_ms",
+                "message"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "SyncMediaHere": {
+          "additionalProperties": false,
+          "properties": {
+            "here": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "wanted": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "here",
+            "wanted"
+          ],
+          "type": "object"
+        },
+        "SyncOff": {
+          "description": "Why an app does not sync. `development-build`: a development build syncs only when `EZBER_SYNC_ALLOW=1` allows it for the run, as its data directory is often a copy of a store set up to sync, with that store's settings and device id; `selfdrive-script`: a self-drive script other than `sync`; `selfdrive-store-set-up`: the `sync` script on a store already set up to sync, where it sets sync up itself.",
+          "enum": [
+            "development-build",
+            "selfdrive-script",
+            "selfdrive-store-set-up"
+          ],
+          "type": "string"
+        },
+        "SyncRoundPhase": {
+          "description": "How far the round under way is: exchanging events, or fetching the media the cards reference once the events are in.",
+          "enum": [
+            "exchanging",
+            "media"
+          ],
+          "type": "string"
+        },
+        "SyncWarning": {
+          "description": "Something a round noticed that did not stop it. A file is named by its kind and its name (its SHA-256).",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "This device's clock and the server's differ by more than `ezber_sync::SYNC_CLOCK_SKEW_WARN_MS`.",
+              "properties": {
+                "kind": {
+                  "const": "clock-skew",
+                  "type": "string"
+                },
+                "local_ms": {
+                  "format": "int64",
+                  "type": "integer"
+                },
+                "server_ms": {
+                  "format": "int64",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "kind",
+                "local_ms",
+                "server_ms"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Larger than a server takes, so not sent.",
+              "properties": {
+                "bytes": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "file_kind": {
+                  "$ref": "#/$defs/SyncFileKind"
+                },
+                "kind": {
+                  "const": "file-too-large",
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "file_kind",
+                "name",
+                "bytes"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Damaged on this device (not what its name names), so not sent.",
+              "properties": {
+                "detail": {
+                  "type": "string"
+                },
+                "file_kind": {
+                  "$ref": "#/$defs/SyncFileKind"
+                },
+                "kind": {
+                  "const": "file-damaged",
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "file_kind",
+                "name",
+                "detail"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "detail": {
+                  "type": "string"
+                },
+                "file_kind": {
+                  "$ref": "#/$defs/SyncFileKind"
+                },
+                "kind": {
+                  "const": "file-refused",
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "file_kind",
+                "name",
+                "detail"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Needed by an import, and neither here nor on the server.",
+              "properties": {
+                "file_kind": {
+                  "$ref": "#/$defs/SyncFileKind"
+                },
+                "kind": {
+                  "const": "file-lacking",
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "file_kind",
+                "name"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Media files the cards reference that no device has sent.",
+              "properties": {
+                "count": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "media-absent",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "count"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Media files here of another size than their list says.",
+              "properties": {
+                "count": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "media-damaged",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "count"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Fetching the media stopped; the events are in.",
+              "properties": {
+                "kind": {
+                  "const": "media-failed",
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "message"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "The media of what was received cannot be served until the app restarts.",
+              "properties": {
+                "kind": {
+                  "const": "media-unserved",
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "message"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Records on the server no device of this account could have written (damaged, or not sealed under its key), passed over by the rounds since the app started or the settings last changed.",
+              "properties": {
+                "count": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "records-unreadable",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "count"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Records written by a newer version of Ezber, passed over likewise.",
+              "properties": {
+                "count": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "records-newer",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "count"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Where this device's sync stands: its settings (never the password, the setup code, `auth` or the account's key), what is under way, and what the last round did. Not part of `Status`, which can fail on a broken store while sync is the way to repair it.",
+      "properties": {
+        "account": {
+          "$ref": "#/$defs/SyncAccount",
+          "description": "Joining the account (setting sync up, or the password entered again) or changing its password: under way, or how the last one ended, since the app started."
+        },
+        "config": {
+          "$ref": "#/$defs/SyncConfigState"
+        },
+        "events_unknown": {
+          "description": "Events of kinds this version does not know, as the last round that exchanged events counted them: a later version wrote them on another device.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "finished_ms": {
+          "description": "When a round last took in everything the server held, since the app started: kept when a later round fails.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "generation": {
+          "description": "Goes up each time a round has taken events in or ended, so that Home reads the status again when it changes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last": {
+          "$ref": "#/$defs/SyncLast",
+          "description": "The last round since the app started."
+        },
+        "media": {
+          "$ref": "#/$defs/SyncMediaHere",
+          "description": "The media the latest import's cards reference, as the last round that fetched them left them."
+        },
+        "off": {
+          "$ref": "#/$defs/SyncOff",
+          "description": "Why this app does not sync, set up or not; absent when it does."
+        },
+        "password_needed": {
+          "description": "The server refused this device's credentials, or its key is no longer the account's (the password was changed or the account set up again elsewhere): no round or sending starts until the password is entered again.",
+          "type": "boolean"
+        },
+        "push_failed": {
+          "$ref": "#/$defs/SyncFailed",
+          "description": "The last sending on its own, if it failed and no round or sending has finished since."
+        },
+        "pushing": {
+          "description": "Whether this store's events are being sent on their own (after answers, or as the app went to the background).",
+          "type": "boolean"
+        },
+        "round": {
+          "$ref": "#/$defs/SyncRoundPhase",
+          "description": "The round under way, and how far it is; absent when none is."
+        },
+        "round_since_ms": {
+          "description": "When the round under way started, so that one stuck on a connection that went quiet shows as such.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "warnings": {
+          "description": "What the last round that exchanged events noticed, and the records the rounds under these settings passed over.",
+          "items": {
+            "$ref": "#/$defs/SyncWarning"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "config",
+        "pushing",
+        "warnings",
+        "events_unknown",
+        "generation",
+        "password_needed"
       ],
       "title": "SyncState",
       "type": "object"
     },
     "sync_push": {
       "$defs": {
+        "SyncAccount": {
+          "description": "A step on the account: joining it, or changing its password. `bug`: the failure is a bug, not something the user can act on.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "joining",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "joined": {
+                  "$ref": "#/$defs/SyncJoined"
+                },
+                "kind": {
+                  "const": "joined",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "joined"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "bug": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "const": "join-failed",
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "message",
+                "bug"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "password-changing",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "password-changed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "bug": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "const": "password-change-failed",
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "message",
+                "bug"
+              ],
+              "type": "object"
+            }
+          ]
+        },
         "SyncConfigState": {
           "description": "The device's sync settings (`sync.json` beside the store).",
           "oneOf": [
@@ -7306,6 +8461,27 @@
             "name"
           ],
           "type": "object"
+        },
+        "SyncJoined": {
+          "description": "How the device joined the account (`ezber_sync::account::AccountJoined`).",
+          "oneOf": [
+            {
+              "enum": [
+                "signed-in"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "set-up",
+              "description": "It set the account up with the setup code: the first device.",
+              "type": "string"
+            },
+            {
+              "const": "signed-in-code-refused",
+              "description": "The setup code was not taken (used already), and the password signed in.",
+              "type": "string"
+            }
+          ]
         },
         "SyncLast": {
           "description": "How the last round ended. `finished`: the store holds every event the server held (its media may still be coming: `SyncState::round`); `interrupted`: a card went up while it took events in, which is normal, and the next round resumes; `failed`.",
@@ -7622,14 +8798,58 @@
                 "message"
               ],
               "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Records on the server no device of this account could have written (damaged, or not sealed under its key), passed over by the rounds since the app started or the settings last changed.",
+              "properties": {
+                "count": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "records-unreadable",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "count"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Records written by a newer version of Ezber, passed over likewise.",
+              "properties": {
+                "count": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "records-newer",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "count"
+              ],
+              "type": "object"
             }
           ]
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
-      "description": "Where this device's sync stands: its settings (never the password), what is under way, and what the last round did. Not part of `Status`, which can fail on a broken store while sync is the way to repair it.",
+      "description": "Where this device's sync stands: its settings (never the password, the setup code, `auth` or the account's key), what is under way, and what the last round did. Not part of `Status`, which can fail on a broken store while sync is the way to repair it.",
       "properties": {
+        "account": {
+          "$ref": "#/$defs/SyncAccount",
+          "description": "Joining the account (setting sync up, or the password entered again) or changing its password: under way, or how the last one ended, since the app started."
+        },
         "config": {
           "$ref": "#/$defs/SyncConfigState"
         },
@@ -7662,6 +8882,10 @@
           "$ref": "#/$defs/SyncOff",
           "description": "Why this app does not sync, set up or not; absent when it does."
         },
+        "password_needed": {
+          "description": "The server refused this device's credentials, or its key is no longer the account's (the password was changed or the account set up again elsewhere): no round or sending starts until the password is entered again.",
+          "type": "boolean"
+        },
         "push_failed": {
           "$ref": "#/$defs/SyncFailed",
           "description": "The last sending on its own, if it failed and no round or sending has finished since."
@@ -7680,7 +8904,7 @@
           "type": "integer"
         },
         "warnings": {
-          "description": "What the last round that exchanged events noticed.",
+          "description": "What the last round that exchanged events noticed, and the records the rounds under these settings passed over.",
           "items": {
             "$ref": "#/$defs/SyncWarning"
           },
@@ -7692,13 +8916,117 @@
         "pushing",
         "warnings",
         "events_unknown",
-        "generation"
+        "generation",
+        "password_needed"
       ],
       "title": "SyncState",
       "type": "object"
     },
     "sync_setup": {
       "$defs": {
+        "SyncAccount": {
+          "description": "A step on the account: joining it, or changing its password. `bug`: the failure is a bug, not something the user can act on.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "joining",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "joined": {
+                  "$ref": "#/$defs/SyncJoined"
+                },
+                "kind": {
+                  "const": "joined",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "joined"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "bug": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "const": "join-failed",
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "message",
+                "bug"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "password-changing",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "password-changed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "bug": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "const": "password-change-failed",
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "message",
+                "bug"
+              ],
+              "type": "object"
+            }
+          ]
+        },
         "SyncConfigState": {
           "description": "The device's sync settings (`sync.json` beside the store).",
           "oneOf": [
@@ -7839,6 +9167,27 @@
             "name"
           ],
           "type": "object"
+        },
+        "SyncJoined": {
+          "description": "How the device joined the account (`ezber_sync::account::AccountJoined`).",
+          "oneOf": [
+            {
+              "enum": [
+                "signed-in"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "set-up",
+              "description": "It set the account up with the setup code: the first device.",
+              "type": "string"
+            },
+            {
+              "const": "signed-in-code-refused",
+              "description": "The setup code was not taken (used already), and the password signed in.",
+              "type": "string"
+            }
+          ]
         },
         "SyncLast": {
           "description": "How the last round ended. `finished`: the store holds every event the server held (its media may still be coming: `SyncState::round`); `interrupted`: a card went up while it took events in, which is normal, and the next round resumes; `failed`.",
@@ -8155,14 +9504,58 @@
                 "message"
               ],
               "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Records on the server no device of this account could have written (damaged, or not sealed under its key), passed over by the rounds since the app started or the settings last changed.",
+              "properties": {
+                "count": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "records-unreadable",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "count"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Records written by a newer version of Ezber, passed over likewise.",
+              "properties": {
+                "count": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "records-newer",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "count"
+              ],
+              "type": "object"
             }
           ]
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
-      "description": "Where this device's sync stands: its settings (never the password), what is under way, and what the last round did. Not part of `Status`, which can fail on a broken store while sync is the way to repair it.",
+      "description": "Where this device's sync stands: its settings (never the password, the setup code, `auth` or the account's key), what is under way, and what the last round did. Not part of `Status`, which can fail on a broken store while sync is the way to repair it.",
       "properties": {
+        "account": {
+          "$ref": "#/$defs/SyncAccount",
+          "description": "Joining the account (setting sync up, or the password entered again) or changing its password: under way, or how the last one ended, since the app started."
+        },
         "config": {
           "$ref": "#/$defs/SyncConfigState"
         },
@@ -8195,6 +9588,10 @@
           "$ref": "#/$defs/SyncOff",
           "description": "Why this app does not sync, set up or not; absent when it does."
         },
+        "password_needed": {
+          "description": "The server refused this device's credentials, or its key is no longer the account's (the password was changed or the account set up again elsewhere): no round or sending starts until the password is entered again.",
+          "type": "boolean"
+        },
         "push_failed": {
           "$ref": "#/$defs/SyncFailed",
           "description": "The last sending on its own, if it failed and no round or sending has finished since."
@@ -8213,7 +9610,7 @@
           "type": "integer"
         },
         "warnings": {
-          "description": "What the last round that exchanged events noticed.",
+          "description": "What the last round that exchanged events noticed, and the records the rounds under these settings passed over.",
           "items": {
             "$ref": "#/$defs/SyncWarning"
           },
@@ -8225,13 +9622,117 @@
         "pushing",
         "warnings",
         "events_unknown",
-        "generation"
+        "generation",
+        "password_needed"
       ],
       "title": "SyncState",
       "type": "object"
     },
     "sync_state": {
       "$defs": {
+        "SyncAccount": {
+          "description": "A step on the account: joining it, or changing its password. `bug`: the failure is a bug, not something the user can act on.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "joining",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "joined": {
+                  "$ref": "#/$defs/SyncJoined"
+                },
+                "kind": {
+                  "const": "joined",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "joined"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "bug": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "const": "join-failed",
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "message",
+                "bug"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "password-changing",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "password-changed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "bug": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "const": "password-change-failed",
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "message",
+                "bug"
+              ],
+              "type": "object"
+            }
+          ]
+        },
         "SyncConfigState": {
           "description": "The device's sync settings (`sync.json` beside the store).",
           "oneOf": [
@@ -8372,6 +9873,27 @@
             "name"
           ],
           "type": "object"
+        },
+        "SyncJoined": {
+          "description": "How the device joined the account (`ezber_sync::account::AccountJoined`).",
+          "oneOf": [
+            {
+              "enum": [
+                "signed-in"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "set-up",
+              "description": "It set the account up with the setup code: the first device.",
+              "type": "string"
+            },
+            {
+              "const": "signed-in-code-refused",
+              "description": "The setup code was not taken (used already), and the password signed in.",
+              "type": "string"
+            }
+          ]
         },
         "SyncLast": {
           "description": "How the last round ended. `finished`: the store holds every event the server held (its media may still be coming: `SyncState::round`); `interrupted`: a card went up while it took events in, which is normal, and the next round resumes; `failed`.",
@@ -8688,14 +10210,58 @@
                 "message"
               ],
               "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Records on the server no device of this account could have written (damaged, or not sealed under its key), passed over by the rounds since the app started or the settings last changed.",
+              "properties": {
+                "count": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "records-unreadable",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "count"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Records written by a newer version of Ezber, passed over likewise.",
+              "properties": {
+                "count": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "records-newer",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "count"
+              ],
+              "type": "object"
             }
           ]
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
-      "description": "Where this device's sync stands: its settings (never the password), what is under way, and what the last round did. Not part of `Status`, which can fail on a broken store while sync is the way to repair it.",
+      "description": "Where this device's sync stands: its settings (never the password, the setup code, `auth` or the account's key), what is under way, and what the last round did. Not part of `Status`, which can fail on a broken store while sync is the way to repair it.",
       "properties": {
+        "account": {
+          "$ref": "#/$defs/SyncAccount",
+          "description": "Joining the account (setting sync up, or the password entered again) or changing its password: under way, or how the last one ended, since the app started."
+        },
         "config": {
           "$ref": "#/$defs/SyncConfigState"
         },
@@ -8728,6 +10294,10 @@
           "$ref": "#/$defs/SyncOff",
           "description": "Why this app does not sync, set up or not; absent when it does."
         },
+        "password_needed": {
+          "description": "The server refused this device's credentials, or its key is no longer the account's (the password was changed or the account set up again elsewhere): no round or sending starts until the password is entered again.",
+          "type": "boolean"
+        },
         "push_failed": {
           "$ref": "#/$defs/SyncFailed",
           "description": "The last sending on its own, if it failed and no round or sending has finished since."
@@ -8746,7 +10316,7 @@
           "type": "integer"
         },
         "warnings": {
-          "description": "What the last round that exchanged events noticed.",
+          "description": "What the last round that exchanged events noticed, and the records the rounds under these settings passed over.",
           "items": {
             "$ref": "#/$defs/SyncWarning"
           },
@@ -8758,7 +10328,8 @@
         "pushing",
         "warnings",
         "events_unknown",
-        "generation"
+        "generation",
+        "password_needed"
       ],
       "title": "SyncState",
       "type": "object"

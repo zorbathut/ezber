@@ -23,6 +23,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tauri = { version = "2.12.5", features = [] }
 ts-rs = "12.0.1"
+zeroize = "1.9.1"
 
 # Watches for the signals that end a desktop session; on Android the system ends a process with SIGKILL.
 [target.'cfg(not(target_os = "android"))'.dependencies]

@@ -1,6 +1,15 @@
 // The app's state for the views: which screen is up, the home screen's data, the review screen's controller, and the notices shown to the user. Glue between the commands and the views; the logic worth testing lives in `review-screen.ts`, `home-model.ts` and `ipc.ts`.
 
-import type { AppInfo, DeckHandoverRequest, ImportRun, SettingsSetRequest, Status, SyncSetupRequest, SyncState } from "./generated/ipc";
+import type {
+  AppInfo,
+  DeckHandoverRequest,
+  ImportRun,
+  SettingsSetRequest,
+  Status,
+  SyncPasswordChangeRequest,
+  SyncSetupRequest,
+  SyncState,
+} from "./generated/ipc";
 import { HOME_SYNC_POLL_MS, homeBuildWakeAtMs, homeFitWakeAtMs, homeWakeAtMs, latestOnly, syncRunning } from "./home-model";
 import { type CommandRun, ErrorCommand, errorText } from "./ipc";
 import { type ReviewController, type ReviewView, reviewControllerCreate, reviewDrawn, timerDue } from "./review-screen";
@@ -325,11 +334,22 @@ export function appModelCreate(deps: AppDeps) {
       }
     },
 
-    /** Sets sync up with what the user typed, and starts a round; the password goes no further than the command. */
+    /** Joins the account with what the user typed (setting sync up, or the password entered again), which the app does on a thread of its own and Home follows; the password and the code go no further than the command. */
     syncSetup(request: SyncSetupRequest): Promise<void> {
       return homeRun(async () => {
         try {
           syncApply(await deps.run("sync_setup", request));
+        } catch (error) {
+          errorShow(error);
+        }
+      });
+    },
+
+    /** Gives the account a new password, as `syncSetup` does a join. */
+    syncPasswordChange(request: SyncPasswordChangeRequest): Promise<void> {
+      return homeRun(async () => {
+        try {
+          syncApply(await deps.run("sync_password_change", request));
         } catch (error) {
           errorShow(error);
         }

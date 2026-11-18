@@ -9,6 +9,7 @@ import type {
   StatusModelComparison,
   StatusModelFingerprint,
   StatusSettings,
+  SyncAccount,
   SyncState,
   SyncWarning,
 } from "./generated/ipc";
@@ -57,8 +58,13 @@ import {
   settingsParse,
   settingsTexts,
   shellQuote,
+  syncAccountBusy,
+  syncAccountText,
   syncLastText,
   syncOffText,
+  syncPasswordAgainTake,
+  syncPasswordChangeTake,
+  syncPasswordNeededText,
   syncRunning,
   syncSetUpText,
   syncSetupTake,
@@ -830,11 +836,69 @@ describe("Home's Sync block", () => {
     expect(new Set(texts).size).toBe(texts.length);
   });
 
-  it("sends what the setup form holds, and clears the password from it", () => {
-    const taken = syncSetupTake({ serverUrl: " https://sync.example.org ", user: "owner ", password: " test password " });
+  it("sends what the setup form holds, and clears the password and the code from it", () => {
+    const taken = syncSetupTake({ serverUrl: " https://sync.example.org ", user: "owner ", password: " test password ", setupCode: "" });
     expect(taken.request).toEqual({ server_url: "https://sync.example.org", user: "owner", password: " test password " });
     expect(taken.fields.password).toBe("");
     expect(taken.fields.serverUrl).toBe(" https://sync.example.org ");
+    const withCode = syncSetupTake({ serverUrl: "https://sync.example.org", user: "owner", password: "test password", setupCode: " test-code " });
+    expect(withCode.request.setup_code).toBe("test-code");
+    expect(withCode.fields.setupCode).toBe("");
+    expect(withCode.fields.password).toBe("");
+  });
+
+  it("gives the password again for the server and user set up, and only when set up", () => {
+    const taken = syncPasswordAgainTake(syncStateFixture({ password_needed: true }), "test password", " ");
+    expect(taken?.request).toEqual({ server_url: "https://sync.example.org", user: "owner", password: "test password" });
+    expect(taken?.password).toBe("");
+    // After a reset, the device that sets the account up again gives the new code too.
+    const withCode = syncPasswordAgainTake(syncStateFixture({ password_needed: true }), "test password", " test-code ");
+    expect(withCode?.request.setup_code).toBe("test-code");
+    expect(withCode?.setupCode).toBe("");
+    expect(syncPasswordAgainTake(syncStateNone(), "test password", "")).toBeUndefined();
+  });
+
+  it("changes the password only when it is typed the same twice, and clears both fields", () => {
+    const refused = syncPasswordChangeTake({ password: "test password", repeat: "test passwore" });
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) {
+      expect(refused.message).toBeTruthy();
+    }
+    const taken = syncPasswordChangeTake({ password: "test password", repeat: "test password" });
+    expect(taken).toEqual({ ok: true, request: { new_password: "test password" }, fields: { password: "", repeat: "" } });
+  });
+
+  it("says how each step on the account stands or ended, differently for each, with a failure's own words", () => {
+    const accounts: SyncAccount[] = [
+      { kind: "joining" },
+      { kind: "joined", joined: "set-up" },
+      { kind: "joined", joined: "signed-in" },
+      { kind: "joined", joined: "signed-in-code-refused" },
+      { kind: "join-failed", message: "test-join", bug: false },
+      { kind: "join-failed", message: "test-join", bug: true },
+      { kind: "password-changing" },
+      { kind: "password-changed" },
+      { kind: "password-change-failed", message: "test-change", bug: false },
+    ];
+    const texts = accounts.map((account) => syncAccountText(syncStateFixture({ account })));
+    for (const text of texts) {
+      expect(text).toBeTruthy();
+    }
+    expect(new Set(texts).size).toBe(texts.length);
+    expect(texts[4]).toContain("test-join");
+    expect(texts[8]).toContain("test-change");
+    expect(syncAccountText(syncStateFixture())).toBeUndefined();
+  });
+
+  it("asks for the password again only while the server no longer takes this device", () => {
+    expect(syncPasswordNeededText(syncStateFixture())).toBeUndefined();
+    expect(syncPasswordNeededText(syncStateFixture({ password_needed: true }))).toBeTruthy();
+    // How an earlier step succeeded no longer stands; how one failed does.
+    expect(syncAccountText(syncStateFixture({ password_needed: true, account: { kind: "joined", joined: "set-up" } }))).toBeUndefined();
+    expect(syncAccountText(syncStateFixture({ password_needed: true, account: { kind: "password-changed" } }))).toBeUndefined();
+    expect(syncAccountText(syncStateFixture({ password_needed: true, account: { kind: "join-failed", message: "test-join", bug: false } }))).toContain(
+      "test-join",
+    );
   });
 
   it("ends a failure's own words as a sentence before what follows", () => {
@@ -871,6 +935,14 @@ describe("Home's Sync block", () => {
     expect(syncRunning(syncStateFixture())).toBe(false);
     expect(syncRunning(syncStateFixture({ round: "media" }))).toBe(true);
     expect(syncRunning(syncStateFixture({ pushing: true }))).toBe(true);
+    // A step on the account is followed too, while it runs, and its form waits for it.
+    for (const account of [{ kind: "joining" }, { kind: "password-changing" }] as const) {
+      expect(syncRunning(syncStateNone())).toBe(false);
+      expect(syncRunning(syncStateFixture({ config: { kind: "none" }, account }))).toBe(true);
+      expect(syncAccountBusy(syncStateFixture({ account }))).toBe(true);
+    }
+    expect(syncAccountBusy(syncStateFixture({ account: { kind: "password-changed" } }))).toBe(false);
+    expect(syncRunning(syncStateFixture({ account: { kind: "joined", joined: "signed-in" } }))).toBe(false);
   });
 
   it("gives each warning a line of its own, distinct from every other", () => {
@@ -885,6 +957,8 @@ describe("Home's Sync block", () => {
       { kind: "media-damaged", count: 1 },
       { kind: "media-failed", message: "test-media" },
       { kind: "media-unserved", message: "test-unserved" },
+      { kind: "records-unreadable", count: 2 },
+      { kind: "records-newer", count: 1 },
     ];
     const lines = syncWarningLines(syncStateFixture({ warnings }), NOW);
     expect(lines).toHaveLength(warnings.length);

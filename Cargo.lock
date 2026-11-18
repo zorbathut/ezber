@@ -1146,6 +1146,7 @@ dependencies = [
  "tempfile",
  "ts-rs",
  "webkit2gtk",
+ "zeroize",
 ]
 
 [[package]]

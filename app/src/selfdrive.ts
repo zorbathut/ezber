@@ -12,7 +12,7 @@
 //
 // Script `autofit`: the app's first fit by itself, on a scratch copy of a store with that history imported and no model (the same scene, imported and handed over, no model loaded). Home saying the model is being fitted for the first time (on the scene's small history the fit may land before Home's first reading, and the script says so); Home once it has landed, with a model and the outcome; a failed first fit fails the script at once, as the app does not try it again by itself. That an automatic fit lands only at Home's reading, never in a sitting, is not shown here: only a reading of the status can tell, and that reading is what stores it; `app/src-tauri/tests/model_fit.rs` checks it. It is the one script under which the app fits by itself (`fits_automatic_on` in `app/src-tauri/src/lib.rs`).
 //
-// Script `sync:port=<p>`: Home's Sync block in each state, against a server on 127.0.0.1:<p>, run by `scripts/selfdrive-sync.sh`, which starts that server with a user of its own and changes it as the script goes on, on a fresh store: not set up; set up through the form (the password typed is never logged) and synced; after the shell script has put an event of a kind this version does not know on the server, the warning that a newer version wrote some of the history; after it has stopped the server, a failed round. Each state is reached by pressing Sync now until it shows.
+// Script `sync:port=<p>:code=<setup code>`: Home's Sync block in each state, against a server on 127.0.0.1:<p>, run by `scripts/selfdrive-sync.sh`, which starts that server with a user of its own whose setup code it passes (never logged: the script is logged with it hidden), and changes the server as the script goes on, on a fresh store: not set up; set up through the form with the code (no password or code typed is logged) and synced; after the shell script has put a record no device could have written on the server, the warning that records could not be read; after the shell script has changed the password from a device of its own, the request to enter it again; signed in again with the new password and synced; the password changed through Home's form; after the shell script has stopped the server, a failed round. Each state that needs a round is reached by pressing Sync now until it shows.
 //
 // Script `home`: Home as the store has it, and nothing else: the script waits for Home, snapshots it, logs its level, why it is that level, and the cards left unfinished, and closes the window. Opening the app may still write to the store (a backup at close, say), so run it on a scratch copy all the same.
 //
@@ -20,6 +20,7 @@
 
 import type { AppModel } from "./app-model.svelte";
 import type { Status, SyncState } from "./generated/ipc";
+import { syncAccountBusy } from "./home-model";
 import type { CommandRun } from "./ipc";
 import { type ReviewState, reviewStateLive } from "./review-screen";
 
@@ -46,9 +47,14 @@ const LEARNER_WAIT_MS = 12 * 60_000;
 /** The user the `sync` script signs in as, which `scripts/selfdrive-sync.sh` adds on its server. */
 export const SELFDRIVE_SYNC_USER = "selfdrive";
 
-/** The throwaway password of that user on a throwaway server on loopback, made from its port as the shell script makes it. */
-export function selfdriveSyncPassword(port: number): string {
-  return `selfdrive-sync-password-${port}`;
+/** The throwaway passwords of that user on a throwaway server on loopback, made from its port as the shell script makes them: the first, the one the shell script changes it to from a device of its own, and the one the page changes it to. */
+export function selfdriveSyncPassword(port: number, which: "first" | "changed" | "page"): string {
+  return `selfdrive-sync-password-${port}-${which}`;
+}
+
+/** The script as the log shows it: the setup code hidden. */
+export function selfdriveScriptLogged(text: string): string {
+  return text.replace(/(^|:)code=[^:]*/g, "$1code=(not logged)");
 }
 
 function log(line: string): void {
@@ -71,6 +77,8 @@ export type SelfdriveScript = {
   readonly cards: number;
   /** The loopback port of the server the `sync` script sets sync up with. */
   readonly port: number | undefined;
+  /** The setup code of the user the `sync` script sets the account up as. */
+  readonly code: string | undefined;
 };
 
 const FRAME_CARDS_DEFAULT = 10;
@@ -96,7 +104,16 @@ export function selfdriveScriptParse(text: string): SelfdriveScript {
       throw new Error(`self-drive option ${option} is not name=value`);
     }
     const key = option.slice(0, equals);
-    if (key !== "threshold" && key !== "handover" && key !== "hold" && key !== "learn" && key !== "import" && key !== "cards" && key !== "port") {
+    if (
+      key !== "threshold" &&
+      key !== "handover" &&
+      key !== "hold" &&
+      key !== "learn" &&
+      key !== "import" &&
+      key !== "cards" &&
+      key !== "port" &&
+      key !== "code"
+    ) {
       throw new Error(`unknown self-drive option ${key}`);
     }
     values.set(key, option.slice(equals + 1));
@@ -118,9 +135,14 @@ export function selfdriveScriptParse(text: string): SelfdriveScript {
   if (name === "sync" && port === undefined) {
     throw new Error("the sync script needs port=<the server's loopback port>");
   }
+  const code = values.get("code");
+  if (name === "sync" && (code === undefined || code === "")) {
+    throw new Error("the sync script needs code=<the user's setup code>");
+  }
   return {
     name,
     port,
+    code,
     threshold: values.get("threshold"),
     handover: values.get("handover"),
     hold: values.get("hold") === "yes",
@@ -510,7 +532,7 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
   const syncText = () => document.querySelector("[data-sync]")?.textContent?.replace(/\s+/g, " ").trim() ?? "(no Sync block)";
   const syncIdle = () => {
     const sync = app.model.sync;
-    return homeReady() && sync !== undefined && sync.round === undefined && !sync.pushing;
+    return homeReady() && sync !== undefined && sync.round === undefined && !sync.pushing && !syncAccountBusy(sync);
   };
 
   /** Presses Sync now until a round has ended with `done` true of where syncing stands, for the shell script outside to change the server meanwhile. */
@@ -531,7 +553,7 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     }
   }
 
-  async function syncScriptRun(port: number): Promise<void> {
+  async function syncScriptRun(port: number, code: string): Promise<void> {
     await waitFor("the Sync block", () => homeReady() && app.model.sync !== undefined);
     element("[data-sync]").scrollIntoView();
     log(`sync: ${syncText()}`);
@@ -541,15 +563,35 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     await snap("sync-not-set-up");
     fill("sync-server-url", `http://127.0.0.1:${port}`);
     fill("sync-user", SELFDRIVE_SYNC_USER);
-    fillQuiet("sync-password", selfdriveSyncPassword(port));
+    fillQuiet("sync-password", selfdriveSyncPassword(port, "first"));
+    fillQuiet("sync-setup-code", code);
     await click("sync-setup");
     await syncUntil("a finished round", (sync) => sync.last?.kind === "finished");
+    if (app.model.sync?.account?.kind !== "joined" || app.model.sync.account.joined !== "set-up") {
+      throw new Error(`setting up did not set the account up; Sync shows: ${syncText()}`);
+    }
     log(`sync: ${syncText()}`);
     await snap("sync-synced");
-    // The shell script now puts an event of a kind this version does not know on the server.
-    await syncUntil("the warning of events a newer version wrote", (sync) => sync.events_unknown > 0);
+    // The shell script now puts a record no device could have written on the server.
+    await syncUntil("the warning of records that could not be read", (sync) => sync.warnings.some((warning) => warning.kind === "records-unreadable"));
     log(`sync: ${syncText()}`);
-    await snap("sync-warning");
+    await snap("sync-records-unreadable");
+    // The shell script now changes the password from a device of its own.
+    await syncUntil("the request to enter the password again", (sync) => sync.password_needed);
+    log(`sync: ${syncText()}`);
+    await snap("sync-password-needed");
+    fillQuiet("sync-password", selfdriveSyncPassword(port, "changed"));
+    await click("sync-password-again");
+    await syncUntil("a finished round after signing in again", (sync) => !sync.password_needed && sync.last?.kind === "finished");
+    log(`sync: ${syncText()}`);
+    await snap("sync-signed-in-again");
+    element(".sync-password-change summary").click();
+    fillQuiet("sync-password-new", selfdriveSyncPassword(port, "page"));
+    fillQuiet("sync-password-repeat", selfdriveSyncPassword(port, "page"));
+    await click("sync-password-change");
+    await syncUntil("the password changed and a round after", (sync) => sync.account?.kind === "password-changed" && sync.last?.kind === "finished");
+    log(`sync: ${syncText()}`);
+    await snap("sync-password-changed");
     // The shell script now stops the server.
     await syncUntil("a failed round", (sync) => sync.last?.kind === "failed");
     log(`sync: ${syncText()}`);
@@ -794,7 +836,7 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
   let failed = false;
   try {
     const script = selfdriveScriptParse(scriptText);
-    log(`script ${scriptText}`);
+    log(`script ${selfdriveScriptLogged(scriptText)}`);
     await waitFor("the home screen", homeReady);
     await snap("home");
     if (script.name === "home") {
@@ -821,8 +863,8 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
       await deps.run("selfdrive_close", { failed: false });
       return;
     }
-    if (script.name === "sync" && script.port !== undefined) {
-      await syncScriptRun(script.port);
+    if (script.name === "sync" && script.port !== undefined && script.code !== undefined) {
+      await syncScriptRun(script.port, script.code);
       log(`done; closing the window with ${describe()}`);
       await deps.run("selfdrive_close", { failed: false });
       return;

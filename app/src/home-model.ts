@@ -28,6 +28,7 @@ import type {
   StatusOutlook,
   StatusSettings,
   SyncFileKind,
+  SyncPasswordChangeRequest,
   SyncSetupRequest,
   SyncState,
   SyncWarning,
@@ -1049,23 +1050,111 @@ function sentenceEnded(text: string): string {
   return /[.!?]$/.test(text) ? text : `${text}.`;
 }
 
-/** The setup form's fields. */
-export type SyncSetupFields = { readonly serverUrl: string; readonly user: string; readonly password: string };
+/** The setup form's fields; the setup code is given by the account's first device only. */
+export type SyncSetupFields = { readonly serverUrl: string; readonly user: string; readonly password: string; readonly setupCode: string };
 
-/** The request the setup form sends, and the fields as they stand once it is sent: the password cleared, so that it stays no longer than it must. */
+/** The request the setup form sends, and the fields as they stand once it is sent: the password and the code cleared, so that they stay no longer than they must. */
 export function syncSetupTake(fields: SyncSetupFields): { readonly request: SyncSetupRequest; readonly fields: SyncSetupFields } {
+  const setupCode = fields.setupCode.trim();
   return {
-    request: { server_url: fields.serverUrl.trim(), user: fields.user.trim(), password: fields.password },
-    fields: { ...fields, password: "" },
+    request: {
+      server_url: fields.serverUrl.trim(),
+      user: fields.user.trim(),
+      password: fields.password,
+      ...(setupCode === "" ? {} : { setup_code: setupCode }),
+    },
+    fields: { ...fields, password: "", setupCode: "" },
   };
 }
 
-/** While a round or a sending runs, Home reads where syncing stands this often, to follow it. */
+/** The request that gives the password again to the server and user sync is set up with (with the setup code, when the account was reset and this device sets it up again), and the fields cleared; undefined when sync is not set up. */
+export function syncPasswordAgainTake(
+  state: SyncState,
+  password: string,
+  setupCode: string,
+): { readonly request: SyncSetupRequest; readonly password: string; readonly setupCode: string } | undefined {
+  if (state.config.kind !== "set-up") {
+    return undefined;
+  }
+  const code = setupCode.trim();
+  return {
+    request: { server_url: state.config.server_url, user: state.config.user, password, ...(code === "" ? {} : { setup_code: code }) },
+    password: "",
+    setupCode: "",
+  };
+}
+
+/** The password-change form's fields: the new password, twice. */
+export type SyncPasswordChangeFields = { readonly password: string; readonly repeat: string };
+
+/** The request the password-change form sends and its fields cleared, or why it sends none. */
+export function syncPasswordChangeTake(
+  fields: SyncPasswordChangeFields,
+):
+  | { readonly ok: true; readonly request: SyncPasswordChangeRequest; readonly fields: SyncPasswordChangeFields }
+  | { readonly ok: false; readonly message: string } {
+  if (fields.password !== fields.repeat) {
+    return { ok: false, message: "The two passwords differ." };
+  }
+  return { ok: true, request: { new_password: fields.password }, fields: { password: "", repeat: "" } };
+}
+
+/** While a round, a sending or a step on the account runs, Home reads where syncing stands this often, to follow it. */
 export const HOME_SYNC_POLL_MS = 2_000;
 
-/** Whether Home follows a round or a sending under way. */
+/** Whether a join or a password change runs: their forms wait for it. */
+export function syncAccountBusy(state: SyncState): boolean {
+  return state.account?.kind === "joining" || state.account?.kind === "password-changing";
+}
+
+/** Whether Home follows something under way. */
 export function syncRunning(state: SyncState): boolean {
-  return state.round !== undefined || state.pushing;
+  return state.round !== undefined || state.pushing || syncAccountBusy(state);
+}
+
+/** A failure on the account, with its kind when it is a bug. */
+function syncAccountFailureText(what: string, message: string, bug: boolean): string {
+  return `${what}: ${sentenceEnded(message)}${bug ? " This is a bug." : ""}`;
+}
+
+/** Joining the account or changing its password, under way or how it ended, in a line; undefined when neither has run, and for one that succeeded once the server has stopped taking this device since. */
+export function syncAccountText(state: SyncState): string | undefined {
+  const account = state.account;
+  if (account === undefined || (state.password_needed && (account.kind === "joined" || account.kind === "password-changed"))) {
+    return undefined;
+  }
+  switch (account.kind) {
+    case "joining":
+      return "Signing in…";
+    case "joined":
+      switch (account.joined) {
+        case "set-up":
+          return "Set the account up, with this device as its first.";
+        case "signed-in":
+          return "Signed in.";
+        case "signed-in-code-refused":
+          return "The setup code was not taken (it was used already); signed in with the password.";
+        default:
+          return unreachable(account.joined);
+      }
+    case "join-failed":
+      return syncAccountFailureText("Could not sign in", account.message, account.bug);
+    case "password-changing":
+      return "Changing the password…";
+    case "password-changed":
+      return "Password changed. Give the new one to your other devices: each asks for it at its next sync.";
+    case "password-change-failed":
+      return syncAccountFailureText("The password was not changed", account.message, account.bug);
+    default:
+      return unreachable(account);
+  }
+}
+
+/** What Home says while the server no longer takes this device; undefined while it does. */
+export function syncPasswordNeededText(state: SyncState): string | undefined {
+  return state.password_needed
+    ? "Sync stopped: the password was changed, or the account set up again, on another device. Enter the password again."
+    : undefined;
 }
 
 function syncFileText(kind: SyncFileKind, name: string): string {
@@ -1166,6 +1255,10 @@ function syncWarningText(warning: SyncWarning, nowMs: number): string {
       return `Fetching media files stopped: ${warning.message}`;
     case "media-unserved":
       return `The media received cannot be shown until the app restarts: ${warning.message}`;
+    case "records-unreadable":
+      return `${warning.count} ${warning.count === 1 ? "record" : "records"} on the server could not be read (damaged, or not written by a device of this account), and ${warning.count === 1 ? "was" : "were"} passed over.`;
+    case "records-newer":
+      return `${warning.count} ${warning.count === 1 ? "record was" : "records were"} written by a newer version of Ezber and passed over; this device does not have what they hold.`;
     default:
       return unreachable(warning);
   }

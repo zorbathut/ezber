@@ -10,6 +10,7 @@ export function syncStateFixture(overrides: Partial<SyncState> = {}): SyncState 
     warnings: [],
     events_unknown: 0,
     generation: 0,
+    password_needed: false,
     ...overrides,
   };
 }

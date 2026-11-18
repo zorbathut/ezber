@@ -670,6 +670,11 @@ scheduler_event_id?: string, indicator_event_id?: string, };
 export type StatusUnsupported = { reason: string, cards: number, };
 
 /**
+ * A step on the account: joining it, or changing its password. `bug`: the failure is a bug, not something the user can act on.
+ */
+export type SyncAccount = { "kind": "joining" } | { "kind": "joined", joined: SyncJoined, } | { "kind": "join-failed", message: string, bug: boolean, } | { "kind": "password-changing" } | { "kind": "password-changed" } | { "kind": "password-change-failed", message: string, bug: boolean, };
+
+/**
  * The device's sync settings (`sync.json` beside the store).
  */
 export type SyncConfigState = { "kind": "none" } | { "kind": "set-up", server_url: string, user: string, unencrypted: boolean, } | { "kind": "unusable", message: string, };
@@ -690,6 +695,11 @@ export type SyncFileKind = "snapshot" | "manifest" | "media";
 export type SyncImportStopped = { event_id: string, file_kind: SyncFileKind, name: string, };
 
 /**
+ * How the device joined the account (`ezber_sync::account::AccountJoined`).
+ */
+export type SyncJoined = "set-up" | "signed-in" | "signed-in-code-refused";
+
+/**
  * How the last round ended. `finished`: the store holds every event the server held (its media may still be coming: `SyncState::round`); `interrupted`: a card went up while it took events in, which is normal, and the next round resumes; `failed`.
  */
 export type SyncLast = { "kind": "finished", time_ms: number, counts: SyncCounts, } | { "kind": "interrupted", time_ms: number, counts: SyncCounts, } | { "kind": "failed", time_ms: number, message: string, 
@@ -706,6 +716,11 @@ export type SyncMediaHere = { here: number, wanted: number, };
 export type SyncOff = "development-build" | "selfdrive-script" | "selfdrive-store-set-up";
 
 /**
+ * A new password for the account, as the user typed it (twice, compared on Home); checked as `ezber-cli sync-password` checks it (`ezber_sync::account::account_password_change`).
+ */
+export type SyncPasswordChangeRequest = { new_password: string, };
+
+/**
  * How far the round under way is: exchanging events, or fetching the media the cards reference once the events are in.
  */
 export type SyncRoundPhase = "exchanging" | "media";
@@ -720,7 +735,7 @@ export type SyncSetupRequest = { server_url: string, user: string, password: str
 setup_code?: string, };
 
 /**
- * Where this device's sync stands: its settings (never the password), what is under way, and what the last round did. Not part of `Status`, which can fail on a broken store while sync is the way to repair it.
+ * Where this device's sync stands: its settings (never the password, the setup code, `auth` or the account's key), what is under way, and what the last round did. Not part of `Status`, which can fail on a broken store while sync is the way to repair it.
  */
 export type SyncState = { config: SyncConfigState, 
 /**
@@ -756,7 +771,7 @@ push_failed?: SyncFailed,
  */
 media?: SyncMediaHere, 
 /**
- * What the last round that exchanged events noticed.
+ * What the last round that exchanged events noticed, and the records the rounds under these settings passed over.
  */
 warnings: Array<SyncWarning>, 
 /**
@@ -766,12 +781,20 @@ events_unknown: number,
 /**
  * Goes up each time a round has taken events in or ended, so that Home reads the status again when it changes.
  */
-generation: number, };
+generation: number, 
+/**
+ * Joining the account (setting sync up, or the password entered again) or changing its password: under way, or how the last one ended, since the app started.
+ */
+account?: SyncAccount, 
+/**
+ * The server refused this device's credentials, or its key is no longer the account's (the password was changed or the account set up again elsewhere): no round or sending starts until the password is entered again.
+ */
+password_needed: boolean, };
 
 /**
  * Something a round noticed that did not stop it. A file is named by its kind and its name (its SHA-256).
  */
-export type SyncWarning = { "kind": "clock-skew", local_ms: number, server_ms: number, } | { "kind": "file-too-large", file_kind: SyncFileKind, name: string, bytes: number, } | { "kind": "file-damaged", file_kind: SyncFileKind, name: string, detail: string, } | { "kind": "file-refused", file_kind: SyncFileKind, name: string, detail: string, } | { "kind": "file-lacking", file_kind: SyncFileKind, name: string, } | { "kind": "media-absent", count: number, } | { "kind": "media-damaged", count: number, } | { "kind": "media-failed", message: string, } | { "kind": "media-unserved", message: string, };
+export type SyncWarning = { "kind": "clock-skew", local_ms: number, server_ms: number, } | { "kind": "file-too-large", file_kind: SyncFileKind, name: string, bytes: number, } | { "kind": "file-damaged", file_kind: SyncFileKind, name: string, detail: string, } | { "kind": "file-refused", file_kind: SyncFileKind, name: string, detail: string, } | { "kind": "file-lacking", file_kind: SyncFileKind, name: string, } | { "kind": "media-absent", count: number, } | { "kind": "media-damaged", count: number, } | { "kind": "media-failed", message: string, } | { "kind": "media-unserved", message: string, } | { "kind": "records-unreadable", count: number, } | { "kind": "records-newer", count: number, };
 
 /** Every command, with the type of its `request` argument (null for one that takes none) and of its response. */
 export type Commands = {
@@ -795,6 +818,7 @@ export type Commands = {
   review_abandon: { request: ReviewAbandonRequest; response: ReviewAbandoned };
   review_correct: { request: ReviewCorrectRequest; response: EventWritten };
   sync_setup: { request: SyncSetupRequest; response: SyncState };
+  sync_password_change: { request: SyncPasswordChangeRequest; response: SyncState };
   selfdrive_snapshot: { request: SelfdriveSnapshotRequest; response: null };
   selfdrive_close: { request: SelfdriveCloseRequest; response: null };
 };
@@ -822,6 +846,7 @@ export const COMMAND_NAMES: readonly CommandName[] = [
   "review_abandon",
   "review_correct",
   "sync_setup",
+  "sync_password_change",
   "selfdrive_snapshot",
   "selfdrive_close",
 ];

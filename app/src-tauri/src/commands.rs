@@ -49,8 +49,9 @@ use ezber_core::settings::SettingsChange;
 use ezber_core::store::anki_import_prepare;
 
 use ezber_sync::SyncError;
-use ezber_sync::account::account_join;
-use ezber_sync::config::{sync_config_remove, sync_config_write};
+use ezber_sync::account::account_password_check;
+use ezber_sync::config::{sync_config_read, sync_server_url_check, sync_user_check};
+use zeroize::Zeroizing;
 
 use crate::app_state::{AppSession, AppState};
 use crate::dto::{
@@ -69,7 +70,7 @@ use crate::dto::{
     SchedulerAnomalyKind as AnomalyKind, SettingsSetRequest, Status, StatusCardLeft, StatusDeck,
     StatusMedia, StatusModel, StatusModelComparison, StatusModelFingerprint, StatusModelFit,
     StatusModelKept, StatusModelReplaced, StatusOutlook, StatusSettings, StatusUnsupported,
-    SyncSetupRequest, SyncState,
+    SyncPasswordChangeRequest, SyncSetupRequest, SyncState,
 };
 
 pub fn app_info(state: &AppState) -> Result<AppInfo, ErrorReport> {
@@ -1261,40 +1262,88 @@ pub fn sync_state(state: &AppState) -> Result<SyncState, ErrorReport> {
     Ok(state.sync().state())
 }
 
-/// Sets sync up with a server as `ezber-cli sync-setup` does (joining the account, `ezber_sync::account::account_join`), in place of any settings there were, and starts a round.
-pub fn sync_setup(state: &AppState, request: SyncSetupRequest) -> Result<SyncState, ErrorReport> {
-    let failed = |error: SyncError| match error {
+/// What setting sync up refuses: as the user's to fix when it is a setting (`sync-setup-invalid`, with `account_join`'s words), otherwise the failure it is.
+fn sync_setup_failed(error: SyncError) -> ErrorReport {
+    match error {
         SyncError::Config { detail } => {
             ErrorReport::app(ErrorKind::User, "sync-setup-invalid", detail)
         }
         error if error.is_bug() => ErrorReport::internal(error.to_string()),
         other => ErrorReport::app(ErrorKind::User, "sync-setup-failed", other.to_string()),
-    };
+    }
+}
+
+/// Sets sync up with a server as `ezber-cli sync-setup` does (joining the account, `ezber_sync::account::account_join`), in place of any settings there were, and starts a round. Settings no server could take are refused at once, with `account_join`'s words; the join itself runs on a thread of its own (`sync_run::SyncStarter::account_join_start`), which Home follows in `SyncState::account`.
+pub fn sync_setup(state: &AppState, request: SyncSetupRequest) -> Result<SyncState, ErrorReport> {
+    sync_withheld_refuse(state)?;
+    let password = Zeroizing::new(request.password);
     let setup_code = request
         .setup_code
-        .as_deref()
-        .map(str::trim)
-        .filter(|code| !code.is_empty());
-    let (config, _) = account_join(
-        &request.server_url,
-        &request.user,
-        &request.password,
-        setup_code,
-    )
-    .map_err(failed)?;
-    sync_config_write(state.paths(), &config).map_err(failed)?;
-    state.sync().settings_changed();
+        .map(Zeroizing::new)
+        .filter(|code| !code.trim().is_empty());
+    // In `account_join`'s order, so that the first thing wrong is the one said.
+    let server_url = sync_server_url_check(&request.server_url).map_err(sync_setup_failed)?;
+    sync_user_check(&request.user).map_err(sync_setup_failed)?;
+    if password.is_empty() {
+        return Err(sync_setup_failed(SyncError::Config {
+            detail: SYNC_PASSWORD_EMPTY.to_string(),
+        }));
+    }
+    if setup_code.is_some() {
+        account_password_check(&password).map_err(sync_setup_failed)?;
+    }
+    state
+        .sync()
+        .account_join_start(server_url, request.user, password, setup_code);
+    Ok(state.sync().state())
+}
+
+/// Refuses a step on the account in an app that does not sync: its store is often a copy of one set up to sync, whose settings would reach the real account (`SyncOff`).
+fn sync_withheld_refuse(state: &AppState) -> Result<(), ErrorReport> {
+    match state.sync().off() {
+        None => Ok(()),
+        Some(off) => Err(ErrorReport::app(
+            ErrorKind::User,
+            "sync-off",
+            format!("this app does not sync ({off:?}), so it does not reach the account either"),
+        )),
+    }
+}
+
+/// `account_join`'s words for an empty password, which it does not export; a test holds them to its.
+const SYNC_PASSWORD_EMPTY: &str = "the password is empty";
+
+/// Gives the account a new password, as `ezber-cli sync-password` does (`ezber_sync::account::account_password_change`), on a thread of its own (`sync_run::SyncStarter::password_change_start`). A password too short, sync not set up or withheld, or the server no longer taking this device, is refused at once.
+pub fn sync_password_change(
+    state: &AppState,
+    request: SyncPasswordChangeRequest,
+) -> Result<SyncState, ErrorReport> {
+    sync_withheld_refuse(state)?;
+    let password = Zeroizing::new(request.new_password);
+    account_password_check(&password).map_err(|error| {
+        ErrorReport::app(ErrorKind::User, "sync-password-invalid", error.to_string())
+    })?;
+    sync_config_read(state.paths())
+        .map_err(|error| ErrorReport::app(ErrorKind::User, "sync-not-set-up", error.to_string()))?;
+    // A device the server no longer takes may hold a key that is no longer the account's, which a password change would put back over the account's.
+    if state.sync().state().password_needed {
+        return Err(ErrorReport::app(
+            ErrorKind::User,
+            "sync-password-needed",
+            "the server no longer takes this device: enter the password again before changing it"
+                .to_string(),
+        ));
+    }
+    state.sync().password_change_start(password);
     Ok(state.sync().state())
 }
 
 /// Removes the sync settings; the store and every event in it stay, and so does what the server holds.
 pub fn sync_forget(state: &AppState) -> Result<SyncState, ErrorReport> {
-    // None to remove is a second press after the first removed them: an expected race.
-    if sync_config_remove(state.paths())
-        .map_err(|error| ErrorReport::internal(error.to_string()))?
-    {
-        state.sync().settings_changed();
-    }
+    state
+        .sync()
+        .settings_forget()
+        .map_err(|error| ErrorReport::internal(error.to_string()))?;
     Ok(state.sync().state())
 }
 
