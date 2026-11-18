@@ -12,7 +12,7 @@ use ezber_core::store_event::EventWire;
 use ezber_core::test_support::{
     AnkiFixture, FIXTURE_DECK_TURKISH, SESSION_START_MS, SessionScene, SyncDevice,
 };
-use ezber_server::{ServerPaths, token_add};
+use ezber_server::{ServerPaths, user_add};
 use ezber_sync::http::HttpRemote;
 use ezber_sync::{SyncRemote, SyncRound, sync_round};
 
@@ -55,14 +55,14 @@ impl Drop for Running {
     }
 }
 
-fn round(server: &Running, token: &str, device: &mut SyncDevice) -> SyncRound {
-    let mut remote = HttpRemote::new(&server.base, token).unwrap();
+fn round(server: &Running, password: &str, device: &mut SyncDevice) -> SyncRound {
+    let mut remote = HttpRemote::new(&server.base, "test-user", password).unwrap();
     sync_round(&mut remote, &mut device.session).unwrap()
 }
 
 /// The event ids the server holds.
-fn server_ids(server: &Running, token: &str) -> Vec<String> {
-    let mut remote = HttpRemote::new(&server.base, token).unwrap();
+fn server_ids(server: &Running, password: &str) -> Vec<String> {
+    let mut remote = HttpRemote::new(&server.base, "test-user", password).unwrap();
     let mut ids = Vec::new();
     loop {
         let page = remote.events_after(ids.len() as i64, 1000).unwrap();
@@ -103,7 +103,7 @@ fn dir_copy(from: &Path, to: &Path) {
     }
 }
 
-/// A scene, a first device that imported, handed over and loaded a model, and a token.
+/// A scene, a first device that imported, handed over and loaded a model, and the password.
 fn setup() -> (SessionScene, SyncDevice, String, std::path::PathBuf) {
     let scene = SessionScene::with_fixture(&AnkiFixture::review_deck_wide(20));
     let mut a = SyncDevice::open(&scene.scene.data, SESSION_START_MS, 7);
@@ -111,38 +111,39 @@ fn setup() -> (SessionScene, SyncDevice, String, std::path::PathBuf) {
     a.session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
     a.session.model_load_frozen(&scene.frozen).unwrap();
     let data = scene.scene.root.path().join("server");
-    let token = token_add(&ServerPaths::new(&data), "test-devices").unwrap();
-    (scene, a, token, data)
+    user_add(&ServerPaths::new(&data), "test-user", "test-password").unwrap();
+    let password = "test-password".to_string();
+    (scene, a, password, data)
 }
 
 #[test]
 fn a_server_started_again_loses_nothing_for_one_whole_exchange() {
-    let (scene, mut a, token, data) = setup();
+    let (scene, mut a, password, data) = setup();
     let mut b = SyncDevice::open(
         &scene.scene.root.path().join("b"),
         SESSION_START_MS + HOUR_MS,
         8,
     );
     let server = start(&data);
-    round(&server, &token, &mut a);
-    round(&server, &token, &mut b);
+    round(&server, &password, &mut a);
+    round(&server, &password, &mut b);
     review(&mut a.session);
-    round(&server, &token, &mut a);
+    round(&server, &password, &mut a);
     drop(server);
     let server = start(&data);
     review(&mut b.session);
     // Under the new mailbox id each device sends everything it holds, and takes everything in.
     for device in [&mut b, &mut a] {
         let held = device.session.store().events().unwrap().len();
-        assert_eq!(round(&server, &token, device).pushed.sent, held);
+        assert_eq!(round(&server, &password, device).pushed.sent, held);
     }
     for _ in 0..2 {
-        round(&server, &token, &mut a);
-        round(&server, &token, &mut b);
+        round(&server, &password, &mut a);
+        round(&server, &password, &mut b);
     }
     let (ia, ib) = (ids(&mut a), ids(&mut b));
     assert_eq!(ia, ib);
-    let held = server_ids(&server, &token);
+    let held = server_ids(&server, &password);
     assert_eq!(
         held.len(),
         held.iter().collect::<BTreeSet<_>>().len(),
@@ -153,7 +154,7 @@ fn a_server_started_again_loses_nothing_for_one_whole_exchange() {
 
 #[test]
 fn a_server_restored_from_an_older_copy_and_started_again_loses_nothing() {
-    let (scene, mut a, token, data) = setup();
+    let (scene, mut a, password, data) = setup();
     let device = |name: &str, hours: i64, seed: u64| {
         SyncDevice::open(
             &scene.scene.root.path().join(name),
@@ -164,9 +165,9 @@ fn a_server_restored_from_an_older_copy_and_started_again_loses_nothing() {
     let (mut b, mut c) = (device("b", 1, 8), device("c", 2, 9));
     let server = start(&data);
     for device in [&mut a, &mut b, &mut c] {
-        round(&server, &token, device);
+        round(&server, &password, device);
     }
-    round(&server, &token, &mut a);
+    round(&server, &password, &mut a);
     // A copy of the data, taken with the server stopped.
     drop(server);
     let backup = scene.scene.root.path().join("server-backup");
@@ -176,18 +177,18 @@ fn a_server_restored_from_an_older_copy_and_started_again_loses_nothing() {
     for _ in 0..3 {
         review(&mut a.session);
     }
-    round(&server, &token, &mut a);
-    round(&server, &token, &mut b);
+    round(&server, &password, &mut a);
+    round(&server, &password, &mut b);
     drop(server);
     // Restored: stop, restore, start.
     std::fs::remove_dir_all(&data).unwrap();
     dir_copy(&backup, &data);
     let server = start(&data);
     review(&mut c.session);
-    round(&server, &token, &mut c);
+    round(&server, &password, &mut c);
     for _ in 0..3 {
         for device in [&mut a, &mut b, &mut c] {
-            round(&server, &token, device);
+            round(&server, &password, device);
         }
     }
     let all: BTreeSet<String> = [&mut a, &mut b, &mut c].into_iter().flat_map(ids).collect();
@@ -195,7 +196,7 @@ fn a_server_restored_from_an_older_copy_and_started_again_loses_nothing() {
         assert_eq!(ids(device), all, "every device holds every event");
     }
     assert_eq!(
-        server_ids(&server, &token)
+        server_ids(&server, &password)
             .into_iter()
             .collect::<BTreeSet<_>>(),
         all,
@@ -207,7 +208,7 @@ fn a_server_restored_from_an_older_copy_and_started_again_loses_nothing() {
 #[test]
 #[ignore]
 fn measure_the_exchange_after_a_start_at_20000_events() {
-    let (scene, mut a, token, data) = setup();
+    let (scene, mut a, password, data) = setup();
     let payload = format!("{{\"test\":\"{}\"}}", "x".repeat(600));
     let crafted: Vec<(i64, EventWire)> = (1..=20_000)
         .map(|number| {
@@ -237,7 +238,7 @@ fn measure_the_exchange_after_a_start_at_20000_events() {
     let server = start(&data);
     let timed = |device: &mut SyncDevice, label: &str| {
         let started = std::time::Instant::now();
-        let outcome = round(&server, &token, device);
+        let outcome = round(&server, &password, device);
         let received: usize = outcome
             .merged
             .iter()
@@ -256,7 +257,7 @@ fn measure_the_exchange_after_a_start_at_20000_events() {
     let started = std::time::Instant::now();
     let timed_again = |device: &mut SyncDevice, label: &str| {
         let round_started = std::time::Instant::now();
-        let outcome = round(&server, &token, device);
+        let outcome = round(&server, &password, device);
         eprintln!(
             "{label}: {:.2} s, sent {}",
             round_started.elapsed().as_secs_f64(),

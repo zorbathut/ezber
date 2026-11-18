@@ -1,4 +1,4 @@
-//! A device's sync settings: `sync.json` in the store's directory, the server's URL and the device's token. Not part of the store's history: never in the event log, never in `backups/`, readable by its owner only.
+//! A device's sync settings: `sync.json` in the store's directory, the server's URL and the user's name and password. Not part of the store's history: never in the event log, never in `backups/`, readable by its owner only.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -7,44 +7,55 @@ use ezber_core::store::StorePaths;
 use serde::{Deserialize, Serialize};
 
 use crate::http::server_url_check;
+use crate::protocol::{protocol_password_from_file, protocol_user_name_valid};
 use crate::remote::SyncError;
 
 /// The settings file's name in the store's directory.
 pub const SYNC_CONFIG_FILE: &str = "sync.json";
 
 /// A persisted format: fields by name; a key nothing reads is refused, so that a misspelt one is not quietly ignored.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SyncConfig {
     /// As `http::server_url_check` gives it.
     pub server_url: String,
-    /// As `token_canonical` gives it.
-    pub token: String,
+    /// A user name (`protocol_user_name_valid`).
+    pub user: String,
+    pub password: String,
 }
 
-/// A token as given (as `ezber-server token add` printed it, dashes and a line break included, or typed in capitals), as it is kept and sent: its letters and digits, lowercased. None when that leaves nothing that could be a token.
-pub fn token_canonical(text: &str) -> Option<String> {
-    let token: String = text
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != '-')
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
-    let base32 = token
-        .bytes()
-        .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b));
-    (!token.is_empty() && base32).then_some(token)
+// Never shows the password, so that a debug print or a log cannot leak it.
+impl std::fmt::Debug for SyncConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SyncConfig")
+            .field("server_url", &self.server_url)
+            .field("user", &self.user)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SyncConfig {
-    /// Settings from what the user gave, checked: the URL by `http::server_url_check`, the token by `token_canonical`.
-    pub fn new(server_url: &str, token_text: &str) -> Result<SyncConfig, SyncError> {
+    /// Settings from what the user gave, checked: the URL by `http::server_url_check`, the name by `protocol_user_name_valid`, the password as a password file holds it (`protocol_password_from_file`).
+    pub fn new(server_url: &str, user: &str, password_text: &str) -> Result<SyncConfig, SyncError> {
         let server_url = server_url_check(server_url)
             .map_err(|detail| SyncError::Config { detail })?
             .base;
-        let token = token_canonical(token_text).ok_or_else(|| SyncError::Config {
-            detail: "the token file holds no token: give the file holding what `ezber-server token add` printed".to_string(),
-        })?;
-        Ok(SyncConfig { server_url, token })
+        if !protocol_user_name_valid(user) {
+            return Err(SyncError::Config {
+                detail: format!(
+                    "{user:?} is not a user name: 1 to 32 lowercase letters, digits, - and _"
+                ),
+            });
+        }
+        let password =
+            protocol_password_from_file(password_text).ok_or_else(|| SyncError::Config {
+                detail: "the password file is empty".to_string(),
+            })?;
+        Ok(SyncConfig {
+            server_url,
+            user: user.to_string(),
+            password,
+        })
     }
 }
 
@@ -75,8 +86,10 @@ pub fn sync_config_read(paths: &StorePaths) -> Result<SyncConfig, SyncError> {
         detail: format!("{} is unusable: {error}", path.display()),
     })?;
     // Checked again as it is read: the file may have been edited by hand.
-    SyncConfig::new(&config.server_url, &config.token).map_err(|error| SyncError::Config {
-        detail: format!("{}: {error}", path.display()),
+    SyncConfig::new(&config.server_url, &config.user, &config.password).map_err(|error| {
+        SyncError::Config {
+            detail: format!("{}: {error}", path.display()),
+        }
     })
 }
 

@@ -182,14 +182,16 @@ enum Command {
         #[arg(long)]
         guessed: bool,
     },
-    /// Set up sync with a server: its URL (https://, or http:// to this machine) and the file holding this device's token, as `ezber-server token add` printed it. Creates the store if the directory is new or empty, for a device joining with nothing yet.
+    /// Set up sync with a server: its URL (https://; http:// is taken with a warning, unless to this machine), the user name, and a file holding the password (never the command line). Creates the store if the directory is new or empty, for a device joining with nothing yet.
     SyncSetup {
         #[command(flatten)]
         data: DataDir,
         #[arg(long)]
         server: String,
         #[arg(long)]
-        token_file: PathBuf,
+        user: String,
+        #[arg(long)]
+        password_file: PathBuf,
     },
     /// Sync once with the server set up: send this store's events and the files they need, take in the server's, and fetch the media the cards reference.
     Sync {
@@ -528,15 +530,20 @@ fn import_run(data: &DataDir, collection: &Path) -> Result<(), Failure> {
     stdout_write(&out)
 }
 
-fn sync_setup_run(data: &DataDir, server: &str, token_file: &Path) -> Result<(), Failure> {
-    let token = std::fs::read_to_string(token_file).map_err(|error| {
+fn sync_setup_run(
+    data: &DataDir,
+    server: &str,
+    user: &str,
+    password_file: &Path,
+) -> Result<(), Failure> {
+    let password = std::fs::read_to_string(password_file).map_err(|error| {
         Failure::User(format!(
-            "reading the token file {}: {error}",
-            token_file.display()
+            "reading the password file {}: {error}",
+            password_file.display()
         ))
     })?;
     // Checked before the store is created, so a mistyped URL leaves nothing behind.
-    let config = SyncConfig::new(server, &token)?;
+    let config = SyncConfig::new(server, user, &password)?;
     let store = store_open(data, StoreOpenMode::CreateIfMissing)?;
     sync_config_write(store.paths(), &config)?;
     let mut out = format!(
@@ -555,7 +562,7 @@ const UNENCRYPTED_TEXT: &str = "warning: this connection is not encrypted: the p
 fn sync_run(data: &DataDir) -> Result<(), Failure> {
     let mut session = session_open(data, StoreOpenMode::Existing)?;
     let config = sync_config_read(session.store().paths())?;
-    let mut remote = HttpRemote::new(&config.server_url, &config.token)?;
+    let mut remote = HttpRemote::new(&config.server_url, &config.user, &config.password)?;
     let round = sync_round(&mut remote, &mut session).map_err(sync_failure)?;
     stdout_write(&sync_text(&round))?;
     match round.end {
@@ -3019,8 +3026,9 @@ fn run(command: &Command) -> Result<(), Failure> {
         Command::SyncSetup {
             data,
             server,
-            token_file,
-        } => sync_setup_run(data, server, token_file),
+            user,
+            password_file,
+        } => sync_setup_run(data, server, user, password_file),
         Command::Sync { data } => sync_run(data),
     }
 }

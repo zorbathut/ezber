@@ -1,28 +1,32 @@
-//! The Ezber sync server: for one user's devices, a mailbox that numbers events as they arrive and gives them back in that order, and a store of the files the events name, by kind and name. It relays and keeps; it never interprets an event's payload. The protocol is `ezber_sync::protocol`.
+//! The Ezber sync server: for each user, a mailbox that numbers the events their devices send as they arrive and gives them back in that order, and a store of the files the events name, by kind and name. It relays and keeps; it never interprets an event's payload. The protocol is `ezber_sync::protocol`.
 //!
-//! One data directory is one user:
+//! The data directory:
 //!
-//! - `server.db` — SQLite: `meta` (the format version), `event` (every event received, numbered in arrival order) and `token` (the SHA-256 of each device's token, by label; never the token itself). Persisted format.
-//! - `files/<kind>/<name>` — the files, each checked against its name before it is put there.
-//! - `tmp/` — files being received, each renamed into `files/` once checked; leftovers are removed when the server starts.
+//! - `server.db` — SQLite: `meta` (the format version) and `user` (each user's name, password hash and credential version; see `user`). Persisted format.
+//! - `users/<name>/mailbox.db` — the user's events, numbered in arrival order (`MAILBOX_SCHEMA`). Persisted format.
+//! - `users/<name>/files/<kind>/<name>` — the user's files, each checked against its name before it is put there.
+//! - `tmp/` — files being received, each renamed into place once checked; leftovers are removed when the server starts.
 //! - `lock` — held by the server serving the directory, so that a second one refuses to start.
 //!
-//! The directory is made its owner's alone (mode 700).
+//! The directory is made its owner's alone (mode 700). A user reaches only their own mailbox and files: every path is built from the name their credentials were checked for.
 //!
-//! Every request carries a token (`Authorization: Bearer <token>`), looked up by its hash in `server.db` on every request, so a token added or revoked by another process takes effect at once.
+//! Every request carries a user's name and password (HTTP Basic), checked as `user` describes, so a user added, removed or given a new password by another process takes effect at once. It speaks plain HTTP, for a proxy in front to put HTTPS around.
 //!
-//! The mailbox's id is drawn anew each time the server starts and kept nowhere. A device keeps its place in the mailbox by the id, so after every start each device sends every event it holds and takes in every event the server holds, passing over what it has: one whole exchange per start. That is what makes a restore safe: a server started on an older copy of its data has given numbers that devices have already seen to no event yet, and under a new id none of them counts. The data must never be replaced under a running server. The server logs neither the token, nor payloads, nor file contents.
+//! Each user's mailbox id is drawn anew each time the server starts and kept nowhere. A device keeps its place in the mailbox by the id, so after every start each device sends every event it holds and takes in every event the server holds, passing over what it has: one whole exchange per start. That is what makes a restore safe: a server started on an older copy of its data has given numbers that devices have already seen to no event yet, and under a new id none of them counts. The data must never be replaced under a running server. The server logs neither credentials, nor payloads, nor file contents.
 
+mod user;
+
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::rejection::{PathRejection, QueryRejection};
-use axum::extract::{DefaultBodyLimit, Path as UrlPath, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Extension, Path as UrlPath, Query, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -34,20 +38,23 @@ use ezber_sync::protocol::{
     ProtocolAppended, ProtocolError, ProtocolEvent, ProtocolInfo,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
-/// Where `serve` listens unless told otherwise: this machine only, for a reverse proxy in front to reach.
+use serde::Deserialize;
+pub use user::{LoginLimits, ServerStats, user_add, user_names, user_password, user_remove};
+
+/// Where `serve` listens unless told otherwise: this machine only, for a proxy in front to reach.
 pub const SERVER_LISTEN_DEFAULT: &str = "127.0.0.1:8470";
 
 /// The format of `server.db` this program writes and reads.
 const SERVER_FORMAT_VERSION: i64 = 1;
 
-/// Part of the persisted format. `event.number` is the mailbox's number for the event: AUTOINCREMENT, so a number is never given twice, and events are never deleted, so the numbers run without a gap.
-const SERVER_SCHEMA: &str = "
-CREATE TABLE meta (key TEXT PRIMARY KEY NOT NULL, value ANY NOT NULL) STRICT;
-CREATE TABLE token (label TEXT PRIMARY KEY NOT NULL, sha256 TEXT NOT NULL UNIQUE, created_ms INTEGER NOT NULL) STRICT;
-CREATE TABLE event (
+/// Part of `server.db`'s persisted format, with `user::USER_SCHEMA`.
+const SERVER_SCHEMA: &str =
+    "CREATE TABLE meta (key TEXT PRIMARY KEY NOT NULL, value ANY NOT NULL) STRICT;";
+
+/// Part of a mailbox's persisted format. `event.number` is the mailbox's number for the event: AUTOINCREMENT, so a number is never given twice, and events are never deleted, so the numbers run without a gap.
+const MAILBOX_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS event (
     number INTEGER PRIMARY KEY AUTOINCREMENT,
     event_id TEXT NOT NULL UNIQUE,
     device_id TEXT NOT NULL,
@@ -61,13 +68,11 @@ CREATE TABLE event (
 ) STRICT;
 ";
 
-/// How long a request waits for `server.db` while another process (a token added or revoked) writes to it.
+/// How long a request waits for a database while another process (a user added, say) writes to it.
 const SERVER_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Every file the server writes to `tmp/` is named with this, so that clearing it at start removes only its own.
 const SERVER_TMP_PREFIX: &str = "ezber-server-tmp-";
-
-const TOKEN_ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
 
 /// How a command fails. `User` is a mistake or condition the operator can act on; the rest are bugs or failures of the machine.
 #[derive(Debug, thiserror::Error)]
@@ -93,7 +98,7 @@ fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> ServerError {
 pub struct ServerPaths {
     pub dir: PathBuf,
     pub db: PathBuf,
-    pub files: PathBuf,
+    pub users: PathBuf,
     pub tmp: PathBuf,
 }
 
@@ -102,29 +107,49 @@ impl ServerPaths {
         ServerPaths {
             dir: dir.to_path_buf(),
             db: dir.join("server.db"),
-            files: dir.join("files"),
+            users: dir.join("users"),
             tmp: dir.join("tmp"),
         }
     }
 
+    /// Where the user `name`'s data lives; the name must be valid (`protocol_user_name_valid`).
+    pub fn user(&self, name: &str) -> UserPaths {
+        let dir = self.users.join(name);
+        UserPaths {
+            db: dir.join("mailbox.db"),
+            files: dir.join("files"),
+            dir,
+        }
+    }
+}
+
+/// Where one user's data lives.
+#[derive(Clone, Debug)]
+pub struct UserPaths {
+    pub dir: PathBuf,
+    pub db: PathBuf,
+    pub files: PathBuf,
+}
+
+impl UserPaths {
     fn file(&self, kind: FileKind, name: &str) -> PathBuf {
         self.files.join(kind.word()).join(name)
     }
 }
 
-fn random_bytes() -> [u8; 16] {
+pub(crate) fn random_bytes() -> [u8; 16] {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).expect("the operating system's random source failed");
     bytes
 }
 
-fn time_now_ms() -> i64 {
+pub(crate) fn time_now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as i64)
 }
 
-/// Creates the data directory if it is missing, and makes it its owner's alone (mode 700), tightening one that is not: everything in it (the events, the token hashes, the files) is private, and a directory closed to others keeps every file in it so whatever mode the file was made with.
+/// Creates the data directory if it is missing, and makes it its owner's alone (mode 700), tightening one that is not: everything in it (the events, the password hashes, the files) is private, and a directory closed to others keeps every file in it so whatever mode the file was made with.
 fn dir_private(dir: &Path) -> Result<(), ServerError> {
     std::fs::create_dir_all(dir).map_err(io_error(dir))?;
     #[cfg(unix)]
@@ -168,6 +193,7 @@ pub fn server_open(paths: &ServerPaths) -> Result<Connection, ServerError> {
     )?;
     if has_meta == 0 {
         transaction.execute_batch(SERVER_SCHEMA)?;
+        transaction.execute_batch(user::USER_SCHEMA)?;
         transaction.execute(
             "INSERT INTO meta (key, value) VALUES ('format_version', ?1)",
             [SERVER_FORMAT_VERSION],
@@ -188,80 +214,12 @@ pub fn server_open(paths: &ServerPaths) -> Result<Connection, ServerError> {
     Ok(connection)
 }
 
-/// The token as hashed: the letters and digits of what was given, lowercased, so that a token typed with the dashes it was printed with, or without them, is the same token.
-fn token_canonical(token: &str) -> String {
-    token
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .map(|c| c.to_ascii_lowercase())
-        .collect()
-}
-
-fn token_sha256(token: &str) -> String {
-    hex::encode(Sha256::digest(token_canonical(token).as_bytes()))
-}
-
-/// 128 random bits as 26 characters of lowercase base32, in groups of four for reading out.
-fn token_new() -> String {
-    let bytes = random_bytes();
-    let mut text = String::new();
-    let (mut buffer, mut bits) = (0u32, 0);
-    for byte in bytes {
-        buffer = (buffer << 8) | u32::from(byte);
-        bits += 8;
-        while bits >= 5 {
-            bits -= 5;
-            text.push(TOKEN_ALPHABET[((buffer >> bits) & 31) as usize] as char);
-        }
-    }
-    if bits > 0 {
-        text.push(TOKEN_ALPHABET[((buffer << (5 - bits)) & 31) as usize] as char);
-    }
-    text.as_bytes()
-        .chunks(4)
-        .map(|group| std::str::from_utf8(group).expect("base32 is ASCII"))
-        .collect::<Vec<_>>()
-        .join("-")
-}
-
-/// Adds a token for a device, under `label`; returns the token, which is shown this once and stored only as its hash.
-pub fn token_add(paths: &ServerPaths, label: &str) -> Result<String, ServerError> {
-    if label.trim().is_empty() {
-        return Err(ServerError::User("a token needs a label".to_string()));
-    }
-    let connection = server_open(paths)?;
-    let token = token_new();
-    let added = connection.execute(
-        "INSERT INTO token (label, sha256, created_ms) VALUES (?1, ?2, ?3) ON CONFLICT (label) DO NOTHING",
-        params![label, token_sha256(&token), time_now_ms()],
-    )?;
-    if added == 0 {
-        return Err(ServerError::User(format!(
-            "there is a token labelled {label:?} already; revoke it first, or choose another label"
-        )));
-    }
-    Ok(token)
-}
-
-/// Revokes the token labelled `label`; the next request with it is refused.
-pub fn token_revoke(paths: &ServerPaths, label: &str) -> Result<(), ServerError> {
-    let connection = server_open(paths)?;
-    if connection.execute("DELETE FROM token WHERE label = ?1", [label])? == 0 {
-        return Err(ServerError::User(format!(
-            "there is no token labelled {label:?}"
-        )));
-    }
-    Ok(())
-}
-
-/// The labels of the tokens, sorted.
-pub fn token_labels(paths: &ServerPaths) -> Result<Vec<String>, ServerError> {
-    let connection = server_open(paths)?;
-    let mut statement = connection.prepare("SELECT label FROM token ORDER BY label")?;
-    let labels = statement
-        .query_map([], |row| row.get(0))?
-        .collect::<rusqlite::Result<Vec<String>>>()?;
-    Ok(labels)
+/// Opens `server.db` for a request: it exists, since the server opened it at start.
+pub(crate) fn server_db(paths: &ServerPaths) -> Result<Connection, ServerError> {
+    let connection =
+        Connection::open_with_flags(&paths.db, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    connection.busy_timeout(SERVER_BUSY_TIMEOUT)?;
+    Ok(connection)
 }
 
 /// Removes the files a server left in `tmp/` (named with `SERVER_TMP_PREFIX`); anything else there is left alone.
@@ -342,18 +300,38 @@ async fn blocking<T: Send + 'static>(
         .map_err(Failure::internal)?
 }
 
-fn db_open(paths: &ServerPaths) -> Result<Connection, Failure> {
-    let connection = Connection::open(&paths.db)?;
+/// Opens a user's mailbox, creating it if it is missing.
+fn mailbox_open(mailbox: &UserPaths) -> Result<Connection, Failure> {
+    std::fs::create_dir_all(&mailbox.dir).map_err(Failure::internal)?;
+    let connection = Connection::open(&mailbox.db)?;
     connection.busy_timeout(SERVER_BUSY_TIMEOUT)?;
+    connection.execute_batch(MAILBOX_SCHEMA)?;
     Ok(connection)
 }
 
-/// What every request sees: the data directory, and the mailbox id drawn when the server started.
+/// What every request sees: the data directory, each user's mailbox id for this start, and the credentials checked so far.
 struct ServerState {
     paths: ServerPaths,
-    mailbox_id: String,
+    mailbox_ids: Mutex<HashMap<String, String>>,
     body_timeout: Duration,
+    logins: user::Logins,
 }
+
+impl ServerState {
+    /// The user's mailbox id for this start of the server, drawn at its first use.
+    fn mailbox_id(&self, user: &str) -> String {
+        self.mailbox_ids
+            .lock()
+            .expect("never poisoned")
+            .entry(user.to_string())
+            .or_insert_with(|| hex::encode(random_bytes()))
+            .clone()
+    }
+}
+
+/// The user a request's credentials were checked for (`auth`).
+#[derive(Clone, Debug)]
+struct UserName(String);
 
 // The handlers mostly need the paths; this lets them use the state as the paths.
 impl std::ops::Deref for ServerState {
@@ -366,39 +344,35 @@ impl std::ops::Deref for ServerState {
 
 type Shared = Arc<ServerState>;
 
-/// Lets a request through only with a token the server knows.
-async fn auth(State(paths): State<Shared>, request: Request, next: Next) -> Response {
-    let token = request
+/// Lets a request through only with a user's name and password, naming the user for the handler. Every refusal reads alike, whether the name is unknown, the password wrong or the user's attempts are being slowed.
+async fn auth(State(state): State<Shared>, mut request: Request, next: Next) -> Response {
+    let header = request
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .map(token_sha256);
-    let Some(sha256) = token else {
-        return Failure::new(StatusCode::UNAUTHORIZED, "unauthorized").into_response();
-    };
-    let known = blocking(move || {
-        Ok(db_open(&paths)?
-            .query_row(
-                "SELECT 1 FROM token WHERE sha256 = ?1",
-                [sha256],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some())
-    })
-    .await;
-    match known {
-        Ok(true) => next.run(request).await,
-        Ok(false) => Failure::new(StatusCode::UNAUTHORIZED, "unauthorized").into_response(),
-        Err(failure) => failure.into_response(),
+        .map(str::to_string);
+    match state.logins.check(&state.paths, header.as_deref()).await {
+        Ok(Some(name)) => {
+            request.extensions_mut().insert(UserName(name));
+            next.run(request).await
+        }
+        Ok(None) => (
+            [(header::WWW_AUTHENTICATE, "Basic realm=\"ezber\"")],
+            Failure::new(StatusCode::UNAUTHORIZED, "unauthorized"),
+        )
+            .into_response(),
+        Err(error) => Failure::internal(error).into_response(),
     }
 }
 
-async fn info(State(paths): State<Shared>) -> Result<Json<ProtocolInfo>, Failure> {
+async fn info(
+    State(paths): State<Shared>,
+    Extension(UserName(user)): Extension<UserName>,
+) -> Result<Json<ProtocolInfo>, Failure> {
+    let mailbox_id = paths.mailbox_id(&user);
+    let mailbox = paths.user(&user);
     blocking(move || {
-        let connection = db_open(&paths)?;
-        let mailbox_id = paths.mailbox_id.clone();
+        let connection = mailbox_open(&mailbox)?;
         let through: i64 =
             connection.query_row("SELECT coalesce(max(number), 0) FROM event", [], |row| {
                 row.get(0)
@@ -440,8 +414,10 @@ const EVENT_COLUMNS: &str = "number, event_id, device_id, format_version, time_m
 
 async fn events_get(
     State(paths): State<Shared>,
+    Extension(UserName(user)): Extension<UserName>,
     query: Result<Query<EventsQuery>, QueryRejection>,
 ) -> Result<Json<Vec<ProtocolEvent>>, Failure> {
+    let mailbox = paths.user(&user);
     let Query(query) =
         query.map_err(|rejection| Failure::new(StatusCode::BAD_REQUEST, rejection.body_text()))?;
     let limit = query
@@ -449,7 +425,7 @@ async fn events_get(
         .unwrap_or(PROTOCOL_EVENTS_LIMIT_MAX)
         .min(PROTOCOL_EVENTS_LIMIT_MAX);
     blocking(move || {
-        let connection = db_open(&paths)?;
+        let connection = mailbox_open(&mailbox)?;
         let mut statement = connection.prepare(&format!(
             "SELECT {EVENT_COLUMNS} FROM event WHERE number > ?1 ORDER BY number LIMIT ?2"
         ))?;
@@ -494,8 +470,10 @@ async fn body_read(
 /// Appends the events not held, in the order given; one held alike is passed over, and one held with other content, or with a payload no store can hold, refuses the whole batch. One transaction, so a refusal appends nothing and gives no number away.
 async fn events_post(
     State(paths): State<Shared>,
+    Extension(UserName(user)): Extension<UserName>,
     body: Body,
 ) -> Result<Json<ProtocolAppended>, Failure> {
+    let mailbox = paths.user(&user);
     let bytes = body_read(&paths, body, PROTOCOL_EVENTS_BODY_MAX).await?;
     let events: Vec<EventWire> = serde_json::from_slice(&bytes).map_err(|error| {
         Failure::new(
@@ -504,7 +482,7 @@ async fn events_post(
         )
     })?;
     blocking(move || {
-        let mut connection = db_open(&paths)?;
+        let mut connection = mailbox_open(&mailbox)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut appended = 0;
         for event in &events {
@@ -570,12 +548,14 @@ fn path_refused(rejection: PathRejection) -> Failure {
 
 async fn files_list(
     State(paths): State<Shared>,
+    Extension(UserName(user)): Extension<UserName>,
     word: Result<UrlPath<String>, PathRejection>,
 ) -> Result<Json<Vec<String>>, Failure> {
+    let mailbox = paths.user(&user);
     let UrlPath(word) = word.map_err(path_refused)?;
     let kind = kind_parse(&word)?;
     blocking(move || {
-        let dir = paths.files.join(kind.word());
+        let dir = mailbox.files.join(kind.word());
         let mut names = Vec::new();
         let entries = match std::fs::read_dir(&dir) {
             Ok(entries) => entries,
@@ -603,11 +583,12 @@ async fn files_list(
 /// A file's size, from its metadata only.
 async fn file_head(
     State(paths): State<Shared>,
+    Extension(UserName(user)): Extension<UserName>,
     path: Result<UrlPath<(String, String)>, PathRejection>,
 ) -> Result<Response, Failure> {
     let UrlPath((word, name)) = path.map_err(path_refused)?;
     let (kind, name) = file_parse(&word, &name)?;
-    let path = paths.file(kind, &name);
+    let path = paths.user(&user).file(kind, &name);
     match tokio::fs::metadata(&path).await {
         Ok(metadata) => Ok((
             [
@@ -626,11 +607,12 @@ async fn file_head(
 
 async fn file_get(
     State(paths): State<Shared>,
+    Extension(UserName(user)): Extension<UserName>,
     path: Result<UrlPath<(String, String)>, PathRejection>,
 ) -> Result<Response, Failure> {
     let UrlPath((word, name)) = path.map_err(path_refused)?;
     let (kind, name) = file_parse(&word, &name)?;
-    let path = paths.file(kind, &name);
+    let path = paths.user(&user).file(kind, &name);
     match tokio::fs::read(&path).await {
         Ok(bytes) => {
             Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
@@ -645,12 +627,13 @@ async fn file_get(
 /// Stores a file once it checks out against its name; one held already is left as it is.
 async fn file_put(
     State(paths): State<Shared>,
+    Extension(UserName(user)): Extension<UserName>,
     path: Result<UrlPath<(String, String)>, PathRejection>,
     body: Body,
 ) -> Result<StatusCode, Failure> {
     let UrlPath((word, name)) = path.map_err(path_refused)?;
     let (kind, name) = file_parse(&word, &name)?;
-    let target = paths.file(kind, &name);
+    let target = paths.user(&user).file(kind, &name);
     if tokio::fs::try_exists(&target)
         .await
         .map_err(Failure::internal)?
@@ -685,12 +668,13 @@ async fn file_put(
     .await
 }
 
-/// The server's routes, every one behind the token check.
-fn router(paths: ServerPaths, mailbox_id: String, limits: ServerLimits) -> Router {
+/// The server's routes, every one behind the check of the user's credentials.
+fn router(paths: ServerPaths, limits: ServerLimits, stats: Arc<ServerStats>) -> Router {
     let shared: Shared = Arc::new(ServerState {
         paths,
-        mailbox_id,
+        mailbox_ids: Mutex::new(HashMap::new()),
         body_timeout: limits.body_timeout,
+        logins: user::Logins::new(limits.login, stats),
     });
     Router::new()
         .route("/v1/info", get(info))
@@ -724,6 +708,7 @@ pub struct ServerLimits {
     pub body_timeout: Duration,
     /// How long a connection may last in all, whatever it is doing: the end for one whose client reads an answer too slowly.
     pub connection_timeout: Duration,
+    pub login: LoginLimits,
 }
 
 impl ServerLimits {
@@ -735,6 +720,7 @@ impl ServerLimits {
         // The largest file at a slow phone connection's pace, as the client allows. **[guess]**
         body_timeout: Duration::from_secs(30 * 60),
         connection_timeout: Duration::from_secs(60 * 60),
+        login: LoginLimits::DEFAULT,
     };
 }
 
@@ -782,6 +768,7 @@ pub fn serve(
     paths: ServerPaths,
     listen: &str,
     limits: ServerLimits,
+    stats: Arc<ServerStats>,
     bound: impl FnOnce(SocketAddr),
 ) -> Result<(), ServerError> {
     server_open(&paths)?;
@@ -797,9 +784,8 @@ pub fn serve(
             .await
             .map_err(|source| ServerError::User(format!("cannot listen on {listen}: {source}")))?;
         bound(listener.local_addr().map_err(io_error(&paths.dir))?);
-        // A new mailbox id for every start (see the module's comment).
-        let mailbox_id = hex::encode(random_bytes());
-        connections_serve(listener, router(paths, mailbox_id, limits), limits).await;
+        // Each user's mailbox id is new at every start (see the module's comment): `ServerState::mailbox_id`.
+        connections_serve(listener, router(paths, limits, stats), limits).await;
         Ok(())
     })
 }

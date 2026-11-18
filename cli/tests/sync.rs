@@ -1,6 +1,6 @@
 //! Two stores syncing through a real server on a loopback port, driven through `ezber-cli` as a user would: they end holding the same events in the same order, the files with them.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use ezber_core::event_ledger::events_fold_order;
@@ -9,7 +9,7 @@ use ezber_core::store_file::{FileKind, file_read, files_held};
 use ezber_core::test_support::{
     AnkiFixture, FIXTURE_DECK_TURKISH, Scene, sha256_hex, store_open_mode,
 };
-use ezber_server::{ServerPaths, serve, token_add};
+use ezber_server::{ServerPaths, serve, user_add};
 
 const CLI: &str = env!("CARGO_BIN_EXE_ezber-cli");
 
@@ -39,6 +39,7 @@ fn server_start(dir: &Path) -> String {
             paths,
             "127.0.0.1:0",
             ezber_server::ServerLimits::DEFAULT,
+            std::sync::Arc::new(ezber_server::ServerStats::default()),
             move |address| sender.send(address).unwrap(),
         )
         .unwrap();
@@ -60,14 +61,15 @@ fn two_stores_sync_through_the_server_and_end_alike() {
     let root = tempfile::tempdir().unwrap();
     let server_dir = root.path().join("server");
     let base = server_start(&server_dir);
-    // Tokens in files exactly as the server printed them.
-    let token_file = |label: &str| -> PathBuf {
-        let token = token_add(&ServerPaths::new(&server_dir), label).unwrap();
-        let path = root.path().join(format!("{label}.token"));
-        std::fs::write(&path, format!("{token}\n")).unwrap();
-        path
-    };
-    let (desktop_token, phone_token) = (token_file("desktop"), token_file("phone"));
+    // One user for both devices; the password in a file as an editor leaves it.
+    user_add(
+        &ServerPaths::new(&server_dir),
+        "owner",
+        "test-password with spaces",
+    )
+    .unwrap();
+    let password_file = root.path().join("owner.password");
+    std::fs::write(&password_file, "test-password with spaces\n").unwrap();
     // A collection whose cards reference a media file larger than the HTTP libraries' default limits.
     let scene = Scene::with_fixture(&AnkiFixture::review_deck().media_referenced());
     scene.media_files_put();
@@ -91,8 +93,10 @@ fn two_stores_sync_through_the_server_and_end_alike() {
         text(&a),
         "--server",
         &base,
-        "--token-file",
-        text(&desktop_token),
+        "--user",
+        "owner",
+        "--password-file",
+        text(&password_file),
     ])
     .unwrap();
     let first = cli(&["sync", "--data-dir", text(&a)]).unwrap();
@@ -105,13 +109,15 @@ fn two_stores_sync_through_the_server_and_end_alike() {
         text(&b),
         "--server",
         &format!("{base}/"),
-        "--token-file",
-        text(&phone_token),
+        "--user",
+        "owner",
+        "--password-file",
+        text(&password_file),
     ])
     .unwrap();
     // A file the cards reference gone from the server (a server restored without it, say): the phone goes without it, and says so.
     let paper = sha256_hex(b"paper");
-    std::fs::remove_file(server_dir.join("files/media").join(&paper)).unwrap();
+    std::fs::remove_file(server_dir.join("users/owner/files/media").join(&paper)).unwrap();
     let joined = cli(&["sync", "--data-dir", text(&b)]).unwrap();
     assert!(
         joined.contains("media: 2 of 3 media files here (2 fetched now)")
@@ -175,11 +181,12 @@ fn two_stores_sync_through_the_server_and_end_alike() {
         "{settings}"
     );
     assert_eq!(file_read(&pb, FileKind::Media, &paper).unwrap(), b"paper");
-    // A token revoked: refused, and said so.
-    ezber_server::token_revoke(&ServerPaths::new(&server_dir), "phone").unwrap();
+    // A new password set on the server (a device lost, say): the old one is refused, and said so.
+    ezber_server::user_password(&ServerPaths::new(&server_dir), "owner", "test-password-new")
+        .unwrap();
     let refused = cli(&["sync", "--data-dir", text(&b)]).unwrap_err();
     assert!(
-        refused.contains("does not accept this device's token"),
+        refused.contains("did not accept the user name and password"),
         "{refused}"
     );
 }
@@ -187,8 +194,8 @@ fn two_stores_sync_through_the_server_and_end_alike() {
 #[test]
 fn plain_http_to_another_machine_is_taken_with_a_warning() {
     let root = tempfile::tempdir().unwrap();
-    let token = root.path().join("token");
-    std::fs::write(&token, "abcd-efgh\n").unwrap();
+    let password = root.path().join("password");
+    std::fs::write(&password, "test-password\n").unwrap();
     let data = root.path().join("data");
     // 192.0.2.1 is reserved for documentation; nothing here connects to it.
     let set_up = cli(&[
@@ -197,8 +204,10 @@ fn plain_http_to_another_machine_is_taken_with_a_warning() {
         text(&data),
         "--server",
         "http://192.0.2.1:8470",
-        "--token-file",
-        text(&token),
+        "--user",
+        "owner",
+        "--password-file",
+        text(&password),
     ])
     .unwrap();
     assert!(set_up.contains("not encrypted"), "{set_up}");
@@ -213,8 +222,10 @@ fn plain_http_to_another_machine_is_taken_with_a_warning() {
             text(&data),
             "--server",
             server,
-            "--token-file",
-            text(&token),
+            "--user",
+            "owner",
+            "--password-file",
+            text(&password),
         ])
         .unwrap();
         assert!(!set_up.contains("not encrypted"), "{set_up}");

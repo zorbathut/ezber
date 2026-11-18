@@ -6,6 +6,7 @@ description = "Sync between Ezber stores through a server: one round over a smal
 publish = false
 
 [dependencies]
+base64 = "0.23.1"
 ezber-core = { version = "0.1.0", path = "../core" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

@@ -3,9 +3,7 @@
 use ezber_core::store::StorePaths;
 use ezber_core::test_support::store_open;
 use ezber_sync::SyncError;
-use ezber_sync::config::{
-    SyncConfig, sync_config_path, sync_config_read, sync_config_write, token_canonical,
-};
+use ezber_sync::config::{SyncConfig, sync_config_path, sync_config_read, sync_config_write};
 
 #[test]
 fn settings_are_written_beside_the_store_for_its_owner_only_and_read_back() {
@@ -14,11 +12,20 @@ fn settings_are_written_beside_the_store_for_its_owner_only_and_read_back() {
     let paths = StorePaths::new(&data);
     let config = SyncConfig::new(
         "https://sync.example.org/",
-        "abcd-efgh-ijkl-mnop-qrst-uvwx-yz\n",
+        "phone",
+        " test password: with spaces \n",
     )
     .unwrap();
     assert_eq!(config.server_url, "https://sync.example.org");
-    assert_eq!(config.token, "abcdefghijklmnopqrstuvwxyz");
+    assert_eq!(config.user, "phone");
+    assert_eq!(
+        config.password, " test password: with spaces ",
+        "only the line break at the end goes"
+    );
+    assert!(
+        !format!("{config:?}").contains("test password"),
+        "never in a debug print"
+    );
     assert!(
         matches!(
             sync_config_write(&paths, &config),
@@ -41,18 +48,20 @@ fn settings_are_written_beside_the_store_for_its_owner_only_and_read_back() {
     }
     let log = std::fs::read(&paths.log).unwrap();
     assert!(
-        !log.windows(config.token.len())
-            .any(|window| window == config.token.as_bytes())
+        !log.windows(config.password.len())
+            .any(|window| window == config.password.as_bytes())
     );
     assert!(
         std::fs::read_dir(&paths.tmp).unwrap().next().is_none(),
         "nothing left in tmp"
     );
-    // Edited by hand: a key nothing reads, or a URL no server has, is refused when read.
+    // Edited by hand: a key nothing reads, a URL no server has, a name no user has, or no password, is refused when read.
     for text in [
-        r#"{"server_url": "https://sync.example.org", "token": "abcd", "tokne": "abcd"}"#,
-        r#"{"server_url": "ftp://sync.example.org", "token": "abcd"}"#,
-        r#"{"server_url": "https://sync.example.org", "token": "not a token!"}"#,
+        r#"{"server_url": "https://sync.example.org", "user": "phone", "password": "x", "pasword": "x"}"#,
+        r#"{"server_url": "ftp://sync.example.org", "user": "phone", "password": "x"}"#,
+        r#"{"server_url": "https://sync.example.org", "user": "Phone", "password": "x"}"#,
+        r#"{"server_url": "https://sync.example.org", "user": "phone", "password": ""}"#,
+        r#"{"server_url": "https://sync.example.org", "user": "phone"}"#,
     ] {
         std::fs::write(sync_config_path(&paths), text).unwrap();
         assert!(
@@ -68,9 +77,20 @@ fn settings_are_written_beside_the_store_for_its_owner_only_and_read_back() {
 }
 
 #[test]
-fn a_token_is_its_letters_and_digits_however_it_was_typed() {
-    assert_eq!(token_canonical(" ABCD-efgh\n").as_deref(), Some("abcdefgh"));
-    for text in ["", " - \n", "abc1", "abc!"] {
-        assert_eq!(token_canonical(text), None, "{text:?}");
+fn a_user_name_and_a_password_are_checked_when_given() {
+    for (user, password) in [
+        ("", "x"),
+        ("a:b", "x"),
+        ("Phone", "x"),
+        ("phone", ""),
+        ("phone", "\n"),
+    ] {
+        assert!(
+            matches!(
+                SyncConfig::new("https://sync.example.org", user, password),
+                Err(SyncError::Config { .. })
+            ),
+            "{user:?} {password:?}"
+        );
     }
 }

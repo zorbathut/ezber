@@ -1,4 +1,4 @@
-//! The server binary on a loopback port: every endpoint behind a token, kinds and names checked before any path is built, bodies limited, files checked against their names, events numbered in arrival order without a gap and given back exactly as sent.
+//! The server binary on a loopback port: every endpoint behind a user's name and password, kinds and names checked before any path is built, bodies limited, files checked against their names, events numbered in arrival order without a gap and given back exactly as sent.
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -73,10 +73,22 @@ impl Server {
         self.dir.path().join("data")
     }
 
-    fn token_add(&self, label: &str) -> String {
-        let output = command(&self.data(), &["token", "add", label]);
+    /// Adds the user `name` with the password `password_of(name)`; the `Authorization` header for them.
+    fn user_add(&self, name: &str) -> String {
+        let file = self.dir.path().join(format!("{name}.password"));
+        std::fs::write(&file, format!("{}\n", password_of(name))).unwrap();
+        let output = command(
+            &self.data(),
+            &[
+                "user",
+                "add",
+                name,
+                "--password-file",
+                file.to_str().unwrap(),
+            ],
+        );
         assert!(output.status.success(), "{output:?}");
-        String::from_utf8(output.stdout).unwrap().trim().to_string()
+        basic(name, &password_of(name))
     }
 
     /// Sends a request; its status and body.
@@ -84,13 +96,13 @@ impl Server {
         &self,
         method: &str,
         path: &str,
-        token: Option<&str>,
+        auth: Option<&str>,
         body: Option<&[u8]>,
     ) -> (u16, Vec<u8>) {
         let url = format!("{}{path}", self.base);
         let request = ureq::http::Request::builder().method(method).uri(&url);
-        let request = match token {
-            Some(token) => request.header("Authorization", format!("Bearer {token}")),
+        let request = match auth {
+            Some(auth) => request.header("Authorization", auth),
             None => request,
         };
         let mut response = match body {
@@ -108,14 +120,10 @@ impl Server {
         (status, bytes)
     }
 
-    fn json(&self, method: &str, path: &str, token: &str, body: Option<&Value>) -> (u16, Value) {
+    fn json(&self, method: &str, path: &str, auth: &str, body: Option<&Value>) -> (u16, Value) {
         let text = body.map(|body| body.to_string());
-        let (status, bytes) = self.request(
-            method,
-            path,
-            Some(token),
-            text.as_deref().map(str::as_bytes),
-        );
+        let (status, bytes) =
+            self.request(method, path, Some(auth), text.as_deref().map(str::as_bytes));
         let value = if bytes.is_empty() {
             Value::Null
         } else {
@@ -153,6 +161,20 @@ impl Drop for Server {
     }
 }
 
+/// The test password of the user `name`.
+fn password_of(name: &str) -> String {
+    format!("test-password for {name} with spaces: and a colon")
+}
+
+/// An HTTP Basic `Authorization` header.
+fn basic(name: &str, password: &str) -> String {
+    use base64::Engine;
+    format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(format!("{name}:{password}"))
+    )
+}
+
 fn event(id: &str, number: i64, payload: &str) -> Value {
     json!({
         "event_id": id,
@@ -184,14 +206,15 @@ fn routes(name: &str) -> Vec<(&'static str, String, Option<Vec<u8>>)> {
 }
 
 #[test]
-fn every_endpoint_refuses_a_request_without_a_token_it_knows() {
+fn every_endpoint_refuses_a_request_without_credentials_it_knows() {
     let mut server = Server::start();
-    let token = server.token_add("phone");
-    let other = server.token_add("desktop");
+    let phone = server.user_add("phone");
+    let other = server.user_add("desktop");
     let name = sha256_hex(b"x");
-    let unauthorized = |server: &Server, token: Option<&str>, label: &str| {
+    // Every refusal reads alike: an unknown user's as a wrong password's.
+    let unauthorized = |server: &Server, header: Option<&str>, label: &str| {
         for (method, path, body) in routes(&name) {
-            let (status, bytes) = server.request(method, &path, token, body.as_deref());
+            let (status, bytes) = server.request(method, &path, header, body.as_deref());
             assert_eq!(status, 401, "{label}: {method} {path}");
             if method != "HEAD" {
                 assert_eq!(
@@ -202,49 +225,92 @@ fn every_endpoint_refuses_a_request_without_a_token_it_knows() {
             }
         }
     };
-    unauthorized(&server, None, "no token");
-    unauthorized(&server, Some("not-a-token"), "unknown token");
-    unauthorized(&server, Some(""), "empty token");
-    // As printed, or without its dashes, or in capitals: the same token.
-    for given in [token.clone(), token.replace('-', ""), token.to_uppercase()] {
-        let (status, _) = server.request("GET", "/v1/info", Some(&given), None);
-        assert_eq!(status, 200, "{given}");
-    }
+    unauthorized(&server, None, "no credentials");
+    unauthorized(&server, Some("Bearer phone"), "not Basic");
+    unauthorized(&server, Some("Basic !!!"), "not base64");
+    // Guessed at under another name: enough failures lock a user's credentials for a while.
+    server.user_add("guessed");
+    unauthorized(&server, Some(&basic("guessed", "wrong")), "wrong password");
+    unauthorized(&server, Some(&basic("nobody", "wrong")), "unknown user");
+    unauthorized(
+        &server,
+        Some(&basic("Phone", &password_of("phone"))),
+        "a name in capitals is another name",
+    );
     for (method, path, body) in routes(&name) {
-        let (status, _) = server.request(method, &path, Some(&token), body.as_deref());
+        let (status, _) = server.request(method, &path, Some(&phone), body.as_deref());
         assert!(status != 401, "{method} {path}: {status}");
     }
-    // Revoked by another process while the server runs: refused at once; another device's token still works.
-    let output = command(&server.data(), &["token", "revoke", "phone"]);
+    // A new password, set by another process while the server runs: the old is refused at once, the new works.
+    let file = server.dir.path().join("new.password");
+    std::fs::write(&file, "test-new-password\n").unwrap();
+    let output = command(
+        &server.data(),
+        &[
+            "user",
+            "password",
+            "phone",
+            "--password-file",
+            file.to_str().unwrap(),
+        ],
+    );
     assert!(output.status.success(), "{output:?}");
-    unauthorized(&server, Some(&token), "revoked token");
+    let renewed = basic("phone", "test-new-password");
+    assert_eq!(
+        server.request("GET", "/v1/info", Some(&renewed), None).0,
+        200
+    );
+    unauthorized(&server, Some(&phone), "old password");
+    assert_eq!(
+        server.request("GET", "/v1/info", Some(&renewed), None).0,
+        200,
+        "a device with the new password is not locked out by one still trying the old"
+    );
+    // Removed: refused at once; another user still works.
+    let output = command(&server.data(), &["user", "remove", "phone"]);
+    assert!(output.status.success(), "{output:?}");
+    unauthorized(&server, Some(&renewed), "removed user");
     assert_eq!(server.request("GET", "/v1/info", Some(&other), None).0, 200);
     let printed = server.printed();
-    assert!(
-        !printed.contains(&token) && !printed.contains(&token.replace('-', "")),
-        "{printed}"
-    );
+    for secret in [
+        password_of("phone"),
+        "test-new-password".to_string(),
+        phone.clone(),
+    ] {
+        assert!(!printed.contains(&secret), "{printed}");
+    }
 }
 
 #[test]
-fn a_token_is_kept_only_as_its_hash() {
+fn a_password_is_kept_only_as_its_slow_hash() {
     let server = Server::start();
-    let token = server.token_add("phone");
-    let canonical = token.replace('-', "");
-    assert_eq!(canonical.len(), 26, "{token}");
+    let phone = server.user_add("phone");
+    assert_eq!(server.request("GET", "/v1/info", Some(&phone), None).0, 200);
     assert!(
-        canonical
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
+        !command(
+            &server.data(),
+            &["user", "add", "phone", "--password-file", "/dev/null"]
+        )
+        .status
+        .success(),
+        "one user a name"
     );
-    assert_ne!(server.token_add("desktop"), token, "each token its own");
-    assert!(
-        !command(&server.data(), &["token", "add", "phone"])
-            .status
-            .success(),
-        "one token a label"
-    );
-    assert_eq!(server.request("GET", "/v1/info", Some(&token), None).0, 200);
+    for bad in ["Phone", "a b", "a:b", "", &"x".repeat(33), "../x"] {
+        let file = server.dir.path().join("bad.password");
+        std::fs::write(&file, "test-password\n").unwrap();
+        let output = command(
+            &server.data(),
+            &[
+                "user",
+                "add",
+                bad,
+                "--password-file",
+                file.to_str().unwrap(),
+            ],
+        );
+        assert!(!output.status.success(), "{bad:?}");
+    }
+    let encoded = phone.strip_prefix("Basic ").unwrap().to_string();
     let mut files = vec![server.data()];
     while let Some(path) = files.pop() {
         if path.is_dir() {
@@ -256,22 +322,93 @@ fn a_token_is_kept_only_as_its_hash() {
             continue;
         }
         let bytes = std::fs::read(&path).unwrap();
-        for text in [&token, &canonical] {
+        for text in [
+            password_of("phone"),
+            encoded.clone(),
+            "test-password".to_string(),
+        ] {
             assert!(
                 !bytes
                     .windows(text.len())
                     .any(|window| window == text.as_bytes()),
-                "{} holds the token",
+                "{} holds the password",
                 path.display()
             );
         }
     }
+    let db = rusqlite::Connection::open(server.data().join("server.db")).unwrap();
+    let phc: String = db
+        .query_row(
+            "SELECT password_phc FROM user WHERE name = 'phone'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(phc.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"), "{phc}");
+}
+
+#[test]
+fn each_user_has_a_mailbox_and_files_of_their_own() {
+    let server = Server::start();
+    let (one, two) = (server.user_add("one"), server.user_add("two"));
+    server.json(
+        "POST",
+        "/v1/events",
+        &one,
+        Some(&json!([event("test-a", 1, "{}")])),
+    );
+    let name = sha256_hex(b"one's file");
+    assert_eq!(
+        server
+            .request(
+                "PUT",
+                &format!("/v1/files/media/{name}"),
+                Some(&one),
+                Some(b"one's file")
+            )
+            .0,
+        201
+    );
+    assert_eq!(server.json("GET", "/v1/info", &two, None).1["through"], 0);
+    assert_eq!(
+        server.json("GET", "/v1/events?after=0", &two, None).1,
+        json!([])
+    );
+    assert_eq!(
+        server.json("GET", "/v1/files/media", &two, None).1,
+        json!([])
+    );
+    assert_eq!(
+        server
+            .request("GET", &format!("/v1/files/media/{name}"), Some(&two), None)
+            .0,
+        404
+    );
+    // The same event id in another's mailbox, with other content: theirs to hold.
+    let (status, _) = server.json(
+        "POST",
+        "/v1/events",
+        &two,
+        Some(&json!([event("test-a", 1, "{\"other\":1}")])),
+    );
+    assert_eq!(status, 200);
+    let (_, one_info) = server.json("GET", "/v1/info", &one, None);
+    let (_, two_info) = server.json("GET", "/v1/info", &two, None);
+    assert_eq!(
+        (one_info["through"].clone(), two_info["through"].clone()),
+        (json!(1), json!(1))
+    );
+    assert_ne!(one_info["mailbox_id"], two_info["mailbox_id"]);
+    assert_eq!(
+        server.json("GET", "/v1/files/media", &one, None).1,
+        json!([name])
+    );
 }
 
 #[test]
 fn kinds_and_names_are_checked_before_any_path_is_built() {
     let server = Server::start();
-    let token = server.token_add("phone");
+    let auth = server.user_add("phone");
     let valid = sha256_hex(b"x");
     let cases = [
         format!("/v1/files/snapshots/{valid}"),
@@ -292,7 +429,7 @@ fn kinds_and_names_are_checked_before_any_path_is_built() {
             let (status, bytes) = server.request(
                 method,
                 path,
-                Some(&token),
+                Some(&auth),
                 (method == "PUT").then_some(&b"x"[..]),
             );
             assert!(
@@ -337,7 +474,7 @@ fn tree(dir: &Path) -> Vec<String> {
 #[test]
 fn files_are_taken_only_when_they_are_what_their_names_name_and_given_back_as_taken() {
     let server = Server::start();
-    let token = server.token_add("phone");
+    let auth = server.user_add("phone");
     let scene = Scene::with_media();
     let mut store = store_open(&scene.data);
     let imported = store.anki_import(&scene.collection).unwrap();
@@ -350,39 +487,39 @@ fn files_are_taken_only_when_they_are_what_their_names_name_and_given_back_as_ta
     for (kind, name) in &files {
         let bytes = file_read(&paths, *kind, name).unwrap();
         let path = format!("/v1/files/{}/{name}", kind.word());
-        assert_eq!(server.request("GET", &path, Some(&token), None).0, 404);
-        assert_eq!(server.request("HEAD", &path, Some(&token), None).0, 404);
+        assert_eq!(server.request("GET", &path, Some(&auth), None).0, 404);
+        assert_eq!(server.request("HEAD", &path, Some(&auth), None).0, 404);
         let mut corrupt = bytes.clone();
         let middle = corrupt.len() / 2;
         corrupt[middle] ^= 1;
         for refused in [corrupt, bytes[..bytes.len() / 2].to_vec(), Vec::new()] {
             assert_eq!(
-                server.request("PUT", &path, Some(&token), Some(&refused)).0,
+                server.request("PUT", &path, Some(&auth), Some(&refused)).0,
                 422,
                 "{kind:?}"
             );
         }
         assert_eq!(
-            server.request("PUT", &path, Some(&token), Some(&bytes)).0,
+            server.request("PUT", &path, Some(&auth), Some(&bytes)).0,
             201
         );
         assert_eq!(
-            server.request("PUT", &path, Some(&token), Some(&bytes)).0,
+            server.request("PUT", &path, Some(&auth), Some(&bytes)).0,
             204,
             "held: left as it is"
         );
         assert_eq!(
-            server.request("PUT", &path, Some(&token), Some(b"other")).0,
+            server.request("PUT", &path, Some(&auth), Some(b"other")).0,
             204
         );
         assert_eq!(
-            server.request("GET", &path, Some(&token), None),
+            server.request("GET", &path, Some(&auth), None),
             (200, bytes.clone())
         );
-        let (status, body) = server.request("HEAD", &path, Some(&token), None);
+        let (status, body) = server.request("HEAD", &path, Some(&auth), None);
         assert_eq!((status, body.len()), (200, 0));
         let (status, listed) =
-            server.json("GET", &format!("/v1/files/{}", kind.word()), &token, None);
+            server.json("GET", &format!("/v1/files/{}", kind.word()), &auth, None);
         assert_eq!((status, listed), (200, json!([name])));
     }
     assert!(
@@ -394,11 +531,11 @@ fn files_are_taken_only_when_they_are_what_their_names_name_and_given_back_as_ta
 #[test]
 fn bodies_larger_than_their_limits_are_refused() {
     let server = Server::start();
-    let token = server.token_add("phone");
+    let auth = server.user_add("phone");
     let events = vec![b' '; ezber_sync::protocol::PROTOCOL_EVENTS_BODY_MAX + 1];
     assert_eq!(
         server
-            .request("POST", "/v1/events", Some(&token), Some(&events))
+            .request("POST", "/v1/events", Some(&auth), Some(&events))
             .0,
         413
     );
@@ -409,15 +546,15 @@ fn bodies_larger_than_their_limits_are_refused() {
             .request(
                 "PUT",
                 &format!("/v1/files/manifest/{name}"),
-                Some(&token),
+                Some(&auth),
                 Some(&manifest)
             )
             .0,
         413
     );
-    assert_eq!(server.json("GET", "/v1/info", &token, None).1["through"], 0);
+    assert_eq!(server.json("GET", "/v1/info", &auth, None).1["through"], 0);
     assert_eq!(
-        server.json("GET", "/v1/files/manifest", &token, None).1,
+        server.json("GET", "/v1/files/manifest", &auth, None).1,
         json!([])
     );
 }
@@ -425,12 +562,12 @@ fn bodies_larger_than_their_limits_are_refused() {
 #[test]
 fn events_come_back_numbered_in_arrival_order_with_their_payload_text_exactly_as_sent() {
     let mut server = Server::start();
-    let token = server.token_add("phone");
+    let auth = server.user_add("phone");
     let odd = "{ \"grade\" :3,\n\t\"grade\":4 , \"note\":\"test-marker \\u00e9\\ud83d\\ude00 \\\"q\\\" \\/ \\ud800\" ,\"n\":1.50e3}";
     let first = vec![event("test-a", 1, "{}"), event("test-b", 2, odd)];
-    let (status, appended) = server.json("POST", "/v1/events", &token, Some(&json!(first)));
+    let (status, appended) = server.json("POST", "/v1/events", &auth, Some(&json!(first)));
     assert_eq!((status, appended), (200, json!({"appended": 2})));
-    let (_, got) = server.json("GET", "/v1/events?after=0", &token, None);
+    let (_, got) = server.json("GET", "/v1/events?after=0", &auth, None);
     assert_eq!(
         got,
         json!([{"mailbox_number": 1, "event": first[0]}, {"mailbox_number": 2, "event": first[1]}])
@@ -441,7 +578,7 @@ fn events_come_back_numbered_in_arrival_order_with_their_payload_text_exactly_as
         "byte for byte"
     );
     // Sent again: passed over.
-    let (status, appended) = server.json("POST", "/v1/events", &token, Some(&json!(first)));
+    let (status, appended) = server.json("POST", "/v1/events", &auth, Some(&json!(first)));
     assert_eq!((status, appended), (200, json!({"appended": 0})));
     // One new and one held with other content: refused whole, naming the event, no number given away.
     let mut altered = first[1].clone();
@@ -449,21 +586,21 @@ fn events_come_back_numbered_in_arrival_order_with_their_payload_text_exactly_as
     let (status, refused) = server.json(
         "POST",
         "/v1/events",
-        &token,
+        &auth,
         Some(&json!([event("test-c", 3, "{}"), altered])),
     );
     assert_eq!(status, 409);
     assert_eq!(refused["event_id"], "test-b");
-    assert_eq!(server.json("GET", "/v1/info", &token, None).1["through"], 2);
+    assert_eq!(server.json("GET", "/v1/info", &auth, None).1["through"], 2);
     // The same event twice in one batch, and a new one: numbered on from 3.
     let later = vec![
         event("test-c", 3, "{}"),
         event("test-c", 3, "{}"),
         event("test-d", 4, "{}"),
     ];
-    let (_, appended) = server.json("POST", "/v1/events", &token, Some(&json!(later)));
+    let (_, appended) = server.json("POST", "/v1/events", &auth, Some(&json!(later)));
     assert_eq!(appended, json!({"appended": 2}));
-    let (_, got) = server.json("GET", "/v1/events?after=1&limit=2", &token, None);
+    let (_, got) = server.json("GET", "/v1/events?after=1&limit=2", &auth, None);
     let numbers: Vec<i64> = got
         .as_array()
         .unwrap()
@@ -471,16 +608,16 @@ fn events_come_back_numbered_in_arrival_order_with_their_payload_text_exactly_as
         .map(|item| item["mailbox_number"].as_i64().unwrap())
         .collect();
     assert_eq!(numbers, [2, 3]);
-    let (_, got) = server.json("GET", "/v1/events?after=3", &token, None);
+    let (_, got) = server.json("GET", "/v1/events?after=3", &auth, None);
     assert_eq!(got[0]["event"]["event_id"], "test-d");
     assert_eq!(got[0]["mailbox_number"], 4);
-    assert_eq!(server.json("GET", "/v1/info", &token, None).1["through"], 4);
+    assert_eq!(server.json("GET", "/v1/info", &auth, None).1["through"], 4);
     // A payload no store can hold: refused whole, naming the event, nothing appended.
     for payload in ["[]", "\"text\"", "not json", ""] {
         let (status, refused) = server.json(
             "POST",
             "/v1/events",
-            &token,
+            &auth,
             Some(&json!([
                 event("test-e", 5, "{}"),
                 event("test-bad", 6, payload)
@@ -489,16 +626,16 @@ fn events_come_back_numbered_in_arrival_order_with_their_payload_text_exactly_as
         assert_eq!(status, 400, "{payload:?}");
         assert_eq!(refused["event_id"], "test-bad");
     }
-    assert_eq!(server.json("GET", "/v1/info", &token, None).1["through"], 4);
+    assert_eq!(server.json("GET", "/v1/info", &auth, None).1["through"], 4);
     // Whitespace around the payload is the writer's text, and kept.
     let padded = " \n {\"a\": 1}\t ";
     server.json(
         "POST",
         "/v1/events",
-        &token,
+        &auth,
         Some(&json!([event("test-padded", 5, padded)])),
     );
-    let (_, got) = server.json("GET", "/v1/events?after=4", &token, None);
+    let (_, got) = server.json("GET", "/v1/events?after=4", &auth, None);
     assert_eq!(got[0]["event"]["payload"].as_str().unwrap(), padded);
     // Not a list of events.
     assert_eq!(
@@ -506,7 +643,7 @@ fn events_come_back_numbered_in_arrival_order_with_their_payload_text_exactly_as
             .request(
                 "POST",
                 "/v1/events",
-                Some(&token),
+                Some(&auth),
                 Some(b"[{\"event_id\": 1}]")
             )
             .0,
@@ -519,8 +656,8 @@ fn events_come_back_numbered_in_arrival_order_with_their_payload_text_exactly_as
 #[test]
 fn the_server_tells_its_time() {
     let server = Server::start();
-    let token = server.token_add("phone");
-    let (_, info) = server.json("GET", "/v1/info", &token, None);
+    let auth = server.user_add("phone");
+    let (_, info) = server.json("GET", "/v1/info", &auth, None);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -532,7 +669,7 @@ fn the_server_tells_its_time() {
 #[test]
 fn the_data_directory_is_private_and_served_by_one_server_at_a_time() {
     let server = Server::start();
-    server.token_add("phone");
+    server.user_add("phone");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -540,7 +677,7 @@ fn the_data_directory_is_private_and_served_by_one_server_at_a_time() {
         assert_eq!(mode(&server.data()), 0o700);
         // One made open to others is closed again.
         std::fs::set_permissions(server.data(), std::fs::Permissions::from_mode(0o755)).unwrap();
-        server.token_add("desktop");
+        server.user_add("desktop");
         assert_eq!(mode(&server.data()), 0o700);
     }
     let second = Command::new(BINARY)
@@ -561,7 +698,7 @@ fn the_data_directory_is_private_and_served_by_one_server_at_a_time() {
 #[test]
 fn every_failure_carries_the_protocol_s_error_body() {
     let server = Server::start();
-    let token = server.token_add("phone");
+    let auth = server.user_add("phone");
     for (method, path, status) in [
         ("GET", "/v1/nothing", 404),
         ("GET", "/", 404),
@@ -571,7 +708,7 @@ fn every_failure_carries_the_protocol_s_error_body() {
         ("GET", "/v1/events?unknown=1", 400),
         ("GET", "/v1/files/media/%FF", 400),
     ] {
-        let (got, bytes) = server.request(method, path, Some(&token), None);
+        let (got, bytes) = server.request(method, path, Some(&auth), None);
         assert_eq!(got, status, "{method} {path}");
         let body: Value = serde_json::from_slice(&bytes)
             .unwrap_or_else(|_| panic!("{method} {path}: {}", String::from_utf8_lossy(&bytes)));
@@ -582,19 +719,19 @@ fn every_failure_carries_the_protocol_s_error_body() {
 #[test]
 fn head_gives_a_file_s_size_and_a_page_of_events_is_limited_in_bytes() {
     let server = Server::start();
-    let token = server.token_add("phone");
+    let auth = server.user_add("phone");
     let name = sha256_hex(b"twelve bytes");
     let path = format!("/v1/files/media/{name}");
     assert_eq!(
         server
-            .request("PUT", &path, Some(&token), Some(b"twelve bytes"))
+            .request("PUT", &path, Some(&auth), Some(b"twelve bytes"))
             .0,
         201
     );
     let response = server
         .agent
         .head(format!("{}{path}", server.base))
-        .header("Authorization", format!("Bearer {token}"))
+        .header("Authorization", &auth)
         .call()
         .unwrap();
     assert_eq!(response.status().as_u16(), 200);
@@ -605,7 +742,7 @@ fn head_gives_a_file_s_size_and_a_page_of_events_is_limited_in_bytes() {
         let (status, _) = server.json(
             "POST",
             "/v1/events",
-            &token,
+            &auth,
             Some(&json!([event(
                 &format!("test-large-{number}"),
                 number,
@@ -615,7 +752,7 @@ fn head_gives_a_file_s_size_and_a_page_of_events_is_limited_in_bytes() {
         assert_eq!(status, 200);
     }
     for after in 0..3 {
-        let (_, got) = server.json("GET", &format!("/v1/events?after={after}"), &token, None);
+        let (_, got) = server.json("GET", &format!("/v1/events?after={after}"), &auth, None);
         assert_eq!(got.as_array().unwrap().len(), 1, "after {after}");
     }
 }

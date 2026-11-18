@@ -51,3 +51,23 @@ pub struct ProtocolError {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_id: Option<String>,
 }
+
+/// The longest user name.
+pub const PROTOCOL_USER_NAME_MAX: usize = 32;
+
+/// Whether `name` is a user name: 1 to `PROTOCOL_USER_NAME_MAX` of lowercase letters, digits, `-` and `_`. A closed set, so a name can name a directory and can never hold the `:` that ends a name in HTTP Basic.
+pub fn protocol_user_name_valid(name: &str) -> bool {
+    (1..=PROTOCOL_USER_NAME_MAX).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+/// The password a password file holds: its text without one line break at its end (as an editor or `echo` leaves it); None for one empty after that. Whatever else it holds is the password, spaces included.
+pub fn protocol_password_from_file(text: &str) -> Option<String> {
+    let password = text
+        .strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))
+        .unwrap_or(text);
+    (!password.is_empty()).then(|| password.to_string())
+}

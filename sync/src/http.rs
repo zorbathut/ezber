@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use base64::Engine;
 use ezber_core::store_event::EventWire;
 use ezber_core::store_file::{FILE_SNAPSHOT_SIZE_MAX, FileKind};
 use serde::de::DeserializeOwned;
@@ -86,8 +87,8 @@ pub struct HttpRemote {
 }
 
 impl HttpRemote {
-    /// A client for the server at `server_url` (refused unless `server_url_check` takes it), sending `token` with every request.
-    pub fn new(server_url: &str, token: &str) -> Result<HttpRemote, SyncError> {
+    /// A client for the server at `server_url` (refused unless `server_url_check` takes it), sending the user's name and password (HTTP Basic) with every request.
+    pub fn new(server_url: &str, user: &str, password: &str) -> Result<HttpRemote, SyncError> {
         let url = server_url_check(server_url).map_err(|detail| SyncError::Config { detail })?;
         let agent: Agent = Agent::config_builder()
             .http_status_as_error(false)
@@ -104,7 +105,10 @@ impl HttpRemote {
         Ok(HttpRemote {
             agent,
             url,
-            authorization: format!("Bearer {token}"),
+            authorization: format!(
+                "Basic {}",
+                base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"))
+            ),
         })
     }
 
@@ -144,7 +148,7 @@ impl HttpRemote {
             .map_err(|error| failed(&error))?;
         if status == 401 {
             return Err(SyncError::Remote {
-                detail: "the server does not accept this device's token (revoked, or mistyped when sync was set up)".to_string(),
+                detail: "the server did not accept the user name and password (wrong, changed or removed; or, after many failed attempts, refused for a while: wait and try again)".to_string(),
             });
         }
         Ok((status, bytes))
@@ -291,7 +295,9 @@ mod tests {
                 "{url}"
             );
             assert_eq!(
-                HttpRemote::new(url, "test-token").unwrap().unencrypted(),
+                HttpRemote::new(url, "test-user", "test-password")
+                    .unwrap()
+                    .unencrypted(),
                 unencrypted
             );
         }
@@ -307,7 +313,7 @@ mod tests {
             assert!(server_url_check(url).is_err(), "{url}");
             assert!(
                 matches!(
-                    HttpRemote::new(url, "test-token"),
+                    HttpRemote::new(url, "test-user", "test-password"),
                     Err(SyncError::Config { .. })
                 ),
                 "{url}"

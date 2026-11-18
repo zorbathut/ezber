@@ -32,7 +32,8 @@ fn a_server_whose_certificate_no_public_root_signed_is_refused() {
         // The client gives up during the handshake; what the server reads is whether any request got through.
         std::io::Read::read(&mut tls, &mut buffer).unwrap_or(0)
     });
-    let mut remote = HttpRemote::new(&format!("https://{address}"), "test-token").unwrap();
+    let mut remote =
+        HttpRemote::new(&format!("https://{address}"), "test-user", "test-password").unwrap();
     let error = remote.info().unwrap_err();
     assert!(matches!(&error, SyncError::Remote { .. }), "{error:?}");
     assert!(
