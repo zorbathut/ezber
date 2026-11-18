@@ -112,6 +112,8 @@ pub struct MemoryRemote {
     pub gets: usize,
     /// Whether it stands for a server reached in clear.
     pub unencrypted: bool,
+    /// Whether it refuses every file put, as a proxy with a small body limit does.
+    pub puts_refused: bool,
 }
 
 impl MemoryRemote {
@@ -123,6 +125,7 @@ impl MemoryRemote {
             page_max: usize::MAX,
             gets: 0,
             unencrypted: false,
+            puts_refused: false,
         }
     }
 
@@ -246,6 +249,11 @@ impl SyncRemote for RemoteFaulty<'_> {
         self.faults.run(
             "file_put",
             || {
+                if remote.puts_refused {
+                    return Err(SyncError::Refused {
+                        detail: "test-refused: HTTP 413".to_string(),
+                    });
+                }
                 file_check(kind, name, bytes).map_err(|detail| SyncError::Refused { detail })?;
                 remote
                     .files

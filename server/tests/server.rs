@@ -688,13 +688,34 @@ fn the_data_directory_is_private_and_served_by_one_server_at_a_time() {
         server.user_add("desktop");
         assert_eq!(mode(&server.data()), 0o700);
     }
-    let second = Command::new(BINARY)
+    let mut second = Command::new(BINARY)
         .args(["serve", "--listen", "127.0.0.1:0", "--data-dir"])
         .arg(server.data())
-        .output()
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap();
-    assert!(!second.status.success());
-    let said = String::from_utf8_lossy(&second.stderr);
+    // A second server that started serving would never end: it is given a while, then stopped and the test failed.
+    let waited = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = second.try_wait().unwrap() {
+            break status;
+        }
+        if waited.elapsed() > std::time::Duration::from_secs(10) {
+            second.kill().unwrap();
+            second.wait().unwrap();
+            panic!("a second server started on the same data directory");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert!(!status.success());
+    let mut said = String::new();
+    second
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut said)
+        .unwrap();
     assert!(said.contains("another ezber-server"), "{said}");
     assert_eq!(
         server.request("GET", "/v1/info", Some("x"), None).0,
@@ -886,4 +907,53 @@ fn many_refused_sign_ins_are_reported_by_name_only() {
     assert_eq!(reports.len(), 1, "{printed}");
     assert!(reports[0].contains("'phone'"), "{printed}");
     assert!(!printed.contains("test-guess"), "{printed}");
+}
+
+/// The table's own CHECK refuses a payload no store can hold, whatever the requests' guard lets through.
+#[test]
+fn a_mailbox_refuses_a_payload_no_store_can_hold_on_its_own() {
+    let server = Server::start();
+    let auth = server.user_add("phone");
+    server.json(
+        "POST",
+        "/v1/events",
+        &auth,
+        Some(&json!([event("test-a", 1, "{}")])),
+    );
+    let mailbox = rusqlite::Connection::open(server.data().join("users/phone/mailbox.db")).unwrap();
+    let insert = |payload: &str| {
+        mailbox.execute(
+            "INSERT INTO event (event_id, device_id, format_version, time_ms, utc_offset_minutes, kind, writer_number, payload) VALUES (?1, 'test-device', 1, 0, 0, 'review', 1, ?2)",
+            rusqlite::params![format!("test-{payload}"), payload],
+        )
+    };
+    for payload in ["[]", "\"text\"", "not json"] {
+        assert!(insert(payload).is_err(), "{payload:?}");
+    }
+    insert(" {\"a\": 1} ").unwrap();
+}
+
+/// Starting clears the server's own leftovers in `tmp/`, and nothing else there.
+#[test]
+fn a_start_clears_only_the_server_s_own_leftovers() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let tmp = data.join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    std::fs::write(tmp.join("ezber-server-tmp-left-by-a-crash"), b"x").unwrap();
+    std::fs::write(tmp.join("someone-else-s"), b"x").unwrap();
+    let mut child = Command::new(BINARY)
+        .args(["serve", "--listen", "127.0.0.1:0", "--data-dir"])
+        .arg(&data)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(line.contains("listening"), "{line}");
+    assert_eq!(tree(&tmp), ["someone-else-s"]);
 }

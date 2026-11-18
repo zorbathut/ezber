@@ -272,3 +272,82 @@ fn a_user_removed_and_added_again_has_only_the_new_password() {
         before + 1
     );
 }
+
+/// A name that is not a user name is refused before it is looked up, hashed or put in any path.
+#[test]
+fn a_name_that_is_not_a_user_name_is_refused_before_it_is_looked_up() {
+    let started = server_start(ServerLimits::DEFAULT);
+    for name in [
+        "Test-user",
+        "..",
+        "../test-user",
+        &"x".repeat(33),
+        "ünï",
+        "test user",
+        "",
+    ] {
+        assert_eq!(
+            info_status(&started, &basic(name, "test-password")),
+            401,
+            "{name:?}"
+        );
+    }
+    assert_eq!(started.stats.user_lookups.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        started.stats.password_verifications.load(Ordering::SeqCst),
+        0
+    );
+    assert_eq!(info_status(&started, &started.auth), 200);
+    assert_eq!(started.stats.user_lookups.load(Ordering::SeqCst), 1);
+}
+
+/// A connection lasting longer than its whole allowance is ended, whatever it is doing.
+#[test]
+fn a_connection_is_ended_after_its_whole_allowance() {
+    let started = server_start(ServerLimits {
+        connection_timeout: Duration::from_millis(600),
+        header_timeout: Duration::from_secs(10),
+        body_timeout: Duration::from_secs(10),
+        ..SHORT
+    });
+    let mut stream = TcpStream::connect(started.address).unwrap();
+    write!(
+        stream,
+        "POST /v1/events HTTP/1.1\r\nHost: x\r\nAuthorization: {}\r\nContent-Length: 100\r\n\r\n",
+        started.auth
+    )
+    .unwrap();
+    // A body trickling in, never in time for the whole allowance.
+    let begun = Instant::now();
+    stream
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let mut closed = false;
+    while begun.elapsed() < Duration::from_secs(5) {
+        if stream.write_all(b" ").is_err() {
+            closed = true;
+            break;
+        }
+        let mut buffer = [0u8; 64];
+        match stream.read(&mut buffer) {
+            Ok(0) => {
+                closed = true;
+                break;
+            }
+            Ok(_) => panic!("an answer came before the body was done"),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock
+                    || error.kind() == std::io::ErrorKind::TimedOut => {}
+            Err(_) => {
+                closed = true;
+                break;
+            }
+        }
+    }
+    let lasted = begun.elapsed();
+    assert!(closed, "still open after {lasted:?}");
+    assert!(
+        lasted >= Duration::from_millis(500) && lasted < Duration::from_secs(3),
+        "{lasted:?}"
+    );
+}

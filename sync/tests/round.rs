@@ -550,6 +550,27 @@ fn a_file_that_cannot_be_uploaded_is_reported_and_the_events_still_go() {
     assert_eq!(remote.mailbox.count(), pushed.sent);
 }
 
+/// A server, or a proxy in front of it, refusing every upload (a body limit too small): the files are reported, and the events go all the same.
+#[test]
+fn files_the_server_refuses_are_reported_and_the_events_still_go() {
+    let World {
+        scene: _scene,
+        mut remote,
+        mut a,
+        ..
+    } = world();
+    remote.puts_refused = true;
+    let pushed = round(&mut remote, &mut a).pushed;
+    assert!(pushed.files.up.is_empty());
+    assert_eq!(
+        pushed.files.refused.len(),
+        5,
+        "the snapshot, the manifest and three media files"
+    );
+    assert_eq!(pushed.sent, a.session.store().events().unwrap().len());
+    assert_eq!(remote.mailbox.count(), pushed.sent);
+}
+
 /// A media file the latest import wants, by name.
 fn media_wanted_first(
     paths: &ezber_core::store::StorePaths,
