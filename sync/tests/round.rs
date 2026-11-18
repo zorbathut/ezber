@@ -353,7 +353,7 @@ fn a_first_send_cut_off_between_pages_is_sent_again_whole() {
         })
         .collect();
     a.session
-        .events_merge(&crafted, "mailbox-elsewhere", 600)
+        .events_merge(&crafted, &[], "mailbox-elsewhere", 600)
         .unwrap();
     let held = a.session.store().events().unwrap().len();
     let faults = Faults::default();

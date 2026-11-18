@@ -1876,7 +1876,7 @@ pub fn mailbox_receive(
     let through = batch.last()?.0;
     Some(
         session
-            .events_merge(&batch, &mailbox.id, through)
+            .events_merge(&batch, &[], &mailbox.id, through)
             .expect("merge"),
     )
 }

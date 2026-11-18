@@ -231,7 +231,7 @@ pub fn sync_receive(
                 })?;
             received.files_down.extend(fetched);
         }
-        match local.with_session(|session| session.events_merge(&page, mailbox_id, through)) {
+        match local.with_session(|session| session.events_merge(&page, &[], mailbox_id, through)) {
             Ok(merged) => received.merged.push(merged),
             // A card came up while the round waited on the server: expected, and the merge refused touched nothing. The next round resumes here.
             Err(Error::SessionTransition { .. }) => {

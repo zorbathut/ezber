@@ -704,7 +704,7 @@ fn store_v1_is_brought_to_v2_by_its_first_merge_after_a_backup() {
     );
     let (sender, batch) = store_sender();
     support::store_files_copy(&sender.data, &data);
-    let merged = session.events_merge(&batch, "m", 1).unwrap();
+    let merged = session.events_merge(&batch, &[], "m", 1).unwrap();
     assert_eq!(merged.arrived.len(), 1);
     let backups: Vec<String> = dir_names(&StorePaths::new(&data).backups)
         .into_iter()
@@ -745,7 +745,7 @@ fn store_v1_is_not_migrated_without_its_backup() {
     let (sender, batch) = store_sender();
     support::store_files_copy(&sender.data, &data);
     assert!(matches!(
-        session.events_merge(&batch, "m", 1),
+        session.events_merge(&batch, &[], "m", 1),
         Err(ezber_core::Error::Io { path, .. }) if path == backups
     ));
     drop(session);
@@ -776,7 +776,7 @@ fn store_v1_merging_nothing_or_a_conflict_is_left_at_format_1_byte_for_byte() {
     let (mut session, log) = v1_session(root.path(), &clock);
     let before = std::fs::read(&log).unwrap();
     // An empty batch.
-    let merged = session.events_merge(&[], "m", 0).unwrap();
+    let merged = session.events_merge(&[], &[], "m", 0).unwrap();
     assert!(merged.arrived.is_empty() && merged.marker.is_none());
     assert!(std::fs::read(&log).unwrap() == before, "nothing written");
     // A batch whose one new event comes with an event it holds, altered.
@@ -786,7 +786,7 @@ fn store_v1_merging_nothing_or_a_conflict_is_left_at_format_1_byte_for_byte() {
     let (_sender, mut batch) = store_sender();
     batch.push((2, altered));
     assert!(matches!(
-        error_user(session.events_merge(&batch, "m", 2)),
+        error_user(session.events_merge(&batch, &[], "m", 2)),
         ErrorUser::SyncEventConflict { .. }
     ));
     drop(session);
@@ -802,7 +802,7 @@ fn store_v1_first_merge_in_the_millisecond_of_the_open_s_backup_has_a_backup_of_
     let (mut session, log) = v1_session(root.path(), &clock);
     let (sender, batch) = store_sender();
     support::store_files_copy(&sender.data, log.parent().unwrap());
-    session.events_merge(&batch, "m", 1).unwrap();
+    session.events_merge(&batch, &[], "m", 1).unwrap();
     assert_eq!(log_format_version(&log), 2);
     let backups = dir_names(&log.parent().unwrap().join("backups"));
     assert_eq!(backups.len(), 2, "{backups:?}");

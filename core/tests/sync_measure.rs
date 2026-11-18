@@ -87,7 +87,7 @@ fn sync_measure_a_merged_log_of_100k_events() {
     let start = Instant::now();
     let numbered: Vec<(i64, EventWire)> = (1..).zip(batch.iter().cloned()).collect();
     a.session
-        .events_merge(&numbered, &mailbox.id, EVENTS as i64)
+        .events_merge(&numbered, &[], &mailbox.id, EVENTS as i64)
         .unwrap();
     let merge_ms = start.elapsed().as_millis();
     let events_count = a.session.store().events().unwrap().len();
@@ -124,6 +124,7 @@ fn sync_measure_a_merged_log_of_100k_events() {
     a.session
         .events_merge(
             &[(EVENTS as i64 + 1, ahead)],
+            &[],
             &mailbox.id,
             EVENTS as i64 + 1,
         )

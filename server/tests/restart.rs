@@ -228,7 +228,7 @@ fn measure_the_exchange_after_a_start_at_20000_events() {
         })
         .collect();
     a.session
-        .events_merge(&crafted, "mailbox-elsewhere", 20_000)
+        .events_merge(&crafted, &[], "mailbox-elsewhere", 20_000)
         .unwrap();
     let mut b = SyncDevice::open(
         &scene.scene.root.path().join("b"),

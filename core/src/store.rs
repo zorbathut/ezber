@@ -556,13 +556,17 @@ fn backup_write(log: &Connection, paths: &StorePaths, moment: Moment) -> Result<
     Ok(target)
 }
 
-/// Checks the mailbox's numbers of a batch (`Store::events_merge`): consecutive, starting at most one past `received_through`, ending at `mailbox_through`. A mailbox numbers its events from 1 as they arrive and never reuses a number, so an honest one gives nothing else; what is wrong, otherwise.
+/// Checks the mailbox's numbers of a batch and of the records passed over beside it (`Store::events_merge`): together consecutive, starting at most one past `received_through`, ending at `mailbox_through`. A mailbox numbers its records from 1 as they arrive and never reuses a number, so an honest one gives nothing else; what is wrong, otherwise.
 fn mailbox_numbers_check(
     batch: &[(i64, EventWire)],
+    skipped: &[i64],
     received_through: i64,
     mailbox_through: i64,
 ) -> Result<(), String> {
-    let (Some((first, _)), Some((last, _))) = (batch.first(), batch.last()) else {
+    let mut numbers: Vec<i64> = batch.iter().map(|(number, _)| *number).collect();
+    numbers.extend_from_slice(skipped);
+    numbers.sort_unstable();
+    let (Some(first), Some(last)) = (numbers.first(), numbers.last()) else {
         return Ok(());
     };
     if *first < 1 {
@@ -575,12 +579,12 @@ fn mailbox_numbers_check(
             first - 1
         ));
     }
-    if let Some(pair) = batch.windows(2).find(|pair| pair[1].0 != pair[0].0 + 1) {
+    if let Some(pair) = numbers.windows(2).find(|pair| pair[1] != pair[0] + 1) {
         return Err(format!(
             "number {} is followed by {}, not by {}",
-            pair[0].0,
-            pair[1].0,
-            pair[0].0 + 1
+            pair[0],
+            pair[1],
+            pair[0] + 1
         ));
     }
     if *last != mailbox_through {
@@ -879,15 +883,16 @@ impl Store {
         )
     }
 
-    /// Merges a batch the mailbox `mailbox_id` gave: its events with the mailbox's numbers for them, in the mailbox's order, up to its number `mailbox_through`, in one transaction (a store of format 1 first backed up and brought to format 2). The numbers must run on without a gap, the first at most one past the last number merged from the mailbox (an earlier one is a stale repeat, harmless) and the last `mailbox_through`; a batch breaking that is refused whole. Each event this store does not hold is stored verbatim (`store_event::event_insert_received`); one it holds alike (its own sent and given back, or one that came another way) is passed over, and one it holds with other content refuses the whole batch, and so does an import among the events not held unless the store holds the files it names (`store_file::files_required`). Then, if any event arrived but merge markers, a marker of this merge is appended (`event::EventSyncMerged`), and the cursor is raised to `mailbox_through`. An import arriving drops the index, which is brought up to date in the fold's order on next use. `session::Session::events_merge` is the way in: the live state must follow.
+    /// Merges a batch the mailbox `mailbox_id` gave: its events with the mailbox's numbers for them, in the mailbox's order, up to its number `mailbox_through`, in one transaction (a store of format 1 first backed up and brought to format 2). `skipped` are the numbers of the records between them that this device could not use (unreadable, or written by a newer version): they are passed over for good under this mailbox id, and the cursor moves past them as past the rest. The numbers of the batch and `skipped` together must run on without a gap, the first at most one past the last number merged from the mailbox (an earlier one is a stale repeat, harmless) and the last `mailbox_through`; a batch breaking that is refused whole. Each event this store does not hold is stored verbatim (`store_event::event_insert_received`); one it holds alike (its own sent and given back, or one that came another way) is passed over, and one it holds with other content refuses the whole batch, and so does an import among the events not held unless the store holds the files it names (`store_file::files_required`). Then, if any event arrived but merge markers, a marker of this merge is appended (`event::EventSyncMerged`), and the cursor is raised to `mailbox_through`. An import arriving drops the index, which is brought up to date in the fold's order on next use. `session::Session::events_merge` is the way in: the live state must follow.
     pub(crate) fn events_merge(
         &mut self,
         batch: &[(i64, EventWire)],
+        skipped: &[i64],
         mailbox_id: &str,
         mailbox_through: i64,
     ) -> Result<EventsMerged, Error> {
         self.writable()?;
-        if batch.is_empty() {
+        if batch.is_empty() && skipped.is_empty() {
             // Nothing given, nothing to record.
             return Ok(EventsMerged {
                 arrived: Vec::new(),
@@ -895,12 +900,12 @@ impl Store {
             });
         }
         let received_through = self.mailbox_cursors(mailbox_id)?.received_through;
-        mailbox_numbers_check(batch, received_through, mailbox_through).map_err(|detail| {
-            ErrorUser::SyncMailboxNumbers {
+        mailbox_numbers_check(batch, skipped, received_through, mailbox_through).map_err(
+            |detail| ErrorUser::SyncMailboxNumbers {
                 mailbox_id: mailbox_id.to_string(),
                 detail,
-            }
-        })?;
+            },
+        )?;
         // The batch is checked before anything is written: an event held with other content refuses it, and a store of format 1 is migrated only when an event will arrive.
         let mut new: Vec<&EventWire> = Vec::new();
         for (_, event) in batch {
