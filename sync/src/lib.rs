@@ -4,10 +4,12 @@
 
 pub mod config;
 pub mod crypt;
+pub mod encrypted;
 pub mod http;
 pub mod protocol;
 pub mod remote;
 pub mod round;
+pub mod transport;
 
 pub use remote::{RecordUnusable, RemoteInfo, RemotePage, SyncError, SyncRemote};
 pub use round::{

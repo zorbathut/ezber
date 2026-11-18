@@ -13,18 +13,20 @@ use ezber_core::store_file::{FileKind, files_held};
 use ezber_core::test_support::{
     AnkiFixture, FIXTURE_DECK_TURKISH, SESSION_START_MS, SessionScene, SyncDevice,
 };
+use ezber_sync::crypt::{event_associated, record_seal};
+use ezber_sync::transport::RecordSealed;
 use ezber_sync::{
     SYNC_CLOCK_SKEW_WARN_MS, SyncEnd, SyncError, SyncMedia, SyncRound, SyncWarning, sync_push,
     sync_round,
 };
-use support::{FaultAt, Faults, LocalFaulty, MemoryRemote, RemoteFaulty};
+use support::{FaultAt, Faults, LocalFaulty, MemoryServer, remote as remote_over};
 
 const HOUR_MS: i64 = 3_600_000;
 
 /// The review deck with media its cards reference (`AnkiFixture::media_referenced`) and the files in the media folder; a first device that imported it, handed the Turkish deck over, loaded a model and reviewed a card; a second, new, with no store yet; and a server holding nothing.
 struct World {
     scene: SessionScene,
-    remote: MemoryRemote,
+    remote: MemoryServer,
     a: SyncDevice,
     b: SyncDevice,
 }
@@ -39,7 +41,7 @@ fn world() -> World {
     review(&mut a.session, Grade::Good);
     let b = device(&scene, "b", SESSION_START_MS + HOUR_MS, 8);
     World {
-        remote: MemoryRemote::new("mailbox-test", SESSION_START_MS),
+        remote: MemoryServer::new("mailbox-test", SESSION_START_MS),
         scene,
         a,
         b,
@@ -68,13 +70,10 @@ fn review_up(session: &mut Session, grade: Grade) {
 }
 
 /// One round with no fault.
-fn round(remote: &mut MemoryRemote, device: &mut SyncDevice) -> SyncRound {
+fn round(remote: &mut MemoryServer, device: &mut SyncDevice) -> SyncRound {
     let faults = Faults::default();
     sync_round(
-        &mut RemoteFaulty {
-            remote,
-            faults: faults.clone(),
-        },
+        &mut remote_over(remote, &faults.clone()),
         &mut LocalFaulty {
             session: &mut device.session,
             faults,
@@ -91,7 +90,7 @@ fn media(round: &SyncRound) -> &SyncMedia {
 }
 
 /// Rounds on each device in turn, enough for every event and every marker of a merge to reach every device.
-fn settle(remote: &mut MemoryRemote, devices: &mut [&mut SyncDevice]) {
+fn settle(remote: &mut MemoryServer, devices: &mut [&mut SyncDevice]) {
     for _ in 0..3 {
         for device in devices.iter_mut() {
             round(remote, device);
@@ -100,7 +99,7 @@ fn settle(remote: &mut MemoryRemote, devices: &mut [&mut SyncDevice]) {
 }
 
 /// Every device holds the same events in the same order as the server, none twice, and folds them alike, each as a fresh build from its own log would; each holds the media its cards reference.
-fn assert_alike(remote: &MemoryRemote, devices: &mut [&mut SyncDevice]) {
+fn assert_alike(remote: &MemoryServer, devices: &mut [&mut SyncDevice]) {
     let held: BTreeSet<String> = remote.event_ids().into_iter().collect();
     assert_eq!(
         held.len(),
@@ -206,10 +205,7 @@ fn scenario_faulted(world: World, faults: &Faults) -> World {
         }
         let device = &mut devices[index];
         let outcome = sync_round(
-            &mut RemoteFaulty {
-                remote: &mut remote,
-                faults: faults.clone(),
-            },
+            &mut remote_over(&mut remote, &faults.clone()),
             &mut LocalFaulty {
                 session: &mut device.session,
                 faults: faults.clone(),
@@ -273,7 +269,7 @@ fn a_round_cut_off_at_any_operation_loses_and_duplicates_nothing_and_later_round
             );
             if !hit {
                 // Past the last operation: every one has been cut off once.
-                assert!(index > 40, "only {index} operations");
+                assert!(index > 90, "only {index} operations");
                 break;
             }
             index += 1;
@@ -290,19 +286,16 @@ fn events_the_server_took_whose_reply_was_lost_are_sent_again_harmlessly() {
         mut b,
     } = world();
     let faults = Faults::default();
-    faults.set(FaultAt::Named("events_append", 0), true);
+    faults.set(FaultAt::Named("records_append", 0), true);
     let result = sync_round(
-        &mut RemoteFaulty {
-            remote: &mut remote,
-            faults: faults.clone(),
-        },
+        &mut remote_over(&mut remote, &faults.clone()),
         &mut LocalFaulty {
             session: &mut a.session,
             faults,
         },
     );
     assert!(matches!(result, Err(SyncError::Remote { .. })));
-    let held = remote.mailbox.count();
+    let held = remote.count();
     assert_eq!(
         held,
         a.session.store().events().unwrap().len(),
@@ -311,7 +304,7 @@ fn events_the_server_took_whose_reply_was_lost_are_sent_again_harmlessly() {
     assert_eq!(
         a.session
             .store()
-            .mailbox_cursors(&remote.mailbox.id)
+            .mailbox_cursors(&remote.mailbox_id)
             .unwrap()
             .sent_through,
         0,
@@ -319,7 +312,7 @@ fn events_the_server_took_whose_reply_was_lost_are_sent_again_harmlessly() {
     );
     let again = round(&mut remote, &mut a);
     assert_eq!(again.pushed.sent, held, "sent again");
-    assert_eq!(remote.mailbox.count(), held, "and passed over");
+    assert_eq!(remote.count(), held, "and passed over");
     round(&mut remote, &mut b);
     settle(&mut remote, &mut [&mut a, &mut b]);
     assert_alike(&remote, &mut [&mut a, &mut b]);
@@ -357,24 +350,21 @@ fn a_first_send_cut_off_between_pages_is_sent_again_whole() {
         .unwrap();
     let held = a.session.store().events().unwrap().len();
     let faults = Faults::default();
-    faults.set(FaultAt::Named("events_append", 1), false);
+    faults.set(FaultAt::Named("records_append", 1), false);
     let result = sync_round(
-        &mut RemoteFaulty {
-            remote: &mut remote,
-            faults: faults.clone(),
-        },
+        &mut remote_over(&mut remote, &faults.clone()),
         &mut a.session,
     );
     assert!(faults.hit());
     assert!(matches!(result, Err(SyncError::Remote { .. })));
     assert!(
-        remote.mailbox.count() > 0 && remote.mailbox.count() < held,
+        remote.count() > 0 && remote.count() < held,
         "one page taken"
     );
     assert_eq!(
         a.session
             .store()
-            .mailbox_cursors(&remote.mailbox.id)
+            .mailbox_cursors(&remote.mailbox_id)
             .unwrap()
             .sent_through,
         0,
@@ -406,10 +396,7 @@ fn a_file_neither_here_nor_on_the_server_is_reported_and_the_events_still_go() {
         .unwrap();
     }
     let pushed = sync_push(
-        &mut RemoteFaulty {
-            remote: &mut remote,
-            faults: Faults::default(),
-        },
+        &mut remote_over(&mut remote, &Faults::default()),
         &mut a.session,
     )
     .unwrap();
@@ -421,43 +408,97 @@ fn a_file_neither_here_nor_on_the_server_is_reported_and_the_events_still_go() {
     assert_eq!(pushed.sent, a.session.store().events().unwrap().len());
 }
 
-/// A server giving an event no store can hold (one stored before servers checked, say): the round stops with that reason, and the store is as it was.
+/// Records the device cannot use, in pages of nothing else and among events: damaged, injected by someone without the account's key, from a newer version (a field or a version byte this one does not know), naming another event than the id beside them, or holding a payload no store can hold. Each is passed over and counted as unreadable or as newer, the cursor moves past them, and the events after them arrive.
 #[test]
-fn an_event_no_store_can_hold_stops_the_round_with_its_reason() {
+fn records_a_device_cannot_use_are_passed_over_and_counted_and_the_round_goes_on() {
     let World {
         scene: _scene,
         mut remote,
         mut a,
         mut b,
     } = world();
-    round(&mut remote, &mut a);
-    remote.mailbox.put(&[EventWire {
-        number: 1,
-        event_id: "crafted-bad".to_string(),
-        device_id: "crafted-device".to_string(),
-        format_version: 1,
-        time_ms: SESSION_START_MS,
-        utc_offset_minutes: 0,
-        kind: "test-crafted".to_string(),
-        payload: "[]".to_string(),
-    }]);
-    let error = sync_round(
-        &mut RemoteFaulty {
-            remote: &mut remote,
-            faults: Faults::default(),
+    let keys = support::key_test().keys();
+    let seal = |id: &str, plaintext: &[u8]| RecordSealed {
+        event_id: id.to_string(),
+        sealed: record_seal(&keys.record, &event_associated(id), plaintext),
+    };
+    let wire = |id: &str, payload: &str| {
+        let mut json = serde_json::to_vec(&EventWire {
+            number: 1,
+            event_id: id.to_string(),
+            device_id: "crafted-device".to_string(),
+            format_version: 1,
+            time_ms: SESSION_START_MS,
+            utc_offset_minutes: 0,
+            kind: "test-crafted".to_string(),
+            payload: payload.to_string(),
+        })
+        .unwrap();
+        json.insert(0, 1);
+        json
+    };
+    let newer_field = {
+        let mut event: serde_json::Value =
+            serde_json::from_slice(&wire("crafted-newer-field", "{}")[1..]).unwrap();
+        event["test_later_field"] = serde_json::json!(1);
+        [vec![1], serde_json::to_vec(&event).unwrap()].concat()
+    };
+    let newer_version = [vec![2], wire("crafted-newer-version", "{}")[1..].to_vec()].concat();
+    let other_key = ezber_sync::crypt::MasterKey::from_bytes([9; 32]).keys();
+    let unusable = [
+        RecordSealed {
+            event_id: "crafted-damaged".to_string(),
+            sealed: vec![0x55; 300],
         },
-        &mut b.session,
-    )
-    .unwrap_err();
-    assert!(
-        matches!(
-            &error,
-            SyncError::Core(ezber_core::Error::User(ezber_core::ErrorUser::SyncEventInvalid { event_id, .. })) if event_id == "crafted-bad"
+        RecordSealed {
+            event_id: "crafted-injected".to_string(),
+            sealed: record_seal(
+                &other_key.record,
+                &event_associated("crafted-injected"),
+                &wire("crafted-injected", "{}"),
+            ),
+        },
+        seal(
+            "crafted-not-an-object",
+            &wire("crafted-not-an-object", "[]"),
         ),
-        "{error:?}"
+        seal("crafted-not-json", b"\x01not json"),
+        seal("crafted-renamed", &wire("crafted-other", "{}")),
+        seal("crafted-newer-field", &newer_field),
+        seal("crafted-newer-version", &newer_version),
+    ];
+    for record in unusable {
+        remote.record_put(record);
+    }
+    remote.record_put(seal("crafted-fine", &wire("crafted-fine", "{}")));
+    // Pages of two: some of nothing but records passed over.
+    remote.page_max = 2;
+    round(&mut remote, &mut a);
+    let joined = round(&mut remote, &mut b);
+    assert_eq!((joined.skipped_unreadable, joined.skipped_newer), (5, 2));
+    media(&joined);
+    assert_eq!(
+        b.session
+            .store()
+            .mailbox_cursors(&remote.mailbox_id)
+            .unwrap()
+            .received_through,
+        remote.count() as i64
     );
-    assert!(!error.is_bug());
-    assert_eq!(b.session.live_verify().unwrap(), Vec::<String>::new());
+    let held = b.fold_ids();
+    assert!(held.contains(&"crafted-fine".to_string()));
+    assert!(
+        !held
+            .iter()
+            .any(|id| id.starts_with("crafted-") && id != "crafted-fine"),
+        "{held:?}"
+    );
+    // Offered no more under this mailbox id.
+    let again = round(&mut remote, &mut b);
+    assert_eq!((again.skipped_unreadable, again.skipped_newer), (0, 0));
+    review(&mut b.session, Grade::Good);
+    settle(&mut remote, &mut [&mut a, &mut b]);
+    assert_eq!(a.fold_ids(), b.fold_ids());
 }
 
 /// A server restored from a backup and started again (a new mailbox id, the backup's events): every device sends everything it holds and takes in everything, so no event is lost, those only one device still holds included.
@@ -486,10 +527,7 @@ fn an_import_whose_files_exist_nowhere_stops_receiving_at_it_and_says_so() {
     assert_eq!(own.pushed.files.lacking.len(), 1);
     media(&own);
     let error = sync_round(
-        &mut RemoteFaulty {
-            remote: &mut remote,
-            faults: Faults::default(),
-        },
+        &mut remote_over(&mut remote, &Faults::default()),
         &mut b.session,
     )
     .unwrap_err();
@@ -552,7 +590,7 @@ fn a_file_that_cannot_be_uploaded_is_reported_and_the_events_still_go() {
         3,
         "the manifest and the two media files that are sound"
     );
-    assert_eq!(remote.mailbox.count(), pushed.sent);
+    assert_eq!(remote.count(), pushed.sent);
 }
 
 /// A server, or a proxy in front of it, refusing every upload (a body limit too small): the files are reported, and the events go all the same.
@@ -573,7 +611,7 @@ fn files_the_server_refuses_are_reported_and_the_events_still_go() {
         "the snapshot, the manifest and three media files"
     );
     assert_eq!(pushed.sent, a.session.store().events().unwrap().len());
-    assert_eq!(remote.mailbox.count(), pushed.sent);
+    assert_eq!(remote.count(), pushed.sent);
 }
 
 /// A media file the latest import wants, by name.
@@ -620,7 +658,7 @@ fn a_server_restored_from_a_backup_and_started_again_loses_nothing() {
         .collect();
     // Restored and started again: a new mailbox id. The third device writes and syncs first.
     remote = backup;
-    remote.mailbox.id = "mailbox-started-again".to_string();
+    remote.mailbox_id = "mailbox-started-again".to_string();
     review(&mut c.session, Grade::Hard);
     round(&mut remote, &mut c);
     settle(&mut remote, &mut [&mut a, &mut b, &mut c]);
@@ -649,10 +687,7 @@ fn a_server_holding_fewer_events_under_the_same_mailbox_id_is_refused() {
     round(&mut remote, &mut a);
     remote = backup;
     let error = sync_round(
-        &mut RemoteFaulty {
-            remote: &mut remote,
-            faults: Faults::default(),
-        },
+        &mut remote_over(&mut remote, &Faults::default()),
         &mut a.session,
     )
     .unwrap_err();
@@ -677,10 +712,7 @@ fn sending_runs_with_a_card_up_and_a_round_with_a_card_up_stops_short_then_resum
         SessionNext::Presented(_)
     ));
     let pushed = sync_push(
-        &mut RemoteFaulty {
-            remote: &mut remote,
-            faults: Faults::default(),
-        },
+        &mut remote_over(&mut remote, &Faults::default()),
         &mut b.session,
     )
     .unwrap();
@@ -713,12 +745,9 @@ fn media_cut_off_resumes_with_the_next_file() {
     // The snapshot and the manifest are fetched first, then the media one by one; the fault cuts the round off after one more file each time.
     for (round_index, nth) in [(0, 3), (1, 1)] {
         let faults = Faults::default();
-        faults.set(FaultAt::Named("file_get", nth), false);
+        faults.set(FaultAt::Named("blob_get", nth), false);
         let outcome = sync_round(
-            &mut RemoteFaulty {
-                remote: &mut remote,
-                faults: faults.clone(),
-            },
+            &mut remote_over(&mut remote, &faults.clone()),
             &mut LocalFaulty {
                 session: &mut b.session,
                 faults: Faults::default(),
@@ -791,7 +820,7 @@ fn a_store_joining_page_by_page_has_no_refit_due_for_what_the_last_fit_saw() {
     }
     fit_automatic(&mut a.session);
     assert!(!a.session.model_refit().unwrap().due.is_due());
-    let mut remote = MemoryRemote::new("mailbox-test", SESSION_START_MS);
+    let mut remote = MemoryServer::new("mailbox-test", SESSION_START_MS);
     round(&mut remote, &mut a);
     let mut b = device(&scene, "b", SESSION_START_MS + 10 * HOUR_MS, 8);
     remote.page_max = 2;
@@ -821,4 +850,83 @@ fn fit_automatic(session: &mut Session) {
         })
         .unwrap();
     session.model_fit_store(run).unwrap();
+}
+
+/// A blob gone from the server (expired, or the server restored without it) leaves its link naming nothing: the file reads as absent there, and the next round of a device holding it sends the blob again.
+#[test]
+fn a_file_whose_blob_is_gone_from_the_server_is_sent_again_by_the_next_round() {
+    let World {
+        scene: _scene,
+        mut remote,
+        mut a,
+        mut b,
+    } = world();
+    round(&mut remote, &mut a);
+    let links = remote.links.len();
+    let gone = remote.blobs.keys().next().unwrap().clone();
+    remote.blobs.remove(&gone);
+    let again = round(&mut remote, &mut a);
+    assert_eq!(again.pushed.files.up.len(), 1, "{:?}", again.pushed.files);
+    assert!(remote.blobs.contains_key(&gone));
+    assert_eq!(remote.links.len(), links, "the link stands");
+    round(&mut remote, &mut b);
+    settle(&mut remote, &mut [&mut a, &mut b]);
+    assert_alike(&remote, &mut [&mut a, &mut b]);
+}
+
+/// A round cut off between a blob and its link, or before the blob: no link ever names a blob not sent, and the next round completes what was cut off.
+#[test]
+fn a_blob_is_sent_before_its_link_and_a_round_cut_off_between_them_is_completed_later() {
+    for (at, after) in [("blob_put", false), ("blob_put", true), ("link_put", false)] {
+        let World {
+            scene: _scene,
+            mut remote,
+            mut a,
+            mut b,
+        } = world();
+        let faults = Faults::default();
+        faults.set(FaultAt::Named(at, 0), after);
+        assert!(sync_round(&mut remote_over(&mut remote, &faults), &mut a.session).is_err());
+        assert!(faults.hit());
+        assert!(remote.links.is_empty(), "{at}, after {after}: no link yet");
+        assert_eq!(remote.blobs.len(), usize::from(after || at == "link_put"));
+        let done = round(&mut remote, &mut a);
+        assert_eq!(done.pushed.files.up.len(), 5);
+        assert_eq!((remote.blobs.len(), remote.links.len()), (5, 5));
+        round(&mut remote, &mut b);
+        settle(&mut remote, &mut [&mut a, &mut b]);
+        assert_alike(&remote, &mut [&mut a, &mut b]);
+    }
+}
+
+/// A device whose key is not the account's (the account set up again with another key, under the same password) neither sends nor receives.
+#[test]
+fn a_device_with_another_key_neither_sends_nor_receives() {
+    let World {
+        scene: _scene,
+        mut remote,
+        mut a,
+        ..
+    } = world();
+    remote.key_check = ezber_sync::crypt::MasterKey::from_bytes([9; 32])
+        .keys()
+        .check
+        .to_vec();
+    let error = sync_round(
+        &mut remote_over(&mut remote, &Faults::default()),
+        &mut a.session,
+    )
+    .unwrap_err();
+    assert!(matches!(error, SyncError::KeyMismatch), "{error}");
+    assert_eq!(
+        (remote.count(), remote.blobs.len(), remote.links.len()),
+        (0, 0, 0)
+    );
+    assert_eq!(
+        a.session
+            .store()
+            .mailbox_cursors(&remote.mailbox_id)
+            .unwrap(),
+        Default::default()
+    );
 }

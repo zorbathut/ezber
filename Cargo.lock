@@ -1245,6 +1245,7 @@ dependencies = [
  "hex",
  "hmac",
  "rcgen",
+ "rusqlite",
  "rustls",
  "serde",
  "serde_json",

@@ -1,4 +1,4 @@
-//! A server in memory for the round's tests, and faults injected at any operation, the server's or the store's.
+//! A server in memory for the round's tests, below encryption, and faults injected at any operation, the server's or the store's.
 
 #![allow(dead_code)]
 
@@ -8,10 +8,10 @@ use std::rc::Rc;
 
 use ezber_core::Error;
 use ezber_core::session::Session;
-use ezber_core::store_event::EventWire;
-use ezber_core::store_file::{FileKind, file_check};
-use ezber_core::test_support::Mailbox;
-use ezber_sync::{RemoteInfo, RemotePage, SyncError, SyncLocal, SyncRemote};
+use ezber_sync::crypt::{MasterKey, blob_id};
+use ezber_sync::encrypted::EncryptedRemote;
+use ezber_sync::transport::{LinkSealed, RecordSealed, SyncTransport, TransportInfo};
+use ezber_sync::{SyncError, SyncLocal};
 
 /// Where a fault is injected.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,171 +100,242 @@ fn remote_fault() -> SyncError {
     }
 }
 
-/// A server in memory: the test mailbox, numbering events as they arrive, and files by kind and name, checked as a server checks them.
+/// The account key the tests' devices share.
+pub fn key_test() -> MasterKey {
+    MasterKey::from_bytes([7; 32])
+}
+
+/// A server in memory, below encryption, as `ezber-server` behaves: records numbered as they arrive, a record whose event id is held passed over whatever its bytes; blobs checked against their ids; links put only if absent.
 #[derive(Clone)]
-pub struct MemoryRemote {
-    pub mailbox: Mailbox,
-    pub files: BTreeMap<(FileKind, String), Vec<u8>>,
+pub struct MemoryServer {
+    pub mailbox_id: String,
+    pub records: Vec<(i64, RecordSealed)>,
+    pub blobs: BTreeMap<String, Vec<u8>>,
+    pub links: BTreeMap<String, Vec<u8>>,
+    /// The key-check value it gives, the tests' account's unless set otherwise.
+    pub key_check: Vec<u8>,
     pub time_ms: i64,
-    /// The most events it gives at once, whatever is asked.
+    /// The most records it gives at once, whatever is asked.
     pub page_max: usize,
-    /// How many files it has given.
+    /// How many blobs it has given.
     pub gets: usize,
     /// Whether it stands for a server reached in clear.
     pub unencrypted: bool,
-    /// Whether it refuses every file put, as a proxy with a small body limit does.
+    /// Whether it refuses every blob put, as a proxy with a small body limit does.
     pub puts_refused: bool,
+    /// The length of the body of each append, as the HTTP client would send it.
+    pub append_bodies: Vec<usize>,
 }
 
-impl MemoryRemote {
-    pub fn new(mailbox_id: &str, time_ms: i64) -> MemoryRemote {
-        MemoryRemote {
-            mailbox: Mailbox::new(mailbox_id),
-            files: BTreeMap::new(),
+impl MemoryServer {
+    pub fn new(mailbox_id: &str, time_ms: i64) -> MemoryServer {
+        MemoryServer {
+            mailbox_id: mailbox_id.to_string(),
+            records: Vec::new(),
+            blobs: BTreeMap::new(),
+            links: BTreeMap::new(),
+            key_check: key_test().keys().check.to_vec(),
             time_ms,
             page_max: usize::MAX,
             gets: 0,
             unencrypted: false,
             puts_refused: false,
+            append_bodies: Vec::new(),
         }
     }
 
-    /// The event ids it holds, each once however often it was sent.
+    /// The event ids it holds, in arrival order.
     pub fn event_ids(&self) -> Vec<String> {
-        self.mailbox
-            .after(0)
-            .into_iter()
-            .map(|(_, event)| event.event_id)
+        self.records
+            .iter()
+            .map(|(_, record)| record.event_id.clone())
             .collect()
+    }
+
+    pub fn count(&self) -> usize {
+        self.records.len()
+    }
+
+    /// Appends a record as the server would, whoever sealed it.
+    pub fn record_put(&mut self, record: RecordSealed) {
+        if self
+            .records
+            .iter()
+            .any(|(_, held)| held.event_id == record.event_id)
+        {
+            return;
+        }
+        let number = self.records.len() as i64 + 1;
+        self.records.push((number, record));
     }
 }
 
 /// The server, with faults injected into its operations.
-pub struct RemoteFaulty<'a> {
-    pub remote: &'a mut MemoryRemote,
+pub struct TransportFaulty<'a> {
+    pub server: &'a mut MemoryServer,
     pub faults: Faults,
 }
 
-impl SyncRemote for RemoteFaulty<'_> {
+impl SyncTransport for TransportFaulty<'_> {
     fn unencrypted(&self) -> bool {
-        self.remote.unencrypted
+        self.server.unencrypted
     }
 
-    fn info(&mut self) -> Result<RemoteInfo, SyncError> {
-        let remote = &*self.remote;
+    fn info(&mut self) -> Result<TransportInfo, SyncError> {
+        let server = &*self.server;
         self.faults.run(
             "info",
             || {
-                Ok(RemoteInfo {
-                    mailbox_id: remote.mailbox.id.clone(),
-                    time_ms: remote.time_ms,
-                    through: remote.mailbox.count() as i64,
+                Ok(TransportInfo {
+                    mailbox_id: server.mailbox_id.clone(),
+                    time_ms: server.time_ms,
+                    through: server.records.len() as i64,
+                    key_check: server.key_check.clone(),
                 })
             },
             remote_fault,
         )
     }
 
-    fn events_after(&mut self, after: i64, limit: usize) -> Result<RemotePage, SyncError> {
-        let remote = &*self.remote;
+    fn records_after(
+        &mut self,
+        after: i64,
+        limit: usize,
+    ) -> Result<Vec<(i64, RecordSealed)>, SyncError> {
+        let server = &*self.server;
         self.faults.run(
-            "events_after",
+            "records_after",
             || {
-                let events: Vec<(i64, EventWire)> = remote
-                    .mailbox
-                    .after(after)
-                    .into_iter()
-                    .take(limit.min(remote.page_max))
-                    .collect();
-                Ok(RemotePage {
-                    through: events.last().map_or(0, |(number, _)| *number),
-                    events,
-                    skipped: Vec::new(),
-                })
-            },
-            remote_fault,
-        )
-    }
-
-    fn events_append(&mut self, events: &[EventWire]) -> Result<(), SyncError> {
-        let remote = &mut *self.remote;
-        self.faults.run(
-            "events_append",
-            || {
-                let held = remote.mailbox.after(0);
-                for event in events {
-                    if let Some((_, other)) = held
-                        .iter()
-                        .find(|(_, held)| held.event_id == event.event_id && held != event)
-                    {
-                        return Err(SyncError::Conflict {
-                            event_id: other.event_id.clone(),
-                        });
-                    }
-                }
-                remote.mailbox.put(events);
-                Ok(())
-            },
-            remote_fault,
-        )
-    }
-
-    fn files_held(&mut self, kind: FileKind) -> Result<BTreeSet<String>, SyncError> {
-        let remote = &*self.remote;
-        self.faults.run(
-            "files_held",
-            || {
-                Ok(remote
-                    .files
-                    .keys()
-                    .filter(|(held, _)| *held == kind)
-                    .map(|(_, name)| name.clone())
+                Ok(server
+                    .records
+                    .iter()
+                    .filter(|(number, _)| *number > after)
+                    .take(limit.min(server.page_max))
+                    .cloned()
                     .collect())
             },
             remote_fault,
         )
     }
 
-    fn file_get(&mut self, kind: FileKind, name: &str) -> Result<Vec<u8>, SyncError> {
-        let remote = &mut *self.remote;
+    fn records_append(&mut self, records: &[RecordSealed]) -> Result<(), SyncError> {
+        let server = &mut *self.server;
         self.faults.run(
-            "file_get",
+            "records_append",
             || {
-                let bytes = remote
-                    .files
-                    .get(&(kind, name.to_string()))
-                    .cloned()
-                    .ok_or_else(|| SyncError::FileAbsent {
-                        kind,
-                        name: name.to_string(),
-                    })?;
-                remote.gets += 1;
-                Ok(bytes)
-            },
-            remote_fault,
-        )
-    }
-
-    fn file_put(&mut self, kind: FileKind, name: &str, bytes: &[u8]) -> Result<(), SyncError> {
-        let remote = &mut *self.remote;
-        self.faults.run(
-            "file_put",
-            || {
-                if remote.puts_refused {
-                    return Err(SyncError::Refused {
-                        detail: "test-refused: HTTP 413".to_string(),
-                    });
+                server
+                    .append_bodies
+                    .push(ezber_sync::protocol::protocol_records_body_len(records));
+                for record in records {
+                    server.record_put(record.clone());
                 }
-                file_check(kind, name, bytes).map_err(|detail| SyncError::Refused { detail })?;
-                remote
-                    .files
-                    .entry((kind, name.to_string()))
-                    .or_insert_with(|| bytes.to_vec());
                 Ok(())
             },
             remote_fault,
         )
     }
+
+    fn blobs_held(&mut self, ids: &[String]) -> Result<BTreeSet<String>, SyncError> {
+        let server = &*self.server;
+        self.faults.run(
+            "blobs_held",
+            || {
+                Ok(ids
+                    .iter()
+                    .filter(|id| server.blobs.contains_key(*id))
+                    .cloned()
+                    .collect())
+            },
+            remote_fault,
+        )
+    }
+
+    fn blob_get(&mut self, id: &str) -> Result<Option<Vec<u8>>, SyncError> {
+        let server = &mut *self.server;
+        self.faults.run(
+            "blob_get",
+            || {
+                let blob = server.blobs.get(id).cloned();
+                if blob.is_some() {
+                    server.gets += 1;
+                }
+                Ok(blob)
+            },
+            remote_fault,
+        )
+    }
+
+    fn blob_put(&mut self, id: &str, sealed: &[u8]) -> Result<(), SyncError> {
+        let server = &mut *self.server;
+        self.faults.run(
+            "blob_put",
+            || {
+                if server.puts_refused {
+                    return Err(SyncError::Refused {
+                        detail: "test-refused: HTTP 413".to_string(),
+                    });
+                }
+                if blob_id(sealed) != id {
+                    return Err(SyncError::Refused {
+                        detail: "test-refused: not the blob its id names".to_string(),
+                    });
+                }
+                server
+                    .blobs
+                    .entry(id.to_string())
+                    .or_insert_with(|| sealed.to_vec());
+                Ok(())
+            },
+            remote_fault,
+        )
+    }
+
+    fn links(&mut self) -> Result<Vec<LinkSealed>, SyncError> {
+        let server = &*self.server;
+        self.faults.run(
+            "links",
+            || {
+                Ok(server
+                    .links
+                    .iter()
+                    .map(|(id, sealed)| LinkSealed {
+                        id: id.clone(),
+                        sealed: sealed.clone(),
+                    })
+                    .collect())
+            },
+            remote_fault,
+        )
+    }
+
+    fn link_put(&mut self, link: &LinkSealed) -> Result<(), SyncError> {
+        let server = &mut *self.server;
+        self.faults.run(
+            "link_put",
+            || {
+                server
+                    .links
+                    .entry(link.id.clone())
+                    .or_insert_with(|| link.sealed.clone());
+                Ok(())
+            },
+            remote_fault,
+        )
+    }
+}
+
+/// The server as a round uses it, with the tests' account key and faults injected into its transport: a new one for each round, as a device makes one for each.
+pub fn remote<'a>(
+    server: &'a mut MemoryServer,
+    faults: &Faults,
+) -> EncryptedRemote<TransportFaulty<'a>> {
+    EncryptedRemote::new(
+        TransportFaulty {
+            server,
+            faults: faults.clone(),
+        },
+        &key_test(),
+    )
 }
 
 /// The session, with faults injected into the round's local steps.

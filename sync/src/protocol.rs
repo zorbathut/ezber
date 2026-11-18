@@ -52,6 +52,24 @@ pub struct ProtocolError {
     pub event_id: Option<String>,
 }
 
+/// The most blob ids `POST /v1/blobs/held` takes at once.
+pub const PROTOCOL_HELD_IDS_MAX: usize = 1000;
+
+/// The length of the body of `POST /v1/events` carrying `records`, as JSON (`ProtocolRecordNew`), by which a device keeps a request within `PROTOCOL_EVENTS_BODY_MAX`.
+pub fn protocol_records_body_len(records: &[crate::transport::RecordSealed]) -> usize {
+    // `[`, `]`, the commas, and each `{"event_id":…,"record":"…"}`: the id as JSON says it, the record in padded base64.
+    let items: usize = records
+        .iter()
+        .map(|record| {
+            let id = serde_json::to_string(&record.event_id)
+                .expect("a string is JSON")
+                .len();
+            r#"{"event_id":,"record":""}"#.len() + id + record.sealed.len().div_ceil(3) * 4
+        })
+        .sum();
+    2 + items + records.len().saturating_sub(1)
+}
+
 /// The longest user name.
 pub const PROTOCOL_USER_NAME_MAX: usize = 32;
 
