@@ -39,10 +39,11 @@ use ezber_sync::crypt::{
 };
 use ezber_sync::protocol::{
     PROTOCOL_BLOB_SIZE_MAX, PROTOCOL_EVENTS_BODY_MAX, PROTOCOL_EVENTS_LIMIT_MAX,
-    PROTOCOL_EVENTS_PAGE_BYTES, PROTOCOL_HELD_IDS_MAX, PROTOCOL_LINK_SIZE_MAX, ProtocolAccount,
-    ProtocolAccountSetup, ProtocolAppended, ProtocolError, ProtocolInfo, ProtocolLink,
-    ProtocolPasswordChange, ProtocolRecord, ProtocolRecordNew, ProtocolSalt,
-    protocol_event_id_valid, protocol_secret_hash, protocol_user_name_valid,
+    PROTOCOL_EVENTS_PAGE_BYTES, PROTOCOL_HELD_IDS_MAX, PROTOCOL_LINK_SIZE_MAX,
+    PROTOCOL_MAILBOX_CHANGED, ProtocolAccount, ProtocolAccountSetup, ProtocolAppended,
+    ProtocolError, ProtocolInfo, ProtocolLink, ProtocolPasswordChange, ProtocolRecord,
+    ProtocolRecordNew, ProtocolSalt, protocol_event_id_valid, protocol_secret_hash,
+    protocol_user_name_valid,
 };
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use serde::Deserialize;
@@ -909,13 +910,14 @@ async fn events_get(
 async fn events_post(
     State(state): State<Shared>,
     Extension(account): Extension<AccountReady>,
+    query: Result<Query<WriteQuery>, QueryRejection>,
     body: Body,
 ) -> Result<Json<ProtocolAppended>, Failure> {
-    let records: Vec<ProtocolRecordNew> = json_parse(
-        &state
-            .upload_read(&account, body, PROTOCOL_EVENTS_BODY_MAX)
-            .await?,
-    )?;
+    let bytes = state
+        .upload_read(&account, body, PROTOCOL_EVENTS_BODY_MAX)
+        .await?;
+    mailbox_id_check(&state, &account, query)?;
+    let records: Vec<ProtocolRecordNew> = json_parse(&bytes)?;
     let refused = |event_id: &str, error: &str| Failure {
         event_id: Some(event_id.to_string()),
         ..Failure::bad_request(format!("{error}; nothing was appended"))
@@ -1090,11 +1092,32 @@ async fn links_get(
     .await
 }
 
+/// The mailbox a write was meant for, as `GET /v1/info` gave its id.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WriteQuery {
+    mailbox_id: String,
+}
+
+/// Refuses a write meant for another mailbox than the account's now (409): the server started again, or the account was reset and set up again, since the device read `info`, and what it sends was sealed and numbered for that mailbox. Read after the body, so that the device hears the answer.
+fn mailbox_id_check(
+    state: &ServerState,
+    account: &AccountReady,
+    query: Result<Query<WriteQuery>, QueryRejection>,
+) -> Result<(), Failure> {
+    let Query(query) = query.map_err(|rejection| Failure::bad_request(rejection.body_text()))?;
+    if query.mailbox_id != state.mailbox_id(account) {
+        return Err(Failure::new(StatusCode::CONFLICT, PROTOCOL_MAILBOX_CHANGED));
+    }
+    Ok(())
+}
+
 /// Stores a link, in place of any the user holds of that id: a link is the user's alone, and a device that finds one it cannot open (damaged) puts a sound one over it.
 async fn link_put(
     State(state): State<Shared>,
     Extension(account): Extension<AccountReady>,
     id: Result<UrlPath<String>, PathRejection>,
+    query: Result<Query<WriteQuery>, QueryRejection>,
     body: Body,
 ) -> Result<StatusCode, Failure> {
     let UrlPath(id) = id.map_err(path_refused)?;
@@ -1107,6 +1130,7 @@ async fn link_put(
     let bytes = state
         .upload_read(&account, body, PROTOCOL_LINK_SIZE_MAX)
         .await?;
+    mailbox_id_check(&state, &account, query)?;
     mailbox_step(&state, &account, move |connection| {
         let held: bool = connection.query_row(
             "SELECT EXISTS (SELECT 1 FROM link WHERE id = ?1)",

@@ -52,6 +52,8 @@ pub struct EncryptedRemote<T: SyncTransport> {
     links_reread: bool,
     /// Blob ids the server was found to hold.
     blobs_present: BTreeSet<String>,
+    /// The mailbox `info` found, which every write names (`SyncTransport::records_append`).
+    mailbox_id: Option<String>,
 }
 
 impl<T: SyncTransport> EncryptedRemote<T> {
@@ -64,6 +66,7 @@ impl<T: SyncTransport> EncryptedRemote<T> {
             links: None,
             links_reread: false,
             blobs_present: BTreeSet::new(),
+            mailbox_id: None,
         }
     }
 
@@ -213,8 +216,17 @@ impl<T: SyncTransport> EncryptedRemote<T> {
         Ok(())
     }
 
+    /// The mailbox writes are meant for: the one `info` found (a round asks it first), or, for a write without one, the one `info` finds now.
+    fn mailbox_for_writes(&mut self) -> Result<String, SyncError> {
+        if self.mailbox_id.is_none() {
+            self.info()?;
+        }
+        Ok(self.mailbox_id.clone().expect("set by info"))
+    }
+
     /// Sends `records`, a page at a time within the server's limits. A record too large for any page is refused here, naming its event.
     fn records_send(&mut self, records: &[RecordSealed]) -> Result<(), SyncError> {
+        let mailbox_id = self.mailbox_for_writes()?;
         let mut start = 0;
         while start < records.len() {
             let mut end = start + 1;
@@ -232,7 +244,8 @@ impl<T: SyncTransport> EncryptedRemote<T> {
             {
                 end += 1;
             }
-            self.transport.records_append(&records[start..end])?;
+            self.transport
+                .records_append(&mailbox_id, &records[start..end])?;
             start = end;
         }
         Ok(())
@@ -262,6 +275,7 @@ impl<T: SyncTransport> SyncRemote for EncryptedRemote<T> {
         if !bytes_equal_constant_time(&info.key_check, &self.keys.check) {
             return Err(SyncError::KeyMismatch);
         }
+        self.mailbox_id = Some(info.mailbox_id.clone());
         Ok(RemoteInfo {
             mailbox_id: info.mailbox_id,
             time_ms: info.time_ms,
@@ -359,10 +373,14 @@ impl<T: SyncTransport> SyncRemote for EncryptedRemote<T> {
             .map_err(|error| SyncError::Core(error.into()))?,
         );
         let sealed = record_seal(&self.keys.record, &link_associated(&link_id), &plain);
-        self.transport.link_put(&LinkSealed {
-            id: link_id,
-            sealed,
-        })?;
+        let mailbox_id = self.mailbox_for_writes()?;
+        self.transport.link_put(
+            &mailbox_id,
+            &LinkSealed {
+                id: link_id,
+                sealed,
+            },
+        )?;
         self.links
             .as_mut()
             .expect("loaded above")

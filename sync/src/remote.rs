@@ -101,6 +101,11 @@ pub enum SyncError {
     /// The server refused a request as one it does not take (a file it found damaged, a body too large): this request failed, the next may not.
     #[error("the sync server refused it: {detail}")]
     Refused { detail: String },
+    /// The server refused a write as meant for a mailbox no longer the account's: it started again, or the account was set up again, during this round. Nothing was written; the next round starts afresh.
+    #[error(
+        "the sync server's mailbox changed during this round (it started again, or the account was set up again); nothing was written, and the next sync starts afresh"
+    )]
+    MailboxChanged,
     /// The account's key-check value is not this device's key's: the account was set up again with another key since this device joined it.
     #[error(
         "this device's key is not this account's (the account was set up again since): set sync up again on this device"

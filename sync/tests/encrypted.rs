@@ -187,6 +187,7 @@ fn media_seal_alike_for_every_account_and_other_files_per_account() {
     let name = media_name(&bytes);
     let blobs = |key: [u8; 32], kind: FileKind| {
         let mut server = MemoryServer::new("test-mailbox", 0);
+        server.key_check = MasterKey::from_bytes(key).keys().check.to_vec();
         EncryptedRemote::new(
             TransportFaulty {
                 server: &mut server,
@@ -224,4 +225,24 @@ fn media_seal_alike_for_every_account_and_other_files_per_account() {
             .windows(bytes.len())
             .any(|window| window == bytes.as_slice())
     );
+}
+
+/// The mailbox changed between the round's `info` and its writes (the server started again, or the account was set up again): the records and links are refused whole, as meant for a mailbox that is no longer the account's, and nothing is written.
+#[test]
+fn writes_meant_for_a_mailbox_no_longer_the_account_s_are_refused_whole() {
+    let mut server = MemoryServer::new("test-mailbox", 0);
+    let mut device = remote(&mut server, &Faults::default());
+    device.info().unwrap();
+    device.transport().server.mailbox_id = "test-mailbox-after-a-start".to_string();
+    assert!(matches!(
+        device.events_append(&[event("test-one", "{}")]),
+        Err(SyncError::MailboxChanged)
+    ));
+    let bytes = b"test media".to_vec();
+    assert!(matches!(
+        device.file_put(FileKind::Media, &media_name(&bytes), &bytes),
+        Err(SyncError::MailboxChanged)
+    ));
+    drop(device);
+    assert_eq!((server.count(), server.links.len()), (0, 0));
 }

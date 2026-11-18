@@ -46,7 +46,13 @@ pub trait SyncTransport {
     ) -> Result<Vec<(i64, RecordSealed)>, SyncError>;
 
     /// Appends the records whose event ids the mailbox does not hold, in the order given, passing over the others whatever their bytes: the receiving device's merge refuses an event held with other content.
-    fn records_append(&mut self, records: &[RecordSealed]) -> Result<(), SyncError>;
+    ///
+    /// `mailbox_id` is the mailbox they are meant for, as `info` gave it; one that is no longer the account's is refused whole (`SyncError::MailboxChanged`).
+    fn records_append(
+        &mut self,
+        mailbox_id: &str,
+        records: &[RecordSealed],
+    ) -> Result<(), SyncError>;
 
     /// Which of `ids` the server holds blobs of.
     fn blobs_held(&mut self, ids: &[String]) -> Result<BTreeSet<String>, SyncError>;
@@ -60,6 +66,6 @@ pub trait SyncTransport {
     /// Every link of the user's.
     fn links(&mut self) -> Result<Vec<LinkSealed>, SyncError>;
 
-    /// Stores a link, in place of any the user holds of that id: only the user's own devices write their links, and one that finds a link it cannot open puts a sound one over it.
-    fn link_put(&mut self, link: &LinkSealed) -> Result<(), SyncError>;
+    /// Stores a link in the mailbox `mailbox_id` (as `records_append`), in place of any the user holds of that id: only the user's own devices write their links, and one that finds a link it cannot open puts a sound one over it.
+    fn link_put(&mut self, mailbox_id: &str, link: &LinkSealed) -> Result<(), SyncError>;
 }

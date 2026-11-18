@@ -218,11 +218,18 @@ impl SyncTransport for TransportFaulty<'_> {
         )
     }
 
-    fn records_append(&mut self, records: &[RecordSealed]) -> Result<(), SyncError> {
+    fn records_append(
+        &mut self,
+        mailbox_id: &str,
+        records: &[RecordSealed],
+    ) -> Result<(), SyncError> {
         let server = &mut *self.server;
         self.faults.run(
             "records_append",
             || {
+                if mailbox_id != server.mailbox_id {
+                    return Err(SyncError::MailboxChanged);
+                }
                 server
                     .append_bodies
                     .push(ezber_sync::protocol::protocol_records_body_len(records));
@@ -308,11 +315,14 @@ impl SyncTransport for TransportFaulty<'_> {
         )
     }
 
-    fn link_put(&mut self, link: &LinkSealed) -> Result<(), SyncError> {
+    fn link_put(&mut self, mailbox_id: &str, link: &LinkSealed) -> Result<(), SyncError> {
         let server = &mut *self.server;
         self.faults.run(
             "link_put",
             || {
+                if mailbox_id != server.mailbox_id {
+                    return Err(SyncError::MailboxChanged);
+                }
                 server.links.insert(link.id.clone(), link.sealed.clone());
                 Ok(())
             },

@@ -1547,24 +1547,28 @@ fn records_no_device_of_the_account_could_read_are_passed_over_and_counted_until
     // Put on the server under the account's sign-in: bytes sealed under no key, and a record sealed under the account's key by a newer version.
     let config = sync_config_read(state.paths()).unwrap();
     let mut transport = HttpTransport::new(&base, USER, &config.auth).unwrap();
+    let mailbox_id = transport.info().unwrap().mailbox_id;
     let newer_id = "test-record-newer";
     let mut newer = vec![CRYPT_EVENT_VERSION + 1];
     newer.extend_from_slice(b"{}");
     transport
-        .records_append(&[
-            RecordSealed {
-                event_id: "test-record-junk".to_string(),
-                sealed: vec![7; 64],
-            },
-            RecordSealed {
-                event_id: newer_id.to_string(),
-                sealed: record_seal(
-                    &config.master_key().keys().record,
-                    &event_associated(newer_id),
-                    &newer,
-                ),
-            },
-        ])
+        .records_append(
+            &mailbox_id,
+            &[
+                RecordSealed {
+                    event_id: "test-record-junk".to_string(),
+                    sealed: vec![7; 64],
+                },
+                RecordSealed {
+                    event_id: newer_id.to_string(),
+                    sealed: record_seal(
+                        &config.master_key().keys().record,
+                        &event_associated(newer_id),
+                        &newer,
+                    ),
+                },
+            ],
+        )
         .unwrap();
     let counted = |state: &AppState| {
         let shown = commands::sync_state(state).unwrap();

@@ -77,7 +77,7 @@ fn a_proxy_s_too_large_page_is_reported_as_such() {
     });
     let mut remote =
         HttpTransport::new(&format!("http://{address}"), "test-user", "test-secret").unwrap();
-    let error = remote.records_append(&[]).unwrap_err();
+    let error = remote.records_append("test-mailbox", &[]).unwrap_err();
     let text = error.to_string();
     assert!(matches!(error, SyncError::Refused { .. }), "{error:?}");
     assert!(

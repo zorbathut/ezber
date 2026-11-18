@@ -13,8 +13,9 @@ use zeroize::Zeroizing;
 
 use crate::crypt::{AccountSalt, CRYPT_ACCOUNT_SALT_LEN};
 use crate::protocol::{
-    ProtocolAccount, ProtocolAccountSetup, ProtocolAppended, ProtocolError, ProtocolInfo,
-    ProtocolLink, ProtocolPasswordChange, ProtocolRecord, ProtocolRecordNew, ProtocolSalt,
+    PROTOCOL_MAILBOX_CHANGED, ProtocolAccount, ProtocolAccountSetup, ProtocolAppended,
+    ProtocolError, ProtocolInfo, ProtocolLink, ProtocolPasswordChange, ProtocolRecord,
+    ProtocolRecordNew, ProtocolSalt,
 };
 use crate::remote::SyncError;
 use crate::transport::{LinkSealed, RecordSealed, SyncTransport, TransportInfo};
@@ -243,6 +244,12 @@ impl HttpTransport {
         }
     }
 
+    /// Whether a 409's body is the refusal of a write meant for a mailbox no longer the account's.
+    fn mailbox_changed(bytes: &[u8]) -> bool {
+        serde_json::from_slice::<ProtocolError>(bytes)
+            .is_ok_and(|error| error.error == PROTOCOL_MAILBOX_CHANGED)
+    }
+
     fn json<T: DeserializeOwned>(path: &str, bytes: &[u8]) -> Result<T, SyncError> {
         serde_json::from_slice(bytes).map_err(|error| SyncError::Remote {
             detail: format!("{path}: an answer no server sends: {error}"),
@@ -337,8 +344,12 @@ impl SyncTransport for HttpTransport {
             .collect()
     }
 
-    fn records_append(&mut self, records: &[RecordSealed]) -> Result<(), SyncError> {
-        let path = "/v1/events";
+    fn records_append(
+        &mut self,
+        mailbox_id: &str,
+        records: &[RecordSealed],
+    ) -> Result<(), SyncError> {
+        let path = &format!("/v1/events?mailbox_id={mailbox_id}");
         let body: Vec<ProtocolRecordNew> = records
             .iter()
             .map(|record| ProtocolRecordNew {
@@ -348,6 +359,9 @@ impl SyncTransport for HttpTransport {
             .collect();
         match self.send_json(Method::POST, path, &body)? {
             (200, bytes) => HttpTransport::json::<ProtocolAppended>(path, &bytes).map(|_| ()),
+            (409, bytes) if HttpTransport::mailbox_changed(&bytes) => {
+                Err(SyncError::MailboxChanged)
+            }
             (status, bytes) => Err(HttpTransport::refused("POST", path, status, &bytes)),
         }
     }
@@ -398,8 +412,8 @@ impl SyncTransport for HttpTransport {
             .collect()
     }
 
-    fn link_put(&mut self, link: &LinkSealed) -> Result<(), SyncError> {
-        let path = format!("/v1/links/{}", link.id);
+    fn link_put(&mut self, mailbox_id: &str, link: &LinkSealed) -> Result<(), SyncError> {
+        let path = format!("/v1/links/{}?mailbox_id={mailbox_id}", link.id);
         match self.call(
             &self.agent_json,
             Method::PUT,
@@ -407,6 +421,9 @@ impl SyncTransport for HttpTransport {
             Some(("application/octet-stream", &link.sealed)),
         )? {
             (201 | 204, _) => Ok(()),
+            (409, bytes) if HttpTransport::mailbox_changed(&bytes) => {
+                Err(SyncError::MailboxChanged)
+            }
             (status, bytes) => Err(HttpTransport::refused("PUT", &path, status, &bytes)),
         }
     }

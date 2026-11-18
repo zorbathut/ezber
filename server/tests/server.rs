@@ -1309,11 +1309,15 @@ fn a_request_checked_before_a_reset_writes_nothing_into_the_account_set_up_again
     let server = Server::start();
     let auth = server.user_ready("phone");
     let body = json!([record("test-stale", b"stale")]).to_string();
+    let mailbox_id = server.json("GET", "/v1/info", &auth, None).1["mailbox_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let address = server.base.strip_prefix("http://").unwrap();
     let mut stream = std::net::TcpStream::connect(address).unwrap();
     write!(
         stream,
-        "POST /v1/events HTTP/1.1\r\nHost: x\r\nAuthorization: {auth}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "POST /v1/events?mailbox_id={mailbox_id} HTTP/1.1\r\nHost: x\r\nAuthorization: {auth}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     )
     .unwrap();
@@ -1344,16 +1348,21 @@ fn an_account_whose_data_is_gone_under_an_unchanged_row_is_an_internal_error() {
     let mut server = Server::start();
     server.internal_errors_expected = true;
     let auth = server.user_ready("phone");
+    let mailbox_id = server.json("GET", "/v1/info", &auth, None).1["mailbox_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let dir = server
         .data()
         .join("users/phone")
         .join(generation(&server.data(), "phone"));
     std::fs::remove_dir_all(&dir).unwrap();
+    let append = format!("/v1/events?mailbox_id={mailbox_id}");
     for (method, path, body) in [
         ("GET", "/v1/info", None),
         ("GET", "/v1/events", None),
         ("GET", "/v1/links", None),
-        ("POST", "/v1/events", Some(&b"[]"[..])),
+        ("POST", append.as_str(), Some(&b"[]"[..])),
     ] {
         assert_eq!(
             server.request(method, path, Some(&auth), body).0,
@@ -1411,4 +1420,47 @@ fn a_data_directory_whose_server_db_is_missing_is_refused_and_its_data_kept() {
     assert_eq!(tree(&server.data()), before, "nothing deleted");
     server.restart();
     assert_eq!(server.json("GET", "/v1/info", &auth, None).1["through"], 1);
+}
+
+/// A write names the mailbox it was meant for: one no longer the account's (the server started again since the device read it) is refused whole with 409, one naming none is a request no device sends.
+#[test]
+fn a_write_naming_another_mailbox_than_the_account_s_is_refused_whole() {
+    let mut server = Server::start();
+    let auth = server.user_ready("phone");
+    let old = server.json("GET", "/v1/info", &auth, None).1["mailbox_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    server.stop();
+    server.restart();
+    let records = json!([record("test-a", b"a")]).to_string();
+    let link = format!("/v1/links/{}", blob_id(b"a link"));
+    for (method, path, body) in [
+        (
+            "POST",
+            format!("/v1/events?mailbox_id={old}"),
+            records.as_bytes(),
+        ),
+        ("PUT", format!("{link}?mailbox_id={old}"), &b"link"[..]),
+    ] {
+        let (status, bytes) = server.request(method, &path, Some(&auth), Some(body));
+        assert_eq!(status, 409, "{path}");
+        let error: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            error["error"],
+            ezber_sync::protocol::PROTOCOL_MAILBOX_CHANGED
+        );
+    }
+    for (method, path) in [
+        ("POST", "/v1/events?"),
+        ("PUT", &format!("{link}?") as &str),
+    ] {
+        assert_eq!(
+            server.request(method, path, Some(&auth), Some(b"[]")).0,
+            400,
+            "{path}"
+        );
+    }
+    assert_eq!(server.json("GET", "/v1/info", &auth, None).1["through"], 0);
+    assert_eq!(server.json("GET", "/v1/links", &auth, None).1, json!([]));
 }

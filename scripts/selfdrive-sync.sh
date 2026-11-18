@@ -79,9 +79,11 @@ settings_secret "$work/store" master_key >/dev/null
 # curl reads the credentials from a file, never from its command line.
 printf 'user = "%s:%s"\n' "$user" "$auth" >"$work/curl.conf"
 junk=$(head -c 296 /dev/urandom | base64 -w0)
+# A write names the mailbox it is meant for, as the server's info gives it.
+mailbox_id=$(curl -sf -K "$work/curl.conf" "$base/v1/info" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["mailbox_id"])') || fail "the server gave no mailbox id"
 curl -sf -K "$work/curl.conf" -X POST -H 'Content-Type: application/json' \
     --data "[{\"event_id\":\"selfdrive-junk-$(date +%s%3N)\",\"record\":\"$junk\"}]" \
-    "$base/v1/events" >/dev/null || fail "the server did not take the junk record"
+    "$base/v1/events?mailbox_id=$mailbox_id" >/dev/null || fail "the server did not take the junk record"
 shot_wait sync-records-unreadable
 # Another device of the user's, on the command line, changes the password: the server no longer takes the app's.
 "$cli" sync-setup --data-dir "$work/cli" --server "$base" --user "$user" --password-file "$work/password-first" >"$work/cli.log" 2>&1 || fail "the command-line device did not join: $(cat "$work/cli.log")"

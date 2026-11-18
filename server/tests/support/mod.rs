@@ -77,6 +77,32 @@ pub fn agent() -> ureq::Agent {
 }
 
 /// Sends a request to the server at `base`; its status, its `WWW-Authenticate` header and its body.
+/// `path` with the mailbox id a write names (`ezber_sync::protocol`, "A write to the mailbox"), as `GET /v1/info` gives it under `auth` now, unless it names one already: a test about something else writes as a device does. A test of the id itself names it.
+fn mailbox_id_named(
+    agent: &ureq::Agent,
+    base: &str,
+    method: &str,
+    path: &str,
+    auth: Option<&str>,
+) -> String {
+    let write = (method == "POST" && path == "/v1/events")
+        || (method == "PUT" && path.starts_with("/v1/links/"));
+    if !write || path.contains('?') {
+        return path.to_string();
+    }
+    let (status, _, bytes) = request_full(agent, base, "GET", "/v1/info", auth, None);
+    let mailbox_id = if status == 200 {
+        serde_json::from_slice::<Value>(&bytes).unwrap()["mailbox_id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    } else {
+        // Refused as the write will be, before its query is read.
+        "test-no-mailbox".to_string()
+    };
+    format!("{path}?mailbox_id={mailbox_id}")
+}
+
 pub fn request_full(
     agent: &ureq::Agent,
     base: &str,
@@ -85,6 +111,7 @@ pub fn request_full(
     auth: Option<&str>,
     body: Option<&[u8]>,
 ) -> (u16, Option<String>, Vec<u8>) {
+    let path = &mailbox_id_named(agent, base, method, path, auth);
     let request = ureq::http::Request::builder()
         .method(method)
         .uri(format!("{base}{path}"));

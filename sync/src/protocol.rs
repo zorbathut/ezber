@@ -6,16 +6,21 @@
 //! - `POST /v1/password` with `ProtocolPasswordChange`: the new password's `auth` hash and the key wrapped anew (204); 409 when the account changed since the request's credentials were checked, or the key is not the account's.
 //! - `GET /v1/info` → `ProtocolInfo`.
 //! - `GET /v1/events?after=N&limit=M` → `[ProtocolRecord]`, in arrival order, at most `PROTOCOL_EVENTS_LIMIT_MAX` and, past the first, `PROTOCOL_EVENTS_PAGE_BYTES` of records.
-//! - `POST /v1/events` with `[ProtocolRecordNew]` → `ProtocolAppended`: the records whose event ids the mailbox does not hold are appended in order, the others passed over whatever they hold.
+//! - `POST /v1/events?mailbox_id=ID` with `[ProtocolRecordNew]` → `ProtocolAppended`: the records whose event ids the mailbox does not hold are appended in order, the others passed over whatever they hold.
 //! - `POST /v1/blobs/held` with `[id]` (at most `PROTOCOL_HELD_IDS_MAX`) → the ids of those the server holds, sorted; each is marked used.
 //! - `GET /v1/blobs/<id>` → the blob, to any user (404 when there is none), marked used; `PUT /v1/blobs/<id>` with the blob: taken only when it hashes to its id (`crypt::blob_id`), at most `PROTOCOL_BLOB_SIZE_MAX` bytes (201, or 204 when held already).
-//! - `GET /v1/links` → `[ProtocolLink]`, the user's, by id; `PUT /v1/links/<id>` with the sealed link, at most `PROTOCOL_LINK_SIZE_MAX` bytes: stored in place of any the user holds of that id (201, or 204 when one was replaced).
+//! - `GET /v1/links` → `[ProtocolLink]`, the user's, by id; `PUT /v1/links/<id>?mailbox_id=ID` with the sealed link, at most `PROTOCOL_LINK_SIZE_MAX` bytes: stored in place of any the user holds of that id (201, or 204 when one was replaced).
+//!
+//! A write to the mailbox (records, links) names the mailbox id `GET /v1/info` gave, and is refused with 409 and `PROTOCOL_MAILBOX_CHANGED` when that is no longer the account's: the server started again, or the account was set up again, since.
 //!
 //! A failure is a status with a `ProtocolError` body: 400 for a request no device sends (an id or a body of the wrong shape), 401 for credentials not taken, 404 for no such route or blob, 408 for a body that did not arrive in time, 409 as above, 413 for a body over its limit, 422 for a blob that does not hash to its id.
 
 use ezber_core::store_file::FILE_SNAPSHOT_SIZE_MAX;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+/// The error of a write refused as meant for a mailbox no longer the account's, by which the client tells it from other refusals.
+pub const PROTOCOL_MAILBOX_CHANGED: &str = "the mailbox changed since this device read it: the server started again, or the account was set up again";
 
 /// The largest body of `POST /v1/events` a server takes.
 pub const PROTOCOL_EVENTS_BODY_MAX: usize = 32 << 20;
