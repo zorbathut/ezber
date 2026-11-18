@@ -7,7 +7,7 @@ function sound(name: string): MediaSound {
 }
 
 /** Fake media: every sound "plays" until the test ends it. */
-function fakeDeps(failing: readonly string[] = []) {
+function fakeDeps(failing: readonly string[] = [], absent: readonly string[] = []) {
   const events: string[] = [];
   const errors: unknown[] = [];
   const playing = new Map<string, () => void>();
@@ -16,7 +16,10 @@ function fakeDeps(failing: readonly string[] = []) {
     async fetchBlob(url) {
       events.push(`fetch ${url}`);
       if (failing.some((name) => url.endsWith(name))) {
-        throw new Error(`${url}: HTTP 404`);
+        throw new Error(`${url}: HTTP 500`);
+      }
+      if (absent.some((name) => url.endsWith(name))) {
+        return undefined;
       }
       return new Blob([url]);
     },
@@ -97,5 +100,14 @@ describe("the sound player", () => {
     expect(errors).toHaveLength(1);
     expect(String(errors[0])).toContain("gone.mp3");
     expect(events.at(-1)).toBe("play blob:1");
+  });
+
+  it("passes over a sound whose file has not arrived, without a notice", async () => {
+    const { deps, events, errors } = fakeDeps([], ["later.mp3"]);
+    const player = soundPlayerCreate(deps);
+    player.play([sound("later.mp3"), sound("b.mp3")]);
+    await settle();
+    expect(errors).toEqual([]);
+    expect(events).toEqual(["fetch ezbermedia://localhost/later.mp3", "fetch ezbermedia://localhost/b.mp3", "play blob:1"]);
   });
 });

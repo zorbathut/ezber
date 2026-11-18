@@ -10,7 +10,8 @@ export type SoundPlayer = {
 };
 
 export type SoundDeps = {
-  fetchBlob(url: string): Promise<Blob>;
+  /** The sound's bytes; undefined when the media scheme has no file for it (HTTP 404). */
+  fetchBlob(url: string): Promise<Blob | undefined>;
   urlCreate(blob: Blob): string;
   urlRevoke(url: string): void;
   /** Plays a URL; resolves when it has ended or `signal` aborts it. */
@@ -26,7 +27,7 @@ export function soundPlayerCreate(deps: SoundDeps): SoundPlayer {
       if (signal.aborted) {
         return;
       }
-      let blob: Blob;
+      let blob: Blob | undefined;
       try {
         blob = await deps.fetchBlob(sound.url);
       } catch (error) {
@@ -35,6 +36,10 @@ export function soundPlayerCreate(deps: SoundDeps): SoundPlayer {
       }
       if (signal.aborted) {
         return;
+      }
+      if (blob === undefined) {
+        // Expected on a device that took the import in by sync and has not fetched this file yet: the card plays without it until it arrives.
+        continue;
       }
       const url = deps.urlCreate(blob);
       try {
@@ -66,6 +71,9 @@ export function soundDepsBrowser(onError: (error: unknown) => void): SoundDeps {
   return {
     async fetchBlob(url) {
       const response = await fetch(url);
+      if (response.status === 404) {
+        return undefined;
+      }
       if (!response.ok) {
         throw new Error(`${url}: HTTP ${response.status}`);
       }
