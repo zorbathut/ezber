@@ -215,6 +215,14 @@ pub fn sync_receive(
         if page.is_empty() {
             break;
         }
+        // A server that works gives what comes after `after`; one that gives nothing further would be asked again for ever.
+        if page.through <= after {
+            return Err(SyncError::Remote {
+                detail: format!(
+                    "asked for the records after number {after}, it gave none after it; a server that works moves on"
+                ),
+            });
+        }
         for (_, unusable) in &page.skipped {
             match unusable {
                 RecordUnusable::Unreadable => received.skipped_unreadable += 1,

@@ -956,3 +956,64 @@ fn a_damaged_link_is_replaced_by_the_next_round_of_a_device_holding_the_file() {
     settle(&mut remote, &mut [&mut a, &mut b]);
     assert_alike(&remote, &mut [&mut a, &mut b]);
 }
+
+/// A server giving the same first page again however far the device has come: the round stops, saying so, rather than ask again for ever.
+#[test]
+fn a_server_replaying_a_page_already_taken_in_stops_the_round() {
+    struct Replaying<'a>(support::TransportFaulty<'a>);
+    impl ezber_sync::transport::SyncTransport for Replaying<'_> {
+        fn info(&mut self) -> Result<ezber_sync::transport::TransportInfo, SyncError> {
+            self.0.info()
+        }
+        fn records_after(
+            &mut self,
+            _after: i64,
+            limit: usize,
+        ) -> Result<Vec<(i64, RecordSealed)>, SyncError> {
+            self.0.records_after(0, limit)
+        }
+        fn records_append(
+            &mut self,
+            mailbox_id: &str,
+            records: &[RecordSealed],
+        ) -> Result<(), SyncError> {
+            self.0.records_append(mailbox_id, records)
+        }
+        fn blobs_held(&mut self, ids: &[String]) -> Result<BTreeSet<String>, SyncError> {
+            self.0.blobs_held(ids)
+        }
+        fn blob_get(&mut self, id: &str) -> Result<Option<Vec<u8>>, SyncError> {
+            self.0.blob_get(id)
+        }
+        fn blob_put(&mut self, id: &str, sealed: &[u8]) -> Result<(), SyncError> {
+            self.0.blob_put(id, sealed)
+        }
+        fn links(&mut self) -> Result<Vec<ezber_sync::transport::LinkSealed>, SyncError> {
+            self.0.links()
+        }
+        fn link_put(
+            &mut self,
+            mailbox_id: &str,
+            link: &ezber_sync::transport::LinkSealed,
+        ) -> Result<(), SyncError> {
+            self.0.link_put(mailbox_id, link)
+        }
+    }
+    let World {
+        scene: _scene,
+        mut remote,
+        mut a,
+        ..
+    } = world();
+    round(&mut remote, &mut a);
+    round(&mut remote, &mut a);
+    let mut replaying = ezber_sync::encrypted::EncryptedRemote::new(
+        Replaying(support::TransportFaulty {
+            server: &mut remote,
+            faults: Faults::default(),
+        }),
+        &support::key_test(),
+    );
+    let error = sync_round(&mut replaying, &mut a.session).unwrap_err();
+    assert!(matches!(error, SyncError::Remote { .. }), "{error}");
+}
