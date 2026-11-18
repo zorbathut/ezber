@@ -15,7 +15,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ezber_core::Error;
 use ezber_core::event::{EventBody, EventModelFitKeptReason};
-use ezber_core::event_ledger::EventLater;
 use ezber_core::model::{MODEL_FIT_THREADS_PER_FIT, model_fit_threads};
 use ezber_core::model_source::{ModelFitKeptReason, ModelFitRequest};
 use ezber_core::session::{SessionFitJob, SessionFitRun, SessionFitStored, SessionModelRefit};
@@ -116,12 +115,12 @@ pub enum ModelFitState {
     Failed {
         message: String,
     },
-    /// The last fit was recorded at `time_ms`; an adopted one that is not in use, with the model that is (`ModelFitStoredSummary::in_use_instead`).
+    /// The last fit was recorded at `time_ms` as the event `event_id`.
     Done {
         adopted: bool,
         kept_reason: Option<ModelFitKeptReason>,
         time_ms: i64,
-        in_use_instead: Option<EventLater>,
+        event_id: String,
     },
 }
 
@@ -132,8 +131,8 @@ pub struct ModelFitRunning {
 }
 
 impl ModelFitState {
-    /// What Home is told. A run waiting to be stored reads as running: Home's reading stores it before it is told anything.
-    pub fn dto(&self) -> ModelFitRun {
+    /// What Home is told, against the model in use as the reading found it (its event id and time): an adopted fit that is not that model names it, as a model received from another store and stamped later sorts after the fit, which may have arrived since the fit was stored. A run waiting to be stored reads as running: Home's reading stores it before it is told anything.
+    pub fn dto(&self, in_use: Option<(&str, i64)>) -> ModelFitRun {
         let running = |request, job: &Option<ModelFitRunning>| ModelFitRun::Running {
             request: request_dto(request),
             seeds_done: job
@@ -152,12 +151,14 @@ impl ModelFitState {
                 adopted,
                 kept_reason,
                 time_ms,
-                in_use_instead,
+                event_id,
             } => ModelFitRun::Done {
-                in_use_instead: in_use_instead.as_ref().map(|event| ModelFitInUseInstead {
-                    event_id: event.event_id.clone(),
-                    time_ms: event.time_ms,
-                }),
+                in_use_instead: in_use
+                    .filter(|(in_use_id, _)| *adopted && in_use_id != event_id)
+                    .map(|(in_use_id, in_use_ms)| ModelFitInUseInstead {
+                        event_id: in_use_id.to_string(),
+                        time_ms: in_use_ms,
+                    }),
                 outcome: match (adopted, kept_reason) {
                     (true, _) => ModelFitOutcome::Adopted,
                     (false, Some(ModelFitKeptReason::AutomaticKindGuard)) => {
@@ -308,7 +309,7 @@ impl ModelFitControl {
             adopted: stored.adopted,
             kept_reason: stored.kept_reason,
             time_ms: stored.time_ms,
-            in_use_instead: stored.in_use_instead,
+            event_id: stored.event_id,
         };
         self.latch_pending = None;
         self.latch = None;
@@ -361,8 +362,7 @@ pub struct ModelFitStoredSummary {
     pub adopted: bool,
     pub kept_reason: Option<ModelFitKeptReason>,
     pub time_ms: i64,
-    /// For an adopted fit that is not in use: the model that is, held from another store and stamped later.
-    pub in_use_instead: Option<EventLater>,
+    pub event_id: String,
 }
 
 /// The summary of what `Session::model_fit_store` gave back, or that it was out of date.
@@ -388,11 +388,7 @@ pub fn model_fit_stored_summary(
                 adopted: fitted.adopted,
                 kept_reason,
                 time_ms: fitted.written.event.time_ms,
-                in_use_instead: fitted
-                    .written
-                    .not_in_force
-                    .first()
-                    .map(|part| part.in_force.clone()),
+                event_id: fitted.written.event.event_id,
             })
         }
     })
@@ -507,7 +503,7 @@ mod tests {
             adopted,
             kept_reason: (!adopted).then_some(ModelFitKeptReason::Margin),
             time_ms: 7,
-            in_use_instead: None,
+            event_id: "test-fit".to_string(),
         }
     }
 
@@ -567,7 +563,7 @@ mod tests {
         assert!(control.finished_stored(Ok(ModelFitStoreOutcome::Stored(summary(true)))));
         assert_eq!(control.out_of_date, 0);
         assert!(matches!(
-            control.state.dto(),
+            control.state.dto(Some(("test-fit", 7))),
             ModelFitRun::Done {
                 outcome: ModelFitOutcome::Adopted,
                 time_ms: 7,
@@ -582,9 +578,9 @@ mod tests {
             adopted,
             kept_reason,
             time_ms: 0,
-            in_use_instead: None,
+            event_id: "test-fit".to_string(),
         })
-        .dto()
+        .dto(Some(("test-fit", 0)))
         {
             ModelFitRun::Done { outcome, .. } => outcome,
             other => panic!("done: {other:?}"),
@@ -598,5 +594,29 @@ mod tests {
             outcome(false, Some(ModelFitKeptReason::AutomaticKindGuard)),
             ModelFitOutcome::KeptKindGuard
         );
+    }
+
+    #[test]
+    fn an_adopted_fit_reads_as_not_in_use_whenever_another_model_is_in_use_at_the_reading() {
+        let done = |adopted| ModelFitState::Done {
+            adopted,
+            kept_reason: (!adopted).then_some(ModelFitKeptReason::Margin),
+            time_ms: 7,
+            event_id: "test-fit".to_string(),
+        };
+        let instead = |state: &ModelFitState, in_use| match state.dto(in_use) {
+            ModelFitRun::Done { in_use_instead, .. } => in_use_instead,
+            other => panic!("done: {other:?}"),
+        };
+        assert_eq!(instead(&done(true), Some(("test-fit", 7))), None);
+        assert_eq!(
+            instead(&done(true), Some(("test-model-later", 9))),
+            Some(ModelFitInUseInstead {
+                event_id: "test-model-later".to_string(),
+                time_ms: 9,
+            })
+        );
+        // A fit that kept the model in use names none.
+        assert_eq!(instead(&done(false), Some(("test-model-later", 9))), None);
     }
 }

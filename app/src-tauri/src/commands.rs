@@ -929,7 +929,12 @@ pub fn status(state: &AppState) -> Result<Status, ErrorReport> {
     drop(locked);
     state.model_fit_kick(&status.refit);
     let efficiency_build = state.efficiency_kick();
-    let model_fit_run = state.model_fit_run_dto();
+    let model_fit_run = state.model_fit_run_dto(
+        status
+            .model
+            .as_ref()
+            .map(|model| (model.entry.event_id.as_str(), model.entry.time_ms)),
+    );
     status_of(status, outlook, efficiency_build, model_fit_run)
 }
 

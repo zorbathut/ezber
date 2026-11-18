@@ -17,7 +17,10 @@ use ezber_core::history::Grade;
 use ezber_core::model::{ModelError, ModelFit, ModelItems, model_fit};
 use ezber_core::session::SessionNext;
 use ezber_core::settings::SettingsChange;
-use ezber_core::test_support::{AnkiFixture, FIXTURE_DECK_TURKISH, RandomFake, SessionScene};
+use ezber_core::test_support::{
+    AnkiFixture, FIXTURE_DECK_TURKISH, Mailbox, RandomFake, SessionScene, SyncDevice,
+    mailbox_receive, mailbox_send,
+};
 
 fn threads() -> NonZeroUsize {
     NonZeroUsize::new(2).unwrap()
@@ -611,6 +614,53 @@ fn with_the_defaults_in_use_a_first_fit_is_due_and_the_app_makes_it() {
     assert_eq!(*log.lock().unwrap(), ["fit", "fit"]);
 }
 
+#[test]
+fn an_adopted_fit_reads_as_not_in_use_once_a_later_model_arrives_from_another_store() {
+    let scene = SessionScene::with_fixture(&AnkiFixture::trainable());
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let state = state_open(&scene, runner_trained(Arc::clone(&log)), false, None);
+    ready(&state, &scene);
+    commands::model_fit_start(&state).unwrap();
+    state.model_fit_join();
+    assert!(matches!(
+        run_of(&state),
+        ModelFitRun::Done {
+            outcome: ModelFitOutcome::Adopted,
+            in_use_instead: None,
+            ..
+        }
+    ));
+    // Another store loads a model, stamped a day after this one's clock, and its events are merged here.
+    let mut other = SyncDevice::open(
+        &scene.scene.root.path().join("other"),
+        scene.clock.peek() + 86_400_000,
+        12,
+    );
+    other.session.model_load_frozen(&scene.frozen).unwrap();
+    let later = model_event_id_of(&mut other.session);
+    let mut mailbox = Mailbox::new("test-mailbox");
+    mailbox_send(&mut other.session, &mut mailbox, 100);
+    state
+        .with_session(|session| mailbox_receive(session, &mailbox, 100))
+        .unwrap()
+        .expect("events to merge");
+    match run_of(&state) {
+        ModelFitRun::Done {
+            outcome: ModelFitOutcome::Adopted,
+            in_use_instead: Some(instead),
+            ..
+        } => assert_eq!(instead.event_id, later),
+        other => panic!("an adopted fit not in use: {other:?}"),
+    }
+}
+
+fn model_event_id_of(session: &mut ezber_core::session::Session) -> String {
+    ezber_core::model_source::ModelInUse::latest(&session.store().ledger().unwrap())
+        .unwrap()
+        .entry
+        .event_id
+}
+
 /// Imported, the deck handed over and `model` put in use, through the session, so that no automatic fit is started on the way.
 fn ready_quiet(
     state: &AppState,
@@ -631,7 +681,7 @@ fn ready_quiet(
 }
 
 fn run_of_dto(state: &AppState) -> ModelFitRun {
-    state.model_fit_run_dto()
+    state.model_fit_run_dto(None)
 }
 
 fn model_event_id(state: &AppState) -> String {

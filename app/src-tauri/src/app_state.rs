@@ -289,9 +289,9 @@ impl AppState {
         self.fit.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Where the app's fitting stands, for Home.
-    pub fn model_fit_run_dto(&self) -> ModelFitRun {
-        self.fit_control().state.dto()
+    /// Where the app's fitting stands, for Home, against the model in use as Home's reading found it (`ModelFitState::dto`).
+    pub fn model_fit_run_dto(&self, in_use: Option<(&str, i64)>) -> ModelFitRun {
+        self.fit_control().state.dto(in_use)
     }
 
     /// Starts a fit asked for, on a worker thread (`model_fit_run`), unless one is running or waits to be stored: a second press is an expected race (the button is disabled while a fit runs) and changes nothing. Returns where the fitting stands.
@@ -302,7 +302,8 @@ impl AppState {
         if !control.busy() {
             self.model_fit_spawn(&mut control, ModelFitRequest::Asked, None);
         }
-        Ok(control.state.dto())
+        // Running now, or failed to start: no fit is done, so no model in use is needed to tell it.
+        Ok(control.state.dto(None))
     }
 
     /// Starts an automatic fit when the app fits by itself, the refit rule as read in `refit` says one is due, and nothing holds it back (`ModelFitControl::automatic_wanted`). Home's reading of the status calls it with the rule it read; `model_fit_kick_automatic` reads the rule first.
