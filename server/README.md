@@ -10,7 +10,7 @@ It speaks plain HTTP. Put an HTTPS proxy in front of it, as for any small web se
 ezber-server serve --data-dir /srv/ezber
 ```
 
-`--data-dir` must be an absolute path; the directory is created if it is missing, and made its owner's alone (mode 700, tightened if it was open to others). Run the server under a service manager (a systemd unit, say) as a user of its own that owns the data directory. One server serves a data directory at a time; a second refuses to start.
+`--data-dir` must be an absolute path; the directory is created if it is missing, and made its owner's alone (mode 700, tightened if it was open to others). Run the server under a service manager (a systemd unit, say) as a user of its own that owns the data directory. One server serves a data directory at a time; a second refuses to start. A data directory written before devices encrypted what they send (format 1) is refused: move it away and add the users again.
 
 It listens on `127.0.0.1:8470`, this machine only, for the proxy to reach. `--listen ADDRESS:PORT` chooses another address; one beyond this machine is served unencrypted, and the server says so when it starts.
 
@@ -36,7 +36,26 @@ All of one person's devices use the same user. `ezber-cli sync-password --data-d
 
 **Guessing.** The setup code and `auth` are random and long (128 and 256 bits), so the server keeps them as fast hashes and nothing limits sign-ins. The password's strength matters against whoever holds a copy of the server's data, which holds the account's key wrapped under the password: they can try passwords at the device's stretching pace (argon2id, 64 MiB). A device takes a password of at least 12 characters; use a long random one, such as `openssl rand -base64 18` gives.
 
+## What the server and its operator can see and do
+
+The data is unreadable without the account's key. What the server, and whoever runs it or holds its data, can still see or do:
+
+- **See**: user names; for each user, how many records there are, each record's size in steps of 256 bytes, the order they arrived in, and when the user's devices were active (when requests come, from which address); every blob's size, the day it was created and the day it was last used (with few users, these days largely tell which blobs belong to whom); live, which blob ids a user asks about. Each event id travels in clear (a random UUID, telling nothing of its content).
+- **Media are encrypted convergently**: the same file gives the same blob for every user, so that two users' copies of a picture are stored once. The cost: anyone who holds a media file's exact bytes (a picture from a shared deck, say) can compute its blob id and learn that *some* user of this server has it.
+- **Do**: delete, withhold, reorder or roll back records and blobs. A device detects a record or blob it cannot read (it is skipped and counted, `N records could not be read`) but **does not detect omissions**, and the order in which devices saw events is not protected against a malicious operator. A record skipped is passed over for good under the mailbox id of that start; it is offered again only after the server next starts (a new mailbox id).
+- **Any authenticated user can fill the disk**: blobs are shared and not attributed to users. The server prints each user's total uploaded bytes per day on its error output, by name only.
+- **Guess passwords offline**, as Guessing above says.
+
+## Devices lost, passwords forgotten, resets
+
+- **A stolen device** gives whoever holds it everything it held, and its `auth` and the account's key: they can sign in, read everything on the server, and write to it.
+- **Changing the password** (`sync-password`, or Home) cuts off server access with the old `auth` at once; every other device then says "enter your password again". It keeps the account's key: someone holding the old key material (a stolen device) *and* a copy of the server's data can still read later records. `auth` alone is enough to change the password, so a thief can lock the owner out the same way.
+- **A reset** (`user reset`) is the remedy for both: the first device to give the new code sets the account up with a **new** key, and every other device signs in again; each then sends everything it holds again.
+- **A forgotten password** also means a reset: nothing on the server can be read without it, and the devices re-upload what they hold.
+
 ## HTTPS in front
+
+HTTPS at the proxy still matters: the data is sealed, but `auth` (which signs in, and can change the password) and the metadata above are not. The "not encrypted" warning a device gives for plain `http://` stays for that reason.
 
 Any proxy that terminates HTTPS and passes requests to `127.0.0.1:8470` will do. It must let through:
 
@@ -98,6 +117,6 @@ The devices hold every event too; the files are on the server and on the device 
 
 ## Restarts and restores
 
-Each user's mailbox id is drawn anew each time the server starts, and when the account is reset. A device keeps its place in the mailbox by that id, so at its first sync after a start it sends every event it holds and takes in every event the server holds, passing over what it already has: one whole exchange per start (about 9 s a device at 20,000 events, measured on loopback with a debug build, `measure_the_exchange_after_a_start_at_20000_events`). **[measured]**
+Each user's mailbox id is drawn anew each time the server starts, and when the account is reset. A device keeps its place in the mailbox by that id, so at its first sync after a start it sends every event it holds and takes in every event the server holds, passing over what it already has: one whole exchange per start (about 2.5 s a device at 20,000 events, measured on loopback with a debug build, `measure_the_exchange_after_a_start_at_20000_events`). **[measured]**
 
 That makes a restore safe. To restore: **stop the server, restore the data directory, start it.** Events the copy lacks come back from whichever device still holds them, its own or those it received from others. Never replace a database or the directory under a running server: a device that has seen more than the replaced data holds stops with an error saying the server should be restarted, but one that has seen less would not notice. Moving or copying the data directory to another machine is a restore too: stop, copy, start.
