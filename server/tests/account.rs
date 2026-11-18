@@ -303,7 +303,7 @@ fn a_reset_under_running_devices_starts_the_account_again_with_a_new_key_and_los
         Err(SyncError::CredentialsRefused)
     ));
     let c_before = ids(&mut c);
-    let known = events.iter().next().unwrap();
+    let known = events.first().unwrap();
     let junk = json!([{"event_id": known, "record": base64_encode(&[0u8; 296])}]).to_string();
     assert_eq!(
         server
