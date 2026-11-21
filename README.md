@@ -28,20 +28,25 @@ What sets it apart from Anki, by design:
 
 ## Building and testing
 
-You need a Rust toolchain that supports edition 2024, and Node.js for the app's front end.
+You need a Rust toolchain that supports edition 2024, and Node.js for the app's front end. On Linux the app also needs WebKitGTK and the other libraries [Tauri lists](https://v2.tauri.app/start/prerequisites/).
+
+The app's crate embeds the built front end, so build that first, from `app/`, and check and test it there:
+
+```bash
+npm install
+npm run build
+npm run check
+npm test
+```
+
+Then, from the repository root:
 
 ```bash
 cargo build
 cargo test
 ```
 
-The app's front end, from `app/`:
-
-```bash
-npm install
-npm run check
-npm test
-```
+`.github/workflows/ci.yml` runs all of this, with clippy, rustfmt and the research tests, on every push to `dev` and every pull request.
 
 The research package, from `research/` (with [uv](https://docs.astral.sh/uv/)):
 
