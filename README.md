@@ -1,22 +1,23 @@
 # Ezber
 
-A spaced-repetition program for memorising a lot, meant as a better Anki. It is in early development.
+A spaced-repetition flashcard program, meant as a better Anki. It is in early development.
 
-What sets it apart from Anki, by design:
+- **Flexible hours.** Ezber allows you to do work whenever you want and do as much as you want. Instead of Anki's hard daily work gate, it tells you how useful the work currently is. If you've got time to burn it will let you keep working on the most useful stuff for a *very* long time; if you're busy, it will let you know when you should *really* put some time in.
+- **Continuous updates.** No day rollover and no daily batch. If you work at 11pm, it won't have an entire new batch at 2am; if you work at 2am, it will have quite a lot more to do 20 hours later, even though it's the same "day".
+- **Minimal tuning.** You're here to learn things, not to tinker with FSRS settings. Requires only the information it really *can't* figure out, then solves the rest on its own.
+- **Optimized new card introduction.** Ezber does not try to show you a fixed number of cards per day; the number of cards depends on how much time you're spending and how well you're doing. Ezber doesn't overload you and it also doesn't let you slack. (As long as you keep using Ezber. We can't force you to do that. That part's up to you.)
+- **Anki import.** No export right now; pester me if you need it.
+- **Online encrypted sync.** The server never sees your actual card data.
 
-- **Time is continuous.** Reviews are timestamped exactly and the memory model (FSRS-7) works on real elapsed time, so there is no day rollover and no daily batch. "Due" is a question asked of the model at any moment, not a stored date.
-- **No daily quota.** A study session hands you the next thing worth reviewing, reviews and new cards mixed, until you stop.
-- **The review log is kept whole.** Every review is an event in an append-only log that records what was shown, when, how it was answered, and what the scheduler knew and chose. Old data always loads.
-- **Few settings.** What can be fitted from history or observed from behaviour is not a setting.
-- **Anki import.** A closed Anki collection is read without being changed and kept whole as a snapshot. Decks are handed over one at a time, and only in one direction for now.
-- **Sync encrypted on the device.** The server stores only ciphertext and never sees a password.
+This is still experimental, but the author has been using it extensively.
 
-`DESIGN.md` gives the reasoning, the evidence for each claim, the decisions still open, and what has been built so far.
+The UI sucks butt though. Workin' on it.
 
 ## Layout
 
 | Path | What it is |
 |---|---|
+| ``DESIGN.md` | The reasoning, the evidence for each claim, the decisions still open, and what has been built so far. |
 | `core/` | `ezber-core`, the Rust library: store and event log, Anki import, card rendering, memory model, scheduler, review session. No UI, wall clock or fixed paths. |
 | `cli/` | `ezber-cli`, a command-line front end to the core. |
 | `app/` | The desktop app: a Tauri shell (`src-tauri/`) over the core, with a Svelte and TypeScript front end (`src/`). It also builds for Android. |
