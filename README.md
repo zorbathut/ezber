@@ -13,6 +13,8 @@ This is still experimental, but the author has been using it extensively.
 
 The UI sucks butt though. Workin' on it.
 
+There are *certainly* many missing features. Issues reporting them are appreciated.
+
 ## Layout
 
 | Path | What it is |
