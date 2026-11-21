@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import logging
+import os
 import random
 import re
 import sys
@@ -17,6 +18,7 @@ from ezber_research.model_fsrs import FallbackError, ProcessRunner, run_subproce
 log = logging.getLogger("ezber_research")
 
 RESEARCH_ROOT = Path(__file__).resolve().parents[2]
+REPOSITORY_ROOT = RESEARCH_ROOT.parent
 DRIVER_LOCK = RESEARCH_ROOT / "fsrs-driver" / "Cargo.lock"
 DRIVER_BINARY = RESEARCH_ROOT / "fsrs-driver" / "target" / "release" / "fsrs-driver"
 N_FOLDS = 5
@@ -122,8 +124,13 @@ def collection_load(path: Path):
         raise UserError(str(error)) from error
 
 
+def source_path_text(path: Path) -> str:
+    """A data file's path as a source records it: relative to the repository root, so that a committed frozen file names no home directory. It resolves from `REPOSITORY_ROOT` of a checkout at the same depth."""
+    return os.path.relpath(path, REPOSITORY_ROOT)
+
+
 def collection_source(path: Path, collection) -> dict:
-    return {"kind": "collection", "path": str(path), "sha256": sha256_of(path), "rollover_hour": collection.rollover_hour, "local_offset_minutes_west": collection.local_offset_minutes_west}
+    return {"kind": "collection", "path": source_path_text(path), "sha256": sha256_of(path), "rollover_hour": collection.rollover_hour, "local_offset_minutes_west": collection.local_offset_minutes_west}
 
 
 def collection_next_day_at_s(collection) -> int:
@@ -274,7 +281,7 @@ def run_raw_user(raw_dir: Path, user: int, condition_names: Sequence[str], seeds
 
     path = raw_dir / "revlogs" / f"{user}.revlog"
     raw = raw_user_read(path)
-    source = {"kind": "raw10k", "path": str(path), "sha256": sha256_of(path), "user": user}
+    source = {"kind": "raw10k", "path": source_path_text(path), "sha256": sha256_of(path), "user": user}
     return backtest_to_run_dir(raw.logs, raw.note_of_card, raw.deck_of_card, raw.next_day_at_s, source, condition_names, seeds, out_root)
 
 

@@ -20,7 +20,7 @@ def snapshot():
     if not cli.DRIVER_BINARY.exists():
         pytest.fail(f"{cli.DRIVER_BINARY} is not built")
     frozen = json.loads(FROZEN.read_text())
-    path = Path(frozen["source"]["path"])
+    path = cli.REPOSITORY_ROOT / frozen["source"]["path"]
     if not path.exists():
         pytest.fail(f"{path}, the snapshot the frozen file was fitted from, is not on this machine")
     assert cli.sha256_of(path) == frozen["source"]["sha256"]

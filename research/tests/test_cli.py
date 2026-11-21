@@ -146,6 +146,13 @@ TOOL = {"fsrs_revision": "a" * 40, "driver_sha256": "d" * 64, "training": "test 
 SOURCE = {"kind": "collection", "path": "/collections/test.anki2", "sha256": "c" * 64, "rollover_hour": 0, "local_offset_minutes_west": 360}
 
 
+
+def test_a_source_names_its_file_relative_to_the_repository_root(tmp_path):
+    path = tmp_path / "collection.anki2"
+    path.write_bytes(b"collection")
+    source = cli.collection_source(path, Collection(logs={}, note_of_card={}, deck_of_card={}, rollover_hour=4, local_offset_minutes_west=360))
+    assert not os.path.isabs(source["path"]) and (cli.REPOSITORY_ROOT / source["path"]).resolve() == path.resolve()
+
 def git_clean(argv, _):
     return (0, "abc123\n", "") if "rev-parse" in argv else (0, "", "")
 
