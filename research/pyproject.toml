@@ -3,6 +3,7 @@ name = "ezber-research"
 version = "0.1.0"
 description = "Research tooling for Ezber: backtests of memory models on review logs."
 requires-python = ">=3.12"
+license = "MIT"
 dependencies = [
     "numpy>=2.0",
     "pandas>=2.2",

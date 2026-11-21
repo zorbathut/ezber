@@ -3,6 +3,7 @@ name = "ezber-server"
 version = "0.1.0"
 edition = "2024"
 description = "The Ezber sync server: for each user, a mailbox numbering sealed records as they arrive and links to sealed blobs; it never sees a password or plaintext."
+license = "MIT"
 publish = false
 
 [dependencies]

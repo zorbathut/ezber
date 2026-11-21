@@ -3,6 +3,7 @@ name = "ezber-sync"
 version = "0.1.0"
 edition = "2024"
 description = "Sync between Ezber stores through a server: one round over a small remote interface, and its HTTP client."
+license = "MIT"
 publish = false
 
 [dependencies]

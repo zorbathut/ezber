@@ -72,3 +72,7 @@ A release build uses `EZBER_DATA_DIR` if it is set and otherwise `$XDG_DATA_HOME
 **Copies of a store that syncs.** A store set up to sync holds its credentials and the account's key in `sync.json`, and a copy of it syncs as the original. Remove `sync.json` from any scratch copy before using it. Development builds of the app sync only when `EZBER_SYNC_ALLOW=1` is set.
 
 **Sync and Android.** `server/README.md` explains how to run the server and add users. `CLAUDE.md` covers setting up devices, the Android build, and the precautions for each.
+
+## License
+
+MIT; see `LICENSE`. The Gradle wrapper files under `app/src-tauri/gen/android/` are Gradle's, under the Apache License 2.0.

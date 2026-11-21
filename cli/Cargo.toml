@@ -3,6 +3,7 @@ name = "ezber-cli"
 version = "0.1.0"
 edition = "2024"
 description = "Command-line front end to the Ezber core."
+license = "MIT"
 publish = false
 
 [dependencies]

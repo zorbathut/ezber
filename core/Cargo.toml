@@ -3,6 +3,7 @@ name = "ezber-core"
 version = "0.1.0"
 edition = "2024"
 description = "Ezber's storage, Anki import and (later) memory model; no UI, no wall clock, no fixed paths."
+license = "MIT"
 publish = false
 
 [features]
