@@ -289,6 +289,8 @@ Data on hand: `personal/README.md` and `corpus/data/README.md`.
 
 On the history up to the snapshot it would pass the first and fail the second.
 
+**One edit to the frozen files (2026-11-21).** A rewrite of the repository's history replaced `source.path` in both frozen files, an absolute path into the owner's home directory, with the same file's path relative to the repository root (`../ezber-reference/personal/anki/collection-2026-11-10.anki2`). Nothing else in them changed: the parameters, scoring rules, cutoff and the snapshot's SHA-256 are as frozen. The pre-registered file's SHA-256 was `3797ff8e890ef875a95f7ba3dac88caf239bf12c28c17d13064244e2d0aa7413` before the edit. The rewrite gave every commit a new id, keeping its date; the files' `code_version` values name the old ids, which are now `ea45b6a83c915fd38388ac0bb764023d2119d4e3` → `b2af8faaf923f7e564130094e298a9bf105b4063` and `6595d24fa6b5f7e56eecad01af7b73a7b6fa0fa3` → `3042f59078867fc00bbce7c3328a0ecb80174e2c`.
+
 ## 12. Content, import and switchover
 
 - **Cards come from Anki for now.** The program imports Anki decks: notes, card templates, media and scheduling state. Authoring, generating and curating cards is deferred, and is a large area in its own right. Until it is designed, Anki remains the authoring tool.

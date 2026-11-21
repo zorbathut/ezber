@@ -237,7 +237,7 @@ def test_a_file_of_format_1_still_validates_and_scores_as_it_did():
 
 
 DATA = Path(__file__).resolve().parent / "data"
-# The pre-registered file's SHA-256. It is never rewritten: a change here means the file was modified.
+# The pre-registered file's SHA-256. It is never rewritten, apart from the one edit to its `source.path` that DESIGN.md section 11 records: a change here means the file was modified.
 PRE_REGISTERED_SHA256 = "a21a1388982d99488915b1e1ee2b8fdf256de2301204da5624bc83fe647be215"
 
 
