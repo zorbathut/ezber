@@ -1257,6 +1257,8 @@ function syncWarningText(warning: SyncWarning, nowMs: number): string {
       return `The media received cannot be shown until the app restarts: ${warning.message}`;
     case "records-unreadable":
       return `${warning.count} ${warning.count === 1 ? "record" : "records"} on the server could not be read (damaged, or not written by a device of this account), and ${warning.count === 1 ? "was" : "were"} passed over.`;
+    case "deck-import-stale":
+      return `Warning: ${sentenceEnded(warning.message)}`;
     case "records-newer":
       return `${warning.count} ${warning.count === 1 ? "record was" : "records were"} written by a newer version of Ezber and passed over; this device does not have what they hold.`;
     default:

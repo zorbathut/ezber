@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { COMMAND_NAMES, type CommandName, type ReviewCard, type Status } from "./generated/ipc";
 import { ErrorBoundary, ErrorCommand, type Invoke, ipcCreate } from "./ipc";
+import { deckImportPlanFixture, importSummaryFixture } from "./test-support/deck-import";
 import { efficiencyReadyFixture, indicatorFixture } from "./test-support/indicator";
 
 function invokeReturning(value: unknown): Invoke {
@@ -35,6 +36,7 @@ const STATUS: Status = {
   decks: [{ deck_id: 17, name: "D", filtered: false, cards: 2, suspended: 0, unsupported: 0, eligible: 2, handed_over_ms: 1 }],
   cards_left: [],
   decks_missing: [],
+  deck_imports_stale: [],
   models_unusable: [],
   settings: {
     recall_threshold: 0.85,
@@ -293,13 +295,94 @@ describe("the IPC boundary", () => {
     await expect(ipcCreate(invokeReturning({ ...STATUS, outlook: nothingWithout }))("status", null)).rejects.toBeInstanceOf(ErrorBoundary);
   });
 
+  it("checks a deck import's preview and run: each kind with its plan, the plan's fields and nothing else", async () => {
+    const plan = deckImportPlanFixture({ cards_missing: [{ card_id: "anki:3", question: "ev" }], cards_missing_more: 2 });
+    for (const preview of [
+      { kind: "changes", plan },
+      { kind: "nothing", plan },
+      { kind: "changes", plan: { ...plan, base_import_event_id: undefined } },
+      { kind: "changes", plan: { ...plan, decks: [{ package_deck_id: 5, name: "Yeni", state: "not-created" }] } },
+    ]) {
+      await expect(
+        ipcCreate(invokeReturning(preview))("deck_import_preview", { package_path: "/d.apkg", remove_missing: false }),
+        JSON.stringify(preview),
+      ).resolves.toEqual(preview);
+    }
+    const { cards_missing_more: _more, ...withoutMore } = plan;
+    for (const preview of [
+      { kind: "changes", plan: { ...plan, extra: 1 } },
+      { kind: "changes", plan: withoutMore },
+      { kind: "changes", plan: { ...plan, base_import_event_id: null } },
+      { kind: "changes", plan: { ...plan, decks: [{ ...plan.decks[0], state: "adopted" }] } },
+      { kind: "changes", plan: { ...plan, cards_missing: [{ card_id: "anki:3" }] } },
+      { kind: "changes" },
+      { kind: "maybe", plan },
+      { kind: "nothing", plan, extra: 1 },
+    ]) {
+      await expect(
+        ipcCreate(invokeReturning(preview))("deck_import_preview", { package_path: "/d.apkg", remove_missing: false }),
+        JSON.stringify(preview),
+      ).rejects.toBeInstanceOf(ErrorBoundary);
+    }
+    const request = { package_path: "/d.apkg", remove_missing: false, package_sha256: plan.package_sha256 };
+    const summary = importSummaryFixture({
+      deck_import: {
+        package_file_name: "d.apkg",
+        remove_missing: false,
+        decks_created: 0,
+        notes_added: 1,
+        notes_changed: 0,
+        notes_removed: 0,
+        cards_added: 1,
+        cards_removed: 0,
+        notetypes_added: 0,
+        notetypes_changed: 0,
+      },
+    });
+    for (const run of [
+      { kind: "imported", summary, plan, warnings: [] },
+      { kind: "nothing", plan },
+    ]) {
+      await expect(ipcCreate(invokeReturning(run))("deck_import_run", request)).resolves.toEqual(run);
+    }
+    for (const run of [
+      { kind: "imported", summary, plan },
+      { kind: "imported", summary: { ...summary, deck_import: { ...summary.deck_import, cards_added: "1" } }, plan, warnings: [] },
+      { kind: "nothing" },
+    ]) {
+      await expect(ipcCreate(invokeReturning(run))("deck_import_run", request), JSON.stringify(run)).rejects.toBeInstanceOf(ErrorBoundary);
+    }
+  });
+
+  it("checks the file dialog's answer", async () => {
+    for (const chosen of [{ kind: "chosen", path: "/d.apkg" }, { kind: "cancelled" }]) {
+      await expect(ipcCreate(invokeReturning(chosen))("deck_package_choose", null)).resolves.toEqual(chosen);
+    }
+    for (const chosen of [{ kind: "chosen" }, { kind: "cancelled", path: "/d.apkg" }, { kind: "chosen", path: 3 }]) {
+      await expect(ipcCreate(invokeReturning(chosen))("deck_package_choose", null), JSON.stringify(chosen)).rejects.toBeInstanceOf(ErrorBoundary);
+    }
+  });
+
+  it("checks the status's deck import parts", async () => {
+    const withStale = { ...STATUS, deck_imports_stale: ["deck import d is stale"], anki_import_path_here: "/c.anki2" };
+    await expect(ipcCreate(invokeReturning(withStale))("status", null)).resolves.toEqual(withStale);
+    const { deck_imports_stale: _stale, ...withoutStale } = STATUS;
+    for (const status of [withoutStale, { ...STATUS, deck_imports_stale: [1] }, { ...STATUS, anki_import_path_here: null }]) {
+      await expect(ipcCreate(invokeReturning(status))("status", null)).rejects.toBeInstanceOf(ErrorBoundary);
+    }
+  });
+
   it("turns an error report into a typed error and anything else into a boundary error", async () => {
     const report = { kind: "user", code: "anki-open", message: "close Anki and retry" };
-    const refused = ipcCreate(invokeRejecting(report))("import_run", { collection_path: "/c" });
+    const refused = ipcCreate(invokeRejecting(report))("import_run", { collection_path: "/c", replace_everything: false });
     await expect(refused).rejects.toBeInstanceOf(ErrorCommand);
     await expect(refused).rejects.toMatchObject({ report, command: "import_run" });
-    await expect(ipcCreate(invokeRejecting("command import_run not found"))("import_run", { collection_path: "/c" })).rejects.toBeInstanceOf(ErrorBoundary);
-    await expect(ipcCreate(invokeRejecting({ ...report, kind: "fatal" }))("import_run", { collection_path: "/c" })).rejects.toBeInstanceOf(ErrorBoundary);
+    await expect(
+      ipcCreate(invokeRejecting("command import_run not found"))("import_run", { collection_path: "/c", replace_everything: false }),
+    ).rejects.toBeInstanceOf(ErrorBoundary);
+    await expect(
+      ipcCreate(invokeRejecting({ ...report, kind: "fatal" }))("import_run", { collection_path: "/c", replace_everything: false }),
+    ).rejects.toBeInstanceOf(ErrorBoundary);
   });
 
   it("sends the request as the one argument named request", async () => {

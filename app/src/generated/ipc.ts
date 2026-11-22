@@ -40,6 +40,104 @@ export type CardProblem = { card_id: string, reason: string, };
 export type DeckHandoverRequest = { deck_id: number, };
 
 /**
+ * A card of a merged deck that the package does not hold.
+ */
+export type DeckImportCardMissing = { card_id: string, 
+/**
+ * Its question as short plain text.
+ */
+question: string, };
+
+/**
+ * Where a package deck goes.
+ */
+export type DeckImportDeckState = "created" | "handed-over" | "not-handed-over" | "not-created";
+
+/**
+ * What a deck import does or would do, as the core planned it.
+ */
+export type DeckImportPlan = { 
+/**
+ * The package's path, as the request gave it.
+ */
+package_path: string, package_file_name: string, package_sha256: string, 
+/**
+ * The import merged into; absent when the store has none.
+ */
+base_import_event_id?: string, remove_missing: boolean, decks: Array<DeckImportPlanDeck>, notetypes_added: Array<DeckImportPlanNotetype>, notetypes_changed: Array<DeckImportPlanNotetype>, notes_added: number, notes_changed: number, notes_removed: number, cards_added: number, cards_removed: number, 
+/**
+ * The first of the cards missing from the package, by id; removed with `remove_missing`, kept otherwise.
+ */
+cards_missing: Array<DeckImportCardMissing>, 
+/**
+ * How many more are missing than listed.
+ */
+cards_missing_more: number, 
+/**
+ * Cards outside the package that change between shown and not shown, because a note type was replaced.
+ */
+cards_support_changed: number, media_added: number, 
+/**
+ * The package's own review log rows, which a deck import does not import.
+ */
+revlog_not_imported: number, };
+
+export type DeckImportPlanDeck = { package_deck_id: number, 
+/**
+ * The collection's deck it maps to; absent for one not created.
+ */
+deck_id?: number, name: string, state: DeckImportDeckState, };
+
+export type DeckImportPlanNotetype = { id: number, 
+/**
+ * Its name in the merged collection.
+ */
+name: string, 
+/**
+ * The package's name for it, when another note type has that name and so it is not used.
+ */
+package_name_unused?: string, 
+/**
+ * Cards of the collection outside the package that use it.
+ */
+cards_other: number, };
+
+/**
+ * A preview of a deck import: nothing was written.
+ */
+export type DeckImportPreview = { "kind": "changes", plan: DeckImportPlan, } | { "kind": "nothing", plan: DeckImportPlan, };
+
+export type DeckImportPreviewRequest = { 
+/**
+ * The deck package, an `.apkg` file.
+ */
+package_path: string, 
+/**
+ * Remove the cards of the merged decks that the package does not hold.
+ */
+remove_missing: boolean, };
+
+export type DeckImportRun = { "kind": "imported", summary: ImportSummary, plan: DeckImportPlan, warnings: Array<string>, } | { "kind": "nothing", plan: DeckImportPlan, };
+
+/**
+ * A deck import to run, with what identifies the preview it was shown as: it is refused when the package or the import it merges into is no longer the one previewed.
+ */
+export type DeckImportRunRequest = { package_path: string, remove_missing: boolean, 
+/**
+ * The previewed package's SHA-256.
+ */
+package_sha256: string, 
+/**
+ * The import the preview merged into; absent when the store had none.
+ */
+base_import_event_id?: string, };
+
+/**
+ * The deck package the user picked in the system's file dialog.
+ */
+export type DeckPackageChosen = { "kind": "chosen", path: string, } | { "kind": "cancelled" };
+
+/**
  * The app's building of the efficiency table for the model and settings in use, which it starts by itself whenever the table is missing, stale or unreadable (`efficiency_build`).
  */
 export type EfficiencyBuild = { "kind": "idle" } | { "kind": "running" } | { "kind": "failed" };
@@ -87,7 +185,11 @@ export type ImportRunRequest = {
 /**
  * The collection file, e.g. `…/Anki2/User 1/collection.anki2`.
  */
-collection_path: string, };
+collection_path: string, 
+/**
+ * Import even while the import in force is a deck import, whose cards and changes the collection replaces; without it the core refuses then (code `anki-import-over-deck-import`), saying how many cards would be dropped.
+ */
+replace_everything: boolean, };
 
 /**
  * What became of the collection's file: stored as a new snapshot, identical to one already stored, or replacing a damaged copy.
@@ -101,7 +203,20 @@ export type ImportSummary = { event_id: string,
 /**
  * Whether this device made the import; one made on another device names a collection path of that device.
  */
-made_here: boolean, time_ms: number, source_path: string, snapshot_sha256: string, rows_cards: number, rows_notes: number, rows_revlog: number, revlog_new: number, revlog_changed: number, revlog_vanished: number, revlog_reappeared: number, media_dir?: string, media_dir_present?: boolean, media_files?: number, media_referenced?: number, media_missing?: number, media_skipped?: number, media_stored_new?: number, cards_unsupported?: number, conflicts_kept?: number, conflicts_dropped?: number, handover_cards_left?: number, handover_decks_missing?: number, };
+made_here: boolean, time_ms: number, source_path: string, snapshot_sha256: string, rows_cards: number, rows_notes: number, rows_revlog: number, revlog_new: number, revlog_changed: number, revlog_vanished: number, revlog_reappeared: number, media_dir?: string, media_dir_present?: boolean, media_files?: number, media_referenced?: number, media_missing?: number, media_skipped?: number, media_stored_new?: number, cards_unsupported?: number, conflicts_kept?: number, conflicts_dropped?: number, handover_cards_left?: number, handover_decks_missing?: number, 
+/**
+ * Present for a deck import: `source_path` is then the package's path, and the media are the earlier import's with the package's added.
+ */
+deck_import?: ImportSummaryDeck, };
+
+/**
+ * What a deck import recorded beside what every import does.
+ */
+export type ImportSummaryDeck = { package_file_name: string, remove_missing: boolean, 
+/**
+ * Decks it created (and so handed over).
+ */
+decks_created: number, notes_added: number, notes_changed: number, notes_removed: number, cards_added: number, cards_removed: number, notetypes_added: number, notetypes_changed: number, };
 
 /**
  * What the usefulness indicator says for the scheduler's own choice now (`ezber_core::indicator::Indicator`), with the numbers behind it. Minutes are of work at the expected minutes per card; rates are card-days per minute.
@@ -486,7 +601,19 @@ export type SettingsSetRequest = { recall_threshold?: number, reshow_gap_ms?: nu
 /**
  * Everything the home screen shows.
  */
-export type Status = { import_latest?: ImportSummary, media?: StatusMedia, 
+export type Status = { 
+/**
+ * The import in force, of either kind.
+ */
+import_latest?: ImportSummary, 
+/**
+ * The collection file of the latest import of an Anki collection (not a deck package) this device made.
+ */
+anki_import_path_here?: string, 
+/**
+ * Deck imports merged into another collection than the one in force just before them, each as the core words it.
+ */
+deck_imports_stale: Array<string>, media?: StatusMedia, 
 /**
  * Cards of the latest import Ezber cannot render, counted by reason, sorted by reason.
  */
@@ -794,7 +921,7 @@ password_needed: boolean, };
 /**
  * Something a round noticed that did not stop it. A file is named by its kind and its name (its SHA-256).
  */
-export type SyncWarning = { "kind": "clock-skew", local_ms: number, server_ms: number, } | { "kind": "file-too-large", file_kind: SyncFileKind, name: string, bytes: number, } | { "kind": "file-damaged", file_kind: SyncFileKind, name: string, detail: string, } | { "kind": "file-refused", file_kind: SyncFileKind, name: string, detail: string, } | { "kind": "file-lacking", file_kind: SyncFileKind, name: string, } | { "kind": "media-absent", count: number, } | { "kind": "media-damaged", count: number, } | { "kind": "media-failed", message: string, } | { "kind": "media-unserved", message: string, } | { "kind": "records-unreadable", count: number, } | { "kind": "records-newer", count: number, };
+export type SyncWarning = { "kind": "clock-skew", local_ms: number, server_ms: number, } | { "kind": "file-too-large", file_kind: SyncFileKind, name: string, bytes: number, } | { "kind": "file-damaged", file_kind: SyncFileKind, name: string, detail: string, } | { "kind": "file-refused", file_kind: SyncFileKind, name: string, detail: string, } | { "kind": "file-lacking", file_kind: SyncFileKind, name: string, } | { "kind": "media-absent", count: number, } | { "kind": "media-damaged", count: number, } | { "kind": "media-failed", message: string, } | { "kind": "media-unserved", message: string, } | { "kind": "records-unreadable", count: number, } | { "kind": "records-newer", count: number, } | { "kind": "deck-import-stale", message: string, };
 
 /** Every command, with the type of its `request` argument (null for one that takes none) and of its response. */
 export type Commands = {
@@ -809,6 +936,8 @@ export type Commands = {
   sync_now: { request: null; response: SyncState };
   sync_push: { request: null; response: SyncState };
   import_run: { request: ImportRunRequest; response: ImportRun };
+  deck_import_preview: { request: DeckImportPreviewRequest; response: DeckImportPreview };
+  deck_import_run: { request: DeckImportRunRequest; response: DeckImportRun };
   deck_handover: { request: DeckHandoverRequest; response: EventWritten };
   settings_set: { request: SettingsSetRequest; response: EventWritten };
   review_shown: { request: ReviewShownRequest; response: null };
@@ -819,6 +948,7 @@ export type Commands = {
   review_correct: { request: ReviewCorrectRequest; response: EventWritten };
   sync_setup: { request: SyncSetupRequest; response: SyncState };
   sync_password_change: { request: SyncPasswordChangeRequest; response: SyncState };
+  deck_package_choose: { request: null; response: DeckPackageChosen };
   selfdrive_snapshot: { request: SelfdriveSnapshotRequest; response: null };
   selfdrive_close: { request: SelfdriveCloseRequest; response: null };
 };
@@ -837,6 +967,8 @@ export const COMMAND_NAMES: readonly CommandName[] = [
   "sync_now",
   "sync_push",
   "import_run",
+  "deck_import_preview",
+  "deck_import_run",
   "deck_handover",
   "settings_set",
   "review_shown",
@@ -847,6 +979,7 @@ export const COMMAND_NAMES: readonly CommandName[] = [
   "review_correct",
   "sync_setup",
   "sync_password_change",
+  "deck_package_choose",
   "selfdrive_snapshot",
   "selfdrive_close",
 ];

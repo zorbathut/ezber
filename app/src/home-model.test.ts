@@ -959,6 +959,7 @@ describe("Home's Sync block", () => {
       { kind: "media-unserved", message: "test-unserved" },
       { kind: "records-unreadable", count: 2 },
       { kind: "records-newer", count: 1 },
+      { kind: "deck-import-stale", message: "deck import d was merged into an older collection" },
     ];
     const lines = syncWarningLines(syncStateFixture({ warnings }), NOW);
     expect(lines).toHaveLength(warnings.length);

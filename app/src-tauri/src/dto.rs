@@ -117,6 +117,8 @@ pub struct EventWritten {
 pub struct ImportRunRequest {
     /// The collection file, e.g. `…/Anki2/User 1/collection.anki2`.
     pub collection_path: String,
+    /// Import even while the import in force is a deck import, whose cards and changes the collection replaces; without it the core refuses then (code `anki-import-over-deck-import`), saying how many cards would be dropped.
+    pub replace_everything: bool,
 }
 
 /// One import as its event recorded it. The media and later fields are absent from imports made by versions that did not record them.
@@ -161,6 +163,26 @@ pub struct ImportSummary {
     pub handover_cards_left: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handover_decks_missing: Option<u64>,
+    /// Present for a deck import: `source_path` is then the package's path, and the media are the earlier import's with the package's added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deck_import: Option<ImportSummaryDeck>,
+}
+
+/// What a deck import recorded beside what every import does.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImportSummaryDeck {
+    pub package_file_name: String,
+    pub remove_missing: bool,
+    /// Decks it created (and so handed over).
+    pub decks_created: u64,
+    pub notes_added: u64,
+    pub notes_changed: u64,
+    pub notes_removed: u64,
+    pub cards_added: u64,
+    pub cards_removed: u64,
+    pub notetypes_added: u64,
+    pub notetypes_changed: u64,
 }
 
 /// What became of the collection's file: stored as a new snapshot, identical to one already stored, or replacing a damaged copy.
@@ -178,6 +200,149 @@ pub struct ImportRun {
     pub summary: ImportSummary,
     pub snapshot: ImportSnapshot,
     pub warnings: Vec<String>,
+}
+
+// Deck import
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeckImportPreviewRequest {
+    /// The deck package, an `.apkg` file.
+    pub package_path: String,
+    /// Remove the cards of the merged decks that the package does not hold.
+    pub remove_missing: bool,
+}
+
+/// A deck import to run, with what identifies the preview it was shown as: it is refused when the package or the import it merges into is no longer the one previewed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct DeckImportRunRequest {
+    pub package_path: String,
+    pub remove_missing: bool,
+    /// The previewed package's SHA-256.
+    pub package_sha256: String,
+    /// The import the preview merged into; absent when the store had none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_import_event_id: Option<String>,
+}
+
+/// Where a package deck goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum DeckImportDeckState {
+    /// The collection lacks it: created, and handed over to Ezber.
+    Created,
+    /// It exists and Ezber schedules it.
+    HandedOver,
+    /// It exists and is not handed over: Ezber does not schedule its cards until it is.
+    NotHandedOver,
+    /// The collection lacks it and no card is added to it: not created.
+    NotCreated,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct DeckImportPlanDeck {
+    pub package_deck_id: i64,
+    /// The collection's deck it maps to; absent for one not created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deck_id: Option<i64>,
+    pub name: String,
+    pub state: DeckImportDeckState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct DeckImportPlanNotetype {
+    pub id: i64,
+    /// Its name in the merged collection.
+    pub name: String,
+    /// The package's name for it, when another note type has that name and so it is not used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_name_unused: Option<String>,
+    /// Cards of the collection outside the package that use it.
+    pub cards_other: u64,
+}
+
+/// A card of a merged deck that the package does not hold.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeckImportCardMissing {
+    pub card_id: String,
+    /// Its question as short plain text.
+    pub question: String,
+}
+
+/// What a deck import does or would do, as the core planned it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct DeckImportPlan {
+    /// The package's path, as the request gave it.
+    pub package_path: String,
+    pub package_file_name: String,
+    pub package_sha256: String,
+    /// The import merged into; absent when the store has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_import_event_id: Option<String>,
+    pub remove_missing: bool,
+    pub decks: Vec<DeckImportPlanDeck>,
+    pub notetypes_added: Vec<DeckImportPlanNotetype>,
+    pub notetypes_changed: Vec<DeckImportPlanNotetype>,
+    pub notes_added: u64,
+    pub notes_changed: u64,
+    pub notes_removed: u64,
+    pub cards_added: u64,
+    pub cards_removed: u64,
+    /// The first of the cards missing from the package, by id; removed with `remove_missing`, kept otherwise.
+    pub cards_missing: Vec<DeckImportCardMissing>,
+    /// How many more are missing than listed.
+    pub cards_missing_more: u64,
+    /// Cards outside the package that change between shown and not shown, because a note type was replaced.
+    pub cards_support_changed: u64,
+    pub media_added: u64,
+    /// The package's own review log rows, which a deck import does not import.
+    pub revlog_not_imported: u64,
+}
+
+/// A preview of a deck import: nothing was written.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[schemars(deny_unknown_fields)]
+pub enum DeckImportPreview {
+    /// The import would change what the plan says.
+    Changes { plan: DeckImportPlan },
+    /// The package changes nothing in the collection.
+    Nothing { plan: DeckImportPlan },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[schemars(deny_unknown_fields)]
+pub enum DeckImportRun {
+    /// Recorded as an import, with a handover of each deck it created.
+    Imported {
+        summary: Box<ImportSummary>,
+        plan: DeckImportPlan,
+        warnings: Vec<String>,
+    },
+    /// The package changes nothing; nothing was written.
+    Nothing { plan: DeckImportPlan },
+}
+
+/// The deck package the user picked in the system's file dialog.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[schemars(deny_unknown_fields)]
+pub enum DeckPackageChosen {
+    Chosen {
+        path: String,
+    },
+    /// The dialog was closed without a file.
+    Cancelled,
 }
 
 // Status
@@ -919,8 +1084,14 @@ pub enum StatusOutlook {
 #[serde(deny_unknown_fields)]
 #[ts(optional_fields)]
 pub struct Status {
+    /// The import in force, of either kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub import_latest: Option<ImportSummary>,
+    /// The collection file of the latest import of an Anki collection (not a deck package) this device made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anki_import_path_here: Option<String>,
+    /// Deck imports merged into another collection than the one in force just before them, each as the core words it.
+    pub deck_imports_stale: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<StatusMedia>,
     /// Cards of the latest import Ezber cannot render, counted by reason, sorted by reason.
@@ -1559,6 +1730,8 @@ pub enum SyncWarning {
     RecordsUnreadable { count: u64 },
     /// Records written by a newer version of Ezber, passed over likewise.
     RecordsNewer { count: u64 },
+    /// A deck import that the events received left merged into another collection than the one in force before it, as the core words it.
+    DeckImportStale { message: String },
 }
 
 // Self-drive (development builds only)

@@ -17,7 +17,7 @@ use std::thread::JoinHandle;
 use ezber_core::Error;
 use ezber_core::media::MediaResolver;
 use ezber_core::session::Session;
-use ezber_core::store::StorePaths;
+use ezber_core::store::{EventsMerged, StorePaths};
 use ezber_core::store_event::EventWire;
 use ezber_core::store_file::{FileKind, FileRef};
 use ezber_sync::account::{AccountJoined, account_join, account_password_change};
@@ -703,6 +703,7 @@ impl SyncStarter {
         // Even after a failure: pages merged before it may have brought an import in.
         warnings.extend(self.media_renew(epoch));
         let received = received?;
+        warnings.extend(warnings_merged(&received.merged));
         let arrived: u64 = received
             .merged
             .iter()
@@ -935,4 +936,52 @@ fn warnings_media(media: &SyncMedia) -> Vec<SyncWarning> {
         });
     }
     warnings
+}
+
+/// What the events taken in did that Home should say: a deck import they left merged into another collection than the one in force before it.
+fn warnings_merged(merged: &[EventsMerged]) -> Vec<SyncWarning> {
+    merged
+        .iter()
+        .flat_map(|merged| &merged.deck_imports_stale)
+        .map(|stale| SyncWarning::DeckImportStale {
+            message: stale.to_string(),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use ezber_core::deck_import::DeckImportStale;
+
+    use super::*;
+
+    #[test]
+    fn each_deck_import_a_merge_left_stale_is_a_warning_in_the_core_s_words() {
+        let stale = |event_id: &str| DeckImportStale {
+            event_id: event_id.to_string(),
+            base_event_id: Some("base".to_string()),
+            previous_event_id: Some("other".to_string()),
+        };
+        let merged = |stale: Vec<DeckImportStale>| EventsMerged {
+            arrived: Vec::new(),
+            marker: None,
+            deck_imports_stale: stale,
+        };
+        assert_eq!(warnings_merged(&[merged(Vec::new())]), Vec::new());
+        assert_eq!(
+            warnings_merged(&[
+                merged(vec![stale("a")]),
+                merged(Vec::new()),
+                merged(vec![stale("b")])
+            ]),
+            vec![
+                SyncWarning::DeckImportStale {
+                    message: stale("a").to_string()
+                },
+                SyncWarning::DeckImportStale {
+                    message: stale("b").to_string()
+                },
+            ]
+        );
+    }
 }

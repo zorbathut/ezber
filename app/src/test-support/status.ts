@@ -42,6 +42,7 @@ export function statusFixture(overrides: Partial<Status> = {}): Status {
     decks: [],
     cards_left: [],
     decks_missing: [],
+    deck_imports_stale: [],
     models_unusable: [],
     settings: settingsFixture(),
     settings_unusable: [],

@@ -5,12 +5,17 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use ezber_core::Error;
+use ezber_core::anki_package::PackageLimits;
 use ezber_core::anki_read::AnkiDeckKind;
 use ezber_core::anki_snapshot::SnapshotStored;
 use ezber_core::answer_time::{
     ANSWER_TIME_OBSERVATIONS_MIN, AnswerSecondsSource as CoreAnswerSource,
 };
 use ezber_core::deck_handover::{CardLeftTo, ConflictKind};
+use ezber_core::deck_import::{
+    DeckImportOptions, DeckImportPlan as CoreDeckImportPlan,
+    DeckImportPlanNotetype as CoreDeckImportPlanNotetype, deck_import_prepare, deck_import_store,
+};
 use ezber_core::efficiency::{
     EFFICIENCY_RECALL_THRESHOLD_RANGE, EfficiencyKeyPart, EfficiencyNotReady,
     EfficiencyReferenceNone, EfficiencyUnsupported,
@@ -56,15 +61,18 @@ use zeroize::Zeroizing;
 
 use crate::app_state::{AppSession, AppState};
 use crate::dto::{
-    AnswerSecondsSource, AppInfo, CardNotice, CardProblem, DeckHandoverRequest, EfficiencyBuild,
-    EfficiencyNotReadyWhy, ErrorKind, ErrorReport, EventSkipped, EventUnreadable, EventWritten,
-    FocusLapse, GuessableCommon, ImportRun, ImportRunRequest, ImportSnapshot, ImportSummary,
-    Indicator, IndicatorAnswerSeconds, IndicatorBand, IndicatorDeck,
-    IndicatorEfficiency as DtoEfficiency, IndicatorLevel, IndicatorMinimum, IndicatorReason,
-    IndicatorReasonGuessable, IndicatorReasonNew, IndicatorReasonRaise, IndicatorReasonSum,
-    IndicatorReference, IndicatorReturning, IndicatorUnfinished, LearningConfirm, MediaSkipKind,
-    MediaSkipped, MediaSound, ModelDue, ModelFitDue, ModelFitRun, ModelFitSince, ModelKind,
-    ModelSource, OutlookIntake, OutlookLearners, ReferenceOver, ReferenceUnknownWhy, RevealButton,
+    AnswerSecondsSource, AppInfo, CardNotice, CardProblem, DeckHandoverRequest,
+    DeckImportCardMissing, DeckImportDeckState, DeckImportPlan, DeckImportPlanDeck,
+    DeckImportPlanNotetype, DeckImportPreview, DeckImportPreviewRequest, DeckImportRun,
+    DeckImportRunRequest, EfficiencyBuild, EfficiencyNotReadyWhy, ErrorKind, ErrorReport,
+    EventSkipped, EventUnreadable, EventWritten, FocusLapse, GuessableCommon, ImportRun,
+    ImportRunRequest, ImportSnapshot, ImportSummary, ImportSummaryDeck, Indicator,
+    IndicatorAnswerSeconds, IndicatorBand, IndicatorDeck, IndicatorEfficiency as DtoEfficiency,
+    IndicatorLevel, IndicatorMinimum, IndicatorReason, IndicatorReasonGuessable,
+    IndicatorReasonNew, IndicatorReasonRaise, IndicatorReasonSum, IndicatorReference,
+    IndicatorReturning, IndicatorUnfinished, LearningConfirm, MediaSkipKind, MediaSkipped,
+    MediaSound, ModelDue, ModelFitDue, ModelFitRun, ModelFitSince, ModelKind, ModelSource,
+    OutlookIntake, OutlookLearners, ReferenceOver, ReferenceUnknownWhy, RevealButton,
     ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer, ReviewCard, ReviewContinueRequest,
     ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPick, ReviewPrevious,
     ReviewPreviousCard, ReviewReason, ReviewRevealRequest, ReviewShownRequest, SchedulerAnomaly,
@@ -152,6 +160,18 @@ fn import_summary(
         conflicts_dropped: import.conflicts_dropped,
         handover_cards_left: import.handover_cards_left,
         handover_decks_missing: import.handover_decks_missing,
+        deck_import: import.deck_import.as_ref().map(|deck| ImportSummaryDeck {
+            package_file_name: deck.package_file_name.clone(),
+            remove_missing: deck.remove_missing,
+            decks_created: deck.decks.iter().filter(|deck| deck.created).count() as u64,
+            notes_added: deck.notes_added,
+            notes_changed: deck.notes_changed,
+            notes_removed: deck.notes_removed,
+            cards_added: deck.cards_added,
+            cards_removed: deck.cards_removed,
+            notetypes_added: deck.notetypes_added,
+            notetypes_changed: deck.notetypes_changed,
+        }),
     }
 }
 
@@ -776,6 +796,15 @@ fn status_of(
         .filter(|conflict| conflict.kind == ConflictKind::Kept)
         .count() as u64;
     Ok(Status {
+        anki_import_path_here: status
+            .anki_import_here
+            .as_ref()
+            .map(|entry| entry.payload.source_path.clone()),
+        deck_imports_stale: status
+            .deck_imports_stale
+            .iter()
+            .map(|stale| stale.to_string())
+            .collect(),
         import_latest: status.import_latest.as_ref().map(|entry| {
             import_summary(
                 &entry.event_id,
@@ -962,14 +991,19 @@ pub fn model_fit_start(state: &AppState) -> Result<ModelFitRun, ErrorReport> {
     state.model_fit_start()
 }
 
-/// Imports the collection at the path given: the slow preparation without the session lock (so reviewing can go on meanwhile), then a short commit under it, then a fresh media snapshot for the scheme. One import at a time.
+/// Imports the collection at the path given: the slow preparation without the session lock (so reviewing can go on meanwhile), then a short commit under it, then a fresh media snapshot for the scheme. While the import in force is a deck import it is refused (`anki-import-over-deck-import`, with how many cards would be dropped) unless the request says to replace everything. One import of either kind at a time.
 pub fn import_run(state: &AppState, request: ImportRunRequest) -> Result<ImportRun, ErrorReport> {
     let _claim = state.import_claim()?;
     let prepared = anki_import_prepare(state.paths(), Path::new(&request.collection_path))?;
     let mut locked = state.lock()?;
-    let imported = locked
-        .session
-        .anki_import_commit(prepared, AnkiImportReplace::IfNoDeckImport)?;
+    let imported = locked.session.anki_import_commit(
+        prepared,
+        if request.replace_everything {
+            AnkiImportReplace::Everything
+        } else {
+            AnkiImportReplace::IfNoDeckImport
+        },
+    )?;
     let mut warnings: Vec<String> = imported
         .not_in_force
         .iter()
@@ -995,6 +1029,143 @@ pub fn import_run(state: &AppState, request: ImportRunRequest) -> Result<ImportR
             SnapshotStored::Existing => ImportSnapshot::Existing,
             SnapshotStored::Replaced => ImportSnapshot::Replaced,
         },
+        warnings,
+    })
+}
+
+fn deck_import_options(remove_missing: bool) -> DeckImportOptions {
+    DeckImportOptions {
+        remove_missing,
+        limits: PackageLimits::DEFAULT,
+    }
+}
+
+/// The plan for the front end: each deck's fate, and the cards missing from the package as a listing caps them.
+fn deck_import_plan(package_path: &str, plan: &CoreDeckImportPlan) -> DeckImportPlan {
+    let notetype = |notetype: &CoreDeckImportPlanNotetype| DeckImportPlanNotetype {
+        id: notetype.id,
+        name: notetype.name.clone(),
+        package_name_unused: notetype.package_name_unused.clone(),
+        cards_other: notetype.cards_other,
+    };
+    let (missing, more) = plan.cards_missing_listed();
+    DeckImportPlan {
+        package_path: package_path.to_string(),
+        package_file_name: plan.package_file_name.clone(),
+        package_sha256: plan.package_sha256.clone(),
+        base_import_event_id: plan.base_import_event_id.clone(),
+        remove_missing: plan.remove_missing,
+        decks: plan
+            .decks
+            .iter()
+            .map(|deck| DeckImportPlanDeck {
+                package_deck_id: deck.package_deck_id,
+                deck_id: deck.deck_id,
+                name: deck.name.clone(),
+                state: match (deck.deck_id, deck.created, deck.handed_over) {
+                    (None, _, _) => DeckImportDeckState::NotCreated,
+                    (Some(_), true, _) => DeckImportDeckState::Created,
+                    (Some(_), false, true) => DeckImportDeckState::HandedOver,
+                    (Some(_), false, false) => DeckImportDeckState::NotHandedOver,
+                },
+            })
+            .collect(),
+        notetypes_added: plan.notetypes_added.iter().map(notetype).collect(),
+        notetypes_changed: plan.notetypes_changed.iter().map(notetype).collect(),
+        notes_added: plan.notes_added,
+        notes_changed: plan.notes_changed,
+        notes_removed: plan.notes_removed,
+        cards_added: plan.cards_added,
+        cards_removed: plan.cards_removed,
+        cards_missing: missing
+            .iter()
+            .map(|card| DeckImportCardMissing {
+                card_id: card_id_anki(card.card_id),
+                question: card.question_short(),
+            })
+            .collect(),
+        cards_missing_more: more as u64,
+        cards_support_changed: plan.cards_support_changed,
+        media_added: plan.media_added,
+        revlog_not_imported: plan.revlog_not_imported,
+    }
+}
+
+/// Plans a deck import of the package at the path given and says what it would do, writing nothing: the import in force is read under the session's lock, the package read and merged into a scratch copy without it.
+pub fn deck_import_preview(
+    state: &AppState,
+    request: DeckImportPreviewRequest,
+) -> Result<DeckImportPreview, ErrorReport> {
+    let base = state.lock()?.session.store().deck_import_base()?;
+    let prepared = deck_import_prepare(
+        state.paths(),
+        base,
+        Path::new(&request.package_path),
+        &deck_import_options(request.remove_missing),
+    )?;
+    let plan = deck_import_plan(&request.package_path, &prepared.plan);
+    Ok(if prepared.plan.changes_nothing() {
+        DeckImportPreview::Nothing { plan }
+    } else {
+        DeckImportPreview::Changes { plan }
+    })
+}
+
+/// Imports the deck package a preview showed, refused unless the package and the import it merges into are still the ones previewed, so that what is imported is what the user saw. The slow part without the session lock, the commit under it (which refuses in turn if another import landed meanwhile), then a fresh media snapshot for the scheme. One import of either kind at a time.
+pub fn deck_import_run(
+    state: &AppState,
+    request: DeckImportRunRequest,
+) -> Result<DeckImportRun, ErrorReport> {
+    let _claim = state.import_claim()?;
+    let changed = || {
+        ErrorReport::app(
+            ErrorKind::User,
+            "deck-import-preview-changed",
+            "the collection or the file changed since the preview; look again",
+        )
+    };
+    let base = state.lock()?.session.store().deck_import_base()?;
+    if base.import_event_id() != request.base_import_event_id.as_deref() {
+        return Err(changed());
+    }
+    let prepared = deck_import_prepare(
+        state.paths(),
+        base,
+        Path::new(&request.package_path),
+        &deck_import_options(request.remove_missing),
+    )?;
+    if prepared.plan.package_sha256 != request.package_sha256 {
+        return Err(changed());
+    }
+    let plan = deck_import_plan(&request.package_path, &prepared.plan);
+    if prepared.plan.changes_nothing() {
+        return Ok(DeckImportRun::Nothing { plan });
+    }
+    let stored = deck_import_store(state.paths(), prepared)?;
+    let mut locked = state.lock()?;
+    let done = locked.session.deck_import_commit(stored)?;
+    let mut warnings: Vec<String> = done
+        .imported
+        .not_in_force
+        .iter()
+        .map(|later| later.to_string())
+        .collect();
+    warnings.extend(locked.written_count());
+    match locked.session.media_resolver() {
+        Ok(resolver) => state.media_resolver_set(resolver),
+        Err(error) => warnings.push(format!("the import was recorded, but its media cannot be served until the app restarts: {error}")),
+    }
+    drop(locked);
+    // As after an Anki import: a fit may be due now.
+    state.model_fit_kick_automatic();
+    Ok(DeckImportRun::Imported {
+        summary: Box::new(import_summary(
+            &done.imported.event.event_id,
+            done.imported.event.time_ms,
+            &done.imported.summary,
+            true,
+        )),
+        plan,
         warnings,
     })
 }

@@ -243,7 +243,7 @@ export function appModelCreate(deps: AppDeps) {
       return homeRun(async () => {
         model.importing = true;
         try {
-          const imported = await deps.run("import_run", { collection_path: collectionPath });
+          const imported = await deps.run("import_run", { collection_path: collectionPath, replace_everything: false });
           model.importLast = imported;
           warningsShow(imported.warnings);
         } catch (error) {

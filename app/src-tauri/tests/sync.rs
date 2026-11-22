@@ -215,6 +215,7 @@ fn ready(state: &AppState, scene: &SessionScene) {
         state,
         ImportRunRequest {
             collection_path: scene.scene.collection.to_str().unwrap().to_string(),
+            replace_everything: false,
         },
     )
     .unwrap();
@@ -653,6 +654,7 @@ fn fit_due(state: &AppState, scene: &SessionScene) {
         state,
         ImportRunRequest {
             collection_path: scene.scene.collection.to_str().unwrap().to_string(),
+            replace_everything: false,
         },
     )
     .unwrap();

@@ -4,6 +4,7 @@ pub mod app_state;
 mod background;
 pub mod commands;
 pub mod data_dir;
+mod dialog;
 pub mod dto;
 pub mod efficiency_build;
 pub mod generate;
@@ -245,6 +246,8 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .manage(startup)
         .register_asynchronous_uri_scheme_protocol(MEDIA_SCHEME, media_handler)
+        // Its dialogs are opened from Rust (`dialog`); no capability grants the page its commands.
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(ipc::command_handler());
     #[cfg(selfdrive)]
     let builder = builder

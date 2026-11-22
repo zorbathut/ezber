@@ -9,11 +9,12 @@ use tauri::State;
 use crate::app_state::{AppStartup, AppState};
 use crate::commands;
 use crate::dto::{
-    AppInfo, DeckHandoverRequest, ErrorReport, EventWritten, ImportRun, ImportRunRequest,
-    ModelFitRun, ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer, ReviewContinueRequest,
-    ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPrevious, ReviewRevealRequest,
-    ReviewShownRequest, SelfdriveCloseRequest, SelfdriveSnapshotRequest, SettingsSetRequest,
-    Status, SyncPasswordChangeRequest, SyncSetupRequest, SyncState,
+    AppInfo, DeckHandoverRequest, DeckImportPreview, DeckImportPreviewRequest, DeckImportRun,
+    DeckImportRunRequest, DeckPackageChosen, ErrorReport, EventWritten, ImportRun,
+    ImportRunRequest, ModelFitRun, ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer,
+    ReviewContinueRequest, ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPrevious,
+    ReviewRevealRequest, ReviewShownRequest, SelfdriveCloseRequest, SelfdriveSnapshotRequest,
+    SettingsSetRequest, Status, SyncPasswordChangeRequest, SyncSetupRequest, SyncState,
 };
 use crate::generate::CommandSpec;
 
@@ -28,11 +29,31 @@ async fn worker<T: Send + 'static>(
         .map_err(|error| ErrorReport::internal(format!("the worker thread failed: {error}")))?
 }
 
-/// Lists every command once: `plain` ones take no input (`request: ()`) and call `commands::<name>(state)`, `request` ones call `commands::<name>(state, request)`; `debug` ones are written in `selfdrive` and exist only in development builds.
+/// Runs `work` on a blocking thread with the app's handle, for a command that needs the window system rather than the app state; a panic in it comes back as an internal error.
+async fn worker_app<T: Send + 'static>(
+    app: tauri::AppHandle,
+    work: impl FnOnce(&tauri::AppHandle) -> Result<T, ErrorReport> + Send + 'static,
+) -> Result<T, ErrorReport> {
+    tauri::async_runtime::spawn_blocking(move || {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&app))).unwrap_or_else(
+            |panic| {
+                Err(ErrorReport::internal(format!(
+                    "a bug stopped the command: {}",
+                    commands::panic_text(&*panic)
+                )))
+            },
+        )
+    })
+    .await
+    .map_err(|error| ErrorReport::internal(format!("the worker thread failed: {error}")))?
+}
+
+/// Lists every command once: `plain` ones take no input (`request: ()`) and call `commands::<name>(state)`, `request` ones call `commands::<name>(state, request)`; `window` ones take no input and call `dialog::<name>(app)` with the app's handle; `debug` ones are written in `selfdrive` and exist only in development builds.
 macro_rules! commands {
     (
         plain { $($plain:ident => $plain_response:ty;)* }
         request { $($name:ident: $request:ty => $response:ty;)* }
+        window { $($window:ident => $window_response:ty;)* }
         debug { $($debug:ident: $debug_request:ty => $debug_response:ty;)* }
     ) => {
         /// Every command, in the order the generated command table lists them.
@@ -40,6 +61,7 @@ macro_rules! commands {
             vec![
                 $(CommandSpec::request::<(), $plain_response>(stringify!($plain)),)*
                 $(CommandSpec::request::<$request, $response>(stringify!($name)),)*
+                $(CommandSpec::request::<(), $window_response>(stringify!($window)),)*
                 $(CommandSpec::request::<$debug_request, $debug_response>(stringify!($debug)),)*
             ]
         }
@@ -59,15 +81,23 @@ macro_rules! commands {
             }
         )*
 
+        $(
+            #[tauri::command(rename_all = "snake_case")]
+            async fn $window(app: tauri::AppHandle, request: ()) -> Result<$window_response, ErrorReport> {
+                let () = request;
+                worker_app(app, crate::dialog::$window).await
+            }
+        )*
+
         /// The handler Tauri dispatches commands to.
         pub fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
             #[cfg(selfdrive)]
             {
-                tauri::generate_handler![$($plain,)* $($name,)* $(crate::selfdrive::$debug,)*]
+                tauri::generate_handler![$($plain,)* $($name,)* $($window,)* $(crate::selfdrive::$debug,)*]
             }
             #[cfg(not(selfdrive))]
             {
-                tauri::generate_handler![$($plain,)* $($name,)*]
+                tauri::generate_handler![$($plain,)* $($name,)* $($window,)*]
             }
         }
     };
@@ -88,6 +118,8 @@ commands! {
     }
     request {
         import_run: ImportRunRequest => ImportRun;
+        deck_import_preview: DeckImportPreviewRequest => DeckImportPreview;
+        deck_import_run: DeckImportRunRequest => DeckImportRun;
         deck_handover: DeckHandoverRequest => EventWritten;
         settings_set: SettingsSetRequest => EventWritten;
         review_shown: ReviewShownRequest => ();
@@ -98,6 +130,9 @@ commands! {
         review_correct: ReviewCorrectRequest => EventWritten;
         sync_setup: SyncSetupRequest => SyncState;
         sync_password_change: SyncPasswordChangeRequest => SyncState;
+    }
+    window {
+        deck_package_choose => DeckPackageChosen;
     }
     debug {
         selfdrive_snapshot: SelfdriveSnapshotRequest => ();

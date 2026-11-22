@@ -3,18 +3,20 @@
 use ezber_app::app_state::{AppState, BACKUP_EVERY_WRITES};
 use ezber_app::commands;
 use ezber_app::dto::{
-    DeckHandoverRequest, ErrorKind, ErrorReport, FocusLapse, ImportRunRequest, ImportSnapshot,
-    ModelDue, ModelKind, RevealButton, ReviewAbandonRequest, ReviewAbandoned, ReviewCard,
-    ReviewContinueRequest, ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPick,
-    ReviewPrevious, ReviewRevealRequest, ReviewShownRequest, SettingsSetRequest, StatusOutlook,
+    DeckHandoverRequest, DeckImportDeckState, DeckImportPlan, DeckImportPreview,
+    DeckImportPreviewRequest, DeckImportRun, DeckImportRunRequest, ErrorKind, ErrorReport,
+    FocusLapse, ImportRunRequest, ImportSnapshot, ImportSummary, ModelDue, ModelKind, RevealButton,
+    ReviewAbandonRequest, ReviewAbandoned, ReviewCard, ReviewContinueRequest, ReviewCorrectRequest,
+    ReviewGradeRequest, ReviewNext, ReviewPick, ReviewPrevious, ReviewRevealRequest,
+    ReviewShownRequest, SettingsSetRequest, StatusOutlook,
 };
 use ezber_app::efficiency_build::{EfficiencyRunner, efficiency_runner_default};
 use ezber_app::media_scheme::{MEDIA_BASE_URL, media_respond};
-use ezber_core::event::{EventBody, EventReview};
+use ezber_core::event::{EventBody, EventReview, card_id_anki};
 use ezber_core::store_event::EventRecord;
 use ezber_core::test_support::{
-    AnkiFixture, FIXTURE_DECK_TURKISH, REVIEW_CARD_LEARNED, REVIEW_CARD_NEW_EARLY, RandomFake,
-    SessionScene,
+    AnkiFixture, FIXTURE_DECK_TURKISH, PackageFixture, REVIEW_CARD_LEARNED, REVIEW_CARD_NEW_EARLY,
+    REVIEW_CARD_SUSPENDED, RandomFake, SessionScene, card_turkish, note_basic, turkish_export,
 };
 use serde_json::Value;
 use tauri::http::{Method, Request, StatusCode};
@@ -49,6 +51,7 @@ fn import(state: &AppState, scene: &SessionScene) {
         state,
         ImportRunRequest {
             collection_path: scene.scene.collection.to_str().unwrap().to_string(),
+            replace_everything: false,
         },
     )
     .expect("import");
@@ -609,6 +612,7 @@ fn errors_cross_as_reports_with_their_kind_and_code() {
                 .to_str()
                 .unwrap()
                 .to_string(),
+            replace_everything: false,
         },
     ));
     assert_eq!(
@@ -719,12 +723,14 @@ fn import_runs_again_after_a_failed_one_and_refreshes_the_media_the_scheme_serve
         &state,
         ImportRunRequest {
             collection_path: "/nonexistent/collection.anki2".to_string(),
+            replace_everything: false,
         },
     ));
     let first = commands::import_run(
         &state,
         ImportRunRequest {
             collection_path: scene.scene.collection.to_str().unwrap().to_string(),
+            replace_everything: false,
         },
     )
     .unwrap();
@@ -740,6 +746,7 @@ fn import_runs_again_after_a_failed_one_and_refreshes_the_media_the_scheme_serve
         &state,
         ImportRunRequest {
             collection_path: scene.scene.collection.to_str().unwrap().to_string(),
+            replace_everything: false,
         },
     )
     .unwrap();
@@ -1934,4 +1941,342 @@ fn a_build_that_panics_ends_as_failed_and_leaves_the_session_working() {
     script.job();
     script.step(Step::Fail);
     state.efficiency_build_join();
+}
+
+// Deck import
+
+/// The note of `REVIEW_CARD_SUSPENDED`, which `package_one_out_one_in` leaves out.
+const NOTE_LEFT_OUT: i64 = 1_705_000_000_006;
+const NOTE_ADDED: i64 = 1_740_000_000_001;
+const CARD_ADDED: i64 = 1_741_000_000_001;
+
+/// The review deck's Turkish deck exported to the package `name`, with `REVIEW_CARD_SUSPENDED` (and its note) left out and a new note and card added, `front` its question.
+fn package_one_out_one_in(scene: &SessionScene, name: &str, front: &str) -> String {
+    let mut export = turkish_export(&AnkiFixture::review_deck());
+    export.cards.retain(|card| card.id != REVIEW_CARD_SUSPENDED);
+    export.notes.retain(|note| note.id != NOTE_LEFT_OUT);
+    export.notes.push(note_basic(NOTE_ADDED, front, "pen"));
+    export
+        .cards
+        .push(card_turkish(CARD_ADDED, NOTE_ADDED, Some(9)));
+    let path = scene.scene.root.path().join(name);
+    PackageFixture::new(export).write(&path);
+    path.to_str().unwrap().to_string()
+}
+
+fn preview(
+    state: &AppState,
+    package: &str,
+    remove_missing: bool,
+) -> Result<DeckImportPreview, ErrorReport> {
+    commands::deck_import_preview(
+        state,
+        DeckImportPreviewRequest {
+            package_path: package.to_string(),
+            remove_missing,
+        },
+    )
+}
+
+fn plan_changing(preview: DeckImportPreview) -> DeckImportPlan {
+    match preview {
+        DeckImportPreview::Changes { plan } => plan,
+        DeckImportPreview::Nothing { plan } => panic!("the preview changes nothing: {plan:?}"),
+    }
+}
+
+/// The run of what `plan` previewed.
+fn run_request(plan: &DeckImportPlan) -> DeckImportRunRequest {
+    DeckImportRunRequest {
+        package_path: plan.package_path.clone(),
+        remove_missing: plan.remove_missing,
+        package_sha256: plan.package_sha256.clone(),
+        base_import_event_id: plan.base_import_event_id.clone(),
+    }
+}
+
+fn deck_imported(run: DeckImportRun) -> (ImportSummary, DeckImportPlan) {
+    match run {
+        DeckImportRun::Imported {
+            summary,
+            plan,
+            warnings,
+        } => {
+            assert_eq!(warnings, Vec::<String>::new());
+            (*summary, plan)
+        }
+        DeckImportRun::Nothing { plan } => panic!("nothing imported: {plan:?}"),
+    }
+}
+
+/// Every file under `dir`, with its size.
+fn files(dir: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, u64> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(at) = pending.pop() {
+        for entry in std::fs::read_dir(&at).unwrap() {
+            let entry = entry.unwrap();
+            let metadata = entry.metadata().unwrap();
+            if metadata.is_dir() {
+                pending.push(entry.path());
+            } else {
+                found.insert(entry.path(), metadata.len());
+            }
+        }
+    }
+    found
+}
+
+fn cards_held(state: &AppState) -> Vec<i64> {
+    let mut locked = state.lock().unwrap();
+    let cards = locked.session.store().index().unwrap().cards().unwrap();
+    cards.iter().map(|card| card.id).collect()
+}
+
+#[test]
+fn a_deck_import_preview_writes_nothing_and_says_what_the_import_would_do() {
+    let scene = SessionScene::new();
+    let state = state_ready(&scene);
+    let package = package_one_out_one_in(&scene, "deck.apkg", "kalem");
+    let events_before = events(&state);
+    let files_before = files(&scene.scene.data);
+    let kept = plan_changing(preview(&state, &package, false).unwrap());
+    let removing = plan_changing(preview(&state, &package, true).unwrap());
+    assert_eq!(events(&state), events_before);
+    assert_eq!(files(&scene.scene.data), files_before);
+    let base = commands::status(&state).unwrap().import_latest.unwrap();
+    assert_eq!(kept.package_path, package);
+    assert_eq!(kept.package_file_name, "deck.apkg");
+    assert_eq!(kept.base_import_event_id, Some(base.event_id));
+    assert_eq!(kept.decks.len(), 1);
+    assert_eq!(
+        (kept.decks[0].deck_id, kept.decks[0].state),
+        (Some(FIXTURE_DECK_TURKISH), DeckImportDeckState::HandedOver)
+    );
+    assert_eq!(
+        (
+            kept.notes_added,
+            kept.cards_added,
+            kept.notes_removed,
+            kept.cards_removed
+        ),
+        (1, 1, 0, 0)
+    );
+    assert_eq!(
+        kept.cards_missing
+            .iter()
+            .map(|card| card.card_id.clone())
+            .collect::<Vec<_>>(),
+        vec![card_id_anki(REVIEW_CARD_SUSPENDED)]
+    );
+    assert!(!kept.cards_missing[0].question.is_empty());
+    assert_eq!(kept.cards_missing_more, 0);
+    assert!(!kept.remove_missing && removing.remove_missing);
+    assert_eq!((removing.notes_removed, removing.cards_removed), (1, 1));
+    assert_eq!(removing.cards_missing, kept.cards_missing);
+    // A deck that is not handed over says so.
+    let scene = SessionScene::new();
+    let state = state_open(&scene, false, BACKUP_EVERY_WRITES);
+    import(&state, &scene);
+    let package = package_one_out_one_in(&scene, "deck.apkg", "kalem");
+    assert_eq!(
+        plan_changing(preview(&state, &package, false).unwrap()).decks[0].state,
+        DeckImportDeckState::NotHandedOver
+    );
+}
+
+#[test]
+fn a_deck_import_run_imports_what_was_previewed_and_then_nothing_is_left_to_change() {
+    let scene = SessionScene::new();
+    let state = state_ready(&scene);
+    let package = package_one_out_one_in(&scene, "deck.apkg", "kalem");
+    let plan = plan_changing(preview(&state, &package, false).unwrap());
+    let before = events(&state).len();
+    let (summary, done) =
+        deck_imported(commands::deck_import_run(&state, run_request(&plan)).unwrap());
+    assert_eq!(done, plan);
+    assert_eq!(
+        events(&state).len(),
+        before + 1,
+        "the import alone: the deck existed"
+    );
+    let deck = summary.deck_import.expect("a deck import's part");
+    assert_eq!(deck.package_file_name, "deck.apkg");
+    assert_eq!(
+        (deck.cards_added, deck.cards_removed, deck.decks_created),
+        (1, 0, 0)
+    );
+    assert_eq!(summary.source_path, package);
+    let status = commands::status(&state).unwrap();
+    assert_eq!(status.import_latest.unwrap().event_id, summary.event_id);
+    assert_eq!(
+        status.anki_import_path_here.as_deref(),
+        scene.scene.collection.to_str(),
+        "the Anki collection's path, not the package's"
+    );
+    assert_eq!(status.deck_imports_stale, Vec::<String>::new());
+    assert!(cards_held(&state).contains(&CARD_ADDED));
+    assert!(cards_held(&state).contains(&REVIEW_CARD_SUSPENDED), "kept");
+    match preview(&state, &package, false).unwrap() {
+        DeckImportPreview::Nothing { plan } => assert_eq!(plan.cards_added, 0),
+        other => panic!("expected nothing to change, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_deck_import_run_honours_the_removal_chosen_in_the_preview() {
+    let scene = SessionScene::new();
+    let state = state_ready(&scene);
+    let package = package_one_out_one_in(&scene, "deck.apkg", "kalem");
+    let plan = plan_changing(preview(&state, &package, true).unwrap());
+    let (summary, _) =
+        deck_imported(commands::deck_import_run(&state, run_request(&plan)).unwrap());
+    let deck = summary.deck_import.unwrap();
+    assert!(deck.remove_missing);
+    assert_eq!((deck.cards_removed, deck.notes_removed), (1, 1));
+    assert!(!cards_held(&state).contains(&REVIEW_CARD_SUSPENDED));
+    assert!(cards_held(&state).contains(&CARD_ADDED));
+}
+
+#[test]
+fn a_deck_import_run_is_refused_once_the_collection_or_the_file_changed_since_the_preview() {
+    let changed = |error: ErrorReport| {
+        assert_eq!(
+            (error.kind, error.code.as_str()),
+            (ErrorKind::User, "deck-import-preview-changed")
+        );
+    };
+    let scene = SessionScene::new();
+    let state = state_ready(&scene);
+    let package = package_one_out_one_in(&scene, "deck.apkg", "kalem");
+    // Another Anki import in between.
+    let plan = plan_changing(preview(&state, &package, false).unwrap());
+    import(&state, &scene);
+    let before = events(&state);
+    changed(error_of(commands::deck_import_run(
+        &state,
+        run_request(&plan),
+    )));
+    assert_eq!(events(&state), before);
+    // Another deck import in between: the same package, previewed twice.
+    let kept = plan_changing(preview(&state, &package, false).unwrap());
+    let removing = plan_changing(preview(&state, &package, true).unwrap());
+    deck_imported(commands::deck_import_run(&state, run_request(&kept)).unwrap());
+    let before = events(&state);
+    changed(error_of(commands::deck_import_run(
+        &state,
+        run_request(&removing),
+    )));
+    assert_eq!(events(&state), before);
+    // The file changed since.
+    let plan = plan_changing(preview(&state, &package, true).unwrap());
+    package_one_out_one_in(&scene, "deck.apkg", "kitap");
+    changed(error_of(commands::deck_import_run(
+        &state,
+        run_request(&plan),
+    )));
+    assert_eq!(events(&state), before);
+    // What the request claims of a fresh preview is what is checked: a SHA-256 or base of another preview is refused alike.
+    let plan = plan_changing(preview(&state, &package, false).unwrap());
+    let request = DeckImportRunRequest {
+        base_import_event_id: None,
+        ..run_request(&plan)
+    };
+    changed(error_of(commands::deck_import_run(&state, request)));
+    let request = DeckImportRunRequest {
+        package_sha256: "0".repeat(64),
+        ..run_request(&plan)
+    };
+    changed(error_of(commands::deck_import_run(&state, request)));
+    assert_eq!(events(&state), before);
+    deck_imported(commands::deck_import_run(&state, run_request(&plan)).unwrap());
+}
+
+#[test]
+fn an_anki_import_over_a_deck_import_is_refused_with_the_count_until_everything_may_be_replaced() {
+    let scene = SessionScene::new();
+    let state = state_ready(&scene);
+    let package = package_one_out_one_in(&scene, "deck.apkg", "kalem");
+    let plan = plan_changing(preview(&state, &package, false).unwrap());
+    deck_imported(commands::deck_import_run(&state, run_request(&plan)).unwrap());
+    let request = |replace_everything| ImportRunRequest {
+        collection_path: scene.scene.collection.to_str().unwrap().to_string(),
+        replace_everything,
+    };
+    let before = events(&state);
+    let refused = error_of(commands::import_run(&state, request(false)));
+    assert_eq!(
+        (refused.kind, refused.code.as_str()),
+        (ErrorKind::User, "anki-import-over-deck-import")
+    );
+    // The card the deck import added is the one the collection lacks.
+    assert!(refused.message.contains("1 cards"), "{}", refused.message);
+    assert_eq!(events(&state), before);
+    let replaced = commands::import_run(&state, request(true)).unwrap();
+    assert_eq!(replaced.summary.deck_import, None);
+    assert!(!cards_held(&state).contains(&CARD_ADDED));
+    // An Anki import in force again, the next needs no replacing.
+    commands::import_run(&state, request(false)).unwrap();
+}
+
+#[test]
+fn one_import_of_either_kind_runs_at_a_time_and_a_preview_meanwhile_is_fine() {
+    let running = |error: ErrorReport| {
+        assert_eq!(
+            (error.kind, error.code.as_str()),
+            (ErrorKind::User, "import-running")
+        );
+    };
+    let scene = SessionScene::new();
+    let state = state_ready(&scene);
+    let package = package_one_out_one_in(&scene, "deck.apkg", "kalem");
+    let claim = state.import_claim().unwrap();
+    let plan = plan_changing(preview(&state, &package, false).unwrap());
+    let before = events(&state);
+    running(error_of(commands::deck_import_run(
+        &state,
+        run_request(&plan),
+    )));
+    running(error_of(commands::import_run(
+        &state,
+        ImportRunRequest {
+            collection_path: scene.scene.collection.to_str().unwrap().to_string(),
+            replace_everything: false,
+        },
+    )));
+    assert_eq!(events(&state), before);
+    drop(claim);
+    deck_imported(commands::deck_import_run(&state, run_request(&plan)).unwrap());
+}
+
+#[test]
+fn a_deck_package_can_be_the_first_import_and_its_deck_is_created_and_handed_over() {
+    let scene = SessionScene::new();
+    let state = state_open(&scene, false, BACKUP_EVERY_WRITES);
+    let package = package_one_out_one_in(&scene, "deck.apkg", "kalem");
+    let plan = plan_changing(preview(&state, &package, false).unwrap());
+    assert_eq!(plan.base_import_event_id, None);
+    assert!(
+        plan.decks
+            .iter()
+            .all(|deck| deck.state == DeckImportDeckState::Created),
+        "{:?}",
+        plan.decks
+    );
+    assert_eq!(plan.cards_missing, Vec::new());
+    let before = events(&state).len();
+    let (summary, _) =
+        deck_imported(commands::deck_import_run(&state, run_request(&plan)).unwrap());
+    let deck = summary.deck_import.unwrap();
+    assert_eq!(deck.decks_created, plan.decks.len() as u64);
+    assert_eq!(events(&state).len(), before + 1 + plan.decks.len());
+    let status = commands::status(&state).unwrap();
+    assert_eq!(status.anki_import_path_here, None);
+    assert!(
+        status
+            .decks
+            .iter()
+            .filter(|deck| deck.cards > 0)
+            .all(|deck| deck.handed_over_ms.is_some())
+    );
 }
