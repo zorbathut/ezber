@@ -1,7 +1,7 @@
 //! The persisted event kinds: each round trips through its typed view, keeps fields and vocabulary values it does not know (at the top and in nested objects) as their exact text, and treats only the fields added later as optional. Rules across fields and ranges of values are the writer's to enforce (`event_write_check`); the reader takes whatever has the right types, so a later writer's data always loads.
 
 use ezber_core::event::{
-    EventBody, EventDeckHandover, EventIndicatorLevel, EventIndicatorMinimum,
+    EventBody, EventDeckHandover, EventImport, EventIndicatorLevel, EventIndicatorMinimum,
     EventIndicatorReference, EventModelFit, EventModelFitKept, EventPayload, EventRevealButton,
     EventReview, EventReviewAbandoned, EventReviewCorrection, EventSchedulerGuessable,
     EventSchedulerReason, EventSettings, EventSyncMerged, card_id_anki, card_id_anki_parse,
@@ -495,6 +495,32 @@ fn sync_merged_json() -> Value {
     json!({"mailbox_id": "m1", "mailbox_through": 12})
 }
 
+/// An import of a deck package, every field filled.
+fn import_deck_json() -> Value {
+    json!({
+        "source_path": "/a/deck.apkg",
+        "source_path_canonical": "/b/deck.apkg",
+        "snapshot_sha256": "00",
+        "anki_schema_version": 18,
+        "rows_revlog": 1, "rows_cards": 2, "rows_notes": 3, "rows_decks": 4, "rows_notetypes": 5, "rows_graves": 6,
+        "revlog_new": 0, "revlog_changed": 0, "revlog_vanished": 0, "revlog_reappeared": 0,
+        "media_dir": "/b/deck.apkg", "media_dir_present": true, "media_manifest_sha256": "11",
+        "media_files": 3, "media_skipped": 0, "media_referenced": 2, "media_stored_new": 1, "media_missing": 0,
+        "cards_unsupported": 0, "conflicts_kept": 0, "conflicts_dropped": 0, "handover_cards_left": 0, "handover_decks_missing": 0,
+        "deck_import": {
+            "package_file_name": "deck.apkg",
+            "package_sha256": "22",
+            "package_format": 3,
+            "base_import_event_id": "e1",
+            "remove_missing": false,
+            "decks": [{"package_deck_id": 5, "deck_id": 7, "deck_name": "Türkçe::Words", "created": true}],
+            "notes_added": 1, "notes_changed": 2, "notes_removed": 0,
+            "cards_added": 1, "cards_removed": 0,
+            "notetypes_added": 1, "notetypes_changed": 0
+        }
+    })
+}
+
 /// Every kind this version knows, with a full example payload.
 fn every_kind() -> Vec<(&'static str, Value)> {
     vec![
@@ -513,6 +539,7 @@ fn every_kind() -> Vec<(&'static str, Value)> {
         (EventReviewCorrection::KIND, correction_json()),
         (EventReviewAbandoned::KIND, abandoned_json()),
         (EventSyncMerged::KIND, sync_merged_json()),
+        (EventImport::KIND, import_deck_json()),
     ]
 }
 
@@ -613,6 +640,51 @@ fn nested_objects_keep_unknown_fields_as_exact_text() {
     );
 }
 
+/// A deck import's own part keeps what a later version adds to it and to its decks; an import without it, as every import before deck imports, reads as one with none; and the first import of a store, merged into nothing, has no base.
+#[test]
+fn a_deck_import_part_round_trips_and_may_be_absent() {
+    let text = import_deck_json()
+        .to_string()
+        .replacen("\"created\":true", "\"created\":true,\"colour\":\"red\"", 1)
+        .replacen(
+            "\"remove_missing\":false",
+            "\"remove_missing\":false,\"renamed\":[1]",
+            1,
+        );
+    let EventBody::Import(parsed) = EventBody::parse(EventImport::KIND, &text).unwrap() else {
+        panic!("an import")
+    };
+    let deck = parsed.deck_import.as_ref().unwrap();
+    assert_eq!(deck.extra.get("renamed"), Some("[1]"));
+    assert_eq!(deck.decks[0].extra.get("colour"), Some("\"red\""));
+    assert_eq!(deck.base_import_event_id.as_deref(), Some("e1"));
+    let written = event_payload_write(&parsed).unwrap();
+    assert_eq!(
+        event_payload_parse::<EventImport>(&written).unwrap(),
+        parsed
+    );
+    let mut plain = import_deck_json();
+    plain.as_object_mut().unwrap().remove("deck_import");
+    let EventBody::Import(parsed) =
+        EventBody::parse(EventImport::KIND, &plain.to_string()).unwrap()
+    else {
+        panic!("an import")
+    };
+    assert_eq!(parsed.deck_import, None);
+    assert!(parsed.extra.is_empty());
+    let mut first = import_deck_json();
+    first["deck_import"]
+        .as_object_mut()
+        .unwrap()
+        .remove("base_import_event_id");
+    let EventBody::Import(parsed) =
+        EventBody::parse(EventImport::KIND, &first.to_string()).unwrap()
+    else {
+        panic!("an import")
+    };
+    assert_eq!(parsed.deck_import.unwrap().base_import_event_id, None);
+}
+
 #[test]
 fn nested_duplicate_keys_are_refused() {
     let review =
@@ -681,6 +753,21 @@ fn every_field_of_the_first_version_is_required_unless_absence_means_something()
         "request",
         "kept_reason",
         "chosen",
+        // The import's fields added after the first version, absent from every import made before them.
+        "media_dir",
+        "media_dir_present",
+        "media_manifest_sha256",
+        "media_files",
+        "media_skipped",
+        "media_referenced",
+        "media_stored_new",
+        "media_missing",
+        "cards_unsupported",
+        "conflicts_kept",
+        "conflicts_dropped",
+        "handover_cards_left",
+        "handover_decks_missing",
+        "deck_import",
     ];
     for (kind, json) in every_kind() {
         for field in json.as_object().unwrap().keys() {

@@ -296,12 +296,61 @@ pub struct EventImport {
     /// Handed-over decks no longer in the collection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handover_decks_missing: Option<u64>,
+    /// Present when the import is a deck package merged into the collection in force, not a collection read whole: what was merged into what, and what that did. The snapshot is then the merged collection, whole, and every other field describes it as for any import, so a build that does not know this field reads the import as an ordinary one and gets the same cards; `source_path` is the package, as is `media_dir`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "event_part_option"
+    )]
+    pub deck_import: Option<EventDeckImport>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         with = "event_part_option"
     )]
     pub client: Option<EventClient>,
+    #[serde(skip)]
+    pub extra: EventExtra,
+}
+
+/// What a deck import merged: an Anki deck package (`anki_package`) into the collection of the import in force then (`deck_import`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EventDeckImport {
+    /// The package's file name.
+    pub package_file_name: String,
+    /// Of the package file's bytes.
+    pub package_sha256: String,
+    /// Anki's package version (`PackageMetadata.version`).
+    pub package_format: i64,
+    /// The import whose collection the package was merged into; absent when there was none, and the package's own collection, emptied, was the base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_import_event_id: Option<String>,
+    /// Whether the collection's cards of the merged decks that the package does not hold were removed.
+    pub remove_missing: bool,
+    /// Each deck of the package its cards were merged into, by package deck id.
+    #[serde(with = "event_parts")]
+    pub decks: Vec<EventDeckImportDeck>,
+    pub notes_added: u64,
+    pub notes_changed: u64,
+    pub notes_removed: u64,
+    pub cards_added: u64,
+    pub cards_removed: u64,
+    pub notetypes_added: u64,
+    pub notetypes_changed: u64,
+    #[serde(skip)]
+    pub extra: EventExtra,
+}
+
+/// One deck of a package, as a deck import merged it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EventDeckImportDeck {
+    pub package_deck_id: i64,
+    /// The deck of the collection it was merged into.
+    pub deck_id: i64,
+    /// Its name in the collection, as Anki shows it.
+    pub deck_name: String,
+    /// Whether the import created it in the collection.
+    pub created: bool,
     #[serde(skip)]
     pub extra: EventExtra,
 }
@@ -2280,6 +2329,8 @@ event_payload!(EventSyncMerged, "sync-merged");
 
 event_fields_plain!(
     EventImport,
+    EventDeckImport,
+    EventDeckImportDeck,
     EventModelFitReplaced,
     EventClient,
     EventHandoverCard,

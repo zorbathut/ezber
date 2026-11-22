@@ -1270,6 +1270,7 @@ fn event_import_of(counts: &ImportCounts) -> EventImport {
         conflicts_dropped: Some(conflicts_count(ConflictKind::Dropped)),
         handover_cards_left: Some(counts.cards_left),
         handover_decks_missing: Some(counts.decks_missing),
+        deck_import: None,
         client: None,
         extra: EventExtra::default(),
     }
