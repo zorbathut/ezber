@@ -162,6 +162,26 @@ pub struct DeckImportCardMissing {
     pub question: String,
 }
 
+/// How many of the cards missing from a package a listing for people shows (`DeckImportPlan::cards_missing_listed`); the rest are counted.
+pub const DECK_IMPORT_MISSING_LISTED: usize = 20;
+/// How much of a card's question such a listing shows (`DeckImportCardMissing::question_short`).
+pub const DECK_IMPORT_QUESTION_CHARS: usize = 60;
+
+impl DeckImportCardMissing {
+    /// The question cut to `DECK_IMPORT_QUESTION_CHARS` characters, with `…` where it was cut.
+    pub fn question_short(&self) -> String {
+        let mut question: String = self
+            .question
+            .chars()
+            .take(DECK_IMPORT_QUESTION_CHARS)
+            .collect();
+        if question.chars().count() < self.question.chars().count() {
+            question.push('…');
+        }
+        question
+    }
+}
+
 /// What a deck import does, or would do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeckImportPlan {
@@ -200,6 +220,13 @@ impl DeckImportPlan {
             && self.cards_added == 0
             && self.cards_removed == 0
             && self.media_added == 0
+    }
+
+    /// The cards missing from the package that a listing for people shows, and how many more there are.
+    pub fn cards_missing_listed(&self) -> (&[DeckImportCardMissing], usize) {
+        let listed =
+            &self.cards_missing[..self.cards_missing.len().min(DECK_IMPORT_MISSING_LISTED)];
+        (listed, self.cards_missing.len() - listed.len())
     }
 }
 

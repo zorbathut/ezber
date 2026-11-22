@@ -1685,3 +1685,44 @@ fn a_missing_card_whose_question_is_a_picture_is_listed_by_its_sort_field() {
         .unwrap();
     assert_eq!(question(&mut session), "Ayşe Yılmaz");
 }
+
+#[test]
+fn a_listing_of_missing_cards_is_capped_and_each_question_cut_where_it_is_long() {
+    use ezber_core::deck_import::{
+        DECK_IMPORT_MISSING_LISTED, DECK_IMPORT_QUESTION_CHARS, DeckImportCardMissing,
+    };
+    let missing = |card_id: i64, question: String| DeckImportCardMissing {
+        card_id,
+        deck_id: FIXTURE_DECK_TURKISH,
+        question,
+    };
+    let exact = "ş".repeat(DECK_IMPORT_QUESTION_CHARS);
+    assert_eq!(missing(1, exact.clone()).question_short(), exact);
+    let long = missing(1, format!("{exact}ğ")).question_short();
+    assert_eq!(long, format!("{exact}…"));
+    let mut plan = DeckImportPlan {
+        package_file_name: "deck.apkg".to_string(),
+        package_sha256: String::new(),
+        base_import_event_id: None,
+        remove_missing: false,
+        decks: Vec::new(),
+        notetypes_added: Vec::new(),
+        notetypes_changed: Vec::new(),
+        notes_added: 0,
+        notes_changed: 0,
+        notes_removed: 0,
+        cards_added: 0,
+        cards_missing: Vec::new(),
+        cards_removed: 0,
+        cards_support_changed: 0,
+        media_added: 0,
+        revlog_not_imported: 0,
+    };
+    assert_eq!(plan.cards_missing_listed(), (&[][..], 0));
+    plan.cards_missing = (0..DECK_IMPORT_MISSING_LISTED as i64 + 3)
+        .map(|id| missing(id, format!("q{id}")))
+        .collect();
+    let (listed, more) = plan.cards_missing_listed();
+    assert_eq!(listed, &plan.cards_missing[..DECK_IMPORT_MISSING_LISTED]);
+    assert_eq!(more, 3);
+}

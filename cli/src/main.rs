@@ -579,11 +579,6 @@ fn import_run(data: &DataDir, collection: &Path, replace_everything: bool) -> Re
     stdout_write(&out)
 }
 
-/// How many cards missing from a package `deck_import_plan_text` lists, the rest counted.
-const DECK_IMPORT_MISSING_LISTED: usize = 20;
-/// How much of a card's question a listing shows.
-const DECK_IMPORT_QUESTION_CHARS: usize = 60;
-
 fn deck_import_run(
     data: &DataDir,
     package: &Path,
@@ -751,23 +746,12 @@ fn deck_import_plan_text(out: &mut String, plan: &DeckImportPlan) {
             "  {} cards of these decks are not in this package; {fate}:",
             plan.cards_missing.len()
         );
-        for card in plan.cards_missing.iter().take(DECK_IMPORT_MISSING_LISTED) {
-            let mut question: String = card
-                .question
-                .chars()
-                .take(DECK_IMPORT_QUESTION_CHARS)
-                .collect();
-            if question.chars().count() < card.question.chars().count() {
-                question.push('…');
-            }
-            out_line!(out, "    anki:{} {question}", card.card_id);
+        let (listed, more) = plan.cards_missing_listed();
+        for card in listed {
+            out_line!(out, "    anki:{} {}", card.card_id, card.question_short());
         }
-        if plan.cards_missing.len() > DECK_IMPORT_MISSING_LISTED {
-            out_line!(
-                out,
-                "    and {} more",
-                plan.cards_missing.len() - DECK_IMPORT_MISSING_LISTED
-            );
+        if more > 0 {
+            out_line!(out, "    and {more} more");
         }
     }
 }
