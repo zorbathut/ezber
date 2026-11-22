@@ -1,5 +1,6 @@
-// The app's state for the views: which screen is up, the home screen's data, the review screen's controller, and the notices shown to the user. Glue between the commands and the views; the logic worth testing lives in `review-screen.ts`, `home-model.ts` and `ipc.ts`.
+// The app's state for the views: which screen is up, the home screen's data, the review screen's controller, and the notices shown to the user. Glue between the commands and the views; the logic worth testing lives in `review-screen.ts`, `home-model.ts`, `deck-import.ts` and `ipc.ts`.
 
+import { DECK_IMPORT_INITIAL, type DeckImportFields, type DeckImportSection, deckImportRunRequest } from "./deck-import";
 import type {
   AppInfo,
   DeckHandoverRequest,
@@ -10,7 +11,7 @@ import type {
   SyncSetupRequest,
   SyncState,
 } from "./generated/ipc";
-import { HOME_SYNC_POLL_MS, homeBuildWakeAtMs, homeFitWakeAtMs, homeWakeAtMs, latestOnly, syncRunning } from "./home-model";
+import { type AnkiImportRefusal, HOME_SYNC_POLL_MS, homeBuildWakeAtMs, homeFitWakeAtMs, homeWakeAtMs, latestOnly, syncRunning } from "./home-model";
 import { type CommandRun, ErrorCommand, errorText } from "./ipc";
 import { type ReviewController, type ReviewView, reviewControllerCreate, reviewDrawn, timerDue } from "./review-screen";
 import type { SoundPlayer } from "./sound-player";
@@ -44,6 +45,10 @@ type AppModelState = {
   /** A home-screen command is running; its buttons are disabled meanwhile, so a double click sends it once. */
   homeBusy: boolean;
   importLast?: ImportRun;
+  /** The last Anki import, refused because the import in force is a deck import; Home then offers to replace everything. */
+  ankiRefusal?: AnkiImportRefusal;
+  /** The "Import a deck file" section: its fields and where it stands. */
+  deckImport: DeckImportSection;
   notices: Notice[];
   review?: ReviewView;
   /** The time the views render times against, updated each minute (so "today" stays right past midnight). */
@@ -58,7 +63,15 @@ const HOME_REFRESH_MS = 2 * MINUTE_MS;
 export type AppModel = ReturnType<typeof appModelCreate>;
 
 export function appModelCreate(deps: AppDeps) {
-  const model = $state<AppModelState>({ screen: "home", statusLoading: false, importing: false, homeBusy: false, notices: [], nowMs: deps.now() });
+  const model = $state<AppModelState>({
+    screen: "home",
+    statusLoading: false,
+    importing: false,
+    homeBusy: false,
+    deckImport: DECK_IMPORT_INITIAL,
+    notices: [],
+    nowMs: deps.now(),
+  });
   let noticeNext = 1;
   let controller: ReviewController | undefined;
   let outlookTimerCancel: (() => void) | undefined;
@@ -69,6 +82,7 @@ export function appModelCreate(deps: AppDeps) {
   /** Stops listening to the back key, while the review screen listens to it. */
   let backKeyStop: (() => void) | undefined;
   const statusLatest = latestOnly();
+  const deckPreviewLatest = latestOnly();
   /** Set by the self-drive to stand for a window it cannot really unfocus; undefined otherwise. */
   let awaySimulated: boolean | undefined;
   const sounds = deps.soundsCreate((error) => errorShow(error));
@@ -210,6 +224,36 @@ export function appModelCreate(deps: AppDeps) {
     }
   }
 
+  /** A deck import's preview or run failed: said in the section, as the core words it; a failure that is not the user's to act on is also a notice. */
+  function deckImportRefused(error: unknown): void {
+    if (!(error instanceof ErrorCommand && error.report.kind === "user")) {
+      errorShow(error);
+    }
+    model.deckImport = { fields: model.deckImport.fields, state: { kind: "refused", message: errorText(error) } };
+  }
+
+  function deckImportFieldsSet(fields: DeckImportFields): void {
+    model.deckImport = { fields, state: model.deckImport.state };
+  }
+
+  /** Asks for a preview of the fields as they are; only the latest preview's answer is used. The preview on screen stays, inert, until it comes. */
+  async function deckImportPreview(): Promise<void> {
+    const ticket = deckPreviewLatest.begin();
+    const { fields, state } = model.deckImport;
+    const shown = state.kind === "previewed" ? state.preview : state.kind === "previewing" ? state.shown : undefined;
+    model.deckImport = { fields, state: { kind: "previewing", fields, shown } };
+    try {
+      const preview = await deps.run("deck_import_preview", { package_path: fields.path, remove_missing: fields.removeMissing });
+      if (deckPreviewLatest.isLatest(ticket)) {
+        model.deckImport = { fields: model.deckImport.fields, state: { kind: "previewed", fields, preview } };
+      }
+    } catch (error) {
+      if (deckPreviewLatest.isLatest(ticket)) {
+        deckImportRefused(error);
+      }
+    }
+  }
+
   async function writeThenRefresh(write: () => Promise<readonly string[]>): Promise<void> {
     try {
       warningsShow(await write());
@@ -239,18 +283,79 @@ export function appModelCreate(deps: AppDeps) {
 
     statusLoad,
 
-    importRun(collectionPath: string): Promise<void> {
+    /** Imports the Anki collection at `collectionPath`. Refused because the import in force is a deck import, it is held for Home to offer replacing everything, which is this again with `replaceEverything`. */
+    importRun(collectionPath: string, replaceEverything: boolean): Promise<void> {
       return homeRun(async () => {
         model.importing = true;
+        model.ankiRefusal = undefined;
         try {
-          const imported = await deps.run("import_run", { collection_path: collectionPath, replace_everything: false });
+          const imported = await deps.run("import_run", { collection_path: collectionPath, replace_everything: replaceEverything });
           model.importLast = imported;
           warningsShow(imported.warnings);
         } catch (error) {
-          errorShow(error);
+          if (error instanceof ErrorCommand && error.report.code === "anki-import-over-deck-import") {
+            model.ankiRefusal = { path: collectionPath, message: error.report.message };
+          } else {
+            errorShow(error);
+          }
           return;
         } finally {
           model.importing = false;
+        }
+        await statusLoad();
+      });
+    },
+
+    /** Leaves the refused Anki import as it is. */
+    ankiRefusalDismiss(): void {
+      model.ankiRefusal = undefined;
+    },
+
+    deckImportPathSet(path: string): void {
+      deckImportFieldsSet({ ...model.deckImport.fields, path });
+    },
+
+    /** Ticks or unticks the box that removes the cards the file lacks, and previews again with it. */
+    deckImportRemoveSet(removeMissing: boolean): Promise<void> {
+      deckImportFieldsSet({ ...model.deckImport.fields, removeMissing });
+      return deckImportPreview();
+    },
+
+    deckImportPreview,
+
+    /** Picks the deck file in the system's file dialog, which then names it in the path field. */
+    deckImportBrowse(): Promise<void> {
+      return homeRun(async () => {
+        try {
+          const chosen = await deps.run("deck_package_choose", null);
+          if (chosen.kind === "chosen") {
+            deckImportFieldsSet({ ...model.deckImport.fields, path: chosen.path });
+          }
+        } catch (error) {
+          errorShow(error);
+        }
+      });
+    },
+
+    /** Imports what the preview on screen shows. */
+    deckImportRun(): Promise<void> {
+      return homeRun(async () => {
+        const request = deckImportRunRequest(model.deckImport);
+        const { state } = model.deckImport;
+        if (request === undefined || state.kind !== "previewed") {
+          // An expected race: a click landing after the fields changed, which disabled Import.
+          return;
+        }
+        model.deckImport = { fields: model.deckImport.fields, state: { kind: "importing", plan: state.preview.plan } };
+        try {
+          const run = await deps.run("deck_import_run", request);
+          model.deckImport = { fields: model.deckImport.fields, state: { kind: "done", run } };
+          if (run.kind === "imported") {
+            warningsShow(run.warnings);
+          }
+        } catch (error) {
+          deckImportRefused(error);
+          return;
         }
         await statusLoad();
       });

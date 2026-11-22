@@ -816,11 +816,22 @@ export function homeWakeAtMs(outlook: StatusOutlook): number | undefined {
   }
 }
 
-/** What the import field starts with: the collection imported last on this device, or the default install's. */
+/** What the Anki import's field starts with: the Anki collection this device imported last (never a deck file), or the default install's. */
 export function importPathInitial(status: Status | undefined, info: AppInfo | undefined): string {
-  const latest = status?.import_latest;
-  return (latest?.made_here === true ? latest.source_path : undefined) ?? info?.collection_path_default ?? "";
+  return status?.anki_import_path_here ?? info?.collection_path_default ?? "";
 }
+
+/** An Anki import the core refused because the import in force is a deck import, with the core's message, for the collection at `path`. */
+export type AnkiImportRefusal = { readonly path: string; readonly message: string };
+
+/** The refusal to offer replacing everything for: only while the field still names the collection refused, so the button never imports another. */
+export function ankiReplaceOffered(refusal: AnkiImportRefusal | undefined, path: string): AnkiImportRefusal | undefined {
+  return refusal !== undefined && refusal.path === path ? refusal : undefined;
+}
+
+/** Said beside the refusal, over the button that replaces everything. */
+export const ANKI_REPLACE_NOTE =
+  "Replacing everything puts this Anki collection in force as it is: everything deck imports brought or changed will be gone. The reviews made in Ezber stay in its history.";
 
 /** A moment as local time: the time alone if it is today, else with the date. */
 export function timeLocalText(timeMs: number, nowMs: number): string {
@@ -832,6 +843,9 @@ export function timeLocalText(timeMs: number, nowMs: number): string {
 /** Everything in the status the user should know about beyond the main figures, one line each. */
 export function homeNotices(status: Status): string[] {
   const lines: string[] = [];
+  for (const stale of status.deck_imports_stale) {
+    lines.push(`Warning: ${sentenceEnded(stale)}`);
+  }
   for (const problem of status.cards_excluded) {
     lines.push(`Card ${problem.card_id} is left out of scheduling: ${problem.reason}`);
   }

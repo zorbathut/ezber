@@ -14,6 +14,7 @@ import type {
   SyncWarning,
 } from "./generated/ipc";
 import {
+  ankiReplaceOffered,
   cardsText,
   durationText,
   figureBeside,
@@ -71,6 +72,7 @@ import {
   syncWarningLines,
   timeLocalText,
 } from "./home-model";
+import { importSummaryFixture } from "./test-support/deck-import";
 import {
   efficiencyReadyFixture,
   indicatorFixture,
@@ -156,26 +158,43 @@ describe("the settings form", () => {
 });
 
 describe("the home screen's figures", () => {
-  it("suggests the collection imported last on this device, else the default one", () => {
+  it("suggests the Anki collection imported last on this device, never a deck file, else the default one", () => {
     const info = { version: "0", data_dir: "/d", debug: true, warnings: [], collection_path_default: "/home/u/collection.anki2" };
     expect(importPathInitial(undefined, info)).toBe("/home/u/collection.anki2");
-    const imported = {
-      event_id: "e",
-      made_here: true,
-      time_ms: 0,
-      source_path: "/elsewhere/c.anki2",
-      snapshot_sha256: "s",
-      rows_cards: 0,
-      rows_notes: 0,
-      rows_revlog: 0,
-    };
-    const withImport = { ...STATUS, import_latest: { ...imported, revlog_new: 0, revlog_changed: 0, revlog_vanished: 0, revlog_reappeared: 0 } };
+    const withImport = { ...STATUS, anki_import_path_here: "/elsewhere/c.anki2" };
     expect(importPathInitial(withImport, info)).toBe("/elsewhere/c.anki2");
-    // Another device's collection path means nothing here.
-    const fromElsewhere = { ...withImport, import_latest: { ...withImport.import_latest, made_here: false } };
-    expect(importPathInitial(fromElsewhere, info)).toBe("/home/u/collection.anki2");
-    expect(importPathInitial(fromElsewhere, { ...info, collection_path_default: undefined })).toBe("");
+    // A deck import in force, made here: its package is not the field's.
+    const deckLatest = {
+      ...withImport,
+      import_latest: importSummaryFixture({
+        source_path: "/home/u/deck.apkg",
+        deck_import: {
+          package_file_name: "deck.apkg",
+          remove_missing: false,
+          decks_created: 0,
+          notes_added: 1,
+          notes_changed: 0,
+          notes_removed: 0,
+          cards_added: 1,
+          cards_removed: 0,
+          notetypes_added: 0,
+          notetypes_changed: 0,
+        },
+      }),
+    };
+    expect(importPathInitial(deckLatest, info)).toBe("/elsewhere/c.anki2");
+    // No Anki import made here (another device's, or none): the default.
+    const noneHere = { ...STATUS, import_latest: importSummaryFixture({ made_here: false, source_path: "/elsewhere/c.anki2" }) };
+    expect(importPathInitial(noneHere, info)).toBe("/home/u/collection.anki2");
+    expect(importPathInitial(noneHere, { ...info, collection_path_default: undefined })).toBe("");
     expect(importPathInitial(undefined, { ...info, collection_path_default: undefined })).toBe("");
+  });
+
+  it("offers replacing everything only for the collection the field still names", () => {
+    const refusal = { path: "/home/u/collection.anki2", message: "m" };
+    expect(ankiReplaceOffered(refusal, "/home/u/collection.anki2")).toEqual(refusal);
+    expect(ankiReplaceOffered(refusal, "/home/u/other.anki2")).toBeUndefined();
+    expect(ankiReplaceOffered(undefined, "/home/u/collection.anki2")).toBeUndefined();
   });
 
   it("shows a time today without its date and another day's with it", () => {
@@ -199,6 +218,7 @@ describe("the home screen's figures", () => {
       models_unusable: [{ event_id: "e6", reason: "r" }],
       cards_left: [{ card_id: "anki:2", deck_id: 7 }],
       decks_missing: [8],
+      deck_imports_stale: ["deck import d was merged into an older collection"],
       media: { files: 1, bytes: 1, missing: ["m.png"], skipped: [{ name: "link", kind: "symlink" }] },
       outlook: {
         kind: "nothing",
@@ -214,8 +234,8 @@ describe("the home screen's figures", () => {
       },
     };
     const lines = homeNotices(noisy);
-    expect(lines).toHaveLength(12);
-    expect(new Set(lines).size).toBe(12);
+    expect(lines).toHaveLength(13);
+    expect(new Set(lines).size).toBe(13);
   });
 });
 

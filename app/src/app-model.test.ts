@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { type AppDeps, appModelCreate } from "./app-model.svelte";
-import type { CommandName, Commands, ReviewNext, Status, SyncState } from "./generated/ipc";
+import { deckImportPhase, deckImportPreviewShown, deckImportRunRequest } from "./deck-import";
+import type { CommandName, Commands, DeckImportPreview, ReviewNext, Status, SyncState } from "./generated/ipc";
+import { ErrorCommand } from "./ipc";
 import { reviewStateIndicator } from "./review-screen";
+import { deckImportPlanFixture, importSummaryFixture } from "./test-support/deck-import";
 import { indicatorReviewingFixture } from "./test-support/indicator";
 import { statusFixture } from "./test-support/status";
 import { syncStateFixture, syncStateNone } from "./test-support/sync";
@@ -342,5 +345,163 @@ describe("syncing", () => {
     // Nothing runs: no more reading.
     await s.advance(10_000);
     expect(s.count("sync_state")).toBe(read + 2);
+  });
+});
+
+/** A promise the test settles when it chooses. */
+function deferred<T>() {
+  let resolve: (value: T) => void = () => undefined;
+  let reject: (error: unknown) => void = () => undefined;
+  const promise = new Promise<T>((settleWith, failWith) => {
+    resolve = settleWith;
+    reject = failWith;
+  });
+  return { promise, resolve, reject };
+}
+
+const PACKAGE = "/home/u/deck.apkg";
+
+function previewOf(path: string, removeMissing: boolean): DeckImportPreview {
+  return {
+    kind: "changes",
+    plan: deckImportPlanFixture({ package_path: path, remove_missing: removeMissing, cards_missing: [{ card_id: "anki:6", question: "ev" }] }),
+  };
+}
+
+describe("Home's deck import", () => {
+  it("previews, shows the plan, and imports exactly what was previewed", async () => {
+    const s = scene();
+    await s.app.start();
+    expect(deckImportPhase(s.app.model.deckImport)).toBe("idle");
+    s.app.deckImportPathSet(PACKAGE);
+    const pending = deferred<DeckImportPreview>();
+    s.answer("deck_import_preview", () => pending.promise);
+    const previewing = s.app.deckImportPreview();
+    expect(deckImportPhase(s.app.model.deckImport)).toBe("previewing");
+    expect(deckImportRunRequest(s.app.model.deckImport)).toBeUndefined();
+    pending.resolve(previewOf(PACKAGE, false));
+    await previewing;
+    expect(deckImportPhase(s.app.model.deckImport)).toBe("previewed");
+    const preview = previewOf(PACKAGE, false);
+    s.answer("deck_import_run", () => ({ kind: "imported", summary: importSummaryFixture(), plan: preview.plan, warnings: [] }));
+    const statusesBefore = s.statuses();
+    await s.app.deckImportRun();
+    expect(s.calls.filter((call) => call.name === "deck_import_run").map((call) => call.request)).toEqual([
+      { package_path: PACKAGE, remove_missing: false, package_sha256: preview.plan.package_sha256, base_import_event_id: preview.plan.base_import_event_id },
+    ]);
+    expect(deckImportPhase(s.app.model.deckImport)).toBe("done");
+    expect(s.statuses()).toBe(statusesBefore + 1);
+  });
+
+  it("goes stale when the path is edited, and ticking the box previews again with it", async () => {
+    const s = scene();
+    await s.app.start();
+    s.app.deckImportPathSet(PACKAGE);
+    s.answer("deck_import_preview", () => previewOf(PACKAGE, false));
+    await s.app.deckImportPreview();
+    s.app.deckImportPathSet("/home/u/other.apkg");
+    expect(deckImportPhase(s.app.model.deckImport)).toBe("stale");
+    // Import pressed anyway (a click under lag): nothing is run.
+    await s.app.deckImportRun();
+    expect(s.count("deck_import_run")).toBe(0);
+    s.app.deckImportPathSet(PACKAGE);
+    expect(deckImportPhase(s.app.model.deckImport)).toBe("previewed");
+    const pending = deferred<DeckImportPreview>();
+    s.answer("deck_import_preview", () => pending.promise);
+    const ticked = s.app.deckImportRemoveSet(true);
+    // The old plan stays on screen meanwhile, inert.
+    expect(deckImportPhase(s.app.model.deckImport)).toBe("previewing");
+    expect(deckImportPreviewShown(s.app.model.deckImport)?.plan.remove_missing).toBe(false);
+    expect(deckImportRunRequest(s.app.model.deckImport)).toBeUndefined();
+    pending.resolve(previewOf(PACKAGE, true));
+    await ticked;
+    expect(s.calls.filter((call) => call.name === "deck_import_preview").at(-1)?.request).toEqual({ package_path: PACKAGE, remove_missing: true });
+    expect(deckImportRunRequest(s.app.model.deckImport)?.remove_missing).toBe(true);
+  });
+
+  it("uses only the latest preview's answer", async () => {
+    const s = scene();
+    await s.app.start();
+    s.app.deckImportPathSet(PACKAGE);
+    const first = deferred<DeckImportPreview>();
+    const second = deferred<DeckImportPreview>();
+    const answers = [first, second];
+    s.answer("deck_import_preview", () => answers.shift()?.promise);
+    const one = s.app.deckImportPreview();
+    const two = s.app.deckImportRemoveSet(true);
+    second.resolve(previewOf(PACKAGE, true));
+    await two;
+    first.resolve(previewOf(PACKAGE, false));
+    await one;
+    expect(deckImportRunRequest(s.app.model.deckImport)?.remove_missing).toBe(true);
+  });
+
+  it("says a refused preview or run as the core words it, and nothing changes meanwhile", async () => {
+    const s = scene();
+    await s.app.start();
+    s.app.deckImportPathSet(PACKAGE);
+    const refusal = { kind: "user", code: "package-invalid", message: "the package is no deck package" } as const;
+    s.answer("deck_import_preview", () => {
+      throw new ErrorCommand("deck_import_preview", refusal);
+    });
+    await s.app.deckImportPreview();
+    expect(deckImportPhase(s.app.model.deckImport)).toBe("refused");
+    expect(s.app.model.deckImport.state).toEqual({ kind: "refused", message: refusal.message });
+    expect(s.app.model.notices).toEqual([]);
+    s.answer("deck_import_preview", () => previewOf(PACKAGE, false));
+    await s.app.deckImportPreview();
+    const changed = { kind: "user", code: "deck-import-preview-changed", message: "the collection or the file changed since the preview; look again" } as const;
+    s.answer("deck_import_run", () => {
+      throw new ErrorCommand("deck_import_run", changed);
+    });
+    await s.app.deckImportRun();
+    expect(s.app.model.deckImport.state).toEqual({ kind: "refused", message: changed.message });
+  });
+
+  it("puts the file picked in the dialog in the path field, and a cancelled dialog changes nothing", async () => {
+    const s = scene();
+    await s.app.start();
+    s.answer("deck_package_choose", () => ({ kind: "chosen", path: PACKAGE }));
+    await s.app.deckImportBrowse();
+    expect(s.app.model.deckImport.fields.path).toBe(PACKAGE);
+    s.answer("deck_package_choose", () => ({ kind: "cancelled" }));
+    await s.app.deckImportBrowse();
+    expect(s.app.model.deckImport.fields.path).toBe(PACKAGE);
+  });
+});
+
+describe("Home's Anki import over a deck import", () => {
+  it("holds the core's refusal for the collection refused, and replaces everything only when asked again", async () => {
+    const s = scene();
+    await s.app.start();
+    const refusal = {
+      kind: "user",
+      code: "anki-import-over-deck-import",
+      message: "the import in force is a deck import: 3 cards now in Ezber are not in this Anki collection and would be dropped",
+    } as const;
+    s.answer("import_run", () => {
+      throw new ErrorCommand("import_run", refusal);
+    });
+    await s.app.importRun("/home/u/collection.anki2", false);
+    expect(s.app.model.ankiRefusal).toEqual({ path: "/home/u/collection.anki2", message: refusal.message });
+    expect(s.app.model.notices).toEqual([]);
+    s.answer("import_run", () => ({ summary: importSummaryFixture(), snapshot: "existing", warnings: [] }));
+    await s.app.importRun("/home/u/collection.anki2", true);
+    expect(s.calls.filter((call) => call.name === "import_run").map((call) => call.request)).toEqual([
+      { collection_path: "/home/u/collection.anki2", replace_everything: false },
+      { collection_path: "/home/u/collection.anki2", replace_everything: true },
+    ]);
+    expect(s.app.model.ankiRefusal).toBeUndefined();
+  });
+
+  it("shows any other failure as a notice", async () => {
+    const s = scene();
+    await s.app.start();
+    s.answer("import_run", () => {
+      throw new ErrorCommand("import_run", { kind: "user", code: "anki-missing", message: "no collection there" });
+    });
+    await s.app.importRun("/nowhere.anki2", false);
+    expect(s.app.model.ankiRefusal).toBeUndefined();
+    expect(s.app.model.notices.map((notice) => notice.text)).toEqual(["no collection there"]);
   });
 });

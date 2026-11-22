@@ -1,6 +1,26 @@
 <script lang="ts">
 import type { AppModel } from "./app-model.svelte";
 import {
+  DECK_IMPORT_NOTHING_TEXT,
+  deckImportButtonText,
+  deckImportCountsText,
+  deckImportDeckText,
+  deckImportDetailLines,
+  deckImportDoneText,
+  deckImportMissingCount,
+  deckImportMissingText,
+  deckImportPhase,
+  deckImportPhaseText,
+  deckImportPreviewOffered,
+  deckImportPreviewShown,
+  deckImportRemoveLabel,
+  deckImportRunRequest,
+  deckImportSummaryText,
+  importSummaryMediaText,
+} from "./deck-import";
+import {
+  ANKI_REPLACE_NOTE,
+  ankiReplaceOffered,
   cardsText,
   homeIntakeText,
   homeNewCardOffered,
@@ -85,6 +105,14 @@ $effect(() => {
 });
 
 const notices = $derived(status === undefined ? [] : homeNotices(status));
+// There is no way yet to get a file to the Android app.
+const deckImportOffered = !__EZBER_ANDROID__;
+const deckImport = $derived(model.deckImport);
+const deckPhase = $derived(deckImportPhase(deckImport));
+const deckPreview = $derived(deckImportPreviewShown(deckImport));
+const deckPhaseText = $derived(deckImportPhaseText(deckPhase));
+const deckRunnable = $derived(deckImportRunRequest(deckImport) !== undefined);
+const ankiRefusal = $derived(ankiReplaceOffered(model.ankiRefusal, collectionPath));
 const fitRunText = $derived(status === undefined ? undefined : modelFitRunText(status.model_fit, nowMs));
 
 const SETTINGS_GROUPS: readonly { readonly group: SettingsGroup; readonly heading: string | undefined; readonly note: string | undefined }[] = [
@@ -293,7 +321,7 @@ function count(value: number | undefined): string {
     <form
       onsubmit={(event) => {
         event.preventDefault();
-        run(app.importRun(collectionPath));
+        run(app.importRun(collectionPath, false));
       }}
     >
       <input
@@ -309,14 +337,25 @@ function count(value: number | undefined): string {
       {#if model.importing}<span data-importing>Importing…</span>{/if}
     </form>
     <p class="muted">Anki must be closed. The collection and its media folder are only read.</p>
+    {#if ankiRefusal !== undefined}
+      <div class="confirm warning" data-anki-refusal>
+        <p>{ankiRefusal.message}</p>
+        <p>{ANKI_REPLACE_NOTE}</p>
+        <button type="button" data-action="anki-replace-everything" disabled={busy} onclick={() => run(app.importRun(ankiRefusal.path, true))}>Replace everything with the Anki collection</button>
+        <button type="button" data-action="anki-replace-cancel" disabled={busy} onclick={() => app.ankiRefusalDismiss()}>Cancel</button>
+      </div>
+    {/if}
     {#if status?.import_latest !== undefined}
       {@const last = status.import_latest}
-      <table class="summary" data-import-summary>
+      <table class="summary" data-import-summary={last.deck_import === undefined ? "anki" : "deck"}>
         <tbody>
-          <tr><th>Last import</th><td>{timeLocalText(last.time_ms, nowMs)}{model.importLast?.summary.event_id === last.event_id ? ` (${model.importLast.snapshot === "existing" ? "collection unchanged since an earlier import" : "new snapshot stored"})` : ""}</td></tr>
+          <tr><th>Last import</th><td>{timeLocalText(last.time_ms, nowMs)}{last.deck_import !== undefined ? `: the deck file ${last.deck_import.package_file_name}` : ""}{model.importLast?.summary.event_id === last.event_id ? ` (${model.importLast.snapshot === "existing" ? "collection unchanged since an earlier import" : "new snapshot stored"})` : ""}</td></tr>
           <tr><th>From</th><td><code>{last.source_path}</code></td></tr>
+          {#if last.deck_import !== undefined}
+            <tr><th>What it changed</th><td>{deckImportSummaryText(last.deck_import)}{last.deck_import.remove_missing ? "; cards the file lacked were removed" : ""}</td></tr>
+          {/if}
           <tr><th>Cards</th><td>{last.rows_cards} ({last.rows_notes} notes, {last.rows_revlog} reviews in Anki's log)</td></tr>
-          <tr><th>Media</th><td>{count(last.media_files)} files; {count(last.media_referenced)} referenced, {count(last.media_missing)} missing, {count(last.media_skipped)} skipped</td></tr>
+          <tr><th>Media</th><td>{importSummaryMediaText(last)}</td></tr>
           <tr><th>Unsupported cards</th><td>{count(last.cards_unsupported)}</td></tr>
           <tr><th>Anki reviews after a handover</th><td>{count(last.conflicts_kept)} kept, {count(last.conflicts_dropped)} left out of the model</td></tr>
           <tr><th>Review log rows</th><td>{last.revlog_new} new, {last.revlog_changed} changed, {last.revlog_vanished} vanished since the previous import</td></tr>
@@ -335,6 +374,73 @@ function count(value: number | undefined): string {
       {/if}
     {/if}
   </section>
+
+  {#if deckImportOffered}
+    <section data-deck-import={deckPhase}>
+      <h2>Import a deck file</h2>
+      <form
+        onsubmit={(event) => {
+          event.preventDefault();
+          run(app.deckImportPreview());
+        }}
+      >
+        <input
+          class="path"
+          data-field="deck-package-path"
+          value={deckImport.fields.path}
+          oninput={(event) => app.deckImportPathSet(event.currentTarget.value)}
+          placeholder="…/deck.apkg"
+        />
+        <button type="button" data-action="deck-browse" disabled={busy} onclick={() => run(app.deckImportBrowse())}>Browse…</button>
+        <button type="submit" data-action="deck-preview" disabled={busy || !deckImportPreviewOffered(deckImport)}>Preview</button>
+      </form>
+      <p class="muted">An Anki deck package (<code>.apkg</code>, as Anki's Export writes it), merged into the collection. The file is only read; nothing is written until Import.</p>
+      {#if deckPhaseText !== undefined}<p data-deck-import-phase>{deckPhaseText}</p>{/if}
+      {#if deckImport.state.kind === "refused"}<p class="invalid" data-deck-import-refused>{deckImport.state.message}</p>{/if}
+      {#if deckImport.state.kind === "done"}<p data-deck-import-done={deckImport.state.run.kind}>{deckImportDoneText(deckImport.state.run)}</p>{/if}
+      {#if deckPreview !== undefined}
+        {@const plan = deckPreview.plan}
+        {@const details = deckImportDetailLines(plan)}
+        <div class="deck-plan" data-deck-plan={deckPreview.kind}>
+          <ul class="numbers" data-deck-plan-decks>
+            {#each plan.decks as deck (deck.package_deck_id)}
+              <li data-deck-state={deck.state}>{deckImportDeckText(deck)}</li>
+            {/each}
+          </ul>
+          <p data-deck-plan-counts>{deckPreview.kind === "nothing" ? DECK_IMPORT_NOTHING_TEXT : deckImportCountsText(plan)}</p>
+          {#if details.length > 0}
+            <ul class="numbers">
+              {#each details as line, index (index)}
+                <li>{line}</li>
+              {/each}
+            </ul>
+          {/if}
+          {#if deckImportMissingCount(plan) > 0}
+            <p data-deck-plan-missing={deckImportMissingCount(plan)}>{deckImportMissingText(plan)}</p>
+            <ul class="numbers">
+              {#each plan.cards_missing as card (card.card_id)}
+                <li><code>{card.card_id}</code> {card.question}</li>
+              {/each}
+              {#if plan.cards_missing_more > 0}<li>and {plan.cards_missing_more} more</li>{/if}
+            </ul>
+            <label
+              ><input
+                type="checkbox"
+                data-field="deck-remove-missing"
+                checked={deckImport.fields.removeMissing}
+                disabled={busy || deckPhase === "previewing"}
+                onchange={(event) => run(app.deckImportRemoveSet(event.currentTarget.checked))}
+              />
+              {deckImportRemoveLabel(plan)}</label
+            >
+          {/if}
+          <p>
+            <button type="button" class="primary" data-action="deck-import" disabled={busy || !deckRunnable} onclick={() => run(app.deckImportRun())}>{deckImportButtonText(deckPreview)}</button>
+          </p>
+        </div>
+      {/if}
+    </section>
+  {/if}
 
   {#if status !== undefined && status.decks.length > 0}
     <section>
@@ -533,6 +639,13 @@ function count(value: number | undefined): string {
   }
   .invalid {
     color: var(--error-fg);
+  }
+  .warning {
+    background: var(--warning-bg);
+    color: var(--warning-fg);
+  }
+  .deck-plan {
+    max-width: 48em;
   }
   .notices {
     margin-top: 0.6em;
