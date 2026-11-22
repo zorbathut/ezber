@@ -3,6 +3,7 @@
 //! Nothing here reads the wall clock, draws its own randomness or knows a default path: the clock and random source are passed in (`env`), and the data directory is always given by the caller.
 
 pub mod anki_index;
+pub mod anki_package;
 pub mod anki_read;
 pub mod anki_render;
 pub mod anki_snapshot;

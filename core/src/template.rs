@@ -203,7 +203,7 @@ fn sha256_hex_valid(text: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn media_name_valid(name: &str) -> bool {
+pub(crate) fn media_name_valid(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\'])
 }
 
@@ -676,6 +676,14 @@ fn handle_classify(content: &str) -> Handle<'_> {
 
 /// How deep conditionals may nest in a template; one nested deeper is broken. Rendering walks the tree recursively, at every index build on every device, so a template nested without bound would overflow the stack there; this is far above what a person writes.
 pub const TEMPLATE_NESTING_MAX: usize = 64;
+
+/// Whether `template` nests its conditionals deeper than `TEMPLATE_NESTING_MAX`, which any build before the limit would render recursively without bound.
+pub(crate) fn template_nesting_too_deep(template: &str) -> bool {
+    matches!(
+        template_parse(template),
+        Err(TemplateProblem::NestingTooDeep { .. })
+    )
+}
 
 struct Open<'a> {
     key: &'a str,

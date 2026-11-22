@@ -1977,3 +1977,214 @@ impl SyncDevice {
             .collect()
     }
 }
+
+// Deck packages (`.apkg`), laid out as Anki's `colpkg/export.rs` writes the current format (package version 3), with protobuf messages written here from `proto/anki/import_export.proto`.
+mod package_proto {
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct PackageMetadata {
+        #[prost(int32, tag = "1")]
+        pub version: i32,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct MediaEntries {
+        #[prost(message, repeated, tag = "1")]
+        pub entries: Vec<MediaEntry>,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct MediaEntry {
+        #[prost(string, tag = "1")]
+        pub name: String,
+        #[prost(uint32, tag = "2")]
+        pub size: u32,
+        #[prost(bytes = "vec", tag = "3")]
+        pub sha1: Vec<u8>,
+        #[prost(uint32, optional, tag = "255")]
+        pub legacy_zip_filename: Option<u32>,
+    }
+}
+
+/// One member of a package as written: its name and bytes, as they go into the zip (compressed already where the format compresses them).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackageMember {
+    pub name: String,
+    pub bytes: Vec<u8>,
+}
+
+/// One entry of a package's media list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackageMediaEntry {
+    pub name: String,
+    pub size: u32,
+    pub sha1: Vec<u8>,
+}
+
+impl PackageMediaEntry {
+    /// The entry Anki writes for a file of these bytes.
+    pub fn of(name: &str, bytes: &[u8]) -> PackageMediaEntry {
+        use sha1::Digest;
+        PackageMediaEntry {
+            name: name.to_string(),
+            size: bytes.len() as u32,
+            sha1: sha1::Sha1::digest(bytes).to_vec(),
+        }
+    }
+}
+
+pub fn zstd_encode(bytes: &[u8]) -> Vec<u8> {
+    zstd::encode_all(bytes, 0).expect("zstd encodes")
+}
+
+/// The `meta` member's bytes for a package version.
+pub fn package_meta_encode(version: i32) -> Vec<u8> {
+    use prost::Message;
+    package_proto::PackageMetadata { version }.encode_to_vec()
+}
+
+/// The `media` member's bytes (compressed) for a media list.
+pub fn package_media_list_encode(entries: &[PackageMediaEntry]) -> Vec<u8> {
+    use prost::Message;
+    zstd_encode(
+        &package_proto::MediaEntries {
+            entries: entries
+                .iter()
+                .map(|entry| package_proto::MediaEntry {
+                    name: entry.name.clone(),
+                    size: entry.size,
+                    sha1: entry.sha1.clone(),
+                    legacy_zip_filename: None,
+                })
+                .collect(),
+        }
+        .encode_to_vec(),
+    )
+}
+
+/// A deck package: a collection and media files, as Anki exports them.
+#[derive(Clone, Debug)]
+pub struct PackageFixture {
+    pub collection: AnkiFixture,
+    /// Name and bytes, in the media list's order.
+    pub media: Vec<(String, Vec<u8>)>,
+}
+
+impl PackageFixture {
+    pub fn new(collection: AnkiFixture) -> PackageFixture {
+        PackageFixture {
+            collection,
+            media: Vec::new(),
+        }
+    }
+
+    pub fn with_media(mut self, name: &str, bytes: &[u8]) -> PackageFixture {
+        self.media.push((name.to_string(), bytes.to_vec()));
+        self
+    }
+
+    /// The members Anki writes, in its order: `meta`, the collection (zstd), the placeholder collection, the media files (each zstd, named by its place in the list) and the media list.
+    pub fn members(&self) -> Vec<PackageMember> {
+        let root = tempfile::tempdir().expect("temp dir");
+        let collection = root.path().join("collection.anki2");
+        self.collection.write(&collection);
+        let mut members = vec![
+            PackageMember {
+                name: "meta".to_string(),
+                bytes: package_meta_encode(3),
+            },
+            PackageMember {
+                name: "collection.anki21b".to_string(),
+                bytes: zstd_encode(&std::fs::read(&collection).expect("collection read")),
+            },
+            PackageMember {
+                name: "collection.anki2".to_string(),
+                bytes: b"placeholder collection for older Anki versions".to_vec(),
+            },
+        ];
+        for (index, (_, bytes)) in self.media.iter().enumerate() {
+            members.push(PackageMember {
+                name: index.to_string(),
+                bytes: zstd_encode(bytes),
+            });
+        }
+        members.push(PackageMember {
+            name: "media".to_string(),
+            bytes: package_media_list_encode(&self.media_entries()),
+        });
+        members
+    }
+
+    pub fn media_entries(&self) -> Vec<PackageMediaEntry> {
+        self.media
+            .iter()
+            .map(|(name, bytes)| PackageMediaEntry::of(name, bytes))
+            .collect()
+    }
+
+    /// Writes the package to `path`, replacing any file there.
+    pub fn write(&self, path: &Path) {
+        package_members_write(path, &self.members());
+    }
+}
+
+/// Writes members, each stored uncompressed as Anki stores them, into a zip at `path`.
+pub fn package_members_write(path: &Path, members: &[PackageMember]) {
+    use std::io::Write;
+    let file = std::fs::File::create(path).expect("package created");
+    let mut zip = zip::ZipWriter::new(file);
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for member in members {
+        zip.start_file(member.name.as_str(), options)
+            .expect("member started");
+        zip.write_all(&member.bytes).expect("member written");
+    }
+    zip.finish().expect("package finished");
+}
+
+/// Rewrites a written zip's bytes: `from`, a member name, becomes `to` (of the same length) in its local header and the central directory, which a zip writer would not produce itself.
+pub fn package_member_rename(path: &Path, from: &str, to: &str) {
+    assert_eq!(from.len(), to.len());
+    let bytes = std::fs::read(path).expect("package read");
+    let mut patched = bytes.clone();
+    let mut renamed = 0;
+    for (signature, name_at, length_at) in [(b"PK\x03\x04", 30, 26), (b"PK\x01\x02", 46, 28)] {
+        for at in 0..bytes.len().saturating_sub(name_at) {
+            if &bytes[at..at + 4] != signature {
+                continue;
+            }
+            let length =
+                u16::from_le_bytes([bytes[at + length_at], bytes[at + length_at + 1]]) as usize;
+            if &bytes[at + name_at..at + name_at + length] == from.as_bytes() {
+                patched[at + name_at..at + name_at + length].copy_from_slice(to.as_bytes());
+                renamed += 1;
+            }
+        }
+    }
+    assert_eq!(renamed, 2, "the member's two headers were renamed");
+    std::fs::write(path, patched).expect("package rewritten");
+}
+
+/// Rewrites a written zip's bytes so that the member `name` claims to be deflated, in its local header and the central directory.
+pub fn package_member_mark_deflated(path: &Path, name: &str) {
+    let bytes = std::fs::read(path).expect("package read");
+    let mut patched = bytes.clone();
+    let mut marked = 0;
+    for (signature, name_at, length_at, method_at) in
+        [(b"PK\x03\x04", 30, 26, 8), (b"PK\x01\x02", 46, 28, 10)]
+    {
+        for at in 0..bytes.len().saturating_sub(name_at) {
+            if &bytes[at..at + 4] != signature {
+                continue;
+            }
+            let length =
+                u16::from_le_bytes([bytes[at + length_at], bytes[at + length_at + 1]]) as usize;
+            if &bytes[at + name_at..at + name_at + length] == name.as_bytes() {
+                patched[at + method_at..at + method_at + 2].copy_from_slice(&8u16.to_le_bytes());
+                marked += 1;
+            }
+        }
+    }
+    assert_eq!(marked, 2, "the member's two headers were marked");
+    std::fs::write(path, patched).expect("package rewritten");
+}

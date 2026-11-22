@@ -22,6 +22,8 @@ prost = "0.14.5"
 rusqlite = { version = "0.41.1", features = ["bundled", "backup", "collation"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["float_roundtrip", "raw_value"] }
+# The SHA-1 a deck package's media list gives each file (`anki_package`).
+sha1 = "0.11.0"
 sha2 = "0.11.1"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
@@ -30,6 +32,8 @@ unicase = "=2.6.0"
 unicode-normalization = "0.1.26"
 uuid = "1.29.2"
 zstd = "0.14.3"
+# Reading deck packages (`anki_package`), whose members Anki writes uncompressed (Stored): no compression method is needed, and one is refused.
+zip = { version = "9.6.0", default-features = false }
 
 # The store's lock is taken with flock(2) on Unix (`store::file_try_lock`).
 [target.'cfg(unix)'.dependencies]

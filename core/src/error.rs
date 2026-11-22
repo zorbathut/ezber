@@ -174,6 +174,20 @@ pub enum ErrorUser {
         "the mailbox {mailbox_id} numbered a batch of events in a way no working mailbox does, so nothing was merged: {detail}"
     )]
     SyncMailboxNumbers { mailbox_id: String, detail: String },
+    #[error(
+        "{path} is a deck package of an older format ({format}), which this version of Ezber does not read yet; export the deck again from a current Anki"
+    )]
+    PackageFormatOlder { path: PathBuf, format: String },
+    #[error(
+        "{path} is a deck package of format {found}, newer than this version of Ezber reads ({supported}); use a newer version of Ezber"
+    )]
+    PackageFormatNewer {
+        path: PathBuf,
+        found: i32,
+        supported: i32,
+    },
+    #[error("{path} is not a usable deck package: {detail}; nothing was imported")]
+    PackageInvalid { path: PathBuf, detail: String },
 }
 
 impl ErrorUser {
@@ -220,6 +234,9 @@ impl ErrorUser {
             ErrorUser::SyncFileMissing { .. } => "sync-file-missing",
             ErrorUser::SyncEventInvalid { .. } => "sync-event-invalid",
             ErrorUser::StoreFileMissing { .. } => "store-file-missing",
+            ErrorUser::PackageFormatOlder { .. } => "package-format-older",
+            ErrorUser::PackageFormatNewer { .. } => "package-format-newer",
+            ErrorUser::PackageInvalid { .. } => "package-invalid",
         }
     }
 }
