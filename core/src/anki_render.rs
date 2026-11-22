@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use crate::anki_read::{AnkiCard, AnkiContent, AnkiNote, AnkiNotetype, AnkiNotetypeKind};
 use crate::guessable::GuessableShare;
 use crate::template::{
-    CardRendered, CardSource, Field, MediaBase, NotetypeKind, Unsupported, card_answer_key,
-    card_render, html_text_line,
+    CardRendered, CardSource, CssPrepared, Field, MediaBase, NotetypeKind, Unsupported,
+    card_answer_key, card_render, card_render_css, css_prepare, html_text_line,
 };
 
 /// The base `anki_cards_render` renders under: only the media names matter there, never the URLs.
@@ -88,6 +88,55 @@ fn anki_card_source<T>(
     Ok(with(&source))
 }
 
+/// What rendering every card of a collection found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnkiCardsRendered {
+    /// Cards that cannot be shown, by id.
+    pub unsupported: Vec<(i64, CardUnsupported)>,
+    /// Every local media name the renderable cards reference (`CardRendered::media`: both sides, CSS and sounds). An unsupported card's references are unknown, since rendering stops at the refusal.
+    pub media: BTreeSet<String>,
+}
+
+/// Renders many cards under the listing base, preparing each note type's CSS once (`template::css_prepare`): CSS is processed in time linear in its length, and rendering it again for every card of a note type would multiply that by the cards.
+pub(crate) struct AnkiListingRenderer {
+    base: MediaBase,
+    css: HashMap<i64, CssPrepared>,
+}
+
+impl AnkiListingRenderer {
+    pub(crate) fn new() -> AnkiListingRenderer {
+        AnkiListingRenderer {
+            base: MediaBase::new(MEDIA_BASE_LISTING)
+                .expect("the listing base is a valid media base"),
+            css: HashMap::new(),
+        }
+    }
+
+    /// `anki_card_render` under the listing base.
+    pub(crate) fn render(
+        &mut self,
+        card: &AnkiCard,
+        note: Option<&AnkiNote>,
+        notetype: Option<&AnkiNotetype>,
+    ) -> Result<CardRendered, CardUnsupported> {
+        let base = &self.base;
+        let css = match notetype {
+            Some(notetype) => Some(
+                &*self
+                    .css
+                    .entry(notetype.id)
+                    .or_insert_with(|| css_prepare(&notetype.css, base)),
+            ),
+            None => None,
+        };
+        anki_card_source(card, note, notetype, |source| match css {
+            Some(css) => card_render_css(source, base, css),
+            None => card_render(source, base),
+        })?
+        .map_err(CardUnsupported::Render)
+    }
+}
+
 /// A card's question as plain text on one line, for listing the card: the rendered question with its markup removed or, for a card that cannot be rendered, its note's first field so; empty when it has no note.
 pub fn anki_card_question_text(
     card: &AnkiCard,
@@ -103,29 +152,20 @@ pub fn anki_card_question_text(
     }
 }
 
-/// What rendering every card of a collection found.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AnkiCardsRendered {
-    /// Cards that cannot be shown, by id.
-    pub unsupported: Vec<(i64, CardUnsupported)>,
-    /// Every local media name the renderable cards reference (`CardRendered::media`: both sides, CSS and sounds). An unsupported card's references are unknown, since rendering stops at the refusal.
-    pub media: BTreeSet<String>,
-}
-
 pub fn anki_cards_render(content: &AnkiContent) -> AnkiCardsRendered {
-    let base = MediaBase::new(MEDIA_BASE_LISTING).expect("the listing base is a valid media base");
     let notes: HashMap<i64, &AnkiNote> = content.notes.iter().map(|note| (note.id, note)).collect();
     let notetypes: HashMap<i64, &AnkiNotetype> = content
         .notetypes
         .iter()
         .map(|notetype| (notetype.id, notetype))
         .collect();
+    let mut renderer = AnkiListingRenderer::new();
     let mut unsupported = Vec::new();
     let mut media = BTreeSet::new();
     for card in &content.cards {
         let note = notes.get(&card.nid).copied();
         let notetype = note.and_then(|note| notetypes.get(&note.mid).copied());
-        match anki_card_render(card, note, notetype, &base) {
+        match renderer.render(card, note, notetype) {
             Ok(rendered) => media.extend(rendered.media().iter().cloned()),
             Err(reason) => unsupported.push((card.id, reason)),
         }

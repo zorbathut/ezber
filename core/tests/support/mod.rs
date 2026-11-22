@@ -326,7 +326,6 @@ mod proto {
     }
 }
 
-
 #[derive(Clone, Debug)]
 pub struct AnkiGrave {
     pub oid: i64,

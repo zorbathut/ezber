@@ -432,6 +432,24 @@ pub fn card_render(
     source: &CardSource,
     media_base: &MediaBase,
 ) -> Result<CardRendered, Unsupported> {
+    card_render_css(source, media_base, &css_prepare(source.css, media_base))
+}
+
+/// A note type's CSS as rendering takes it under one media base: rewritten, with the local media names it references, or the reason it cannot be shown. The same for every card of the note type, so rendering many cards prepares it once per note type (`card_render_css`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CssPrepared(Result<(String, BTreeSet<String>), Feature>);
+
+pub fn css_prepare(css: &str, media_base: &MediaBase) -> CssPrepared {
+    let mut names = BTreeSet::new();
+    CssPrepared(css_note_type(css, media_base, &mut names).map(|css| (css, names)))
+}
+
+/// `card_render` with the note type's CSS prepared already (`css_prepare`, from `source.css` under `media_base`); the result is the same.
+pub fn card_render_css(
+    source: &CardSource,
+    media_base: &MediaBase,
+    css_prepared: &CssPrepared,
+) -> Result<CardRendered, Unsupported> {
     if source.kind == NotetypeKind::Cloze {
         return Err(refuse(CardPart::Notetype, Feature::NotetypeCloze));
     }
@@ -483,8 +501,13 @@ pub fn card_render(
         .map_err(|feature| refuse(CardPart::Question, feature))?;
     let answer_html = html_sanitize(&answer.html, media_base, &mut media)
         .map_err(|feature| refuse(CardPart::Answer, feature))?;
-    let css = css_note_type(source.css, media_base, &mut media)
-        .map_err(|feature| refuse(CardPart::Css, feature))?;
+    let css = match &css_prepared.0 {
+        Ok((css, names)) => {
+            media.extend(names.iter().cloned());
+            css.clone()
+        }
+        Err(feature) => return Err(refuse(CardPart::Css, feature.clone())),
+    };
     media.extend(question.sounds.iter().chain(&answer.sounds).cloned());
 
     Ok(CardRendered {

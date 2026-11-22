@@ -9,7 +9,8 @@ use ezber_core::anki_render::anki_card_render;
 use ezber_core::template::{
     CardPart, CardRendered, CardSide, CardSource, Feature, Field, MediaBase, MediaUrl,
     MediaVersions, NotetypeKind, TEMPLATE_NESTING_MAX, TemplateProblem, Unsupported,
-    UnsupportedReason, card_answer_key, card_render, html_attribute_allowed, html_element_allowed,
+    UnsupportedReason, card_answer_key, card_render, card_render_css, css_prepare,
+    html_attribute_allowed, html_element_allowed,
 };
 use html5gum::{DefaultEmitter, Token, Tokenizer};
 
@@ -2277,4 +2278,40 @@ fn the_answer_key_is_frozen() {
         .as_deref(),
         Some("e\u{1f}b")
     );
+}
+
+/// A note type's CSS prepared once renders every card of it exactly as rendering the card alone does, refusals included.
+#[test]
+fn css_prepared_once_renders_as_css_processed_per_card() {
+    let fields = [Field {
+        name: "Front",
+        value: "x <img src=\"a.jpg\">",
+    }];
+    for css in [
+        "",
+        ".card { background: url(\"paper.jpg\"); }",
+        ".card { background: url(data:image/png;base64,AA); } .b { background: url(#x) }",
+        "@import url(other.css);",
+        ".a { content: \"</style>\" }",
+        ".a { background: url(paper.jpg) } .b { background: url(a.jpg) }",
+    ] {
+        for (question, answer) in [
+            ("{{Front}}", "{{FrontSide}}<hr>{{Front}}"),
+            ("{{Nowhere}}", ""),
+        ] {
+            let source = CardSource {
+                kind: NotetypeKind::Standard,
+                fields: &fields,
+                format_question: question,
+                format_answer: answer,
+                css,
+                ordinal: 0,
+            };
+            assert_eq!(
+                card_render_css(&source, &base(), &css_prepare(css, &base())),
+                card_render(&source, &base()),
+                "{css:?} {question:?}"
+            );
+        }
+    }
 }

@@ -598,3 +598,46 @@ fn index_whose_imports_are_not_a_start_of_the_log_s_is_rebuilt_keeping_its_effic
         "the table depends on no import"
     );
 }
+
+/// Rendering every card of a collection, with each note type's CSS processed once, finds what rendering each card alone finds: the same cards unsupported for the same reasons, the same media.
+#[test]
+fn every_card_rendered_together_is_as_each_rendered_alone() {
+    use ezber_core::anki_render::{anki_card_render, anki_cards_render};
+    let mut fixture = AnkiFixture::media();
+    // A second note type whose CSS is refused, and cards of both.
+    let mut refused = fixture.notetypes[0].clone();
+    refused.id = 1_600_000_000_009;
+    refused.name = "Refused".to_string();
+    refused.css = "@import url(x.css);".to_string();
+    fixture.notetypes.push(refused);
+    let mut note = fixture.notes[1].clone();
+    note.id = 1_705_000_000_009;
+    note.guid = "refusedcss".to_string();
+    note.mid = 1_600_000_000_009;
+    fixture.notes.push(note);
+    let mut card = fixture.cards[1].clone();
+    card.id = 1_710_000_000_009;
+    card.nid = 1_705_000_000_009;
+    fixture.cards.push(card);
+    let scene = Scene::with_fixture(&fixture);
+    let content = ezber_core::anki_read::AnkiCollection::open(&scene.collection)
+        .unwrap()
+        .content()
+        .unwrap();
+    let together = anki_cards_render(&content);
+    let base = ezber_core::template::MediaBase::new("ezber-listing:/").unwrap();
+    let mut unsupported = Vec::new();
+    let mut media = std::collections::BTreeSet::new();
+    for card in &content.cards {
+        let note = content.notes.iter().find(|note| note.id == card.nid);
+        let notetype = note.and_then(|note| content.notetypes.iter().find(|t| t.id == note.mid));
+        match anki_card_render(card, note, notetype, &base) {
+            Ok(rendered) => media.extend(rendered.media().iter().cloned()),
+            Err(reason) => unsupported.push((card.id, reason)),
+        }
+    }
+    assert_eq!(together.unsupported, unsupported);
+    assert_eq!(together.media, media);
+    assert!(unsupported.iter().any(|(id, _)| *id == 1_710_000_000_009));
+    assert!(media.contains("paper.jpg"));
+}
