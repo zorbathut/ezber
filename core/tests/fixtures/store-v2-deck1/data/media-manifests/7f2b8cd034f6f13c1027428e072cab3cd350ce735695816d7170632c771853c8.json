@@ -1,0 +1,35 @@
+{
+  "format_version": 2,
+  "media": [
+    {
+      "name": "house.jpg",
+      "sha256": "1097f4e23ca4fc9f99d7358e91cdc058c2012395bacca46a216c98319a721a27",
+      "size": 17
+    },
+    {
+      "name": "kitap.mp3",
+      "sha256": "dd29442deca69f52c50006b831cb216edf78a7da33748f0a80ff19f2ebe57ecd",
+      "size": 5
+    },
+    {
+      "name": "paper.jpg",
+      "sha256": "382635c9325bf3273d195ff1b8a44e5b11afd7d97addeb8863ea35feb98c1a07",
+      "size": 5
+    },
+    {
+      "name": "unreferenced.jpg",
+      "sha256": "c7d7d17a033bfe3fe68289f7766809f0830891c7423c17a928542ce8d9e3f1fe",
+      "size": 16
+    }
+  ],
+  "referenced": [
+    "gone.png",
+    "house.jpg",
+    "kitap.mp3",
+    "paper.jpg"
+  ],
+  "missing": [
+    "gone.png"
+  ],
+  "skipped": []
+}

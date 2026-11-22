@@ -27,7 +27,7 @@ use support::{
     FIXTURE_NOTETYPE_BASIC, FIXTURE_NOTETYPE_CLOZE, Mailbox, PackageFixture, REVIEW_CARD_LEARNED,
     REVIEW_CARD_NEW_EARLY, REVIEW_CARD_NEW_LATE, REVIEW_CARD_SUSPENDED, SESSION_START_MS,
     SessionScene, SyncDevice, card_turkish, error_user, mailbox_receive, mailbox_send, note_basic,
-    store_files_copy, unicase_compare,
+    store_files_copy, turkish_export, unicase_compare,
 };
 
 const NOTE_NEW: i64 = 1_740_000_000_001;
@@ -45,34 +45,6 @@ fn removing() -> DeckImportOptions {
         remove_missing: true,
         ..options()
     }
-}
-
-/// The Turkish deck of `collection` as Anki exports a deck: its cards (one sitting in a filtered deck back in its home), their notes and note types, the Default deck and the Turkish one, and the cards' revlog.
-fn turkish_export(collection: &AnkiFixture) -> AnkiFixture {
-    let mut export = collection.clone();
-    export
-        .cards
-        .retain(|card| card.deck_home() == FIXTURE_DECK_TURKISH);
-    for card in &mut export.cards {
-        if card.odid != 0 {
-            card.did = card.odid;
-            card.odid = 0;
-            card.odue = 0;
-        }
-    }
-    let notes: Vec<i64> = export.cards.iter().map(|card| card.nid).collect();
-    export.notes.retain(|note| notes.contains(&note.id));
-    let mids: Vec<i64> = export.notes.iter().map(|note| note.mid).collect();
-    export
-        .notetypes
-        .retain(|notetype| mids.contains(&notetype.id));
-    export
-        .decks
-        .retain(|deck| deck.id == FIXTURE_DECK_DEFAULT || deck.id == FIXTURE_DECK_TURKISH);
-    let cards: Vec<i64> = export.cards.iter().map(|card| card.id).collect();
-    export.revlog.retain(|row| cards.contains(&row.cid));
-    export.graves.clear();
-    export
 }
 
 /// The review deck's Turkish deck exported, with one new note and its new card added.
