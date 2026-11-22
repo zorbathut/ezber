@@ -23,7 +23,7 @@ use crate::anki_read::{
 };
 use crate::anki_snapshot::{SnapshotCopy, sqlite_copy};
 use crate::error::io_error;
-use crate::store::{StorePaths, file_sha256, file_temp};
+use crate::store::{StorePaths, file_temp};
 use crate::store_file::{
     FILE_MANIFEST_SIZE_MAX, FILE_MEDIA_SIZE_MAX, FILE_SNAPSHOT_SIZE_MAX,
     FILE_SNAPSHOT_UNCOMPRESSED_MAX,
@@ -253,31 +253,42 @@ fn package_media_name_valid(name: &str) -> bool {
     media_name_valid(name) && !name.chars().any(char::is_control) && is_nfc(name)
 }
 
-/// Reads and checks the deck package at `source`, decompressing it into scratch files of the store at `paths`; nothing else of the store is touched.
-pub fn package_read(
+/// A deck package copied once into the store's scratch, with the SHA-256 of the bytes copied. Everything a deck import reads of the package is read from this copy (`package_read_copy`), so the hash describes exactly what is merged even if the file is rewritten in place meanwhile: the source is opened once, to copy it, and never again.
+pub struct PackageCopy {
+    /// The path the user gave, made absolute.
+    given: PathBuf,
+    /// The same with symbolic links resolved: the file copied.
+    canonical: PathBuf,
+    file_name: String,
+    sha256: String,
+    copy: tempfile::NamedTempFile,
+}
+
+impl PackageCopy {
+    /// Of the bytes copied.
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+}
+
+/// Copies the deck package at `source` into a scratch file of the store at `paths`, hashing it as it goes, refused when larger than `limits.file_bytes_max`.
+pub fn package_copy(
     paths: &StorePaths,
     source: &Path,
     limits: &PackageLimits,
-) -> Result<AnkiPackage, Error> {
+) -> Result<PackageCopy, Error> {
     let given = std::path::absolute(source).map_err(io_error(source))?;
     let canonical = anki_source_canonical(source)?;
-    let invalid = |detail: String| -> Error {
+    let too_large = || -> Error {
         ErrorUser::PackageInvalid {
             path: canonical.clone(),
-            detail,
+            detail: format!(
+                "it is more than the {} bytes a package may be",
+                limits.file_bytes_max
+            ),
         }
         .into()
     };
-    let file_bytes = std::fs::metadata(&canonical)
-        .map_err(io_error(&canonical))?
-        .len();
-    if file_bytes > limits.file_bytes_max {
-        return Err(invalid(format!(
-            "it is {file_bytes} bytes, more than the {} a package may be",
-            limits.file_bytes_max
-        )));
-    }
-    let sha256 = file_sha256(&canonical)?;
     let file_name = canonical
         .file_name()
         .and_then(|name| name.to_str())
@@ -285,7 +296,73 @@ pub fn package_read(
             path: canonical.clone(),
         })?
         .to_string();
-    let file = File::open(&canonical).map_err(io_error(&canonical))?;
+    let mut file = File::open(&canonical).map_err(io_error(&canonical))?;
+    let file_bytes = file.metadata().map_err(io_error(&canonical))?.len();
+    if file_bytes > limits.file_bytes_max {
+        return Err(too_large());
+    }
+    let mut copy = file_temp(paths, "package-", ".apkg")?;
+    let copy_path = copy.path().to_path_buf();
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1 << 16];
+    let mut total = 0u64;
+    // Bounded again while copying: the file may grow after its size was read.
+    let mut reader = (&mut file).take(limits.file_bytes_max + 1);
+    loop {
+        let read = match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(io_error(&canonical)(error)),
+        };
+        total += read as u64;
+        if total > limits.file_bytes_max {
+            return Err(too_large());
+        }
+        hasher.update(&buffer[..read]);
+        copy.write_all(&buffer[..read])
+            .map_err(io_error(&copy_path))?;
+    }
+    copy.flush().map_err(io_error(&copy_path))?;
+    Ok(PackageCopy {
+        given,
+        canonical,
+        file_name,
+        sha256: hex::encode(hasher.finalize()),
+        copy,
+    })
+}
+
+/// Reads and checks the deck package at `source`, decompressing it into scratch files of the store at `paths`; nothing else of the store is touched. `package_copy`, then `package_read_copy`.
+pub fn package_read(
+    paths: &StorePaths,
+    source: &Path,
+    limits: &PackageLimits,
+) -> Result<AnkiPackage, Error> {
+    package_read_copy(paths, package_copy(paths, source, limits)?, limits)
+}
+
+/// Reads and checks a package copied by `package_copy`, from the copy alone; the copy is removed once read.
+pub fn package_read_copy(
+    paths: &StorePaths,
+    copied: PackageCopy,
+    limits: &PackageLimits,
+) -> Result<AnkiPackage, Error> {
+    let PackageCopy {
+        given,
+        canonical,
+        file_name,
+        sha256,
+        copy,
+    } = copied;
+    let invalid = |detail: String| -> Error {
+        ErrorUser::PackageInvalid {
+            path: canonical.clone(),
+            detail,
+        }
+        .into()
+    };
+    let file = File::open(copy.path()).map_err(io_error(copy.path()))?;
     let mut archive = zip::ZipArchive::new(file)
         .map_err(|error| invalid(format!("it is not a zip archive: {error}")))?;
 

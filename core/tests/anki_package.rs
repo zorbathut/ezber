@@ -685,3 +685,45 @@ fn a_media_name_longer_than_a_file_name_may_be_is_refused() {
         .write(&place.package());
     place.read(&PackageLimits::DEFAULT).unwrap();
 }
+
+/// The package is opened once, to copy it; everything after reads the copy. So a file rewritten or deleted after the copy changes nothing of what is read, and the hash is of the bytes read.
+#[test]
+fn a_package_is_read_from_its_one_copy_whatever_becomes_of_the_file_after() {
+    use ezber_core::anki_package::{package_copy, package_read_copy};
+    let place = Place::new();
+    fixture().write(&place.package());
+    let original = std::fs::read(place.package()).unwrap();
+    let summary = |package: &AnkiPackage| {
+        (
+            package.sha256.clone(),
+            package.content.cards.len(),
+            package
+                .media
+                .iter()
+                .map(|media| (media.name.clone(), media.sha256.clone()))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let expected = summary(&place.read(&PackageLimits::DEFAULT).unwrap());
+    assert_eq!(expected.0, sha256_hex(&original));
+    // Rewritten in place after the copy: another package entirely.
+    let copied = package_copy(&place.paths, &place.package(), &PackageLimits::DEFAULT).unwrap();
+    assert_eq!(copied.sha256(), sha256_hex(&original));
+    PackageFixture::new(AnkiFixture::review_deck()).write(&place.package());
+    assert_ne!(std::fs::read(place.package()).unwrap(), original);
+    let rewritten = package_read_copy(&place.paths, copied, &PackageLimits::DEFAULT).unwrap();
+    assert_eq!(summary(&rewritten), expected);
+    drop(rewritten);
+    // Deleted after the copy.
+    fixture().write(&place.package());
+    let copied = package_copy(&place.paths, &place.package(), &PackageLimits::DEFAULT).unwrap();
+    std::fs::remove_file(place.package()).unwrap();
+    let read = package_read_copy(&place.paths, copied, &PackageLimits::DEFAULT).unwrap();
+    assert_eq!(summary(&read), expected);
+    drop(read);
+    assert_eq!(
+        dir_names(&place.paths.tmp),
+        Vec::<String>::new(),
+        "the copy is removed once read"
+    );
+}
