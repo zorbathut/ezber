@@ -8,7 +8,8 @@ use ezber_core::ErrorUser;
 use ezber_core::anki_package::{AnkiPackage, PackageLimits, package_read};
 use ezber_core::store::StorePaths;
 use support::{
-    AnkiFixture, PackageFixture, PackageMember, collection_execute, dir_names, error_user,
+    AnkiFixture, FIXTURE_DECK_TURKISH, FIXTURE_NOTETYPE_BASIC, FIXTURE_NOTETYPE_CLOZE,
+    PackageFixture, PackageMember, collection_execute, dir_names, error_user,
     package_media_list_encode, package_member_mark_deflated, package_member_rename,
     package_members_write, package_meta_encode, sha256_hex, zstd_encode,
 };
@@ -547,4 +548,140 @@ fn a_package_refused_leaves_no_file_behind() {
     member_set(&mut members, "media", package_media_list_encode(&entries));
     place.write_members(&members);
     place.refused(&PackageLimits::DEFAULT);
+}
+
+#[test]
+fn ids_ords_and_dues_out_of_range_are_refused() {
+    for id in [0, -5, (1 << 53) + 1, i64::MAX] {
+        let mut fixture = AnkiFixture::standard();
+        let card = fixture.cards[0].id;
+        fixture.revlog.retain(|row| row.cid != card);
+        fixture.cards[0].id = id;
+        content_refused(fixture, &format!("card id {id}"));
+        let mut fixture = AnkiFixture::standard();
+        let note = fixture.notes[0].id;
+        fixture.notes[0].id = id;
+        for card in &mut fixture.cards {
+            if card.nid == note {
+                card.nid = id;
+            }
+        }
+        content_refused(fixture, &format!("note id {id}"));
+        let mut fixture = AnkiFixture::standard();
+        fixture.decks[1].id = id;
+        for card in &mut fixture.cards {
+            if card.did == FIXTURE_DECK_TURKISH {
+                card.did = id;
+            }
+            if card.odid == FIXTURE_DECK_TURKISH {
+                card.odid = id;
+            }
+        }
+        content_refused(fixture, &format!("deck id {id}"));
+        let mut fixture = AnkiFixture::standard();
+        fixture.notetypes[1].id = id;
+        for note in &mut fixture.notes {
+            if note.mid == FIXTURE_NOTETYPE_CLOZE {
+                note.mid = id;
+            }
+        }
+        content_refused(fixture, &format!("note type id {id}"));
+    }
+    // A cloze card's ord is its cloze number, beyond any template, but not beyond what Anki stores.
+    let mut fixture = AnkiFixture::standard();
+    fixture.cards[2].ord = 70_000;
+    content_refused(fixture, "ord 70000");
+    for due in [1 << 41, -(1 << 41), i64::MAX] {
+        let mut fixture = AnkiFixture::standard();
+        fixture.cards[0].due = due;
+        content_refused(fixture, &format!("due {due}"));
+    }
+}
+
+/// A package whose `table` has no primary key, with its row of `id` given twice.
+fn write_duplicated(place: &Place, table: &str, id: i64) {
+    write_with_sql(
+        place,
+        &format!(
+            "CREATE TABLE copy AS SELECT * FROM {table}; DROP TABLE {table}; ALTER TABLE copy RENAME TO {table}; INSERT INTO {table} SELECT * FROM {table} WHERE id = {id};"
+        ),
+    );
+}
+
+#[test]
+fn an_id_given_twice_is_refused() {
+    let place = Place::new();
+    for (table, id, what) in [
+        ("cards", 1_710_000_000_001, "card id"),
+        ("notes", 1_705_000_000_001, "note id"),
+        ("decks", FIXTURE_DECK_TURKISH, "deck id"),
+        ("notetypes", FIXTURE_NOTETYPE_BASIC, "note type id"),
+    ] {
+        write_duplicated(&place, table, id);
+        let detail = invalid_detail(place.refused(&PackageLimits::DEFAULT));
+        assert!(
+            detail.contains(&format!("{what} {id}")) && detail.contains("twice"),
+            "{table}: {detail}"
+        );
+    }
+}
+
+#[test]
+fn css_and_template_work_over_their_caps_are_refused() {
+    let mut fixture = AnkiFixture::standard();
+    fixture.notetypes[0].css = "x".repeat(100);
+    let place = Place::new();
+    PackageFixture::new(fixture).write(&place.package());
+    let detail = invalid_detail(place.refused(&PackageLimits {
+        notetype_css_bytes_max: 99,
+        ..PackageLimits::DEFAULT
+    }));
+    assert!(detail.contains("CSS"), "{detail}");
+    place
+        .read(&PackageLimits {
+            notetype_css_bytes_max: 100,
+            ..PackageLimits::DEFAULT
+        })
+        .unwrap();
+    // Every card renders its template: three cards, two of Basic (9 + 40 bytes), one of cloze (14 + 32).
+    let work: usize = AnkiFixture::standard()
+        .cards
+        .iter()
+        .map(|card| {
+            let fixture = AnkiFixture::standard();
+            let note = fixture
+                .notes
+                .iter()
+                .find(|note| note.id == card.nid)
+                .unwrap();
+            let notetype = fixture.notetypes.iter().find(|t| t.id == note.mid).unwrap();
+            notetype.templates[0].q_format.len() + notetype.templates[0].a_format.len()
+        })
+        .sum();
+    PackageFixture::new(AnkiFixture::standard()).write(&place.package());
+    let detail = invalid_detail(place.refused(&PackageLimits {
+        template_work_bytes_max: work - 1,
+        ..PackageLimits::DEFAULT
+    }));
+    assert!(detail.contains("template"), "{detail}");
+    place
+        .read(&PackageLimits {
+            template_work_bytes_max: work,
+            ..PackageLimits::DEFAULT
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_media_name_longer_than_a_file_name_may_be_is_refused() {
+    let place = Place::new();
+    PackageFixture::new(AnkiFixture::standard())
+        .with_media(&format!("{}.jpg", "a".repeat(252)), b"x")
+        .write(&place.package());
+    let detail = invalid_detail(place.refused(&PackageLimits::DEFAULT));
+    assert!(detail.contains("255"), "{detail}");
+    PackageFixture::new(AnkiFixture::standard())
+        .with_media(&format!("{}.jpg", "a".repeat(251)), b"x")
+        .write(&place.package());
+    place.read(&PackageLimits::DEFAULT).unwrap();
 }

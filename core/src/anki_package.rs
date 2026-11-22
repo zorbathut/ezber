@@ -62,6 +62,12 @@ const MEMBER_PLACEHOLDER: &str = "collection.anki2";
 const MEMBER_MEDIA: &str = "media";
 /// The fixed members, beside the numbered media files.
 const MEMBERS_FIXED: usize = 4;
+/// The largest id a package's card, note, deck or note type may have: Anki's ids are milliseconds since the epoch, far below, and anything above 2^53 is no id Anki makes (nor one a JSON number keeps exactly).
+pub const PACKAGE_ID_MAX: i64 = 1 << 53;
+/// The largest a card's `due` may be either way: a position, a day number or a time in seconds, all far below.
+pub const PACKAGE_DUE_ABS_MAX: i64 = 1 << 40;
+/// The longest media name, in bytes: what a file name may be on the file systems Anki runs on.
+pub const PACKAGE_MEDIA_NAME_BYTES_MAX: usize = 255;
 /// `meta` holds one small integer.
 const META_BYTES_MAX: u64 = 1024;
 
@@ -124,6 +130,10 @@ pub struct PackageLimits {
     pub note_field_bytes_max: usize,
     /// All fields of a note together, in bytes.
     pub note_bytes_max: usize,
+    /// A note type's CSS, which rendering processes in full.
+    pub notetype_css_bytes_max: usize,
+    /// The template text every card brings to render, its question and answer formats, summed over the package's cards: rendering runs at every index build on every device, and an older build cannot be protected from a package any other way.
+    pub template_work_bytes_max: usize,
 }
 
 impl PackageLimits {
@@ -143,6 +153,8 @@ impl PackageLimits {
         // A field holds text and markup, its pictures as files; a megabyte is far beyond any.
         note_field_bytes_max: 1 << 20,
         note_bytes_max: 4 << 20,
+        notetype_css_bytes_max: 1 << 20,
+        template_work_bytes_max: 1 << 30,
     };
 }
 
@@ -269,7 +281,8 @@ pub fn package_read(
 
     // Which format, before anything else: an older package is told so whatever else is in it.
     let members: Vec<Vec<u8>> = archive.file_names_raw().map(<[u8]>::to_vec).collect();
-    let has = |name: &str| members.iter().any(|member| member == name.as_bytes());
+    let member_set: HashSet<&[u8]> = members.iter().map(Vec::as_slice).collect();
+    let has = |name: &str| member_set.contains(name.as_bytes());
     if !has(MEMBER_META) {
         return Err(ErrorUser::PackageFormatOlder {
             path: canonical.clone(),
@@ -471,6 +484,12 @@ pub fn package_read(
     let mut names = HashSet::new();
     let mut total = 0u64;
     for (index, entry) in entries.iter().enumerate() {
+        if entry.name.len() > PACKAGE_MEDIA_NAME_BYTES_MAX {
+            return Err(invalid(format!(
+                "media file {index} has a name of {} bytes, longer than the {PACKAGE_MEDIA_NAME_BYTES_MAX} a file name may be",
+                entry.name.len()
+            )));
+        }
         if !package_media_name_valid(&entry.name) {
             return Err(invalid(format!(
                 "media file {index} is named {:?}, which is not a plain file name in NFC",
@@ -662,11 +681,58 @@ fn rows_check(file: &Path, max: u64) -> Result<(), String> {
     Ok(())
 }
 
-/// Refuses a package collection that does not hold together, or whose templates or notes an older build could not be kept safe from: a card whose note or home deck is absent, a note whose note type is absent or whose field count differs from its note type's, a note with no card, a card of a normal note type beyond its templates, a guid or a (note, ord) pair given twice, a template over the length cap or nested beyond `TEMPLATE_NESTING_MAX`, a note field or a note over the size caps.
+/// Refuses a package collection that does not hold together, or whose templates or notes an older build could not be kept safe from: an id that is not positive or above `PACKAGE_ID_MAX`, or given twice; a card's ord beyond what Anki stores or due beyond `PACKAGE_DUE_ABS_MAX`; a card whose note or home deck is absent, a note whose note type is absent or whose field count differs from its note type's, a note with no card, a card of a normal note type beyond its templates, a guid or a (note, ord) pair given twice, a template over the length cap or nested beyond `TEMPLATE_NESTING_MAX`, CSS over its cap, cards whose templates come to more than the work cap, a note field or a note over the size caps.
 pub(crate) fn package_content_check(
     content: &AnkiContent,
     limits: &PackageLimits,
 ) -> Result<(), String> {
+    // Ids first: every later check keys rows by them.
+    for (what, ids) in [
+        (
+            "card",
+            content
+                .cards
+                .iter()
+                .map(|card| card.id)
+                .collect::<Vec<i64>>(),
+        ),
+        ("note", content.notes.iter().map(|note| note.id).collect()),
+        ("deck", content.decks.iter().map(|deck| deck.id).collect()),
+        (
+            "note type",
+            content
+                .notetypes
+                .iter()
+                .map(|notetype| notetype.id)
+                .collect(),
+        ),
+    ] {
+        let mut seen = HashSet::new();
+        for id in ids {
+            if !(1..=PACKAGE_ID_MAX).contains(&id) {
+                return Err(format!(
+                    "a {what} id {id} is not one Anki gives (1 to {PACKAGE_ID_MAX})"
+                ));
+            }
+            if !seen.insert(id) {
+                return Err(format!("the {what} id {id} is given twice"));
+            }
+        }
+    }
+    for card in &content.cards {
+        if u16::try_from(card.ord).is_err() {
+            return Err(format!(
+                "card {} has ord {}, beyond any Anki stores",
+                card.id, card.ord
+            ));
+        }
+        if !(-PACKAGE_DUE_ABS_MAX..=PACKAGE_DUE_ABS_MAX).contains(&card.due) {
+            return Err(format!(
+                "card {} has due {}, beyond any Anki gives (at most {PACKAGE_DUE_ABS_MAX} either way)",
+                card.id, card.due
+            ));
+        }
+    }
     let decks: HashSet<i64> = content.decks.iter().map(|deck| deck.id).collect();
     let notetypes: HashMap<i64, _> = content
         .notetypes
@@ -675,6 +741,14 @@ pub(crate) fn package_content_check(
         .collect();
     let notes: HashMap<i64, _> = content.notes.iter().map(|note| (note.id, note)).collect();
     for notetype in &content.notetypes {
+        if notetype.css.len() > limits.notetype_css_bytes_max {
+            return Err(format!(
+                "note type {:?} has CSS of {} bytes, more than the {} taken",
+                notetype.name,
+                notetype.css.len(),
+                limits.notetype_css_bytes_max
+            ));
+        }
         for template in &notetype.templates {
             for (side, text) in [
                 ("question", &template.q_format),
@@ -740,6 +814,7 @@ pub(crate) fn package_content_check(
     }
     let mut pairs = HashSet::new();
     let mut noted = HashSet::new();
+    let mut work = 0usize;
     for card in &content.cards {
         let Some(note) = notes.get(&card.nid) else {
             return Err(format!(
@@ -773,6 +848,23 @@ pub(crate) fn package_content_check(
             ));
         }
         noted.insert(card.nid);
+        // What rendering the card takes: its template, as `anki_render` picks it.
+        let template = match notetype.kind {
+            AnkiNotetypeKind::Normal => notetype
+                .templates
+                .iter()
+                .find(|template| template.ord == card.ord),
+            AnkiNotetypeKind::Cloze => notetype.templates.first(),
+        };
+        work += template.map_or(0, |template| {
+            template.q_format.len() + template.a_format.len()
+        });
+        if work > limits.template_work_bytes_max {
+            return Err(format!(
+                "its cards bring more than {} bytes of templates to render",
+                limits.template_work_bytes_max
+            ));
+        }
     }
     if let Some(note) = content.notes.iter().find(|note| !noted.contains(&note.id)) {
         return Err(format!("note {} has no card in the package", note.id));
