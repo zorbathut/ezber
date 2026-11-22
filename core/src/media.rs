@@ -247,14 +247,7 @@ pub(crate) fn media_import(
     let mut stored_new = 0;
     for (name, path, seen) in files {
         let (sha256, size) = file_hash(&path, media_file_open(&path, &seen)?, None)?;
-        let blob = media_blob_path(paths, &sha256);
-        let held = match std::fs::metadata(&blob) {
-            Ok(metadata) => metadata.len() == size,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-            Err(error) => return Err(io_error(&blob)(error)),
-        };
-        if !held {
-            std::fs::create_dir_all(&paths.media).map_err(io_error(&paths.media))?;
+        if !media_blob_held(paths, &sha256, size)? {
             let mut temp = file_temp(paths, "media-", "")?;
             let (copied, _) = file_hash(
                 &path,
@@ -264,8 +257,7 @@ pub(crate) fn media_import(
             if copied != sha256 {
                 return Err(ErrorUser::MediaChanged { path }.into());
             }
-            temp.as_file().sync_all().map_err(io_error(temp.path()))?;
-            file_persist_unsynced(temp.into_temp_path(), &blob, true)?;
+            media_blob_persist(paths, temp, &sha256)?;
             stored_new += 1;
         }
         media.push(MediaManifestEntry { name, sha256, size });
@@ -273,22 +265,7 @@ pub(crate) fn media_import(
     if stored_new > 0 {
         dir_sync(&paths.media)?;
     }
-    let missing = referenced
-        .iter()
-        .filter(|name| {
-            media
-                .binary_search_by(|entry| entry.name.as_str().cmp(name.as_str()))
-                .is_err()
-        })
-        .cloned()
-        .collect();
-    let manifest = MediaManifest {
-        format_version: MEDIA_MANIFEST_FORMAT_VERSION,
-        media,
-        referenced: Some(referenced.iter().cloned().collect()),
-        missing,
-        skipped,
-    };
+    let manifest = media_manifest_of(media, referenced, skipped);
     let manifest_sha256 = media_manifest_write(paths, &manifest)?;
     Ok(MediaImported {
         dir_present,
@@ -298,7 +275,56 @@ pub(crate) fn media_import(
     })
 }
 
-fn media_manifest_write(paths: &StorePaths, manifest: &MediaManifest) -> Result<String, Error> {
+/// Whether the store holds the blob `sha256`, judged by its size alone (see the module documentation).
+pub(crate) fn media_blob_held(paths: &StorePaths, sha256: &str, size: u64) -> Result<bool, Error> {
+    let blob = media_blob_path(paths, sha256);
+    match std::fs::metadata(&blob) {
+        Ok(metadata) => Ok(metadata.len() == size),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(io_error(&blob)(error)),
+    }
+}
+
+/// Syncs a scratch file holding the bytes of `sha256` and renames it into place as that blob, replacing a damaged one; the caller syncs `media/` once after its last blob.
+pub(crate) fn media_blob_persist(
+    paths: &StorePaths,
+    temp: tempfile::NamedTempFile,
+    sha256: &str,
+) -> Result<(), Error> {
+    std::fs::create_dir_all(&paths.media).map_err(io_error(&paths.media))?;
+    temp.as_file().sync_all().map_err(io_error(temp.path()))?;
+    file_persist_unsynced(temp.into_temp_path(), &media_blob_path(paths, sha256), true)
+}
+
+/// The manifest of the files `media` (sorted by name, each name once), for the names the renderable cards reference: those with no file are missing.
+pub(crate) fn media_manifest_of(
+    media: Vec<MediaManifestEntry>,
+    referenced: &BTreeSet<String>,
+    skipped: Vec<MediaSkipped>,
+) -> MediaManifest {
+    let missing = referenced
+        .iter()
+        .filter(|name| {
+            media
+                .binary_search_by(|entry| entry.name.as_str().cmp(name.as_str()))
+                .is_err()
+        })
+        .cloned()
+        .collect();
+    MediaManifest {
+        format_version: MEDIA_MANIFEST_FORMAT_VERSION,
+        media,
+        referenced: Some(referenced.iter().cloned().collect()),
+        missing,
+        skipped,
+    }
+}
+
+/// Writes a manifest under the hash of its bytes, unless it is held already; its hash.
+pub(crate) fn media_manifest_write(
+    paths: &StorePaths,
+    manifest: &MediaManifest,
+) -> Result<String, Error> {
     manifest.check().map_err(|detail| {
         Error::Internal(format!(
             "refusing to write a media manifest the reader rejects: {detail}"
