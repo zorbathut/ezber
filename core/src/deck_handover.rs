@@ -326,9 +326,18 @@ pub(crate) fn deck_handover_event(
     deck_id: i64,
 ) -> Result<EventDeckHandover, Error> {
     let import = index.import_latest()?.ok_or(ErrorUser::ImportNone)?;
-    let deck = index
-        .decks()?
-        .into_iter()
+    deck_handover_of(&index.decks()?, &index.cards()?, deck_id, import.event_id)
+}
+
+/// The handover event for a deck of the collection whose decks and cards these are, recorded by the import `import_event_id`.
+pub(crate) fn deck_handover_of(
+    decks: &[AnkiDeck],
+    cards: &[AnkiCard],
+    deck_id: i64,
+    import_event_id: String,
+) -> Result<EventDeckHandover, Error> {
+    let deck = decks
+        .iter()
         .find(|deck| deck.id == deck_id)
         .ok_or(ErrorUser::DeckUnknown { deck_id })?;
     if deck.kind == AnkiDeckKind::Filtered {
@@ -338,9 +347,8 @@ pub(crate) fn deck_handover_event(
         }
         .into());
     }
-    let cards = index
-        .cards()?
-        .into_iter()
+    let cards = cards
+        .iter()
         .filter(|card| card.deck_home() == deck_id)
         .map(|card| EventHandoverCard {
             card_id: card_id_anki(card.id),
@@ -351,7 +359,7 @@ pub(crate) fn deck_handover_event(
     Ok(EventDeckHandover {
         deck_id,
         deck_name: deck.name_human(),
-        import_event_id: import.event_id,
+        import_event_id,
         cards,
         client: None,
         extra: Default::default(),
