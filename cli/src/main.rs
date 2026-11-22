@@ -8,9 +8,11 @@ use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use ezber_core::Error;
+use ezber_core::anki_package::PackageLimits;
 use ezber_core::anki_snapshot::SnapshotStored;
 use ezber_core::answer_time::{ANSWER_TIME_OBSERVATIONS_MIN, AnswerSecondsSource};
 use ezber_core::deck_handover::{CardLeftTo, ConflictKind};
+use ezber_core::deck_import::{DeckImportOptions, DeckImportPlan, deck_imports_stale};
 use ezber_core::efficiency::{
     EfficiencyKeyPart, EfficiencyNotReady, EfficiencyReferenceNone, EfficiencyStatus,
 };
@@ -52,7 +54,7 @@ use ezber_core::session::{
     SessionOutlook, SessionStatus, SessionWritten,
 };
 use ezber_core::settings::{Settings, SettingsChange};
-use ezber_core::store::{AnkiImportReplace, Store, StoreBackup, StoreOpenMode};
+use ezber_core::store::{AnkiImportReplace, DeckImportDone, Store, StoreBackup, StoreOpenMode};
 use ezber_core::store_event::{EventRecord, event_export_jsonl};
 use ezber_core::store_file::{FileKind, FileRef};
 use ezber_core::template::MediaBase;
@@ -102,6 +104,22 @@ enum Command {
         /// Path of the collection file, e.g. `.../Anki2/User 1/collection.anki2`.
         #[arg(long)]
         collection: PathBuf,
+        /// Import even when the import in force is a deck import, whose cards the collection may not hold: they are dropped, and what deck imports changed is undone.
+        #[arg(long)]
+        replace_everything: bool,
+    },
+    /// Merge an Anki deck package (`.apkg`, as current Anki exports a deck) into the collection in force, and print what it did. Creates the store in a new or empty directory. Decks it creates are handed over to Ezber.
+    DeckImport {
+        #[command(flatten)]
+        data: DataDir,
+        #[arg(long)]
+        package: PathBuf,
+        /// Delete the cards of the decks merged that the package does not hold, and notes left with no card.
+        #[arg(long)]
+        remove_missing: bool,
+        /// Print what the import would do, and write nothing.
+        #[arg(long)]
+        preview: bool,
     },
     /// Summarise the store: events, the latest import, media, unsupported cards, conflicts, decks handed over, the model and the settings. Writes nothing but the index cache.
     Status {
@@ -510,6 +528,18 @@ fn import_summary_text(
             "  Anki rows after a handover: {kept} graded (kept), {dropped} other (left out of the model)"
         );
     }
+    if let Some(deck) = &import.deck_import {
+        out_line!(
+            out,
+            "  a deck import of {} (sha256 {}), merged into {}",
+            deck.package_file_name,
+            deck.package_sha256,
+            match &deck.base_import_event_id {
+                Some(base) => format!("the collection of import {base}"),
+                None => "nothing (the store's first import)".to_string(),
+            }
+        );
+    }
     if let (Some(left), Some(missing)) = (import.handover_cards_left, import.handover_decks_missing)
     {
         out_line!(
@@ -519,12 +549,16 @@ fn import_summary_text(
     }
 }
 
-fn import_run(data: &DataDir, collection: &Path) -> Result<(), Failure> {
+fn import_run(data: &DataDir, collection: &Path, replace_everything: bool) -> Result<(), Failure> {
     let started = std::time::Instant::now();
     let (store, imported) = Store::open_and_import(
         data_dir_check(data)?,
         collection,
-        AnkiImportReplace::IfNoDeckImport,
+        if replace_everything {
+            AnkiImportReplace::Everything
+        } else {
+            AnkiImportReplace::IfNoDeckImport
+        },
         Box::new(ClockSystem),
         Box::new(RandomSystem),
         client(),
@@ -543,6 +577,199 @@ fn import_run(data: &DataDir, collection: &Path) -> Result<(), Failure> {
     }
     eprintln!("import took {:.2} s", started.elapsed().as_secs_f64());
     stdout_write(&out)
+}
+
+/// How many cards missing from a package `deck_import_plan_text` lists, the rest counted.
+const DECK_IMPORT_MISSING_LISTED: usize = 20;
+/// How much of a card's question a listing shows.
+const DECK_IMPORT_QUESTION_CHARS: usize = 60;
+
+fn deck_import_run(
+    data: &DataDir,
+    package: &Path,
+    remove_missing: bool,
+    preview: bool,
+) -> Result<(), Failure> {
+    let options = DeckImportOptions {
+        remove_missing,
+        limits: PackageLimits::DEFAULT,
+    };
+    let (store, done) = Store::open_and_deck_import(
+        data_dir_check(data)?,
+        package,
+        &options,
+        preview,
+        Box::new(ClockSystem),
+        Box::new(RandomSystem),
+        client(),
+    )?;
+    if let Some(store) = &store {
+        opened_report(store);
+        index_rebuilt_report(store);
+    }
+    let mut out = String::new();
+    match &done {
+        DeckImportDone::Previewed(plan) => {
+            out_line!(out, "preview of a deck import; nothing was written");
+            deck_import_plan_text(&mut out, plan);
+        }
+        DeckImportDone::Nothing(plan) => {
+            out_line!(
+                out,
+                "the package changes nothing in the collection; nothing was written"
+            );
+            deck_import_plan_text(&mut out, plan);
+        }
+        DeckImportDone::Imported(done) => {
+            let snapshot = match done.imported.snapshot {
+                SnapshotStored::New => "stored new",
+                SnapshotStored::Existing => "identical to an earlier one; nothing stored",
+                SnapshotStored::Replaced => "an earlier copy was damaged and has been replaced",
+            };
+            import_summary_text(
+                &mut out,
+                &done.imported.event,
+                &done.imported.summary,
+                snapshot,
+            );
+            if let Some(later) = &done.imported.not_in_force {
+                out_line!(out, "  {later}");
+            }
+            deck_import_plan_text(&mut out, &done.plan);
+            for handover in &done.handovers {
+                out_line!(
+                    out,
+                    "handed over (event {}) a deck the import created",
+                    handover.seq
+                );
+            }
+        }
+    }
+    stdout_write(&out)
+}
+
+/// What a deck import does, or would do, for people.
+fn deck_import_plan_text(out: &mut String, plan: &DeckImportPlan) {
+    out_line!(
+        out,
+        "package {} (sha256 {})",
+        plan.package_file_name,
+        plan.package_sha256
+    );
+    match &plan.base_import_event_id {
+        Some(base) => out_line!(out, "  merged into the collection of import {base}"),
+        None => out_line!(
+            out,
+            "  the store has no import: merged into the package's own collection, emptied"
+        ),
+    }
+    for deck in &plan.decks {
+        let state = match (deck.deck_id, deck.created, deck.handed_over) {
+            (None, _, _) => {
+                "not in the collection and no card is added to it: not created".to_string()
+            }
+            (Some(id), true, _) => format!("created as deck {id}, and handed over to Ezber"),
+            (Some(id), false, true) => format!("deck {id}, handed over to Ezber"),
+            (Some(id), false, false) => format!(
+                "deck {id}, not handed over: Ezber does not schedule its cards until it is (`ezber-cli handover --deck {id}`)"
+            ),
+        };
+        out_line!(
+            out,
+            "  deck {} (package deck {}): {state}",
+            deck.name,
+            deck.package_deck_id
+        );
+    }
+    for notetype in &plan.notetypes_added {
+        match &notetype.package_name_unused {
+            Some(name) => out_line!(
+                out,
+                "  note type added: {} ({}), renamed from {name}, which another note type has",
+                notetype.name,
+                notetype.id
+            ),
+            None => out_line!(
+                out,
+                "  note type added: {} ({})",
+                notetype.name,
+                notetype.id
+            ),
+        }
+    }
+    for notetype in &plan.notetypes_changed {
+        out_line!(
+            out,
+            "  note type replaced by the package's: {} ({}), used by {} other cards of the collection",
+            notetype.name,
+            notetype.id,
+            notetype.cards_other
+        );
+        if let Some(name) = &notetype.package_name_unused {
+            out_line!(
+                out,
+                "    its name in the package, {name}, is another note type's: the collection's name is kept"
+            );
+        }
+    }
+    if plan.cards_support_changed > 0 {
+        out_line!(
+            out,
+            "  {} other cards change between shown and not shown, because a note type was replaced",
+            plan.cards_support_changed
+        );
+    }
+    out_line!(
+        out,
+        "  notes: {} added, {} changed, {} removed",
+        plan.notes_added,
+        plan.notes_changed,
+        plan.notes_removed
+    );
+    out_line!(
+        out,
+        "  cards: {} added, {} removed",
+        plan.cards_added,
+        plan.cards_removed
+    );
+    out_line!(out, "  media files added: {}", plan.media_added);
+    if plan.revlog_not_imported > 0 {
+        out_line!(
+            out,
+            "  the package's own {} review log rows are not imported",
+            plan.revlog_not_imported
+        );
+    }
+    if !plan.cards_missing.is_empty() {
+        let fate = if plan.remove_missing {
+            "removed"
+        } else {
+            "kept (--remove-missing removes them)"
+        };
+        out_line!(
+            out,
+            "  {} cards of these decks are not in this package; {fate}:",
+            plan.cards_missing.len()
+        );
+        for card in plan.cards_missing.iter().take(DECK_IMPORT_MISSING_LISTED) {
+            let mut question: String = card
+                .question
+                .chars()
+                .take(DECK_IMPORT_QUESTION_CHARS)
+                .collect();
+            if question.chars().count() < card.question.chars().count() {
+                question.push('…');
+            }
+            out_line!(out, "    anki:{} {question}", card.card_id);
+        }
+        if plan.cards_missing.len() > DECK_IMPORT_MISSING_LISTED {
+            out_line!(
+                out,
+                "    and {} more",
+                plan.cards_missing.len() - DECK_IMPORT_MISSING_LISTED
+            );
+        }
+    }
 }
 
 /// The text of a file holding a password or a setup code, without one line break at its end; refused when empty.
@@ -717,6 +944,13 @@ fn sync_text(round: &SyncRound) -> String {
         "received {arrived} events new to this store, in {} batches",
         round.merged.len()
     );
+    for stale in round
+        .merged
+        .iter()
+        .flat_map(|merged| &merged.deck_imports_stale)
+    {
+        out_line!(out, "warning: {stale}");
+    }
     // Passed over for good under this mailbox id: they are offered again only after the server starts again.
     if round.skipped_unreadable > 0 {
         out_line!(
@@ -1332,6 +1566,9 @@ fn status_run(data: &DataDir) -> Result<(), Failure> {
                 },
             );
         }
+    }
+    for stale in deck_imports_stale(&*session.store().ledger()?) {
+        out_line!(out, "warning: {stale}");
     }
     let index_failure = match session.store().index().and_then(|index| index.counts()) {
         Ok(counts) => {
@@ -3061,7 +3298,17 @@ fn correct_run(
 
 fn run(command: &Command) -> Result<(), Failure> {
     match command {
-        Command::Import { data, collection } => import_run(data, collection),
+        Command::Import {
+            data,
+            collection,
+            replace_everything,
+        } => import_run(data, collection, *replace_everything),
+        Command::DeckImport {
+            data,
+            package,
+            remove_missing,
+            preview,
+        } => deck_import_run(data, package, *remove_missing, *preview),
         Command::Status { data } => status_run(data),
         Command::ExportEvents { data } => export_events_run(data),
         Command::Decks { data } => decks_run(data),
