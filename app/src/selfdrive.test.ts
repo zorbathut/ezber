@@ -12,6 +12,7 @@ describe("the self-drive script", () => {
       hold: true,
       learn: false,
       import: undefined,
+      package: undefined,
       cards: 10,
       port: undefined,
       code: undefined,
@@ -20,6 +21,14 @@ describe("the self-drive script", () => {
     expect(selfdriveScriptParse("indicator").name).toBe("indicator");
     expect(selfdriveScriptParse("home").name).toBe("home");
     for (const refused of ["stage4:import=collection.anki2", "stage4:import=", "stage4:import=no", "stage4:imports=/c", "stage4:import", "stage5"]) {
+      expect(() => selfdriveScriptParse(refused), refused).toThrow();
+    }
+  });
+
+  it("takes the deck script's package and collection, both absolute paths, which it needs", () => {
+    const script = selfdriveScriptParse("deck:package=/s/deck.apkg:import=/s/collection.anki2");
+    expect([script.name, script.package, script.import]).toEqual(["deck", "/s/deck.apkg", "/s/collection.anki2"]);
+    for (const refused of ["deck", "deck:package=/s/deck.apkg", "deck:import=/s/collection.anki2", "deck:package=deck.apkg:import=/s/collection.anki2"]) {
       expect(() => selfdriveScriptParse(refused), refused).toThrow();
     }
   });

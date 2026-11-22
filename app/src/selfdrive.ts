@@ -14,6 +14,8 @@
 //
 // Script `sync:port=<p>:code=<setup code>`: Home's Sync block in each state, against a server on 127.0.0.1:<p>, run by `scripts/selfdrive-sync.sh`, which starts that server with a user of its own whose setup code it passes (never logged: the script is logged with it hidden), and changes the server as the script goes on, on a fresh store: not set up; set up through the form with the code (no password or code typed is logged) and synced; after the shell script has put a record no device could have written on the server, the warning that records could not be read; after the shell script has changed the password from a device of its own, the request to enter it again; signed in again with the new password and synced; the password changed through Home's form; after the shell script has stopped the server, a failed round. Each state that needs a round is reached by pressing Sync now until it shows.
 //
+// Script `deck:package=<absolute path>:import=<absolute path>`: Home's deck import, on a scratch store with the collection `import=` names imported and its Turkish deck handed over, run by `scripts/selfdrive-deck.sh` on the scene `selfdrive_scene_deck_write` writes: the package's path typed in (the script never opens the file dialog); Preview, the plan with the cards the file lacks and the box to remove them; the box ticked, the plan previewed again with them removed; Import, the result; then an Anki import of the collection, which the core refuses over the deck import, the refusal with the button that replaces everything; that button, the Anki import in force again. Each import is written to the store, so run it on a scratch store.
+//
 // Script `home`: Home as the store has it, and nothing else: the script waits for Home, snapshots it, logs its level, why it is that level, and the cards left unfinished, and closes the window. Opening the app may still write to the store (a backup at close, say), so run it on a scratch copy all the same.
 //
 // The scene: the collection `selfdrive_scene_write` writes (`app/src-tauri/tests/selfdrive_scene.rs`), its Turkish deck handed over and a model loaded. Where the script needs the next question at once, after a guessed card, a card never shown must be on offer, since a failed card comes back only after its re-show gap and a lapse later still; the script checks that before it relies on it.
@@ -66,13 +68,15 @@ function sleep(ms: number): Promise<void> {
 }
 
 export type SelfdriveScript = {
-  readonly name: "stage4" | "indicator" | "efficiency" | "frame" | "fit" | "autofit" | "home" | "sync";
+  readonly name: "stage4" | "indicator" | "efficiency" | "frame" | "fit" | "autofit" | "home" | "sync" | "deck";
   readonly threshold: string | undefined;
   readonly handover: string | undefined;
   readonly hold: boolean;
   readonly learn: boolean;
   /** The collection to import, an absolute path; nothing is imported without it. */
   readonly import: string | undefined;
+  /** The deck package the `deck` script imports, an absolute path. */
+  readonly package: string | undefined;
   /** How many cards the `frame` script reviews at most. */
   readonly cards: number;
   /** The loopback port of the server the `sync` script sets sync up with. */
@@ -93,7 +97,8 @@ export function selfdriveScriptParse(text: string): SelfdriveScript {
     name !== "fit" &&
     name !== "autofit" &&
     name !== "home" &&
-    name !== "sync"
+    name !== "sync" &&
+    name !== "deck"
   ) {
     throw new Error(`unknown self-drive script ${name}`);
   }
@@ -112,7 +117,8 @@ export function selfdriveScriptParse(text: string): SelfdriveScript {
       key !== "import" &&
       key !== "cards" &&
       key !== "port" &&
-      key !== "code"
+      key !== "code" &&
+      key !== "package"
     ) {
       throw new Error(`unknown self-drive option ${key}`);
     }
@@ -121,6 +127,13 @@ export function selfdriveScriptParse(text: string): SelfdriveScript {
   const importPath = values.get("import");
   if (importPath !== undefined && !importPath.startsWith("/")) {
     throw new Error(`self-drive option import=${importPath}: give the collection's absolute path`);
+  }
+  const packagePath = values.get("package");
+  if (packagePath !== undefined && !packagePath.startsWith("/")) {
+    throw new Error(`self-drive option package=${packagePath}: give the package's absolute path`);
+  }
+  if (name === "deck" && (packagePath === undefined || importPath === undefined)) {
+    throw new Error("the deck script needs package=<the deck package> and import=<the collection imported into the store>");
   }
   const cardsText = values.get("cards");
   const cards = cardsText === undefined ? FRAME_CARDS_DEFAULT : Number(cardsText);
@@ -148,6 +161,7 @@ export function selfdriveScriptParse(text: string): SelfdriveScript {
     hold: values.get("hold") === "yes",
     learn: values.get("learn") === "yes",
     import: importPath,
+    package: packagePath,
     cards,
   };
 }
@@ -832,6 +846,59 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     await snap("first-fit-landed");
   }
 
+  /** The `deck` script: a package previewed, with and without the cards it lacks, imported; then the Anki import refused over it, and everything replaced. */
+  async function deckRun(packagePath: string, collectionPath: string): Promise<void> {
+    const section = () => app.model.deckImport;
+    const planShown = (removing: boolean) => () =>
+      homeReady() &&
+      section().state.kind === "previewed" &&
+      document.querySelector(`[data-deck-plan][data-deck-plan="changes"]`) !== null &&
+      section().fields.removeMissing === removing;
+    const planText = () => document.querySelector("[data-deck-plan]")?.textContent?.replace(/\s+/g, " ").trim() ?? "(no plan)";
+    element('[data-field="deck-package-path"]').scrollIntoView();
+    fill("deck-package-path", packagePath);
+    await click("deck-preview");
+    await waitFor("the deck file's plan", planShown(false));
+    const missing = document.querySelector("[data-deck-plan-missing]")?.getAttribute("data-deck-plan-missing");
+    if (missing === undefined || missing === null) {
+      throw new Error(`the plan lists no card the file lacks: ${planText()}`);
+    }
+    log(`plan: ${planText()}`);
+    element("[data-deck-import]").scrollIntoView();
+    await snap("deck-preview");
+    const box = element('[data-field="deck-remove-missing"]');
+    log("click deck-remove-missing");
+    box.click();
+    await waitFor("the plan previewed again with the cards removed", planShown(true));
+    log(`plan: ${planText()}; import button ${JSON.stringify(element('[data-action="deck-import"]').textContent?.trim())}`);
+    element("[data-deck-import]").scrollIntoView();
+    await snap("deck-preview-removing");
+    await click("deck-import");
+    await waitFor(
+      "the deck import's result",
+      () => homeReady() && section().state.kind === "done" && app.model.status?.import_latest?.deck_import !== undefined,
+    );
+    log(`result: ${document.querySelector("[data-deck-import-done]")?.textContent?.trim() ?? "(none)"}`);
+    element('[data-field="deck-package-path"]').scrollIntoView();
+    await snap("deck-imported");
+    element("[data-import-summary]").scrollIntoView();
+    await snap("deck-import-summary");
+    element('[data-field="collection-path"]').scrollIntoView();
+    fill("collection-path", collectionPath);
+    await click("import");
+    await waitFor("the Anki import's refusal", () => homeReady() && document.querySelector("[data-anki-refusal]") !== null);
+    log(`refused: ${document.querySelector("[data-anki-refusal]")?.textContent?.replace(/\s+/g, " ").trim()}`);
+    element("[data-anki-refusal]").scrollIntoView();
+    await snap("anki-refusal");
+    await click("anki-replace-everything");
+    await waitFor(
+      "the Anki import in force again",
+      () => homeReady() && app.model.status?.import_latest !== undefined && app.model.status.import_latest.deck_import === undefined,
+    );
+    element("[data-import-summary]").scrollIntoView();
+    await snap("anki-replaced");
+  }
+
   // The app exits with a failure status when the script failed, so that whoever ran it can tell without reading the log.
   let failed = false;
   try {
@@ -841,6 +908,12 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     await snap("home");
     if (script.name === "home") {
       log(`home: ${level()}; why (${reason()}): ${reasonText()}; left unfinished: ${unfinished() === "none" ? "none" : unfinishedText()}`);
+      log(`done; closing the window with ${describe()}`);
+      await deps.run("selfdrive_close", { failed: false });
+      return;
+    }
+    if (script.name === "deck" && script.package !== undefined && script.import !== undefined) {
+      await deckRun(script.package, script.import);
       log(`done; closing the window with ${describe()}`);
       await deps.run("selfdrive_close", { failed: false });
       return;

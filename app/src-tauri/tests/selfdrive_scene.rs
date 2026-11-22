@@ -1,6 +1,8 @@
 //! The scenes the app's self-drive scripts run on (`app/src/selfdrive.ts`), written on request. For `stage4`: the review deck of the core's tests (a learned card due, two new cards, a suspended one) with one more new card, so that a card never shown is on offer where the script needs a question at once. For `indicator`: the same with 40 more learned cards, all long overdue, so that the indicator's reference rate is known and it is time to work now.
 
-use ezber_core::test_support::{AnkiFixture, card_turkish, note_basic};
+use ezber_core::test_support::{
+    AnkiFixture, PackageFixture, card_turkish, note_basic, turkish_export,
+};
 
 /// The fourth card of the Turkish deck: new, after the other two in Anki's order.
 const SCENE_CARD_NEW_LAST: i64 = 1_710_000_000_007;
@@ -62,6 +64,54 @@ fn selfdrive_scene_fit_write() {
     );
     std::fs::create_dir_all(&out).unwrap();
     selfdrive_scene_on(AnkiFixture::trainable()).write(&out.join("collection.anki2"));
+}
+
+/// The deck scene's package: the scene's Turkish deck exported, without the scene's last new card and with two cards more.
+fn selfdrive_scene_deck_package() -> AnkiFixture {
+    let mut export = turkish_export(&selfdrive_scene());
+    export.cards.retain(|card| card.id != SCENE_CARD_NEW_LAST);
+    export.notes.retain(|note| note.id != 1_705_000_000_007);
+    for (offset, (front, back)) in [("kalem", "pen"), ("kitap", "book")]
+        .into_iter()
+        .enumerate()
+    {
+        let note = 1_740_000_000_001 + offset as i64;
+        export.notes.push(note_basic(note, front, back));
+        export.cards.push(card_turkish(
+            1_741_000_000_001 + offset as i64,
+            note,
+            Some(20 + offset as i64),
+        ));
+    }
+    export
+}
+
+#[test]
+fn the_deck_scene_s_package_lacks_one_card_of_the_scene_and_adds_two() {
+    let ids = |fixture: &AnkiFixture| {
+        fixture
+            .cards
+            .iter()
+            .map(|card| card.id)
+            .collect::<std::collections::BTreeSet<i64>>()
+    };
+    let scene = ids(&turkish_export(&selfdrive_scene()));
+    let package = ids(&selfdrive_scene_deck_package());
+    assert_eq!(scene.difference(&package).count(), 1);
+    assert_eq!(package.difference(&scene).count(), 2);
+}
+
+/// Writes the `deck` script's scene likewise, into `collection.anki2` (the `stage4` scene) and `deck.apkg` (its Turkish deck exported, one card left out and two added): `EZBER_SELFDRIVE_SCENE_OUT=<dir> cargo test -p ezber-app --test selfdrive_scene -- --ignored selfdrive_scene_deck_write`. `scripts/selfdrive-deck.sh` writes it, imports the collection with `ezber-cli` and hands deck 1700000000001 over.
+#[test]
+#[ignore = "writes the self-drive scene where it is asked to"]
+fn selfdrive_scene_deck_write() {
+    let out = std::path::PathBuf::from(
+        std::env::var("EZBER_SELFDRIVE_SCENE_OUT")
+            .expect("set EZBER_SELFDRIVE_SCENE_OUT to a directory"),
+    );
+    std::fs::create_dir_all(&out).unwrap();
+    selfdrive_scene().write(&out.join("collection.anki2"));
+    PackageFixture::new(selfdrive_scene_deck_package()).write(&out.join("deck.apkg"));
 }
 
 /// A picture for the media scene: a coloured square with its number, big enough to see on a phone.
