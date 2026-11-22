@@ -293,7 +293,7 @@ On the history up to the snapshot it would pass the first and fail the second.
 
 ## 12. Content, import and switchover
 
-- **Cards come from Anki for now.** The program imports Anki decks: notes, card templates, media and scheduling state. Authoring, generating and curating cards is deferred, and is a large area in its own right. Until it is designed, Anki remains the authoring tool.
+- **Cards come from Anki for now.** The program imports Anki decks: notes, card templates, media and scheduling state. Authoring, generating and curating cards is deferred, and is a large area in its own right. Until it is designed, Anki remains the authoring tool. **Revised 2026-11-22 (section 19):** Ezber now keeps its own collection. An Anki collection is one way to fill it and a deck file is another; Anki is still where cards are written, but no longer the owner of what Ezber holds.
 - **History import is lossless.** The owner's 51,492 reviews are the training data for everything "fitted from the log", so import comes first. Imported reviews are stored verbatim (section 6).
 - **Switchover.** Reviewing the same card in both programs breaks both models, so a card is scheduled by one program at a time. The owner first decided (2026-11-10) that the program would not schedule real reviews until its predictions had been checked against Anki history, and later that day dropped the forward part of that check as a gate (section 11); the backtest is done. Most of that check is an ordinary backtest: fit on the earlier part of the history and score predictions on the later part. Continuing to import while reviewing stays in Anki adds two things only: reviews that did not exist when the model was tuned, which guards against fitting the history by repeated adjustment, and regular exercise of the importer. Neither a backtest nor shadowing tests our own scheduling, the new log fields or the review interaction; those need real use, so this stage should be short. After that, cards move across deck by deck (owner, 2026-11-10), so that only part of the material is exposed if the new scheduler misbehaves. What still limits handing over real decks is export: until the program can write its reviews back in a form Anki imports, a handover is one-way.
 - **Export.** The log and cards must be exportable in a form Anki can import, so that trying this is not a one-way door.
@@ -629,3 +629,35 @@ The owner asked for the server's data to be encrypted and files de-duplicated ac
 - **Known limits.** A stalled file transfer can hold a round for up to 30 minutes (the HTTP client has no stall timeout); Home shows it and Forget gets past it. Android does not block plain HTTP from this app, so the warning on Home is the only guard. Closing the desktop window does not send; answers from the last 30 seconds go at the next start. A round re-reads what the whole log needs under the lock: about 75 ms at 20,000 events. Not tried on a real phone.
 
 Left to build: nothing of this design. Not designed: checking one device's decision records on another; field-by-field settings merges; a signed release for the phone.
+
+## 19. Deck import: Ezber keeps its own collection (2026-11-22)
+
+The owner asked for a way to import a deck file, with the option of removing cards a newer version of a deck has dropped, built to last. Until then the cards in force were whatever the latest import of the whole Anki collection held.
+
+**The design.** A deck import merges an Anki deck package (`.apkg`) into the collection in force and stores the result as a new, whole collection snapshot, recorded as an ordinary import event with an optional part saying what was merged. Nothing downstream changed: the index, rendering, sync, the server and the phone see one more import. An older build reads it as an import and gets the right cards (checked by reading the code, not by running one). The alternative, an index over several content sources, was not built: it would have touched everything that reads cards, for no gain the owner needs.
+
+**The rules of a merge** (owner's decisions marked):
+
+- Notes are matched by Anki's stable note identifier, cards by note and template, decks by name. A matched card keeps its row, so its identity and history; a matched note becomes what the file says, whatever its age (owner: a deck import makes its notes equal to the file's). Anki itself updates only when the file is newer.
+- A deck the file brings that does not exist is created and handed over at once, since nothing else could schedule it.
+- **Removal is an option, off by default** (owner): cards of the decks the file contains that the file lacks are listed in the preview either way, and removed only when asked. A removed card behaves as one deleted in Anki: it is no longer shown; its reviews stay in the log and in what the model is fitted from.
+- A note type of the same id and shape is replaced by the file's; one whose name is taken is renamed as Anki does; one of the same id and a different shape is refused.
+- Refused, naming what clashed: a media name already used by a different file, an id already used by a different note, a note type of a different shape. Renaming on a media clash is left for later.
+- Review history in a package is not imported. Anki's review log is carried over row for row, and an import that would show any row as new, changed or vanished is refused as an internal error.
+- A deck file can be the first thing imported into an empty store: the merge then starts from an empty collection of Ezber's own.
+
+**An Anki collection import after a deck import** would drop what deck files brought, since the latest import is the whole truth. The owner: replace entirely, with gigantic warnings; more if people ask. So it is refused unless forced; the refusal counts the cards that would go, and the app's replace button works only for the count and the collection it was shown for.
+
+**A package is a stranger's file.** It is copied once and only the copy is read; every size, count, id and number in it is bounded; tables must be plain tables; templates are bounded in length, nesting and total work; note-type styling is capped and is now processed once per note type instead of once per card (a megabyte of styling cost 33 ms per card per rebuild before, **[measured]** in a debug build). The renderer itself refuses templates nested deeper than 64, whatever their source. A merged snapshot too large to sync is refused before it is recorded.
+
+**What was checked. [measured]** On a scratch store built from the owner's downloads, importing version 6 of the face deck over version 10 with removal on gave 2 added, 12 changed, 2 removed, the difference computed by hand beforehand; the deck then equalled version 6 and the 449 kept cards were unchanged row for row; the same file again changed nothing. On a copy of the owner's store a 36-card package created its deck, left all 51,582 rows of Anki history in place and left the model's state identical for the eight reviewed cards compared. Two independent reviews (core, app) found no loss of history; what they did find (overflow from package values, unbounded styling work, duplicate ids reaching an empty store, a replace button that could go stale) is fixed.
+
+**Not verified.** The fixes made after each review had no second review. No older build was run against a deck import. The Browse button was not pressed in the real app (the scripted run types the path); the Android build compiled before the app's last fixes and was not installed.
+
+**Known limits.**
+
+- Two devices importing at once: the later import in the log's order is in force whole, as before. A deck import records which import it was merged into, and status warns when that was not the one just before it.
+- The merged snapshot is not guaranteed to be a file Anki would accept back (sort fields of other notes after a note type changes, the tags table, deck settings), which matters when export is built.
+- Older package formats (Anki's legacy export, and most third-party generators) are refused as older; so are packages that were re-zipped with compression.
+- No import on the phone: there is no way to hand it a file yet. The desktop imports and the phone receives it by sync.
+- Adding cards to a deck changes the guessable shares of the cards already in it (section 16).
