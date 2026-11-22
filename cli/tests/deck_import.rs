@@ -122,6 +122,13 @@ fn a_preview_writes_nothing_and_the_import_then_does_what_it_said() {
     .unwrap();
     assert_ne!(imported, preview);
     assert_eq!(events(&scene.data), count + 1);
+    // A package is not a media folder: no media line names it as one.
+    assert!(
+        !imported
+            .lines()
+            .any(|line| line.contains("media") && line.contains(text(&package))),
+        "{imported}"
+    );
     // The plan printed is the same both times.
     let plan = |text: &str| -> Vec<String> {
         text.lines()

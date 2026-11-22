@@ -493,6 +493,17 @@ fn import_summary_text(
         import.media_stored_new,
         import.media_missing,
     ) {
+        (Some(_), Some(_), Some(referenced), Some(stored_new), Some(missing))
+            if import.deck_import.is_some() =>
+        {
+            out_line!(
+                out,
+                "  media: the earlier import's files with the package's added, {} in all; referenced {referenced}, stored new {stored_new}, missing {missing}",
+                import
+                    .media_files
+                    .map_or_else(|| "not recorded".to_string(), |files| files.to_string())
+            );
+        }
         (Some(dir), Some(present), Some(referenced), Some(stored_new), Some(missing)) => {
             out_line!(
                 out,
