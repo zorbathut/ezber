@@ -6,7 +6,7 @@ use std::process::Command;
 use ezber_core::store::{StoreOpenMode, StorePaths};
 use ezber_core::test_support::{
     AnkiFixture, FIXTURE_DECK_DEFAULT, FIXTURE_DECK_TURKISH, FIXTURE_NOTETYPE_BASIC,
-    PackageFixture, Scene, card_turkish, note_basic, store_open_mode, tree_state,
+    PackageFixture, Scene, card_turkish, deck_parents_add, note_basic, store_open_mode, tree_state,
 };
 
 const CLI: &str = env!("CARGO_BIN_EXE_ezber-cli");
@@ -43,6 +43,7 @@ fn package_one_new() -> PackageFixture {
     fixture.cards = vec![card_turkish(CARD_NEW, 1_740_000_000_001, Some(9))];
     fixture.revlog.clear();
     fixture.graves.clear();
+    deck_parents_add(&mut fixture);
     PackageFixture::new(fixture)
 }
 
@@ -167,17 +168,7 @@ fn a_preview_into_a_new_directory_leaves_none_behind() {
     let scene = Scene::new();
     let package = scene.root.path().join("deck.apkg");
     // Merged into nothing, every deck is created, its parent too, which the package has as Anki exports it.
-    let mut fixture = package_one_new();
-    fixture
-        .collection
-        .decks
-        .push(ezber_core::anki_read::AnkiDeck {
-            id: 1_790_000_000_001,
-            name: "a languages".to_string(),
-            mtime_secs: 0,
-            usn: 0,
-            kind: ezber_core::anki_read::AnkiDeckKind::Normal,
-        });
+    let fixture = package_one_new();
     fixture.write(&package);
     let preview = cli(&[
         "deck-import",

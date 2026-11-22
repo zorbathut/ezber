@@ -1999,7 +1999,41 @@ pub fn turkish_export(collection: &AnkiFixture) -> AnkiFixture {
     let cards: Vec<i64> = export.cards.iter().map(|card| card.id).collect();
     export.revlog.retain(|row| cards.contains(&row.cid));
     export.graves.clear();
+    deck_parents_add(&mut export);
     export
+}
+
+/// Adds the parent decks a collection lacks (`A` for `A::B`), as Anki always has them, each with the next id above every deck's.
+pub fn deck_parents_add(fixture: &mut AnkiFixture) {
+    let mut names: Vec<String> = fixture.decks.iter().map(|deck| deck.name.clone()).collect();
+    let mut next = fixture.decks.iter().map(|deck| deck.id).max().unwrap_or(0) + 1;
+    let wanted: Vec<String> = fixture
+        .decks
+        .iter()
+        .flat_map(|deck| {
+            let components: Vec<&str> = deck.name.split('\u{1f}').collect();
+            (1..components.len())
+                .map(|end| components[..end].join("\u{1f}"))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    for parent in wanted {
+        if names
+            .iter()
+            .any(|name| unicase_compare(name, &parent).is_eq())
+        {
+            continue;
+        }
+        fixture.decks.push(AnkiDeck {
+            id: next,
+            name: parent.clone(),
+            mtime_secs: 1_700_000_000,
+            usn: 0,
+            kind: AnkiDeckKind::Normal,
+        });
+        names.push(parent);
+        next += 1;
+    }
 }
 
 /// One member of a package as written: its name and bytes, as they go into the zip (compressed already where the format compresses them).
