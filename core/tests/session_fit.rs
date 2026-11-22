@@ -2,6 +2,7 @@
 
 mod support;
 
+use ezber_core::store::AnkiImportReplace;
 use std::num::NonZeroUsize;
 
 use ezber_core::event::{
@@ -119,7 +120,9 @@ fn a_job_is_out_of_date_after_a_change_of_model_or_an_import_that_changed_the_hi
     // An import of the collection unchanged does not make it out of date; one with a new row does.
     let job = session.model_fit_job(&[1], ModelFitRequest::Asked).unwrap();
     let run = job.run_with(threads(), &defaults).unwrap();
-    session.anki_import(&scene.scene.collection).unwrap();
+    session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let before = job.run_with(threads(), &defaults).unwrap();
     fixture.revlog.push(support::revlog_kind(
         scene.clock.peek() - 1_000,
@@ -128,7 +131,9 @@ fn a_job_is_out_of_date_after_a_change_of_model_or_an_import_that_changed_the_hi
         1,
     ));
     fixture.write(&scene.scene.collection);
-    session.anki_import(&scene.scene.collection).unwrap();
+    session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     assert_eq!(
         session.model_fit_store(run).unwrap(),
         SessionFitStored::OutOfDate(SessionFitOutOfDate::HistoryImported)
@@ -153,7 +158,9 @@ fn an_identical_import_leaves_a_job_in_date() {
     let run = job
         .run_with(threads(), fitter(MODEL_DEFAULT_PARAMETERS.to_vec()))
         .unwrap();
-    session.anki_import(&scene.scene.collection).unwrap();
+    session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     written(session.model_fit_store(run).unwrap());
 }
 
@@ -294,7 +301,9 @@ fn the_refit_rule_counts_from_the_last_attempt_a_kept_one_included() {
         session.model_refit().unwrap().due,
         ModelRefitDue::TooLittle(ModelFitTooLittle::Targets { targets: 0 })
     ));
-    session.anki_import(&scene.scene.collection).unwrap();
+    session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
     let refit = session.model_refit().unwrap();
     assert_eq!(
@@ -379,7 +388,9 @@ fn an_import_that_changes_enough_rows_of_anki_s_history_makes_a_refit_due() {
         row.time += index as i64;
     }
     fixture.write(&scene.scene.collection);
-    session.anki_import(&scene.scene.collection).unwrap();
+    session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let refit = session.model_refit().unwrap();
     assert!(refit.rows_changed_since >= 3, "{refit:?}");
     assert_eq!(refit.due, ModelRefitDue::Imported, "{refit:?}");
@@ -402,7 +413,9 @@ fn a_fit_needs_as_many_targets_as_the_library() {
 fn the_defaults_in_use_are_no_model_for_the_refit_rule_and_a_frozen_file_is_one() {
     let scene = SessionScene::with_fixture(&AnkiFixture::trainable());
     let mut session = scene.session_bare();
-    session.anki_import(&scene.scene.collection).unwrap();
+    session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
     // The defaults: a first fit is due at once, whatever the setting, though they saw none of the reviews.
     let defaults = session.model_default().unwrap().event.event_id;
@@ -475,7 +488,9 @@ fn an_automatic_first_fit_records_its_choice_by_kind_and_one_asked_for_chooses_b
     ] {
         let scene = SessionScene::with_fixture(&AnkiFixture::trainable());
         let mut session = scene.session_bare();
-        session.anki_import(&scene.scene.collection).unwrap();
+        session
+            .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+            .unwrap();
         session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
         let job = session.model_fit_job(&[1, 2], request).unwrap();
         let stored = written(

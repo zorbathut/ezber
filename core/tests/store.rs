@@ -1,5 +1,6 @@
 mod support;
 
+use ezber_core::store::AnkiImportReplace;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -107,7 +108,9 @@ fn store_create_writes_format_version_and_device_id() {
 fn store_events_written_here_have_no_origin_and_the_event_format_version() {
     let scene = Scene::new();
     let mut store = store_open(&scene.data);
-    let imported = store.anki_import(&scene.collection).unwrap();
+    let imported = store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     assert_eq!(imported.event.origin_seq, None);
     assert_eq!(imported.event.format_version, EVENT_FORMAT_VERSION);
     assert_eq!(EVENT_FORMAT_VERSION, 1, "the event format has not changed");
@@ -229,7 +232,9 @@ fn store_backup_written_only_when_log_grew() {
         matches!(store.opened().backup, StoreBackup::NotNeeded),
         "an empty log needs no backup"
     );
-    store.anki_import(&scene.collection).unwrap();
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     drop(store);
     assert!(dir_names(&backups).is_empty());
 
@@ -258,7 +263,9 @@ fn store_backup_written_only_when_log_grew() {
     drop(store);
 
     let mut store = store_open_at(&scene.data, 1_800_000_300_000, 1);
-    store.anki_import(&scene.collection).unwrap();
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     // A long-lived process backs up without reopening.
     let second = store
         .backup_if_grown()
@@ -280,7 +287,9 @@ fn store_backup_written_only_when_log_grew() {
 fn store_read_only_open_writes_no_backup() {
     let scene = Scene::new();
     let mut store = store_open(&scene.data);
-    store.anki_import(&scene.collection).unwrap();
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     drop(store);
     let store = store_open_mode(&scene.data, StoreOpenMode::ReadOnly).unwrap();
     assert!(matches!(store.opened().backup, StoreBackup::Skipped));
@@ -293,7 +302,9 @@ fn store_read_only_open_writes_no_backup() {
 fn store_failed_backup_does_not_block_opening() {
     let scene = Scene::new();
     let mut store = store_open(&scene.data);
-    store.anki_import(&scene.collection).unwrap();
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     drop(store);
     // A file where the backups directory should be makes every backup fail.
     std::fs::write(StorePaths::new(&scene.data).backups, b"in the way").unwrap();
@@ -336,6 +347,7 @@ fn store_refused_import_into_a_new_directory_leaves_nothing_behind() {
     let result = Store::open_and_import(
         &scene.data,
         &missing,
+        AnkiImportReplace::IfNoDeckImport,
         Box::new(ClockFake::new()),
         Box::new(RandomFake::new(1)),
         support::client_test(),
@@ -353,6 +365,7 @@ fn store_refused_import_into_a_new_directory_leaves_nothing_behind() {
     let result = Store::open_and_import(
         &scene.data,
         &scene.collection,
+        AnkiImportReplace::IfNoDeckImport,
         Box::new(ClockFake::new()),
         Box::new(RandomFake::new(1)),
         support::client_test(),
@@ -374,6 +387,7 @@ fn store_refused_import_into_an_existing_store_keeps_it() {
     let (store, _) = Store::open_and_import(
         &scene.data,
         &scene.collection,
+        AnkiImportReplace::IfNoDeckImport,
         Box::new(ClockFake::new()),
         Box::new(RandomFake::new(1)),
         support::client_test(),
@@ -383,6 +397,7 @@ fn store_refused_import_into_an_existing_store_keeps_it() {
     let result = Store::open_and_import(
         &scene.data,
         &scene.collection.with_file_name("typo.anki2"),
+        AnkiImportReplace::IfNoDeckImport,
         Box::new(ClockFake::new()),
         Box::new(RandomFake::new(1)),
         support::client_test(),
@@ -413,7 +428,7 @@ fn store_unwritable_places_are_user_errors() {
     let log = StorePaths::new(&scene.data).log;
     std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o444)).unwrap();
     let mut store = store_open_mode(&scene.data, StoreOpenMode::Existing).unwrap();
-    let result = store.anki_import(&scene.collection);
+    let result = store.anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport);
     drop(store);
     std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert!(matches!(error_user(result), ErrorUser::Storage { .. }));
@@ -527,8 +542,12 @@ fn store_fixture_v1_write() {
     );
     let scene = Scene::new();
     let mut store = store_open(&scene.data);
-    store.anki_import(&scene.collection).unwrap();
-    store.anki_import(&scene.collection).unwrap();
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let mut exported = Vec::new();
     event_export_jsonl(&store.events().unwrap(), &mut exported).unwrap();
     drop(store);
@@ -654,7 +673,9 @@ fn log_schema(log: &Path) -> Vec<String> {
 fn store_sender() -> (Scene, Vec<(i64, ezber_core::store_event::EventWire)>) {
     let scene = Scene::new();
     let mut store = support::store_open_at(&scene.data, 1_800_000_000_000, 41);
-    store.anki_import(&scene.collection).unwrap();
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let unsent = store.events_unsent("m").unwrap();
     (scene, (1..).zip(unsent).collect())
 }
@@ -669,7 +690,9 @@ fn store_v1_used_without_merging_stays_v1() {
     let rows = event_rows_quoted(&log);
     let mut store = store_open_mode(&data, StoreOpenMode::Existing).expect("a v1 store opens");
     let scene = Scene::new();
-    let imported = store.anki_import(&scene.collection).unwrap();
+    let imported = store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     assert_eq!(imported.event.format_version, EVENT_FORMAT_VERSION);
     assert_eq!(imported.event.origin_seq, None);
     let events = store.events().unwrap();

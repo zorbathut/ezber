@@ -2,6 +2,7 @@
 
 mod support;
 
+use ezber_core::store::AnkiImportReplace;
 use std::collections::{BTreeMap, BTreeSet};
 
 use ezber_core::event::{EventBody, EventRevealButton};
@@ -82,7 +83,7 @@ fn run(seed: u64, stores: usize, steps: usize, fixture: &AnkiFixture) -> Reached
     )];
     devices[0]
         .session
-        .anki_import(&scene.scene.collection)
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
         .unwrap();
     devices[0]
         .session

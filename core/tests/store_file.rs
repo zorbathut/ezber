@@ -2,6 +2,7 @@
 
 mod support;
 
+use ezber_core::store::AnkiImportReplace;
 use std::collections::BTreeSet;
 
 use ezber_core::ErrorUser;
@@ -18,7 +19,9 @@ use support::{MEDIA_HOUSE, Scene, error_user, sha256_hex, store_open};
 /// A store that imported `Scene::with_media`, and one file of each kind it holds: its snapshot, its manifest and the blob of `house.jpg`.
 fn files_of_an_import(scene: &Scene) -> Vec<(FileKind, String, Vec<u8>)> {
     let mut store = store_open(&scene.data);
-    let imported = store.anki_import(&scene.collection).unwrap();
+    let imported = store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let paths = store.paths().clone();
     [
         (FileKind::Snapshot, imported.summary.snapshot_sha256.clone()),
@@ -181,7 +184,9 @@ fn files_held_lists_only_names_of_the_kind() {
 fn an_import_needs_its_snapshot_and_manifest_and_wants_only_the_media_its_cards_reference() {
     let scene = Scene::with_media();
     let mut store = store_open(&scene.data);
-    let imported = store.anki_import(&scene.collection).unwrap();
+    let imported = store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let required = BTreeSet::from([
         FileRef {
             kind: FileKind::Snapshot,
@@ -246,7 +251,9 @@ fn a_format_1_manifest_wants_every_file_it_lists() {
 fn an_import_made_before_media_was_imported_needs_only_its_snapshot_and_wants_no_media() {
     let scene = Scene::with_media();
     let mut store = store_open(&scene.data);
-    let imported = store.anki_import(&scene.collection).unwrap();
+    let imported = store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     drop(store);
     // An import as written before media was imported, later in the fold than the one with media.
     let mut payload: serde_json::Value = serde_json::from_str(&imported.event.payload).unwrap();

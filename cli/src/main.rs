@@ -52,7 +52,7 @@ use ezber_core::session::{
     SessionOutlook, SessionStatus, SessionWritten,
 };
 use ezber_core::settings::{Settings, SettingsChange};
-use ezber_core::store::{Store, StoreBackup, StoreOpenMode};
+use ezber_core::store::{AnkiImportReplace, Store, StoreBackup, StoreOpenMode};
 use ezber_core::store_event::{EventRecord, event_export_jsonl};
 use ezber_core::store_file::{FileKind, FileRef};
 use ezber_core::template::MediaBase;
@@ -524,6 +524,7 @@ fn import_run(data: &DataDir, collection: &Path) -> Result<(), Failure> {
     let (store, imported) = Store::open_and_import(
         data_dir_check(data)?,
         collection,
+        AnkiImportReplace::IfNoDeckImport,
         Box::new(ClockSystem),
         Box::new(RandomSystem),
         client(),

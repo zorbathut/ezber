@@ -6,6 +6,7 @@ use ezber_core::anki_index::{AnkiIndex, IndexRebuildReason};
 use ezber_core::anki_snapshot::snapshot_path;
 use ezber_core::efficiency::EfficiencyStored;
 use ezber_core::event::{EventBody, EventImport};
+use ezber_core::store::AnkiImportReplace;
 use ezber_core::store::{Store, StoreOpenMode, StorePaths};
 use ezber_core::store_event::event_export_jsonl;
 use ezber_core::store_file::{FileKind, file_path, file_write};
@@ -35,7 +36,12 @@ fn scene_with_history() -> (Scene, Store, Vec<EventImport>) {
     let mut fixture = AnkiFixture::standard();
     let scene = Scene::with_fixture(&fixture);
     let mut store = store_open(&scene.data);
-    let mut summaries = vec![store.anki_import(&scene.collection).unwrap().summary];
+    let mut summaries = vec![
+        store
+            .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+            .unwrap()
+            .summary,
+    ];
 
     fixture.revlog_mut(ROW_CHANGED).ivl = 9;
     fixture.revlog_mut(ROW_USN_ONLY).usn = 99;
@@ -49,13 +55,28 @@ fn scene_with_history() -> (Scene, Store, Vec<EventImport>) {
         .revlog
         .push(revlog_row(ROW_NEW, 1_710_000_000_001, 2));
     fixture.write(&scene.collection);
-    summaries.push(store.anki_import(&scene.collection).unwrap().summary);
+    summaries.push(
+        store
+            .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+            .unwrap()
+            .summary,
+    );
 
     fixture.revlog.push(vanished_row);
     fixture.write(&scene.collection);
-    summaries.push(store.anki_import(&scene.collection).unwrap().summary);
+    summaries.push(
+        store
+            .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+            .unwrap()
+            .summary,
+    );
 
-    summaries.push(store.anki_import(&scene.collection).unwrap().summary);
+    summaries.push(
+        store
+            .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+            .unwrap()
+            .summary,
+    );
     (scene, store, summaries)
 }
 
@@ -86,10 +107,14 @@ fn index_reports_vanished_rows_with_where_they_were_last_seen() {
     let mut fixture = AnkiFixture::standard();
     let scene = Scene::with_fixture(&fixture);
     let mut store = store_open(&scene.data);
-    let first = store.anki_import(&scene.collection).unwrap();
+    let first = store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     fixture.revlog.retain(|row| row.id != ROW_VANISHING);
     fixture.write(&scene.collection);
-    store.anki_import(&scene.collection).unwrap();
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
 
     let vanished = store.index().unwrap().revlog_vanished().unwrap();
     assert_eq!(vanished.len(), 1);
@@ -151,7 +176,9 @@ fn index_current_revlog_is_the_latest_version_of_each_row() {
 fn index_filtered_deck_card_reports_its_home_deck() {
     let scene = Scene::new();
     let mut store = store_open(&scene.data);
-    store.anki_import(&scene.collection).unwrap();
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let cards = store.index().unwrap().cards().unwrap();
     let card = cards
         .iter()
@@ -206,13 +233,19 @@ fn index_deleted_and_rebuilt_gives_identical_answers() {
     let mut fixture = AnkiFixture::standard();
     let scene = Scene::with_fixture(&fixture);
     let mut store = store_open(&scene.data);
-    store.anki_import(&scene.collection).unwrap();
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     fixture.revlog_mut(ROW_CHANGED).factor = 1300;
     fixture.revlog.retain(|row| row.id != ROW_VANISHING);
     fixture.notes[0].fields[1] = "a book".to_string();
     fixture.write(&scene.collection);
-    store.anki_import(&scene.collection).unwrap();
-    store.anki_import(&scene.collection).unwrap();
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let before = answers(store.index().unwrap());
     assert_eq!(before.revlog_vanished.len(), 1);
     assert_eq!(before.imports.len(), 3);
@@ -250,7 +283,9 @@ fn index_deleted_and_rebuilt_gives_identical_answers() {
 fn index_rebuild_reports_an_import_whose_recorded_counts_disagree() {
     let scene = Scene::new();
     let mut store = store_open(&scene.data);
-    let first = store.anki_import(&scene.collection).unwrap();
+    let first = store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     drop(store);
     // A second import of the same snapshot (after the first in the fold, by its time) whose writer recorded counts the snapshots do not bear out.
     let mut wrong: serde_json::Value = serde_json::from_str(&first.event.payload).unwrap();
@@ -292,7 +327,9 @@ fn index_rebuild_reports_an_import_whose_recorded_counts_disagree() {
 fn index_missing_snapshot_fails_the_index_but_not_the_log() {
     let scene = Scene::new();
     let mut store = store_open(&scene.data);
-    let imported = store.anki_import(&scene.collection).unwrap();
+    let imported = store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     drop(store);
     let paths = StorePaths::new(&scene.data);
     std::fs::remove_file(snapshot_path(&paths, &imported.summary.snapshot_sha256)).unwrap();
@@ -323,11 +360,11 @@ fn index_missing_snapshot_fails_the_index_but_not_the_log() {
     fixture.write(&changed);
     let mut store = store_open(&scene.data);
     assert!(matches!(
-        error_user(store.anki_import(&changed)),
+        error_user(store.anki_import(&changed, AnkiImportReplace::IfNoDeckImport)),
         ErrorUser::StoreFileMissing { .. }
     ));
     store
-        .anki_import(&scene.collection)
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
         .expect("importing the same collection again restores its snapshot");
     assert_eq!(store.index().unwrap().imports().unwrap().len(), 2);
 }
@@ -337,7 +374,9 @@ fn index_missing_snapshot_fails_the_index_but_not_the_log() {
 fn index_works_again_once_a_missing_file_is_put_back() {
     let scene = Scene::with_media();
     let mut store = store_open(&scene.data);
-    let imported = store.anki_import(&scene.collection).unwrap();
+    let imported = store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     drop(store);
     let paths = StorePaths::new(&scene.data);
     let kept = scene.root.path().join("kept");
@@ -369,7 +408,9 @@ fn index_works_again_once_a_missing_file_is_put_back() {
 fn index_version_mismatch_forces_rebuild() {
     let scene = Scene::new();
     let mut store = store_open(&scene.data);
-    store.anki_import(&scene.collection).unwrap();
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let before = answers(store.index().unwrap());
     drop(store);
     {
@@ -399,7 +440,9 @@ fn index_version_mismatch_forces_rebuild() {
 fn index_lacking_a_table_of_its_version_is_rebuilt() {
     let scene = Scene::new();
     let mut store = store_open(&scene.data);
-    store.anki_import(&scene.collection).unwrap();
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let before = answers(store.index().unwrap());
     drop(store);
     let index_path = StorePaths::new(&scene.data).index;
@@ -445,7 +488,9 @@ fn index_lacking_a_table_of_its_version_is_rebuilt() {
 fn index_fresh_index_is_reused() {
     let scene = Scene::new();
     let mut store = store_open(&scene.data);
-    store.anki_import(&scene.collection).unwrap();
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     drop(store);
     let mut store = store_open(&scene.data);
     store.index().unwrap();
@@ -464,7 +509,9 @@ fn efficiency_planted() -> EfficiencyStored {
 fn index_missing_the_latest_imports_applies_them() {
     let scene = Scene::new();
     let mut store = store_open(&scene.data);
-    store.anki_import(&scene.collection).unwrap();
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     store
         .index()
         .unwrap()
@@ -477,8 +524,12 @@ fn index_missing_the_latest_imports_applies_them() {
     // Another random seed, so that the event ids drawn differ from the first opening's; a clock a day on.
     let mut store =
         support::store_open_at(&scene.data, support::FAKE_CLOCK_START_MS + 86_400_000, 2);
-    store.anki_import(&scene.collection).unwrap();
-    store.anki_import(&scene.collection).unwrap();
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let before = answers(store.index().unwrap());
     let imports = store.index().unwrap().imports().unwrap();
     drop(store);
@@ -502,8 +553,12 @@ fn index_missing_the_latest_imports_applies_them() {
 fn index_whose_imports_are_not_a_start_of_the_log_s_is_rebuilt_keeping_its_efficiency_table() {
     let scene = Scene::new();
     let mut store = store_open(&scene.data);
-    let first = store.anki_import(&scene.collection).unwrap();
-    let second = store.anki_import(&scene.collection).unwrap();
+    let first = store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
+    let second = store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     store
         .index()
         .unwrap()

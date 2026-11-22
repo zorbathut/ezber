@@ -2,6 +2,7 @@
 
 mod support;
 
+use ezber_core::store::AnkiImportReplace;
 use std::collections::BTreeSet;
 
 use ezber_core::event::EventRevealButton;
@@ -35,7 +36,9 @@ fn world() -> World {
     let scene = SessionScene::with_fixture(&AnkiFixture::review_deck().media_referenced());
     scene.scene.media_files_put();
     let mut a = SyncDevice::open(&scene.scene.data, SESSION_START_MS, 7);
-    a.session.anki_import(&scene.scene.collection).unwrap();
+    a.session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     a.session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
     a.session.model_load_frozen(&scene.frozen).unwrap();
     review(&mut a.session, Grade::Good);
@@ -515,7 +518,10 @@ fn an_import_whose_files_exist_nowhere_stops_receiving_at_it_and_says_so() {
     let mut fixture = AnkiFixture::review_deck().media_referenced();
     fixture.cards[0].queue = -1;
     fixture.write(&scene.scene.collection);
-    let imported = a.session.anki_import(&scene.scene.collection).unwrap();
+    let imported = a
+        .session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let snapshot = imported.summary.snapshot_sha256.clone();
     std::fs::remove_file(ezber_core::store_file::file_path(
         a.session.store().paths(),
@@ -805,7 +811,9 @@ fn a_server_clock_far_from_the_device_s_is_warned_of() {
 fn a_store_joining_page_by_page_has_no_refit_due_for_what_the_last_fit_saw() {
     let scene = SessionScene::with_fixture(&AnkiFixture::trainable());
     let mut a = SyncDevice::open(&scene.scene.data, SESSION_START_MS, 7);
-    a.session.anki_import(&scene.scene.collection).unwrap();
+    a.session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     a.session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
     a.session
         .settings_set(&SettingsChange {

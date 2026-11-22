@@ -2,6 +2,7 @@
 
 mod support;
 
+use ezber_core::store::AnkiImportReplace;
 use std::collections::BTreeMap;
 
 use ezber_core::ErrorUser;
@@ -28,7 +29,9 @@ fn eligibility(session: &mut Session) -> BTreeMap<i64, CardEligibility> {
 
 fn imported(scene: &SessionScene) -> Session {
     let mut session = scene.session_bare();
-    session.anki_import(&scene.scene.collection).unwrap();
+    session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     session
 }
 
@@ -101,7 +104,9 @@ fn anki_suspension_after_the_handover_is_ignored() {
         };
     }
     fixture.write(&scene.scene.collection);
-    session.anki_import(&scene.scene.collection).unwrap();
+    session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let states = eligibility(&mut session);
     assert_eq!(states[&REVIEW_CARD_LEARNED], CardEligibility::Eligible);
     assert_eq!(states[&REVIEW_CARD_NEW_EARLY], CardEligibility::Eligible);
@@ -133,7 +138,9 @@ fn a_card_joining_after_the_handover_counts_as_suspended_only_if_it_was_when_fir
     suspended.queue = -1;
     fixture.cards.push(suspended);
     fixture.write(&scene.scene.collection);
-    session.anki_import(&scene.scene.collection).unwrap();
+    session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let states = eligibility(&mut session);
     assert_eq!(states[&joined], CardEligibility::Eligible);
     assert_eq!(
@@ -149,7 +156,9 @@ fn a_card_joining_after_the_handover_counts_as_suspended_only_if_it_was_when_fir
         }
     }
     fixture.write(&scene.scene.collection);
-    session.anki_import(&scene.scene.collection).unwrap();
+    session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let states = eligibility(&mut session);
     assert_eq!(states[&joined], CardEligibility::Eligible);
     assert_eq!(
@@ -213,7 +222,9 @@ fn handover_refusals() {
         error_user(session.deck_handover(FIXTURE_DECK_TURKISH)),
         ErrorUser::ImportNone
     ));
-    session.anki_import(&scene.scene.collection).unwrap();
+    session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     assert!(matches!(
         error_user(session.deck_handover(42)),
         ErrorUser::DeckUnknown { deck_id: 42 }
@@ -238,7 +249,9 @@ fn handing_a_deck_over_again_refreshes_which_cards_anki_has_suspended() {
         }
     }
     fixture.write(&scene.scene.collection);
-    session.anki_import(&scene.scene.collection).unwrap();
+    session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     assert_eq!(
         eligibility(&mut session)[&REVIEW_CARD_SUSPENDED],
         CardEligibility::SuspendedAtHandover,
@@ -261,7 +274,9 @@ fn handing_a_deck_over_again_refreshes_which_cards_anki_has_suspended() {
         .revlog
         .push(revlog_kind(first_ms + 1, REVIEW_CARD_LEARNED, 3, 1));
     fixture.write(&scene.scene.collection);
-    session.anki_import(&scene.scene.collection).unwrap();
+    session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let conflicts = session.status().unwrap().conflicts;
     assert_eq!(conflicts.len(), 1);
     assert_eq!(conflicts[0].since_ms, first_ms);
@@ -289,7 +304,9 @@ fn cards_that_leave_a_handed_over_deck_and_decks_that_vanish_are_reported() {
         kind: AnkiDeckKind::Normal,
     });
     fixture.write(&scene.scene.collection);
-    let imported = session.anki_import(&scene.scene.collection).unwrap();
+    let imported = session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     assert_eq!(imported.summary.handover_cards_left, Some(3));
     assert_eq!(imported.summary.handover_decks_missing, Some(1));
     let status = session.status().unwrap();
@@ -340,14 +357,18 @@ fn a_card_joining_later_comes_under_ezber_at_the_import_that_shows_it_in_the_dec
         .push(revlog_kind(1_850_000_000_000, joined, 3, 0));
     fixture.write(&scene.scene.collection);
     scene.clock.set(1_860_000_000_000);
-    let imported = session.anki_import(&scene.scene.collection).unwrap();
+    let imported = session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     assert_eq!(imported.summary.conflicts_kept, Some(0));
     fixture
         .revlog
         .push(revlog_kind(1_870_000_000_000, joined, 3, 1));
     fixture.write(&scene.scene.collection);
     scene.clock.set(1_880_000_000_000);
-    let imported = session.anki_import(&scene.scene.collection).unwrap();
+    let imported = session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     assert_eq!(imported.summary.conflicts_kept, Some(1));
     let conflicts = session.status().unwrap().conflicts;
     assert_eq!(conflicts.len(), 1);
@@ -408,7 +429,9 @@ fn conflicts_after_the_handover_keep_graded_rows_and_drop_anki_scheduling() {
     let handover_ms = session.store().ledger().unwrap().handovers[&FIXTURE_DECK_TURKISH][0].time_ms;
     assert!(handover_ms < AFTER_MS);
     fixture_conflicting().write(&scene.scene.collection);
-    let imported = session.anki_import(&scene.scene.collection).unwrap();
+    let imported = session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     assert_eq!(imported.summary.conflicts_kept, Some(1));
     // The reset, the rescheduling, and the cram review, which the history rule leaves out anyway.
     assert_eq!(imported.summary.conflicts_dropped, Some(3));
@@ -447,7 +470,9 @@ fn rows_before_the_handover_are_no_conflicts() {
     let mut session = scene.session_bare();
     // Imported and handed over at about 1.8e12, but with the clock past every row.
     scene.clock.set(AFTER_MS + 10);
-    let imported = session.anki_import(&scene.scene.collection).unwrap();
+    let imported = session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     assert_eq!(
         (
             imported.summary.conflicts_kept,
@@ -477,7 +502,9 @@ fn vanished_rows_are_left_out_of_the_history() {
         .revlog
         .retain(|row| row.id != REVIEW_LEARNED_SECOND_MS);
     fixture.write(&scene.scene.collection);
-    session.anki_import(&scene.scene.collection).unwrap();
+    session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     assert_eq!(
         times(&learned_inputs(&mut session)),
         vec![vec![REVIEW_LEARNED_FIRST_MS]]

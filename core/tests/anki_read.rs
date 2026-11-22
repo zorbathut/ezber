@@ -3,6 +3,7 @@ mod support;
 use ezber_core::ErrorUser;
 use ezber_core::anki_read::{AnkiCollection, AnkiContent, AnkiDeckKind, AnkiNotetypeKind};
 use ezber_core::anki_snapshot::snapshot_open;
+use ezber_core::store::AnkiImportReplace;
 use ezber_core::store::StorePaths;
 use support::{
     AnkiFixture, FIXTURE_DECK_FILTERED, FIXTURE_NOTETYPE_CLOZE, Scene, dir_state, error_user,
@@ -13,7 +14,7 @@ fn content_of_import(fixture: &AnkiFixture) -> AnkiContent {
     let scene = Scene::with_fixture(fixture);
     let mut store = store_open(&scene.data);
     let sha = store
-        .anki_import(&scene.collection)
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
         .unwrap()
         .summary
         .snapshot_sha256;
@@ -108,7 +109,7 @@ fn anki_read_refuses_unknown_notetype_kind() {
     let scene = Scene::new();
     let mut store = store_open(&scene.data);
     let sha = store
-        .anki_import(&scene.collection)
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
         .unwrap()
         .summary
         .snapshot_sha256;

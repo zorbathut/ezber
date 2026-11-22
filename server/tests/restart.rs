@@ -1,5 +1,6 @@
 //! The server binary stopped and started again, and restored from a copy of its data: devices syncing through it over HTTP lose nothing, at the cost of one whole exchange after each start.
 
+use ezber_core::store::AnkiImportReplace;
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -129,7 +130,9 @@ fn setup() -> (
 ) {
     let scene = SessionScene::with_fixture(&AnkiFixture::review_deck_wide(20));
     let mut a = SyncDevice::open(&scene.scene.data, SESSION_START_MS, 7);
-    a.session.anki_import(&scene.scene.collection).unwrap();
+    a.session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     a.session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
     a.session.model_load_frozen(&scene.frozen).unwrap();
     let data = scene.scene.root.path().join("server");

@@ -4,6 +4,7 @@
 
 #![allow(dead_code)]
 
+use ezber_core::store::AnkiImportReplace;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -1102,7 +1103,9 @@ impl SessionScene {
     /// A session after importing the collection, handing over the Turkish deck and loading the frozen file.
     pub fn session(&self) -> ezber_core::session::Session {
         let mut session = self.session_bare();
-        session.anki_import(&self.scene.collection).expect("import");
+        session
+            .anki_import(&self.scene.collection, AnkiImportReplace::IfNoDeckImport)
+            .expect("import");
         session
             .deck_handover(FIXTURE_DECK_TURKISH)
             .expect("handover");

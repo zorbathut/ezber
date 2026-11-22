@@ -2,6 +2,7 @@
 
 mod support;
 
+use ezber_core::store::AnkiImportReplace;
 use std::num::NonZeroUsize;
 use std::path::Path;
 
@@ -554,7 +555,9 @@ fn a_fit_with_too_many_seeds_is_refused_before_fitting() {
 fn a_fit_with_no_model_in_use_is_adopted_without_comparison() {
     let scene = SessionScene::with_fixture(&AnkiFixture::trainable());
     let mut session = scene.session_bare();
-    session.anki_import(&scene.scene.collection).unwrap();
+    session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
     let fitted = session.model_fit(&[1], threads()).unwrap();
     assert!(fitted.adopted);
@@ -619,7 +622,9 @@ fn a_fit_that_falls_back_to_the_defaults_is_refused_and_writes_nothing() {
 fn the_defaults_are_adopted_only_on_purpose() {
     let scene = SessionScene::new();
     let mut session = scene.session_bare();
-    session.anki_import(&scene.scene.collection).unwrap();
+    session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let event = session.model_default().unwrap().event;
     let fit = model_fit_of(&event);
     assert_eq!(fit.source, EventModelSource::Default);
@@ -636,7 +641,9 @@ fn the_defaults_are_adopted_only_on_purpose() {
 fn reviews_after_the_cutoff_are_counted() {
     let scene = SessionScene::new();
     let mut session = scene.session_bare();
-    session.anki_import(&scene.scene.collection).unwrap();
+    session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
     // The test frozen file's cutoff is before every fixture row with a grade.
     frozen_write(&scene.frozen, &MODEL_DEFAULT_PARAMETERS);
@@ -650,7 +657,9 @@ fn reviews_after_the_cutoff_are_counted() {
 fn fitting_nothing_is_a_user_error() {
     let scene = SessionScene::with_fixture(&AnkiFixture::standard());
     let mut session = scene.session_bare();
-    session.anki_import(&scene.scene.collection).unwrap();
+    session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     assert!(matches!(
         error_user(session.model_fit(&[1], threads())),
         ErrorUser::FitNothing

@@ -13,6 +13,7 @@ use ezber_core::model_source::ModelInUse;
 use ezber_core::scheduler::SchedulerAsk;
 use ezber_core::session::{Session, SessionNext, SessionPhase, SessionPresented};
 use ezber_core::settings::{SETTINGS_RECALL_THRESHOLD_DEFAULT, SETTINGS_RESHOW_GAP_MS_DEFAULT};
+use ezber_core::store::AnkiImportReplace;
 use ezber_core::store_event::EventRecord;
 use ezber_core::{Error, ErrorUser};
 use support::{
@@ -78,7 +79,9 @@ fn session_without_an_import_or_a_model_refuses_clearly() {
         error_user(session.review_next()),
         ErrorUser::ImportNone
     ));
-    session.anki_import(&scene.scene.collection).unwrap();
+    session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
     for result in [
         session.review_next().map(|_| ()),
@@ -985,7 +988,9 @@ fn changes_while_a_card_is_up_leave_the_card_finishable() {
         .settings_set(&support::settings_scheduler(Some(0.5), Some(1_000)))
         .unwrap();
     session.deck_handover(FIXTURE_DECK_DEFAULT).unwrap();
-    session.anki_import(&scene.scene.collection).unwrap();
+    session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     session.model_load_frozen(&scene.frozen).unwrap();
     assert_eq!(session.phase(), SessionPhase::Shown);
     session
@@ -1100,7 +1105,9 @@ fn session_errors_have_stable_codes_and_serialise() {
         ("user", "import-none")
     );
     assert!(!report.message.is_empty());
-    session.anki_import(&scene.scene.collection).unwrap();
+    session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let report = session.review_shown(1).unwrap_err().report();
     assert_eq!(
         (report.kind.as_str(), report.code.as_str()),
@@ -1133,7 +1140,9 @@ fn the_media_resolver_is_shared_across_threads_and_follows_imports() {
     assert_eq!(resolver.resolve_version(&media), Some(path.clone()));
     assert_eq!(resolver.resolve("gone.png"), None);
     scene.scene.media_put("house.jpg", b"two");
-    session.anki_import(&scene.scene.collection).unwrap();
+    session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let after = session.media_resolver().unwrap();
     assert_eq!(
         std::fs::read(after.resolve("house.jpg").unwrap()).unwrap(),
@@ -1199,7 +1208,9 @@ fn an_import_prepared_on_another_thread_commits_while_reviews_go_on() {
             .review_grade(Grade::Good, false, 3, 4, vec![])
             .unwrap();
         let prepared = preparing.join().unwrap().unwrap();
-        session.anki_import_commit(prepared).unwrap();
+        session
+            .anki_import_commit(prepared, AnkiImportReplace::IfNoDeckImport)
+            .unwrap();
     });
     assert_eq!(session.store().ledger().unwrap().imports.len(), 2);
     assert_schedulable(&mut session);

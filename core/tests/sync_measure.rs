@@ -2,6 +2,7 @@
 
 mod support;
 
+use ezber_core::store::AnkiImportReplace;
 use std::time::Instant;
 
 use ezber_core::event::EventRevealButton;
@@ -46,7 +47,9 @@ fn answers_ms(session: &mut Session) -> f64 {
 fn sync_measure_a_merged_log_of_100k_events() {
     let scene = SessionScene::with_fixture(&AnkiFixture::review_deck_wide(CARDS));
     let mut a = SyncDevice::open(&scene.scene.data, SESSION_START_MS, 7);
-    a.session.anki_import(&scene.scene.collection).unwrap();
+    a.session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     a.session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
     a.session.model_load_frozen(&scene.frozen).unwrap();
     answer(&mut a.session);

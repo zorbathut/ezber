@@ -9,8 +9,7 @@ use ezber_core::anki_render::anki_card_render;
 use ezber_core::template::{
     CardPart, CardRendered, CardSide, CardSource, Feature, Field, MediaBase, MediaUrl,
     MediaVersions, NotetypeKind, TEMPLATE_NESTING_MAX, TemplateProblem, Unsupported,
-    UnsupportedReason, card_answer_key,
-    card_render, html_attribute_allowed, html_element_allowed,
+    UnsupportedReason, card_answer_key, card_render, html_attribute_allowed, html_element_allowed,
 };
 use html5gum::{DefaultEmitter, Token, Tokenizer};
 

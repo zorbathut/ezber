@@ -198,6 +198,15 @@ pub struct StoreOpened {
     pub tmp_swept: u64,
 }
 
+/// What an import of an Anki collection may do to cards a deck import brought, which a collection import replaces whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnkiImportReplace {
+    /// Refused while the import in force is a deck import.
+    IfNoDeckImport,
+    /// Imported whatever the import in force is.
+    Everything,
+}
+
 /// The outcome of an import.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnkiImported {
@@ -674,12 +683,13 @@ impl Store {
     pub fn open_and_import(
         dir: &Path,
         source: &Path,
+        replace: AnkiImportReplace,
         clock: Box<dyn Clock>,
         random: Box<dyn Random>,
         client: EventClient,
     ) -> Result<(Store, AnkiImported), Error> {
         let mut store = Store::open(dir, StoreOpenMode::CreateIfMissing, clock, random, client)?;
-        match store.anki_import(source) {
+        match store.anki_import(source, replace) {
             Ok(imported) => Ok((store, imported)),
             Err(error) if store.opened.created => match store.discard_new() {
                 Ok(()) => Err(error),
@@ -1092,19 +1102,26 @@ impl Store {
     }
 
     /// Imports the Anki collection at `source`: `anki_import_prepare` then `anki_import_commit`.
-    pub fn anki_import(&mut self, source: &Path) -> Result<AnkiImported, Error> {
+    pub fn anki_import(
+        &mut self,
+        source: &Path,
+        replace: AnkiImportReplace,
+    ) -> Result<AnkiImported, Error> {
         self.writable()?;
         let paths = self.paths.clone();
         let prepared = anki_import_prepare(&paths, source)?;
-        self.anki_import_commit(prepared)
+        self.anki_import_commit(prepared, replace)
     }
 
     /// Records a prepared import: applies it to the index and appends its `import` event inside the index transaction. Short; the slow part is the preparation.
     pub fn anki_import_commit(
         &mut self,
         prepared: AnkiImportPrepared,
+        replace: AnkiImportReplace,
     ) -> Result<AnkiImported, Error> {
         self.writable()?;
+        // Nothing yet brings a deck import, so there is nothing to refuse.
+        let _ = replace;
         let ledger = self.ledger()?;
         let AnkiImportPrepared {
             source_path,

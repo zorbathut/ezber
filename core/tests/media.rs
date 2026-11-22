@@ -2,6 +2,7 @@
 
 mod support;
 
+use ezber_core::store::AnkiImportReplace;
 use std::path::{Path, PathBuf};
 
 use ezber_core::ErrorUser;
@@ -29,7 +30,9 @@ fn media_import_stores_every_file_and_records_the_referenced_and_missing() {
     let scene = Scene::with_media();
     let source_before = dir_state(&scene.media_dir());
     let mut store = store_open(&scene.data);
-    let imported = store.anki_import(&scene.collection).unwrap();
+    let imported = store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let summary = &imported.summary;
     assert_eq!(summary.media_files, Some(4));
     assert_eq!(summary.media_skipped, Some(0));
@@ -92,10 +95,14 @@ fn media_import_stores_every_file_and_records_the_referenced_and_missing() {
 fn media_unchanged_is_stored_once_across_imports() {
     let scene = Scene::with_media();
     let mut store = store_open(&scene.data);
-    let first = store.anki_import(&scene.collection).unwrap();
+    let first = store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let paths = StorePaths::new(&scene.data);
     let blobs = dir_state(&paths.media);
-    let second = store.anki_import(&scene.collection).unwrap();
+    let second = store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     assert_eq!(second.summary.media_stored_new, Some(0));
     assert_eq!(second.media.manifest_sha256, first.media.manifest_sha256);
     assert_eq!(
@@ -110,9 +117,13 @@ fn media_unchanged_is_stored_once_across_imports() {
 fn media_changed_file_under_the_same_name_is_a_new_blob_and_manifest() {
     let scene = Scene::with_media();
     let mut store = store_open(&scene.data);
-    let first = store.anki_import(&scene.collection).unwrap();
+    let first = store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     scene.media_put("house.jpg", b"a different house");
-    let second = store.anki_import(&scene.collection).unwrap();
+    let second = store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     assert_eq!(second.summary.media_stored_new, Some(1));
     assert_ne!(second.media.manifest_sha256, first.media.manifest_sha256);
     let paths = StorePaths::new(&scene.data);
@@ -129,12 +140,16 @@ fn media_changed_file_under_the_same_name_is_a_new_blob_and_manifest() {
 fn media_blob_of_the_wrong_size_is_replaced() {
     let scene = Scene::with_media();
     let mut store = store_open(&scene.data);
-    store.anki_import(&scene.collection).unwrap();
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let blob = StorePaths::new(&scene.data)
         .media
         .join(sha256_hex(MEDIA_HOUSE));
     std::fs::write(&blob, b"truncat").unwrap();
-    let again = store.anki_import(&scene.collection).unwrap();
+    let again = store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     assert_eq!(again.summary.media_stored_new, Some(1));
     assert_eq!(std::fs::read(&blob).unwrap(), MEDIA_HOUSE);
 }
@@ -144,7 +159,9 @@ fn media_folder_absent_makes_every_name_missing_without_failing() {
     let scene = Scene::with_fixture(&AnkiFixture::media());
     assert!(!scene.media_dir().exists());
     let mut store = store_open(&scene.data);
-    let imported = store.anki_import(&scene.collection).unwrap();
+    let imported = store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     assert_eq!(imported.summary.media_dir_present, Some(false));
     assert_eq!(imported.summary.media_referenced, Some(4));
     assert_eq!(imported.summary.media_missing, Some(4));
@@ -164,7 +181,7 @@ fn media_folder_that_is_a_file_is_refused() {
     std::fs::write(scene.media_dir(), b"not a folder").unwrap();
     let mut store = store_open(&scene.data);
     assert!(matches!(
-        error_user(store.anki_import(&scene.collection)),
+        error_user(store.anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)),
         ErrorUser::MediaDirNotDirectory { .. }
     ));
 }
@@ -173,7 +190,9 @@ fn media_folder_that_is_a_file_is_refused() {
 fn media_lookup_by_name() {
     let scene = Scene::with_media();
     let mut store = store_open(&scene.data);
-    store.anki_import(&scene.collection).unwrap();
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let path = store
         .media_path("house.jpg")
         .unwrap()
@@ -200,7 +219,9 @@ fn media_symbolic_links_and_other_entries_are_skipped_reported_and_never_followe
     std::fs::create_dir(scene.media_dir().join("a folder")).unwrap();
     std::fs::write(scene.media_dir().join("a folder/inside.jpg"), b"x").unwrap();
     let mut store = store_open(&scene.data);
-    let imported = store.anki_import(&scene.collection).unwrap();
+    let imported = store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     assert_eq!(imported.summary.media_files, Some(4));
     assert_eq!(imported.summary.media_skipped, Some(3));
     assert_eq!(
@@ -236,7 +257,9 @@ fn media_folder_that_is_a_symbolic_link_is_not_followed() {
     std::fs::rename(scene.media_dir(), &real).unwrap();
     std::os::unix::fs::symlink(&real, scene.media_dir()).unwrap();
     let mut store = store_open(&scene.data);
-    let imported = store.anki_import(&scene.collection).unwrap();
+    let imported = store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     assert_eq!(imported.summary.media_dir_present, Some(false));
     assert_eq!(imported.summary.media_files, Some(0));
     assert_eq!(imported.summary.media_missing, Some(4));
@@ -256,7 +279,9 @@ fn manifest_sha256(store: &mut ezber_core::store::Store) -> String {
 fn media_manifest_round_trips_and_is_checked_against_its_name() {
     let scene = Scene::with_media();
     let mut store = store_open(&scene.data);
-    let imported = store.anki_import(&scene.collection).unwrap();
+    let imported = store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let paths = StorePaths::new(&scene.data);
     let sha256 = manifest_sha256(&mut store);
     assert_eq!(
@@ -327,7 +352,9 @@ fn derived(
 fn media_and_unsupported_lists_are_rebuilt_from_snapshot_and_manifest() {
     let scene = Scene::with_media();
     let mut store = store_open(&scene.data);
-    store.anki_import(&scene.collection).unwrap();
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let before = derived(&mut store);
     assert_eq!(before.0.len(), 1);
     assert_eq!(before.0[0].0, FIXTURE_CARD_FILTERED);

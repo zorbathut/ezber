@@ -20,6 +20,7 @@
 
 mod support;
 
+use ezber_core::store::AnkiImportReplace;
 use std::path::{Path, PathBuf};
 
 use ezber_core::event::{EventBody, EventModelSource, EventRevealButton};
@@ -310,7 +311,9 @@ fn store_fixture_v1_session2_write() {
         .scene
         .media_put("unreferenced.jpg", b"kept all the same");
     let mut session = scene.session_bare();
-    session.anki_import(&scene.scene.collection).unwrap();
+    session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let handover_ms = session
         .deck_handover(FIXTURE_DECK_TURKISH)
         .unwrap()
@@ -379,7 +382,9 @@ fn store_fixture_v1_session2_write() {
     });
     fixture.write(&scene.scene.collection);
     scene.clock.advance(100_000);
-    session.anki_import(&scene.scene.collection).unwrap();
+    session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let store = session.into_store();
     let mut exported = Vec::new();
     event_export_jsonl(&store.events().unwrap(), &mut exported).unwrap();
@@ -480,7 +485,9 @@ fn store_fixture_v1_session3_write() {
     );
     let scene = SessionScene::with_fixture(&support::AnkiFixture::trainable());
     let mut session = scene.session_bare();
-    session.anki_import(&scene.scene.collection).unwrap();
+    session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
     session.model_default().unwrap();
     let seeds = ezber_core::model::model_fit_seeds(40).unwrap();
@@ -684,7 +691,9 @@ fn store_fixture_v1_session4_write() {
     );
     let scene = SessionScene::with_fixture(&support::AnkiFixture::trainable());
     let mut session = scene.session_bare();
-    session.anki_import(&scene.scene.collection).unwrap();
+    session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
     session
         .settings_set(&SettingsChange {
@@ -2400,7 +2409,9 @@ fn store_fixture_v1_session12_write() {
     );
     let scene = SessionScene::with_fixture(&support::AnkiFixture::trainable());
     let mut session = scene.session_bare();
-    session.anki_import(&scene.scene.collection).unwrap();
+    session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
     let threads = std::num::NonZeroUsize::new(2).unwrap();
     let seeds = [1, 2];
@@ -2883,7 +2894,9 @@ fn store_fixture_v1_session14_write() {
                 }
             }
             fixture.write(&scene.scene.collection);
-            session.anki_import(&scene.scene.collection).unwrap();
+            session
+                .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+                .unwrap();
         }
         answer(&mut session);
         scene.clock.advance(5_000);

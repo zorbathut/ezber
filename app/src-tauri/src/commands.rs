@@ -1,5 +1,6 @@
 //! The commands, as plain functions of the app state: each locks the session, calls the core and maps its outcome to the DTOs. The Tauri wrappers in `ipc` only add the runtime around these, so everything here is testable without one.
 
+use ezber_core::store::AnkiImportReplace;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -966,7 +967,9 @@ pub fn import_run(state: &AppState, request: ImportRunRequest) -> Result<ImportR
     let _claim = state.import_claim()?;
     let prepared = anki_import_prepare(state.paths(), Path::new(&request.collection_path))?;
     let mut locked = state.lock()?;
-    let imported = locked.session.anki_import_commit(prepared)?;
+    let imported = locked
+        .session
+        .anki_import_commit(prepared, AnkiImportReplace::IfNoDeckImport)?;
     let mut warnings: Vec<String> = imported
         .not_in_force
         .iter()

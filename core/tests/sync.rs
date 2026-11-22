@@ -2,6 +2,7 @@
 
 mod support;
 
+use ezber_core::store::AnkiImportReplace;
 use std::path::{Path, PathBuf};
 
 use ezber_core::ErrorUser;
@@ -35,7 +36,9 @@ fn world() -> World {
 fn world_of(fixture: &AnkiFixture) -> World {
     let scene = SessionScene::with_fixture(fixture);
     let mut a = SyncDevice::open(&scene.scene.data, SESSION_START_MS, 7);
-    a.session.anki_import(&scene.scene.collection).unwrap();
+    a.session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     a.session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
     a.session.model_load_frozen(&scene.frozen).unwrap();
     let mut mailbox = Mailbox::new("mailbox-test");
@@ -242,7 +245,10 @@ fn a_correction_stamped_before_its_review_applies_on_every_store() {
     let mut graded = SyncDevice::open(&scene_easy.scene.data, SESSION_START_MS, 7);
     graded
         .session
-        .anki_import(&scene_easy.scene.collection)
+        .anki_import(
+            &scene_easy.scene.collection,
+            AnkiImportReplace::IfNoDeckImport,
+        )
         .unwrap();
     graded.session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
     graded
@@ -949,7 +955,10 @@ fn an_import_arriving_by_merge_is_applied_by_the_index() {
     };
     let before = eligible(&mut b.session);
     fixture.write(&scene.scene.collection);
-    let imported = a.session.anki_import(&scene.scene.collection).unwrap();
+    let imported = a
+        .session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     a.session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
     exchange_all(&mut mailbox, &mut [&mut a, &mut b], &[&scene.scene.data]);
     assert_eq!(
@@ -984,7 +993,10 @@ fn an_import_is_merged_only_after_its_snapshot() {
     let mut fixture = AnkiFixture::review_deck();
     fixture.cards[0].queue = -1;
     fixture.write(&scene.scene.collection);
-    let imported = a.session.anki_import(&scene.scene.collection).unwrap();
+    let imported = a
+        .session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     review(&mut a, Grade::Good);
     mailbox_send(&mut a.session, &mut mailbox, usize::MAX);
     let received = b
@@ -1118,7 +1130,10 @@ fn a_local_import_sorting_before_one_held_leaves_the_held_one_latest() {
     } = world();
     // The second device, its clock an hour ahead, imports; the first holds that, then imports with its own clock.
     b.clock.set(a.clock.peek() + HOUR_MS);
-    let held = b.session.anki_import(&scene.scene.collection).unwrap();
+    let held = b
+        .session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     exchange_all(&mut mailbox, &mut [&mut b, &mut a], &[]);
     let latest = |session: &mut Session| {
         session
@@ -1131,7 +1146,10 @@ fn a_local_import_sorting_before_one_held_leaves_the_held_one_latest() {
             .event_id
     };
     assert_eq!(latest(&mut a.session), held.event.event_id);
-    let local = a.session.anki_import(&scene.scene.collection).unwrap();
+    let local = a
+        .session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     assert!(local.event.time_ms < held.event.time_ms);
     assert_eq!(
         latest(&mut a.session),
@@ -1158,7 +1176,10 @@ fn a_change_written_while_a_later_stamped_one_of_its_kind_is_held_says_it_is_not
         .unwrap();
     let model = b.session.model_default().unwrap();
     let handover = b.session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
-    let import = b.session.anki_import(&scene.scene.collection).unwrap();
+    let import = b
+        .session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     for written in [&settings, &model, &handover] {
         assert!(
             written.not_in_force.is_empty(),
@@ -1189,7 +1210,10 @@ fn a_change_written_while_a_later_stamped_one_of_its_kind_is_held_says_it_is_not
     assert_eq!(later(&mine).event_id, model.event.event_id);
     let mine = a.session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
     assert_eq!(later(&mine).event_id, handover.event.event_id);
-    let mine = a.session.anki_import(&scene.scene.collection).unwrap();
+    let mine = a
+        .session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     assert_eq!(
         mine.not_in_force.unwrap().in_force.event_id,
         import.event.event_id
@@ -1389,7 +1413,9 @@ fn trainable_with_rows(from_ms: i64, rows: i64) -> AnkiFixture {
 fn an_import_stamped_after_the_last_fit_is_counted_once_on_a_single_store() {
     let scene = SessionScene::with_fixture(&AnkiFixture::trainable());
     let mut a = SyncDevice::open(&scene.scene.data, SESSION_START_MS, 7);
-    a.session.anki_import(&scene.scene.collection).unwrap();
+    a.session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     a.session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
     a.session
         .settings_set(&SettingsChange {
@@ -1400,7 +1426,9 @@ fn an_import_stamped_after_the_last_fit_is_counted_once_on_a_single_store() {
     assert_eq!(fits_while_due(&mut a.session, 3), 1, "the first fit");
     // Anki's history changes and is imported; then the clock steps back an hour.
     trainable_with_rows(1_799_000_000_000, 3).write(&scene.scene.collection);
-    a.session.anki_import(&scene.scene.collection).unwrap();
+    a.session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     a.clock.advance(-HOUR_MS);
     assert_eq!(
         fits_while_due(&mut a.session, 5),
@@ -1427,7 +1455,9 @@ fn an_import_from_a_store_whose_clock_is_ahead_is_counted_once() {
     exchange_all(&mut mailbox, &mut [&mut a, &mut b], &[]);
     b.clock.set(a.clock.peek() + HOUR_MS);
     trainable_with_rows(1_799_000_000_000, 3).write(&scene.scene.collection);
-    b.session.anki_import(&scene.scene.collection).unwrap();
+    b.session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let b_data = b.data.clone();
     exchange_all(&mut mailbox, &mut [&mut b, &mut a], &[&b_data]);
     assert_eq!(

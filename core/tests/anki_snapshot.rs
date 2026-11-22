@@ -1,5 +1,6 @@
 mod support;
 
+use ezber_core::store::AnkiImportReplace;
 use std::path::Path;
 
 use ezber_core::anki_snapshot::{SnapshotStored, snapshot_path};
@@ -19,7 +20,9 @@ fn decompress(path: &Path) -> Vec<u8> {
 fn snapshot_is_named_by_hash_of_a_standalone_delete_mode_file() {
     let scene = Scene::new();
     let mut store = store_open(&scene.data);
-    let imported = store.anki_import(&scene.collection).unwrap();
+    let imported = store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     assert_eq!(imported.snapshot, SnapshotStored::New);
     let paths = StorePaths::new(&scene.data);
     let names = dir_names(&paths.snapshots);
@@ -41,8 +44,12 @@ fn snapshot_is_named_by_hash_of_a_standalone_delete_mode_file() {
 fn snapshot_unchanged_collection_stores_no_new_file_but_records_an_import() {
     let scene = Scene::new();
     let mut store = store_open(&scene.data);
-    let first = store.anki_import(&scene.collection).unwrap();
-    let second = store.anki_import(&scene.collection).unwrap();
+    let first = store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
+    let second = store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     assert_eq!(second.snapshot, SnapshotStored::Existing);
     assert_eq!(
         first.summary.snapshot_sha256,
@@ -58,14 +65,18 @@ fn snapshot_unchanged_collection_stores_no_new_file_but_records_an_import() {
 fn snapshot_damaged_existing_file_is_replaced() {
     let scene = Scene::new();
     let mut store = store_open(&scene.data);
-    let first = store.anki_import(&scene.collection).unwrap();
+    let first = store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let stored = snapshot_path(
         &StorePaths::new(&scene.data),
         &first.summary.snapshot_sha256,
     );
     let good = std::fs::read(&stored).unwrap();
     std::fs::write(&stored, b"not zstd at all").unwrap();
-    let second = store.anki_import(&scene.collection).unwrap();
+    let second = store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     assert_eq!(second.snapshot, SnapshotStored::Replaced);
     assert_eq!(
         sha256_hex(&decompress(&stored)),
@@ -79,10 +90,14 @@ fn snapshot_changed_collection_stores_a_second_file() {
     let mut fixture = AnkiFixture::standard();
     let scene = Scene::with_fixture(&fixture);
     let mut store = store_open(&scene.data);
-    store.anki_import(&scene.collection).unwrap();
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     fixture.revlog_mut(1_720_000_000_001).usn = 77;
     fixture.write(&scene.collection);
-    let second = store.anki_import(&scene.collection).unwrap();
+    let second = store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     assert_eq!(second.snapshot, SnapshotStored::New);
     assert_eq!(dir_names(&StorePaths::new(&scene.data).snapshots).len(), 2);
 }
@@ -112,7 +127,7 @@ fn assert_refused_without_trace(
 
 fn import_once(scene: &Scene, source: &Path) -> Result<AnkiImported, Error> {
     let mut store = store_open(&scene.data);
-    store.anki_import(source)
+    store.anki_import(source, AnkiImportReplace::IfNoDeckImport)
 }
 
 #[test]
@@ -276,8 +291,12 @@ fn snapshot_leaves_source_directory_untouched() {
     .unwrap();
     let before = dir_state(profile);
     let mut store = store_open(&scene.data);
-    store.anki_import(&scene.collection).unwrap();
-    store.anki_import(&scene.collection).unwrap();
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     drop(store);
     assert_eq!(dir_state(profile), before);
 }
@@ -292,7 +311,9 @@ fn snapshot_handles_awkward_characters_in_paths() {
     let data = root.path().join("data dir with spaces");
     let before = dir_state(&profile);
     let mut store = store_open(&data);
-    let imported = store.anki_import(&collection).unwrap();
+    let imported = store
+        .anki_import(&collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     assert_eq!(imported.summary.source_path, collection.to_str().unwrap());
     assert_eq!(imported.summary.rows_revlog, 7);
     drop(store);
@@ -303,7 +324,10 @@ fn snapshot_handles_awkward_characters_in_paths() {
 fn snapshot_import_summary_counts_rows() {
     let scene = Scene::new();
     let mut store = store_open(&scene.data);
-    let summary = store.anki_import(&scene.collection).unwrap().summary;
+    let summary = store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap()
+        .summary;
     assert_eq!(summary.anki_schema_version, 18);
     assert_eq!(summary.source_path, scene.collection.to_str().unwrap());
     assert_eq!(

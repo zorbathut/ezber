@@ -6,6 +6,7 @@
 
 mod support;
 
+use ezber_core::store::AnkiImportReplace;
 use std::path::{Path, PathBuf};
 
 use ezber_core::event::{
@@ -198,7 +199,9 @@ fn store_fixture_v2_sync1_write() {
     let scene = SessionScene::with_fixture(&AnkiFixture::review_deck());
     let mut mailbox = Mailbox::new(MAILBOX);
     let mut a = SyncDevice::open(&scene.scene.data, SESSION_START_MS, 7);
-    a.session.anki_import(&scene.scene.collection).unwrap();
+    a.session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     a.session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
     a.session.model_load_frozen(&scene.frozen).unwrap();
     a.exchange(&mut mailbox, &[]);

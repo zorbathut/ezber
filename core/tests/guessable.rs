@@ -2,6 +2,7 @@
 
 mod support;
 
+use ezber_core::store::AnkiImportReplace;
 use std::collections::BTreeMap;
 
 use ezber_core::anki_read::AnkiDeck;
@@ -183,7 +184,9 @@ fn share_fixture(yes: i64) -> AnkiFixture {
 fn shares_of(fixture: &AnkiFixture) -> BTreeMap<i64, GuessableShare> {
     let scene = Scene::with_fixture(fixture);
     let mut store = store_open(&scene.data);
-    store.anki_import(&scene.collection).unwrap();
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     store.index().unwrap().card_answer_shares().unwrap()
 }
 

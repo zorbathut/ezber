@@ -2,6 +2,7 @@ mod support;
 
 use ezber_core::ErrorUser;
 use ezber_core::event::{EventBody, EventImport, event_payload_parse, event_payload_write};
+use ezber_core::store::AnkiImportReplace;
 use ezber_core::store::{StoreOpenMode, StorePaths};
 use ezber_core::store_event::{EventRecord, event_export_jsonl};
 use rusqlite::Connection;
@@ -15,7 +16,7 @@ fn scene_with_one_import() -> Scene {
     let scene = Scene::new();
     let mut store = store_open(&scene.data);
     store
-        .anki_import(&scene.collection)
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
         .expect("import succeeds");
     scene
 }
@@ -267,8 +268,12 @@ fn event_import_payload_round_trips_through_typed_view() {
 fn event_ids_are_unique_and_rows_carry_writer_identity() {
     let scene = Scene::new();
     let mut store = store_open(&scene.data);
-    store.anki_import(&scene.collection).unwrap();
-    store.anki_import(&scene.collection).unwrap();
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     let events = store.events().unwrap();
     assert_eq!(events.len(), 2);
     assert_ne!(events[0].event_id, events[1].event_id);

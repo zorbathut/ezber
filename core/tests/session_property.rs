@@ -2,6 +2,7 @@
 
 mod support;
 
+use ezber_core::store::AnkiImportReplace;
 use std::num::NonZeroUsize;
 
 use ezber_core::efficiency::EfficiencyRecipe;
@@ -315,7 +316,9 @@ fn run(
                     reached.answers_changed += 1;
                 }
                 fixture.write(&scene.scene.collection);
-                session.anki_import(&scene.scene.collection).unwrap();
+                session
+                    .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+                    .unwrap();
             }
             14 => {
                 let threshold = [0.5, 0.85, 0.95][rng.below(3) as usize];

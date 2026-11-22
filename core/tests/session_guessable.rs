@@ -2,6 +2,7 @@
 
 mod support;
 
+use ezber_core::store::AnkiImportReplace;
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 
@@ -360,7 +361,9 @@ fn a_record_is_worked_out_again_from_the_answers_of_its_own_import_after_a_later
         }
     }
     fixture.write(&scene.scene.collection);
-    session.anki_import(&scene.scene.collection).unwrap();
+    session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     answer(&mut session, Grade::Good);
     assert_eq!(
         second.scheduler.pick_reason,

@@ -1,5 +1,6 @@
 //! The app's fitting of the model on a worker thread (`ezber_app::model_fit_run`), with the runner stood in: what it ends in, that only one runs, that it and a table build never compute at once, that an out-of-date fit starts again, that the app fits by itself when a fit is due, and that a fit the app started lands only at Home's reading of the status, with the table for it started at once.
 
+use ezber_core::store::AnkiImportReplace;
 use std::num::NonZeroUsize;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -673,7 +674,7 @@ fn ready_quiet(
 ) {
     state
         .with_session(|session| {
-            session.anki_import(&scene.scene.collection)?;
+            session.anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)?;
             session.deck_handover(FIXTURE_DECK_TURKISH)?;
             model(session, scene)
         })

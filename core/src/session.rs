@@ -81,7 +81,7 @@ use crate::scheduler::{
     SchedulerReason, SchedulerRecall, SchedulerSurvey, SchedulerTier, scheduler_confirm_draw,
 };
 use crate::settings::{EventUnusable, Settings, SettingsChange};
-use crate::store::{AnkiImportPrepared, AnkiImported, EventsMerged, Store};
+use crate::store::{AnkiImportPrepared, AnkiImportReplace, AnkiImported, EventsMerged, Store};
 use crate::store_event::{EventRecord, EventWire};
 use crate::study::{StudyCounted, StudyLog, StudyShowing};
 use crate::template::{CardSide, MediaBase};
@@ -1914,8 +1914,12 @@ impl Session {
     // Collection operations.
 
     /// Imports the collection at `source` in one call: `store::anki_import_prepare` then `anki_import_commit`.
-    pub fn anki_import(&mut self, source: &Path) -> Result<AnkiImported, Error> {
-        let imported = self.store.anki_import(source)?;
+    pub fn anki_import(
+        &mut self,
+        source: &Path,
+        replace: AnkiImportReplace,
+    ) -> Result<AnkiImported, Error> {
+        let imported = self.store.anki_import(source, replace)?;
         self.live = None;
         self.media_resolver = None;
         Ok(imported)
@@ -1925,8 +1929,9 @@ impl Session {
     pub fn anki_import_commit(
         &mut self,
         prepared: AnkiImportPrepared,
+        replace: AnkiImportReplace,
     ) -> Result<AnkiImported, Error> {
-        let imported = self.store.anki_import_commit(prepared)?;
+        let imported = self.store.anki_import_commit(prepared, replace)?;
         self.live = None;
         self.media_resolver = None;
         Ok(imported)

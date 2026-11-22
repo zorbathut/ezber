@@ -2,6 +2,7 @@
 
 mod support;
 
+use ezber_core::store::AnkiImportReplace;
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -187,7 +188,10 @@ fn neither_what_the_devices_send_nor_what_the_server_keeps_holds_anything_in_cle
     scene.scene.media_put(SOUND_NAME, &sound_bytes());
     scene.scene.media_put(PICTURE_NAME, &picture_bytes());
     let mut a = SyncDevice::open(&scene.scene.data, SESSION_START_MS, 7);
-    let imported = a.session.anki_import(&scene.scene.collection).unwrap();
+    let imported = a
+        .session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     a.session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
     a.session.model_load_frozen(&scene.frozen).unwrap();
     let SessionNext::Presented(_) = a.session.review_next().unwrap() else {

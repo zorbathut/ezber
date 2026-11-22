@@ -2,6 +2,7 @@
 
 mod support;
 
+use ezber_core::store::AnkiImportReplace;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -181,7 +182,9 @@ fn a_blob_expired_is_sent_again_by_the_next_round() {
     let scene = SessionScene::with_fixture(&AnkiFixture::review_deck().media_referenced());
     scene.scene.media_files_put();
     let mut a = SyncDevice::open(&scene.scene.data, SESSION_START_MS, 7);
-    a.session.anki_import(&scene.scene.collection).unwrap();
+    a.session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     a.session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
     let mut server = Server::start();
     let code = server.user_add("owner");

@@ -5,6 +5,7 @@ mod support;
 use ezber_core::event::EventRevealButton;
 use ezber_core::history::Grade;
 use ezber_core::session::{Session, SessionNext};
+use ezber_core::store::AnkiImportReplace;
 use ezber_core::test_support::{
     AnkiFixture, FIXTURE_DECK_TURKISH, SESSION_START_MS, SessionScene, SyncDevice,
 };
@@ -38,7 +39,9 @@ fn review(session: &mut Session) {
 fn devices() -> (SessionScene, SyncDevice, SyncDevice) {
     let scene = SessionScene::with_fixture(&AnkiFixture::review_deck());
     let mut a = SyncDevice::open(&scene.scene.data, SESSION_START_MS, 7);
-    a.session.anki_import(&scene.scene.collection).unwrap();
+    a.session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
     a.session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
     a.session.model_load_frozen(&scene.frozen).unwrap();
     review(&mut a.session);
