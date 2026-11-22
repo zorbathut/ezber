@@ -970,6 +970,14 @@ fn empty_tag_length(tag: &[u8]) -> Option<usize> {
 
 // The `text:` filter (`text.rs:81-90`, `227-245`)
 
+/// HTML as plain text on one line, for listing a card: its markup removed as the `text:` filter removes it, whitespace collapsed to single spaces.
+pub(crate) fn html_text_line(html: &str) -> String {
+    html_strip(html)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Removes, at each `<` in turn, the first of: a complete comment, a `<style…>…</style>` or `<script…>…</script>` element (the name matched as a prefix, case-insensitively), or anything up to the next `>`; a `<` with no `>` after it stays. Then decodes entities.
 fn html_strip(html: &str) -> String {
     let mut tag_end = Finder::new(html, ">", false);

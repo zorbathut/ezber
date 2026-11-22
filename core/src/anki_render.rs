@@ -6,7 +6,7 @@ use crate::anki_read::{AnkiCard, AnkiContent, AnkiNote, AnkiNotetype, AnkiNotety
 use crate::guessable::GuessableShare;
 use crate::template::{
     CardRendered, CardSource, Field, MediaBase, NotetypeKind, Unsupported, card_answer_key,
-    card_render,
+    card_render, html_text_line,
 };
 
 /// The base `anki_cards_render` renders under: only the media names matter there, never the URLs.
@@ -86,6 +86,21 @@ fn anki_card_source<T>(
         ordinal,
     };
     Ok(with(&source))
+}
+
+/// A card's question as plain text on one line, for listing the card: the rendered question with its markup removed or, for a card that cannot be rendered, its note's first field so; empty when it has no note.
+pub fn anki_card_question_text(
+    card: &AnkiCard,
+    note: Option<&AnkiNote>,
+    notetype: Option<&AnkiNotetype>,
+) -> String {
+    let base = MediaBase::new(MEDIA_BASE_LISTING).expect("the listing base is a valid media base");
+    match anki_card_render(card, note, notetype, &base) {
+        Ok(rendered) => html_text_line(rendered.question().html()),
+        Err(_) => note
+            .and_then(|note| note.fields.first())
+            .map_or_else(String::new, |field| html_text_line(field)),
+    }
 }
 
 /// What rendering every card of a collection found.

@@ -257,7 +257,7 @@ pub(crate) fn media_import(
             if copied != sha256 {
                 return Err(ErrorUser::MediaChanged { path }.into());
             }
-            media_blob_persist(paths, temp, &sha256)?;
+            media_blob_persist(paths, temp.into_temp_path(), &sha256)?;
             stored_new += 1;
         }
         media.push(MediaManifestEntry { name, sha256, size });
@@ -288,12 +288,14 @@ pub(crate) fn media_blob_held(paths: &StorePaths, sha256: &str, size: u64) -> Re
 /// Syncs a scratch file holding the bytes of `sha256` and renames it into place as that blob, replacing a damaged one; the caller syncs `media/` once after its last blob.
 pub(crate) fn media_blob_persist(
     paths: &StorePaths,
-    temp: tempfile::NamedTempFile,
+    temp: tempfile::TempPath,
     sha256: &str,
 ) -> Result<(), Error> {
     std::fs::create_dir_all(&paths.media).map_err(io_error(&paths.media))?;
-    temp.as_file().sync_all().map_err(io_error(temp.path()))?;
-    file_persist_unsynced(temp.into_temp_path(), &media_blob_path(paths, sha256), true)
+    File::open(&temp)
+        .and_then(|file| file.sync_all())
+        .map_err(io_error(&temp))?;
+    file_persist_unsynced(temp, &media_blob_path(paths, sha256), true)
 }
 
 /// The manifest of the files `media` (sorted by name, each name once), for the names the renderable cards reference: those with no file are missing.

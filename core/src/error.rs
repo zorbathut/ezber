@@ -188,6 +188,20 @@ pub enum ErrorUser {
     },
     #[error("{path} is not a usable deck package: {detail}; nothing was imported")]
     PackageInvalid { path: PathBuf, detail: String },
+    #[error("the deck package cannot be merged into the collection: {detail}; nothing was changed")]
+    DeckImportClash { detail: String },
+    #[error(
+        "the store changed since this deck import was planned ({detail}); nothing was changed, run the deck import again"
+    )]
+    DeckImportStale { detail: String },
+    #[error(
+        "this device's clock reads {now_ms} (ms since the epoch), not after the import the deck package is merged into ({base_ms}): the deck import would never be in force; nothing was changed, set the clock right and run it again"
+    )]
+    DeckImportClockBehind { now_ms: i64, base_ms: i64 },
+    #[error(
+        "the import in force is a deck import: {cards_dropped} cards now in Ezber are not in this Anki collection and would be dropped, and what deck imports changed in other cards would be undone; nothing was imported. Import it replacing everything to do so anyway"
+    )]
+    AnkiImportOverDeckImport { cards_dropped: u64 },
 }
 
 impl ErrorUser {
@@ -237,6 +251,10 @@ impl ErrorUser {
             ErrorUser::PackageFormatOlder { .. } => "package-format-older",
             ErrorUser::PackageFormatNewer { .. } => "package-format-newer",
             ErrorUser::PackageInvalid { .. } => "package-invalid",
+            ErrorUser::DeckImportClash { .. } => "deck-import-clash",
+            ErrorUser::DeckImportStale { .. } => "deck-import-stale",
+            ErrorUser::DeckImportClockBehind { .. } => "deck-import-clock-behind",
+            ErrorUser::AnkiImportOverDeckImport { .. } => "anki-import-over-deck-import",
         }
     }
 }

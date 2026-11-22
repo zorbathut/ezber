@@ -32,6 +32,7 @@ use crate::deck_handover::{
     CardEligibility, CardLeft, Conflict, DeckSummary, cards_eligibility, cards_left_find,
     deck_handover_event, decks_missing_find, decks_summary,
 };
+use crate::deck_import::{DeckImportOptions, DeckImportStored};
 use crate::efficiency::{
     EfficiencyError, EfficiencyKey, EfficiencyNotReady, EfficiencyRecipe, EfficiencyReference,
     EfficiencyReferenceNone, EfficiencyStatus, EfficiencyTable, efficiency_of, efficiency_recipe,
@@ -81,7 +82,10 @@ use crate::scheduler::{
     SchedulerReason, SchedulerRecall, SchedulerSurvey, SchedulerTier, scheduler_confirm_draw,
 };
 use crate::settings::{EventUnusable, Settings, SettingsChange};
-use crate::store::{AnkiImportPrepared, AnkiImportReplace, AnkiImported, EventsMerged, Store};
+use crate::store::{
+    AnkiImportPrepared, AnkiImportReplace, AnkiImported, DeckImportDone, DeckImported,
+    EventsMerged, Store,
+};
 use crate::store_event::{EventRecord, EventWire};
 use crate::study::{StudyCounted, StudyLog, StudyShowing};
 use crate::template::{CardSide, MediaBase};
@@ -1932,6 +1936,26 @@ impl Session {
         replace: AnkiImportReplace,
     ) -> Result<AnkiImported, Error> {
         let imported = self.store.anki_import_commit(prepared, replace)?;
+        self.live = None;
+        self.media_resolver = None;
+        Ok(imported)
+    }
+
+    /// Imports a deck package in one call (`store::Store::deck_import`).
+    pub fn deck_import(
+        &mut self,
+        package: &Path,
+        options: &DeckImportOptions,
+    ) -> Result<DeckImportDone, Error> {
+        let done = self.store.deck_import(package, options)?;
+        self.live = None;
+        self.media_resolver = None;
+        Ok(done)
+    }
+
+    /// Records a deck import prepared and stored (possibly on another thread) by `deck_import::deck_import_prepare` and `deck_import_store`.
+    pub fn deck_import_commit(&mut self, stored: DeckImportStored) -> Result<DeckImported, Error> {
+        let imported = self.store.deck_import_commit(stored)?;
         self.live = None;
         self.media_resolver = None;
         Ok(imported)

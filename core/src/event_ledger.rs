@@ -70,6 +70,17 @@ fn events_keyed(events: &[EventRecord]) -> (Vec<(EventKey, &EventRecord)>, Event
     (keyed, order)
 }
 
+/// Whether an event this store would append now, stamped `time_ms`, sorts after `other` in the fold (`events_fold_order`): `number` is the `seq` it would take in the log of `device_id`, this store's.
+pub(crate) fn event_appended_sorts_after(
+    time_ms: i64,
+    device_id: &str,
+    number: i64,
+    other: &EventRecord,
+) -> bool {
+    let other = EventKey::of(other);
+    (time_ms, device_id, number) > (other.time_ms, other.device_id.as_str(), other.number)
+}
+
 /// The log's events in the order the fold takes them, the same on every store that holds them, however they arrived: by the envelope's `time_ms`, then device id, then the event's number in its writer's log (`EventRecord::origin_seq`, or `seq` for one written here), then event id.
 ///
 /// A clock that is wrong puts its device's events where it said they happened, for as long as it is wrong; a clock that stood still keeps its device's events in the order they were written, as the number breaks the tie. A store's own log whose clock never stepped back folds in `seq` order. The number of one device is never compared with another's, which every store gives from 1, and no time in a payload orders anything.

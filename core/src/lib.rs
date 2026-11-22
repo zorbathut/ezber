@@ -10,6 +10,7 @@ pub mod anki_snapshot;
 pub mod answer_time;
 pub mod card_history;
 pub mod deck_handover;
+pub mod deck_import;
 pub mod efficiency;
 pub mod env;
 pub mod error;

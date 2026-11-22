@@ -13,6 +13,7 @@
 //! The directory is always given by the caller; nothing here knows a default location. Every file is written to `tmp/` first and renamed into place, and the directory is synced after the rename, so a crash leaves either the old file or the new one.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -30,15 +31,21 @@ use crate::anki_read::{ANKI_QUEUE_SUSPENDED, AnkiCollection, AnkiContent};
 use crate::anki_render::{AnkiCardsRendered, anki_cards_render};
 use crate::anki_snapshot::{SnapshotStored, snapshot_copy, snapshot_store};
 use crate::deck_handover::{
-    Conflict, ConflictKind, DeckSeen, cards_left_find, conflicts_find, deck_seen_read,
-    decks_missing_find,
+    Conflict, ConflictKind, DeckSeen, cards_left_find, conflicts_find, deck_handover_of,
+    deck_seen_read, decks_missing_find,
+};
+use crate::deck_import::{
+    DeckImportBase, DeckImportOptions, DeckImportPlan, DeckImportStale, DeckImportStored,
+    deck_import_prepare, deck_import_store, deck_imports_stale,
 };
 use crate::env::{Clock, Moment, Random, random_id};
 use crate::error::io_error;
 use crate::event::{
-    EventBody, EventClient, EventExtra, EventImport, EventPayload, EventSyncMerged,
+    EventBody, EventClient, EventDeckImport, EventExtra, EventImport, EventPayload, EventSyncMerged,
 };
-use crate::event_ledger::{EventLater, EventLedger, EventNotInForce, events_fold_order};
+use crate::event_ledger::{
+    EventLater, EventLedger, EventNotInForce, event_appended_sorts_after, events_fold_order,
+};
 use crate::media::{MediaImported, media_blob_path, media_dir_of, media_import};
 use crate::store_event::{
     EVENT_SCHEMA, EVENT_SCHEMA_ORIGIN_ADD, EventRecord, EventWire, event_append, event_by_id,
@@ -264,6 +271,8 @@ pub struct EventsMerged {
     pub arrived: Vec<EventRecord>,
     /// The marker written, when any event arrived but markers.
     pub marker: Option<EventRecord>,
+    /// Deck imports that the merge left merged into another collection than the one in force before them (`deck_import::deck_imports_stale`), which were not so before it.
+    pub deck_imports_stale: Vec<DeckImportStale>,
 }
 
 /// The files a store's events name (`Store::files_needed`).
@@ -908,6 +917,7 @@ impl Store {
             return Ok(EventsMerged {
                 arrived: Vec::new(),
                 marker: None,
+                deck_imports_stale: Vec::new(),
             });
         }
         let received_through = self.mailbox_cursors(mailbox_id)?.received_through;
@@ -967,6 +977,11 @@ impl Store {
                 }
             }
         }
+        let stale_before = if new.iter().any(|event| event.kind == EventImport::KIND) {
+            deck_imports_stale(&*self.ledger()?)
+        } else {
+            Vec::new()
+        };
         if !new.is_empty() && self.log_format < STORE_FORMAT_VERSION {
             // A failed backup fails the merge: the log is not changed without one.
             backup_write(&self.log, &self.paths, self.clock.now())?;
@@ -1006,10 +1021,20 @@ impl Store {
             mailbox_through,
         )?;
         transaction.commit()?;
-        if arrived.iter().any(|event| event.kind == EventImport::KIND) {
+        let deck_imports_stale = if arrived.iter().any(|event| event.kind == EventImport::KIND) {
             self.index = None;
-        }
-        Ok(EventsMerged { arrived, marker })
+            deck_imports_stale(&*self.ledger()?)
+                .into_iter()
+                .filter(|stale| !stale_before.contains(stale))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Ok(EventsMerged {
+            arrived,
+            marker,
+            deck_imports_stale,
+        })
     }
 
     /// The files the store's events name (`store_file`): what it must hold for every import, and the media manifest of the latest import (in fold order), whose referenced media it wants (`store_file::media_wanted`).
@@ -1121,14 +1146,55 @@ impl Store {
         replace: AnkiImportReplace,
     ) -> Result<AnkiImported, Error> {
         self.writable()?;
-        // Nothing yet brings a deck import, so there is nothing to refuse.
-        let _ = replace;
-        self.import_record(prepared)
+        Ok(self
+            .import_record(prepared, ImportKind::Collection(replace))?
+            .0)
     }
 
-    /// Records an import whose snapshot, media and manifest are stored: applies it to the index and appends its `import` event inside the index transaction.
-    fn import_record(&mut self, prepared: AnkiImportPrepared) -> Result<AnkiImported, Error> {
+    /// Records an import whose snapshot, media and manifest are stored: applies it to the index and appends its `import` event inside the index transaction, with, for a deck import, the handover of each deck it created in the same transaction of the log. Returns those handovers too.
+    fn import_record(
+        &mut self,
+        prepared: AnkiImportPrepared,
+        kind: ImportKind,
+    ) -> Result<(AnkiImported, Vec<EventRecord>), Error> {
         let ledger = self.ledger()?;
+        let deck = match kind {
+            ImportKind::Collection(AnkiImportReplace::Everything) => None,
+            ImportKind::Collection(AnkiImportReplace::IfNoDeckImport) => {
+                if ledger
+                    .import_latest()
+                    .is_some_and(|latest| latest.payload.deck_import.is_some())
+                {
+                    // Counted here, where the index is open; the preparation has stored the snapshot and media by now, which is harmless: they are content-addressed, and merely unused.
+                    let held: HashSet<i64> =
+                        prepared.content.cards.iter().map(|card| card.id).collect();
+                    let cards_dropped = self
+                        .index()?
+                        .cards()?
+                        .iter()
+                        .filter(|card| !held.contains(&card.id))
+                        .count() as u64;
+                    return Err(ErrorUser::AnkiImportOverDeckImport { cards_dropped }.into());
+                }
+                None
+            }
+            ImportKind::Deck(deck) => {
+                let now = DeckImportBase::of(&ledger);
+                if now.import != deck.base.import {
+                    return Err(ErrorUser::DeckImportStale {
+                        detail: "another import is in force now".to_string(),
+                    }
+                    .into());
+                }
+                if now.decks_handed_over != deck.base.decks_handed_over {
+                    return Err(ErrorUser::DeckImportStale {
+                        detail: "a deck was handed over meanwhile".to_string(),
+                    }
+                    .into());
+                }
+                Some(deck)
+            }
+        };
         let AnkiImportPrepared {
             source_path,
             source_path_canonical,
@@ -1142,6 +1208,23 @@ impl Store {
         self.index_ensure()?;
         let event_id = random_id(&mut *self.random);
         let moment = self.clock.now();
+        if let Some(base) = deck.as_ref().and_then(|deck| deck.base.import.as_ref()) {
+            let base_event = event_by_id(&self.log, self.log_format >= 2, &base.event_id)?
+                .ok_or_else(|| Error::Internal(format!("the log lost import {}", base.event_id)))?;
+            let number = event_seq_max(&self.log)? + 1;
+            if !event_appended_sorts_after(moment.time_ms, &self.device_id, number, &base_event) {
+                return Err(ErrorUser::DeckImportClockBehind {
+                    now_ms: moment.time_ms,
+                    base_ms: base_event.time_ms,
+                }
+                .into());
+            }
+        }
+        let handover_ids: Vec<String> = deck
+            .iter()
+            .flat_map(|deck| &deck.created)
+            .map(|_| random_id(&mut *self.random))
+            .collect();
         let index = self
             .index
             .as_mut()
@@ -1165,8 +1248,16 @@ impl Store {
         let derived = IndexDerived::new(&rendered, Some(media.manifest.clone()));
         let (log, device_id, client) = (&self.log, &self.device_id, &self.client);
         // The event is appended inside the index transaction, which commits only after it: if the append fails the index is unchanged, and if the commit fails the index lags the log, which the next open detects and repairs by rebuilding.
-        let (event, summary) = index.apply(&import, &content, &derived, |classification| {
+        let (event, summary, handovers) = index.apply(&import, &content, &derived, |classification| {
+            if deck.is_some()
+                && (classification.new, classification.changed, classification.vanished) != (0, 0, 0)
+            {
+                return Err(Error::Internal(format!(
+                    "a deck import carries the revlog over row for row, yet it classifies as {classification:?}"
+                )));
+            }
             let summary = EventImport {
+                deck_import: deck.as_ref().map(|deck| deck.part.clone()),
                 client: Some(client.clone()),
                 ..event_import_of(&ImportCounts {
                     source_path: &source_path,
@@ -1182,8 +1273,28 @@ impl Store {
                     decks_missing,
                 })
             };
-            let event = event_append(log, device_id, moment, event_id, &summary)?;
-            Ok((event, summary))
+            let transaction = log.unchecked_transaction()?;
+            let event = event_append(&transaction, device_id, moment, event_id.clone(), &summary)?;
+            // Each deck the import created is handed over, from the merged content: it exists nowhere else. Same moment, later in the log, so it sorts after the import.
+            let mut handovers = Vec::new();
+            for (deck_id, handover_id) in deck
+                .iter()
+                .flat_map(|deck| &deck.created)
+                .zip(&handover_ids)
+            {
+                let mut handover =
+                    deck_handover_of(&content.decks, &content.cards, *deck_id, event_id.clone())?;
+                handover.client = Some(client.clone());
+                handovers.push(event_append(
+                    &transaction,
+                    device_id,
+                    moment,
+                    handover_id.clone(),
+                    &handover,
+                )?);
+            }
+            transaction.commit()?;
+            Ok((event, summary, handovers))
         })?;
         // The index applied the import last; if the fold puts another import after it (one from another device whose clock was ahead), the index is opened again on next use, and rebuilt in the fold's order. The import is recorded, so this cannot fail it: a log that cannot be read again drops the index too, and the next use that opens it reports why.
         let last = self
@@ -1207,14 +1318,139 @@ impl Store {
                 None
             }
         };
-        Ok(AnkiImported {
-            event,
-            not_in_force,
-            summary,
-            snapshot,
-            media,
+        Ok((
+            AnkiImported {
+                event,
+                not_in_force,
+                summary,
+                snapshot,
+                media,
+            },
+            handovers,
+        ))
+    }
+
+    /// The import a deck import would merge into now, and the handovers its plan depends on: for `deck_import::deck_import_prepare`, which can then run without the store.
+    pub fn deck_import_base(&self) -> Result<DeckImportBase, Error> {
+        Ok(DeckImportBase::of(&*self.ledger()?))
+    }
+
+    /// What importing the deck package at `package` would do, writing nothing but scratch files.
+    pub fn deck_import_preview(
+        &self,
+        package: &Path,
+        options: &DeckImportOptions,
+    ) -> Result<DeckImportPlan, Error> {
+        let base = self.deck_import_base()?;
+        Ok(deck_import_prepare(&self.paths, base, package, options)?.plan)
+    }
+
+    /// Imports the deck package at `package`: `deck_import_prepare`, then, unless that changes nothing, `deck_import_store` and `deck_import_commit`.
+    pub fn deck_import(
+        &mut self,
+        package: &Path,
+        options: &DeckImportOptions,
+    ) -> Result<DeckImportDone, Error> {
+        self.writable()?;
+        let base = self.deck_import_base()?;
+        let prepared = deck_import_prepare(&self.paths, base, package, options)?;
+        if prepared.plan.changes_nothing() {
+            return Ok(DeckImportDone::Nothing(prepared.plan));
+        }
+        let stored = deck_import_store(&self.paths, prepared)?;
+        Ok(DeckImportDone::Imported(Box::new(
+            self.deck_import_commit(stored)?,
+        )))
+    }
+
+    /// Records a stored deck import: refused if the import in force or the decks handed over changed since it was planned, or if this store's clock would put it before the import it was merged into; then applied as any import, with a handover of each deck it created.
+    pub fn deck_import_commit(&mut self, stored: DeckImportStored) -> Result<DeckImported, Error> {
+        self.writable()?;
+        let DeckImportStored {
+            base,
+            prepared,
+            part,
+            created,
+            plan,
+        } = stored;
+        let (imported, handovers) = self.import_record(
+            prepared,
+            ImportKind::Deck(Box::new(DeckImportRecord {
+                base,
+                part,
+                created,
+            })),
+        )?;
+        Ok(DeckImported {
+            imported,
+            handovers,
+            plan,
         })
     }
+
+    /// Opens (creating if needed) the store in `dir` and imports, or with `preview` only plans, the deck package at `package`. A store created for this is removed again when nothing is recorded in it (a preview, an import that changes nothing, a refusal), so it gives no store back then.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_and_deck_import(
+        dir: &Path,
+        package: &Path,
+        options: &DeckImportOptions,
+        preview: bool,
+        clock: Box<dyn Clock>,
+        random: Box<dyn Random>,
+        client: EventClient,
+    ) -> Result<(Option<Store>, DeckImportDone), Error> {
+        let mut store = Store::open(dir, StoreOpenMode::CreateIfMissing, clock, random, client)?;
+        let done = if preview {
+            store
+                .deck_import_preview(package, options)
+                .map(DeckImportDone::Previewed)
+        } else {
+            store.deck_import(package, options)
+        };
+        let recorded = matches!(done, Ok(DeckImportDone::Imported(_)));
+        if !store.opened.created || recorded {
+            return done.map(|done| (Some(store), done));
+        }
+        match (done, store.discard_new()) {
+            (done, Ok(())) => done.map(|done| (None, done)),
+            (Err(error), Err(discard)) => Err(Error::Internal(format!(
+                "{error}; removing the store created for this import then failed: {discard}"
+            ))),
+            (Ok(_), Err(discard)) => Err(discard),
+        }
+    }
+}
+
+/// Which kind of import is recorded.
+enum ImportKind {
+    Collection(AnkiImportReplace),
+    Deck(Box<DeckImportRecord>),
+}
+
+/// What recording a deck import needs beyond any import's.
+struct DeckImportRecord {
+    base: DeckImportBase,
+    part: EventDeckImport,
+    /// Decks it created, each handed over.
+    created: Vec<i64>,
+}
+
+/// What a deck import did.
+#[derive(Debug)]
+pub enum DeckImportDone {
+    /// Recorded, with its plan and the handover of each deck it created.
+    Imported(Box<DeckImported>),
+    /// It changes nothing; nothing was written.
+    Nothing(DeckImportPlan),
+    /// Planned only, as asked; nothing was written.
+    Previewed(DeckImportPlan),
+}
+
+#[derive(Debug)]
+pub struct DeckImported {
+    pub imported: AnkiImported,
+    pub handovers: Vec<EventRecord>,
+    pub plan: DeckImportPlan,
 }
 
 /// What an import event records, gathered while it is applied.
@@ -1278,14 +1514,14 @@ fn event_import_of(counts: &ImportCounts) -> EventImport {
 
 /// An import's slow part done: the collection copied, checked, read and stored as a snapshot, every card rendered, and the media folder's files stored with their manifest. Nothing in the log or index has changed yet; `Store::anki_import_commit` records it. Dropping it records nothing; what it stored is content-addressed, so an unrecorded snapshot or blob is merely unused.
 pub struct AnkiImportPrepared {
-    source_path: String,
-    source_path_canonical: String,
-    snapshot_sha256: String,
-    content: AnkiContent,
-    snapshot: SnapshotStored,
-    rendered: AnkiCardsRendered,
-    media: MediaImported,
-    media_dir: String,
+    pub(crate) source_path: String,
+    pub(crate) source_path_canonical: String,
+    pub(crate) snapshot_sha256: String,
+    pub(crate) content: AnkiContent,
+    pub(crate) snapshot: SnapshotStored,
+    pub(crate) rendered: AnkiCardsRendered,
+    pub(crate) media: MediaImported,
+    pub(crate) media_dir: String,
 }
 
 /// Prepares an import of the collection at `source` into the store at `paths`, without touching its log or index, so it can run on another thread while the store is in use. The source and its media folder are only read.
