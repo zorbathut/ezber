@@ -30,7 +30,8 @@ use crate::anki_read::{ANKI_QUEUE_SUSPENDED, AnkiCollection, AnkiContent};
 use crate::anki_render::{AnkiCardsRendered, anki_cards_render};
 use crate::anki_snapshot::{SnapshotStored, snapshot_copy, snapshot_store};
 use crate::deck_handover::{
-    ConflictKind, DeckSeen, cards_left_find, conflicts_find, deck_seen_read, decks_missing_find,
+    Conflict, ConflictKind, DeckSeen, cards_left_find, conflicts_find, deck_seen_read,
+    decks_missing_find,
 };
 use crate::env::{Clock, Moment, Random, random_id};
 use crate::error::io_error;
@@ -1122,6 +1123,11 @@ impl Store {
         self.writable()?;
         // Nothing yet brings a deck import, so there is nothing to refuse.
         let _ = replace;
+        self.import_record(prepared)
+    }
+
+    /// Records an import whose snapshot, media and manifest are stored: applies it to the index and appends its `import` event inside the index transaction.
+    fn import_record(&mut self, prepared: AnkiImportPrepared) -> Result<AnkiImported, Error> {
         let ledger = self.ledger()?;
         let AnkiImportPrepared {
             source_path,
@@ -1149,12 +1155,6 @@ impl Store {
             });
         }
         let conflicts = conflicts_find(&content.revlog, &content.cards, &ledger, &seen);
-        let conflicts_count = |kind: ConflictKind| {
-            conflicts
-                .iter()
-                .filter(|conflict| conflict.kind == kind)
-                .count() as u64
-        };
         let cards_left = cards_left_find(&content.cards, &ledger, &seen).len() as u64;
         let decks_missing = decks_missing_find(&content.decks, &ledger).len() as u64;
         let import = IndexImport {
@@ -1167,35 +1167,20 @@ impl Store {
         // The event is appended inside the index transaction, which commits only after it: if the append fails the index is unchanged, and if the commit fails the index lags the log, which the next open detects and repairs by rebuilding.
         let (event, summary) = index.apply(&import, &content, &derived, |classification| {
             let summary = EventImport {
-                source_path: source_path.clone(),
-                source_path_canonical: source_path_canonical.clone(),
-                snapshot_sha256: snapshot_sha256.clone(),
-                anki_schema_version: content.schema_version,
-                rows_revlog: content.revlog.len() as u64,
-                rows_cards: content.cards.len() as u64,
-                rows_notes: content.notes.len() as u64,
-                rows_decks: content.decks.len() as u64,
-                rows_notetypes: content.notetypes.len() as u64,
-                rows_graves: content.graves,
-                revlog_new: classification.new,
-                revlog_changed: classification.changed,
-                revlog_vanished: classification.vanished,
-                revlog_reappeared: classification.reappeared,
-                media_dir: Some(media_dir.clone()),
-                media_dir_present: Some(media.dir_present),
-                media_manifest_sha256: Some(media.manifest_sha256.clone()),
-                media_files: Some(media.manifest.media.len() as u64),
-                media_skipped: Some(media.manifest.skipped.len() as u64),
-                media_referenced: Some(rendered.media.len() as u64),
-                media_stored_new: Some(media.stored_new),
-                media_missing: Some(media.manifest.missing.len() as u64),
-                cards_unsupported: Some(rendered.unsupported.len() as u64),
-                conflicts_kept: Some(conflicts_count(ConflictKind::Kept)),
-                conflicts_dropped: Some(conflicts_count(ConflictKind::Dropped)),
-                handover_cards_left: Some(cards_left),
-                handover_decks_missing: Some(decks_missing),
                 client: Some(client.clone()),
-                extra: EventExtra::default(),
+                ..event_import_of(&ImportCounts {
+                    source_path: &source_path,
+                    source_path_canonical: &source_path_canonical,
+                    snapshot_sha256: &snapshot_sha256,
+                    content: &content,
+                    classification,
+                    rendered: &rendered,
+                    media: &media,
+                    media_dir: &media_dir,
+                    conflicts: &conflicts,
+                    cards_left,
+                    decks_missing,
+                })
             };
             let event = event_append(log, device_id, moment, event_id, &summary)?;
             Ok((event, summary))
@@ -1229,6 +1214,64 @@ impl Store {
             snapshot,
             media,
         })
+    }
+}
+
+/// What an import event records, gathered while it is applied.
+struct ImportCounts<'a> {
+    source_path: &'a str,
+    source_path_canonical: &'a str,
+    snapshot_sha256: &'a str,
+    content: &'a AnkiContent,
+    classification: RevlogClassification,
+    rendered: &'a AnkiCardsRendered,
+    media: &'a MediaImported,
+    media_dir: &'a str,
+    conflicts: &'a [Conflict],
+    cards_left: u64,
+    decks_missing: u64,
+}
+
+/// The import event for what an import applied, every field filled, with no client.
+fn event_import_of(counts: &ImportCounts) -> EventImport {
+    let conflicts_count = |kind: ConflictKind| {
+        counts
+            .conflicts
+            .iter()
+            .filter(|conflict| conflict.kind == kind)
+            .count() as u64
+    };
+    let (content, media, rendered) = (counts.content, counts.media, counts.rendered);
+    EventImport {
+        source_path: counts.source_path.to_string(),
+        source_path_canonical: counts.source_path_canonical.to_string(),
+        snapshot_sha256: counts.snapshot_sha256.to_string(),
+        anki_schema_version: content.schema_version,
+        rows_revlog: content.revlog.len() as u64,
+        rows_cards: content.cards.len() as u64,
+        rows_notes: content.notes.len() as u64,
+        rows_decks: content.decks.len() as u64,
+        rows_notetypes: content.notetypes.len() as u64,
+        rows_graves: content.graves,
+        revlog_new: counts.classification.new,
+        revlog_changed: counts.classification.changed,
+        revlog_vanished: counts.classification.vanished,
+        revlog_reappeared: counts.classification.reappeared,
+        media_dir: Some(counts.media_dir.to_string()),
+        media_dir_present: Some(media.dir_present),
+        media_manifest_sha256: Some(media.manifest_sha256.clone()),
+        media_files: Some(media.manifest.media.len() as u64),
+        media_skipped: Some(media.manifest.skipped.len() as u64),
+        media_referenced: Some(rendered.media.len() as u64),
+        media_stored_new: Some(media.stored_new),
+        media_missing: Some(media.manifest.missing.len() as u64),
+        cards_unsupported: Some(rendered.unsupported.len() as u64),
+        conflicts_kept: Some(conflicts_count(ConflictKind::Kept)),
+        conflicts_dropped: Some(conflicts_count(ConflictKind::Dropped)),
+        handover_cards_left: Some(counts.cards_left),
+        handover_decks_missing: Some(counts.decks_missing),
+        client: None,
+        extra: EventExtra::default(),
     }
 }
 
