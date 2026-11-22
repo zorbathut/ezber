@@ -202,6 +202,10 @@ pub enum ErrorUser {
         "the import in force is a deck import: {cards_dropped} cards now in Ezber are not in this Anki collection and would be dropped, and what deck imports changed in other cards would be undone; nothing was imported. Import it replacing everything to do so anyway"
     )]
     AnkiImportOverDeckImport { cards_dropped: u64 },
+    #[error(
+        "the deck import's {what} would be {size} bytes, more than the {max} a store sends and a server takes, so other devices could never fetch it; nothing was recorded"
+    )]
+    DeckImportTooLarge { what: String, size: u64, max: u64 },
 }
 
 impl ErrorUser {
@@ -255,6 +259,7 @@ impl ErrorUser {
             ErrorUser::DeckImportStale { .. } => "deck-import-stale",
             ErrorUser::DeckImportClockBehind { .. } => "deck-import-clock-behind",
             ErrorUser::AnkiImportOverDeckImport { .. } => "anki-import-over-deck-import",
+            ErrorUser::DeckImportTooLarge { .. } => "deck-import-too-large",
         }
     }
 }

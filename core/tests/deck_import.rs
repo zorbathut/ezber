@@ -1431,3 +1431,257 @@ fn a_created_deck_does_not_take_the_id_of_a_deck_once_handed_over() {
     assert_eq!(done.plan.decks[0].deck_id, Some(DECK_GONE + 1));
     assert!(done.plan.decks[0].created);
 }
+
+/// A collection deck id as high as ids go, held by Anki: a deck created with a fresh id is refused rather than wrapped, and one that keeps its own id needs no fresh one.
+#[test]
+fn a_fresh_deck_id_beyond_the_highest_is_refused_not_wrapped() {
+    let mut collection = AnkiFixture::review_deck();
+    collection.decks.push(AnkiDeck {
+        id: i64::MAX,
+        name: "Sonuncu".to_string(),
+        mtime_secs: 0,
+        usn: 0,
+        kind: AnkiDeckKind::Normal,
+    });
+    let scene = SessionScene::with_fixture(&collection);
+    let mut session = scene.session();
+    let package = package_write(
+        &scene,
+        "taken.apkg",
+        &PackageFixture::new(package_one_deck("Yeni", FIXTURE_DECK_FILTERED, &[])),
+    );
+    let detail = clash_detail(error_user(session.deck_import(&package, &options())));
+    assert!(detail.contains(&i64::MAX.to_string()), "{detail}");
+    let package = package_write(
+        &scene,
+        "free.apkg",
+        &PackageFixture::new(package_one_deck("Yeni", 1_790_000_000_011, &[])),
+    );
+    let done = deck_import(&mut session, &package, &options());
+    assert_eq!(done.plan.decks[0].deck_id, Some(1_790_000_000_011));
+}
+
+#[test]
+fn a_card_after_a_new_card_due_as_late_as_dues_go_is_refused_not_wrapped() {
+    let mut collection = AnkiFixture::review_deck();
+    collection
+        .cards
+        .iter_mut()
+        .find(|card| card.id == REVIEW_CARD_NEW_LATE)
+        .unwrap()
+        .due = i64::MAX;
+    let scene = SessionScene::with_fixture(&collection);
+    let mut session = scene.session();
+    let mut export = plus_one(&collection);
+    export
+        .cards
+        .iter_mut()
+        .find(|card| card.id == REVIEW_CARD_NEW_LATE)
+        .unwrap()
+        .due = 5;
+    // Learned in the package: placed after the collection's new cards.
+    let card = export
+        .cards
+        .iter_mut()
+        .find(|card| card.id == CARD_NEW)
+        .unwrap();
+    card.kind = 2;
+    card.queue = 2;
+    let package = package_write(&scene, "deck.apkg", &PackageFixture::new(export));
+    let detail = clash_detail(error_user(session.deck_import(&package, &options())));
+    assert!(detail.contains(&CARD_NEW.to_string()), "{detail}");
+}
+
+/// Merged into nothing, the base is an empty collection of Anki's own layout: nothing of the package but what the merge takes reaches the snapshot.
+#[test]
+fn a_first_deck_import_takes_nothing_of_the_package_but_what_it_merges() {
+    let scene = SessionScene::new();
+    let mut session = scene.session_bare();
+    let root = tempfile::tempdir().unwrap();
+    let collection = root.path().join("c.anki2");
+    let fixture = package_one_deck("Yeni", 1_790_000_000_012, &[]);
+    fixture.write(&collection);
+    support::collection_execute(
+        &collection,
+        "CREATE TABLE stray (x); INSERT INTO stray VALUES (1); INSERT INTO deck_config VALUES (7, 'Mine', 0, 0, x''); INSERT INTO tags VALUES ('stray', 0, 0, NULL); INSERT INTO config VALUES ('stray', 0, 0, x'00');",
+    );
+    let mut members = PackageFixture::new(fixture).members();
+    members
+        .iter_mut()
+        .find(|member| member.name == "collection.anki21b")
+        .unwrap()
+        .bytes = support::zstd_encode(&std::fs::read(&collection).unwrap());
+    let package = scene.scene.root.path().join("deck.apkg");
+    support::package_members_write(&package, &members);
+    deck_import(&mut session, &package, &options());
+    let snapshot = snapshot_latest(session.store());
+    let schema = |path: &Path| -> Vec<(String, String)> {
+        let connection = rusqlite::Connection::open(path).unwrap();
+        let mut statement = connection
+            .prepare("SELECT type, name FROM sqlite_master ORDER BY name")
+            .unwrap();
+        statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    };
+    let fresh = root.path().join("fresh.anki2");
+    let connection = rusqlite::Connection::open(&fresh).unwrap();
+    connection
+        .create_collation("unicase", unicase_compare)
+        .unwrap();
+    connection
+        .execute_batch(ezber_core::anki_read::ANKI_SCHEMA_18)
+        .unwrap();
+    drop(connection);
+    assert_eq!(schema(snapshot.path()), schema(&fresh));
+    for name in ["deck_config", "config", "tags", "graves", "revlog"] {
+        assert_eq!(
+            table(snapshot.path(), name),
+            Vec::<Vec<Value>>::new(),
+            "{name}"
+        );
+    }
+    assert_eq!(table(snapshot.path(), "col").len(), 1);
+    assert_eq!(table(snapshot.path(), "notes").len(), 1);
+}
+
+#[test]
+fn a_merge_other_devices_could_never_fetch_is_refused_before_it_is_recorded() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    let package = package_write(
+        &scene,
+        "deck.apkg",
+        &PackageFixture::new(turkish_plus_one()).with_media("kalem.jpg", b"pen"),
+    );
+    let events = session.store().events().unwrap().len();
+    for (limits, what) in [
+        (
+            PackageLimits {
+                snapshot_uncompressed_max: 4096,
+                ..PackageLimits::DEFAULT
+            },
+            "decompressed",
+        ),
+        (
+            PackageLimits {
+                snapshot_bytes_max: 100,
+                ..PackageLimits::DEFAULT
+            },
+            "snapshot",
+        ),
+        (
+            PackageLimits {
+                manifest_bytes_max: 10,
+                ..PackageLimits::DEFAULT
+            },
+            "manifest",
+        ),
+    ] {
+        let options = DeckImportOptions {
+            remove_missing: false,
+            limits,
+        };
+        match error_user(session.deck_import(&package, &options)) {
+            ErrorUser::DeckImportTooLarge { what: found, .. } => {
+                assert!(found.contains(what), "{found}")
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(session.store().events().unwrap().len(), events);
+    }
+    // The defaults are the sizes a store sends.
+    assert_eq!(
+        (
+            PackageLimits::DEFAULT.snapshot_bytes_max,
+            PackageLimits::DEFAULT.snapshot_uncompressed_max,
+            PackageLimits::DEFAULT.manifest_bytes_max
+        ),
+        (
+            ezber_core::store_file::FILE_SNAPSHOT_SIZE_MAX,
+            ezber_core::store_file::FILE_SNAPSHOT_UNCOMPRESSED_MAX,
+            ezber_core::store_file::FILE_MANIFEST_SIZE_MAX
+        )
+    );
+}
+
+/// A note with one card missing from the package in a merged deck, and another card that stays (another ord, in another deck), keeps its row when the missing card is removed.
+#[test]
+fn a_note_that_still_has_a_card_is_not_removed() {
+    const NOTETYPE_TWO: i64 = 1_600_000_000_008;
+    const NOTE_TWO: i64 = 1_705_000_000_008;
+    let mut collection = AnkiFixture::review_deck();
+    let mut two = collection.notetypes[0].clone();
+    two.id = NOTETYPE_TWO;
+    two.name = "Basic (and reversed)".to_string();
+    let mut reverse = two.templates[0].clone();
+    reverse.ord = 1;
+    reverse.name = "Card 2".to_string();
+    reverse.q_format = "{{Back}}".to_string();
+    two.templates.push(reverse);
+    collection.notetypes.push(two);
+    let mut note = note_basic(NOTE_TWO, "kapı", "door");
+    note.mid = NOTETYPE_TWO;
+    collection.notes.push(note);
+    collection
+        .cards
+        .push(card_turkish(1_710_000_000_081, NOTE_TWO, Some(7)));
+    let mut other = card_turkish(1_710_000_000_082, NOTE_TWO, Some(8));
+    other.ord = 1;
+    other.did = FIXTURE_DECK_DEFAULT;
+    collection.cards.push(other);
+    let scene = SessionScene::with_fixture(&collection);
+    let mut session = scene.session();
+    let mut export = plus_one(&collection);
+    export.cards.retain(|card| card.nid != NOTE_TWO);
+    export.notes.retain(|note| note.id != NOTE_TWO);
+    export
+        .notetypes
+        .retain(|notetype| notetype.id != NOTETYPE_TWO);
+    let package = package_write(&scene, "deck.apkg", &PackageFixture::new(export));
+    let done = deck_import(&mut session, &package, &removing());
+    assert_eq!((done.plan.cards_removed, done.plan.notes_removed), (1, 0));
+    let index = session.store().index().unwrap();
+    assert!(index.card(1_710_000_000_081).unwrap().is_none());
+    assert!(index.card(1_710_000_000_082).unwrap().is_some());
+    assert!(index.note(NOTE_TWO).unwrap().is_some());
+}
+
+/// A card missing from the package whose question is only a picture is listed by its note's sort field, or failing that by its first field with any text.
+#[test]
+fn a_missing_card_whose_question_is_a_picture_is_listed_by_its_sort_field() {
+    let mut collection = AnkiFixture::review_deck();
+    collection
+        .notes
+        .iter_mut()
+        .find(|note| note.id == 1_705_000_000_006)
+        .unwrap()
+        .fields = vec!["<img src=\"face.jpg\">".to_string(), "Ayşe".to_string()];
+    let scene = SessionScene::with_fixture(&collection);
+    let mut session = scene.session();
+    let mut export = plus_one(&collection);
+    export.cards.retain(|card| card.id != REVIEW_CARD_SUSPENDED);
+    export.notes.retain(|note| note.id != 1_705_000_000_006);
+    let package = package_write(&scene, "deck.apkg", &PackageFixture::new(export.clone()));
+    let question = |session: &mut Session| {
+        session
+            .store()
+            .deck_import_preview(&package, &options())
+            .unwrap()
+            .cards_missing[0]
+            .question
+            .clone()
+    };
+    // The fixture's sort field is the picture's markup: no text, so the first field with any.
+    assert_eq!(question(&mut session), "Ayşe");
+    support::collection_execute(
+        &scene.scene.collection,
+        "UPDATE notes SET sfld = 'Ayşe Yılmaz' WHERE id = 1705000000006;",
+    );
+    session
+        .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
+    assert_eq!(question(&mut session), "Ayşe Yılmaz");
+}

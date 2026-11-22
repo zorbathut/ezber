@@ -24,7 +24,10 @@ use crate::anki_read::{
 use crate::anki_snapshot::{SnapshotCopy, sqlite_copy};
 use crate::error::io_error;
 use crate::store::{StorePaths, file_sha256, file_temp};
-use crate::store_file::{FILE_MEDIA_SIZE_MAX, FILE_SNAPSHOT_SIZE_MAX};
+use crate::store_file::{
+    FILE_MANIFEST_SIZE_MAX, FILE_MEDIA_SIZE_MAX, FILE_SNAPSHOT_SIZE_MAX,
+    FILE_SNAPSHOT_UNCOMPRESSED_MAX,
+};
 use crate::template::{media_name_valid, template_nesting_too_deep};
 use crate::{Error, ErrorUser};
 
@@ -134,6 +137,10 @@ pub struct PackageLimits {
     pub notetype_css_bytes_max: usize,
     /// The template text every card brings to render, its question and answer formats, summed over the package's cards: rendering runs at every index build on every device, and an older build cannot be protected from a package any other way.
     pub template_work_bytes_max: usize,
+    /// The merged snapshot, compressed as stored and decompressed, and the merged media manifest: what every other device must fetch (`store_file`).
+    pub snapshot_bytes_max: u64,
+    pub snapshot_uncompressed_max: u64,
+    pub manifest_bytes_max: u64,
 }
 
 impl PackageLimits {
@@ -155,6 +162,9 @@ impl PackageLimits {
         note_bytes_max: 4 << 20,
         notetype_css_bytes_max: 1 << 20,
         template_work_bytes_max: 1 << 30,
+        snapshot_bytes_max: FILE_SNAPSHOT_SIZE_MAX,
+        snapshot_uncompressed_max: FILE_SNAPSHOT_UNCOMPRESSED_MAX,
+        manifest_bytes_max: FILE_MANIFEST_SIZE_MAX,
     };
 }
 

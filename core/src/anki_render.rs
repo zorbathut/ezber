@@ -137,18 +137,30 @@ impl AnkiListingRenderer {
     }
 }
 
-/// A card's question as plain text on one line, for listing the card: the rendered question with its markup removed or, for a card that cannot be rendered, its note's first field so; empty when it has no note.
-pub fn anki_card_question_text(
-    card: &AnkiCard,
-    note: Option<&AnkiNote>,
-    notetype: Option<&AnkiNotetype>,
-) -> String {
-    let base = MediaBase::new(MEDIA_BASE_LISTING).expect("the listing base is a valid media base");
-    match anki_card_render(card, note, notetype, &base) {
-        Ok(rendered) => html_text_line(rendered.question().html()),
-        Err(_) => note
-            .and_then(|note| note.fields.first())
-            .map_or_else(String::new, |field| html_text_line(field)),
+impl AnkiListingRenderer {
+    /// A card's question as plain text on one line, for listing the card: the rendered question with its markup removed; when that leaves nothing (a question that is a picture), or the card cannot be rendered, the note's sort field `sort_field` so, and failing that its first field with any text; empty when nothing has any.
+    pub(crate) fn question_text(
+        &mut self,
+        card: &AnkiCard,
+        note: Option<&AnkiNote>,
+        notetype: Option<&AnkiNotetype>,
+        sort_field: Option<&str>,
+    ) -> String {
+        if let Ok(rendered) = self.render(card, note, notetype) {
+            let text = html_text_line(rendered.question().html());
+            if !text.is_empty() {
+                return text;
+            }
+        }
+        sort_field
+            .into_iter()
+            .chain(
+                note.into_iter()
+                    .flat_map(|note| note.fields.iter().map(String::as_str)),
+            )
+            .map(html_text_line)
+            .find(|text| !text.is_empty())
+            .unwrap_or_default()
     }
 }
 

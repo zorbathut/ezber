@@ -23,17 +23,20 @@ use unicase::UniCase;
 
 use crate::anki_package::{AnkiPackage, PackageLimits, package_read};
 use crate::anki_read::{
-    ANKI_CARD_KIND_NEW, AnkiCard, AnkiCollection, AnkiContent, AnkiDeck, AnkiDeckKind, AnkiNote,
-    AnkiNotetype, collation_unicase_register, sqlite_open_immutable,
+    ANKI_CARD_KIND_NEW, ANKI_SCHEMA_18, ANKI_SCHEMA_SUPPORTED, AnkiCard, AnkiCollection,
+    AnkiContent, AnkiDeck, AnkiDeckKind, AnkiNote, AnkiNotetype, collation_unicase_register,
+    sqlite_open_immutable,
 };
-use crate::anki_render::{AnkiCardsRendered, anki_card_question_text, anki_cards_render};
-use crate::anki_snapshot::{SnapshotCopy, snapshot_open, snapshot_store};
+use crate::anki_render::{AnkiCardsRendered, AnkiListingRenderer, anki_cards_render};
+use crate::anki_snapshot::{
+    SnapshotCopy, SnapshotStored, snapshot_open, snapshot_path, snapshot_store,
+};
 use crate::error::io_error;
 use crate::event::{EventDeckImport, EventDeckImportDeck, EventExtra};
 use crate::event_ledger::EventLedger;
 use crate::media::{
     MediaImported, MediaManifestEntry, MediaSkipped, media_blob_held, media_blob_persist,
-    media_manifest_of, media_manifest_read, media_manifest_write,
+    media_manifest_bytes, media_manifest_of, media_manifest_read, media_manifest_write,
 };
 use crate::store::{AnkiImportPrepared, StorePaths, dir_sync, file_temp};
 use crate::{Error, ErrorUser};
@@ -155,7 +158,7 @@ pub struct DeckImportPlanNotetype {
 pub struct DeckImportCardMissing {
     pub card_id: i64,
     pub deck_id: i64,
-    /// The question as plain text on one line (`anki_render::anki_card_question_text`).
+    /// The question as plain text on one line, or the note's sort field when the question has none (`anki_render::AnkiListingRenderer::question_text`).
     pub question: String,
 }
 
@@ -205,6 +208,7 @@ pub struct DeckImportPrepared {
     pub(crate) base: DeckImportBase,
     pub(crate) package: AnkiPackage,
     pub plan: DeckImportPlan,
+    pub(crate) limits: PackageLimits,
     pub(crate) merged: Option<DeckImportMerged>,
 }
 
@@ -334,16 +338,50 @@ fn collection_open_write(path: &Path) -> Result<Connection, Error> {
     Ok(connection)
 }
 
-/// The base of a store with no import: the package's own collection with every row of what a merge reads or writes deleted, in a scratch file.
+/// The base of a store with no import: an empty collection of schema 18, built from the core's own layout (`anki_read::ANKI_SCHEMA_18`) with one `col` row, so that nothing of the package but what the merge takes from it (its schema, other tables, other rows) reaches a snapshot. The package's `crt`, the day its scheduling counts from, is kept.
 fn base_empty(paths: &StorePaths, package: &AnkiPackage) -> Result<tempfile::TempPath, Error> {
+    let crt: i64 = {
+        let source = sqlite_open_immutable(package.collection_path())?;
+        match source.query_row("SELECT crt FROM col", [], |row| row.get::<_, Value>(0))? {
+            Value::Integer(crt) => crt,
+            other => {
+                return Err(ErrorUser::PackageInvalid {
+                    path: package.path(),
+                    detail: format!("its col.crt holds {other:?} where Anki writes an integer"),
+                }
+                .into());
+            }
+        }
+    };
     let file = file_temp(paths, "deck-base-", ".anki2")?.into_temp_path();
-    std::fs::copy(package.collection_path(), &file).map_err(io_error(&file))?;
     let connection = collection_open_write(&file)?;
-    connection.execute_batch(
-        "DELETE FROM notes; DELETE FROM cards; DELETE FROM revlog; DELETE FROM decks; DELETE FROM notetypes; DELETE FROM fields; DELETE FROM templates; DELETE FROM graves;",
+    connection.execute_batch(ANKI_SCHEMA_18)?;
+    connection.execute(
+        "INSERT INTO col (id, crt, mod, scm, ver, dty, usn, ls, conf, models, decks, dconf, tags) VALUES (1, ?1, 0, 0, ?2, 0, 0, 0, '', '', '', '', '')",
+        params![crt, ANKI_SCHEMA_SUPPORTED],
     )?;
     connection.close().map_err(|(_, error)| error)?;
     Ok(file)
+}
+
+/// The sort field of every note of a collection file, as text: Anki writes it as text or, for a number, as an integer.
+fn sort_fields(path: &Path) -> Result<HashMap<i64, String>, Error> {
+    let connection = sqlite_open_immutable(path)?;
+    let mut statement = connection.prepare("SELECT id, sfld FROM notes")?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Value>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, value)| match value {
+            Value::Text(text) => Some((id, text)),
+            Value::Integer(number) => Some((id, number.to_string())),
+            Value::Real(number) => Some((id, number.to_string())),
+            Value::Null | Value::Blob(_) => None,
+        })
+        .collect())
 }
 
 /// Reads the package at `package_path` and plans its merge into `base`, building the merged collection when the plan changes anything. Touches nothing of the store at `paths` but scratch files, so it can run without the store's lock; a preview is this alone.
@@ -372,12 +410,20 @@ pub fn deck_import_prepare(
         (None, None) => return Err(Error::Internal("no base collection".to_string())),
     };
     let base_content = AnkiCollection::open(base_path)?.content()?;
+    let base_sort_fields = sort_fields(base_path)?;
     let merged_file = file_temp(paths, "deck-merged-", ".anki2")?.into_temp_path();
     std::fs::copy(base_path, &merged_file).map_err(io_error(&merged_file))?;
     drop(base_snapshot);
     drop(base_file);
 
-    let mut merge = Merge::new(&base, &package, &base_content, options, previous);
+    let mut merge = Merge::new(
+        &base,
+        &package,
+        &base_content,
+        &base_sort_fields,
+        options,
+        previous,
+    );
     merge.plan_make()?;
     {
         let mut connection = collection_open_write(&merged_file)?;
@@ -392,6 +438,7 @@ pub fn deck_import_prepare(
                 base,
                 package,
                 plan,
+                limits: options.limits,
                 merged: None,
             });
         }
@@ -441,6 +488,7 @@ pub fn deck_import_prepare(
         base,
         package,
         plan,
+        limits: options.limits,
         merged: Some(DeckImportMerged {
             copy,
             content,
@@ -463,12 +511,48 @@ pub fn deck_import_store(
         base,
         package,
         plan,
+        limits,
         merged,
     } = prepared;
     let merged = merged.ok_or_else(|| {
         Error::Internal("a deck import that changes nothing has nothing to store".to_string())
     })?;
+    // What other devices could never fetch is refused before anything is stored, but for the compressed snapshot, whose size is known once it is.
+    let too_large = |what: &str, size: u64, max: u64| -> Result<(), Error> {
+        if size > max {
+            return Err(ErrorUser::DeckImportTooLarge {
+                what: what.to_string(),
+                size,
+                max,
+            }
+            .into());
+        }
+        Ok(())
+    };
+    let uncompressed = std::fs::metadata(merged.copy.path())
+        .map_err(io_error(merged.copy.path()))?
+        .len();
+    too_large(
+        "collection, decompressed",
+        uncompressed,
+        limits.snapshot_uncompressed_max,
+    )?;
+    let manifest = media_manifest_of(merged.media, &merged.rendered.media, merged.media_skipped);
+    too_large(
+        "media manifest",
+        media_manifest_bytes(&manifest)?.len() as u64,
+        limits.manifest_bytes_max,
+    )?;
     let snapshot = snapshot_store(paths, &merged.copy)?;
+    let stored = snapshot_path(paths, &merged.copy.sha256);
+    let compressed = std::fs::metadata(&stored).map_err(io_error(&stored))?.len();
+    if let Err(error) = too_large("snapshot", compressed, limits.snapshot_bytes_max) {
+        // Stored for nothing: no import will name it. One held before is another import's, and stays.
+        if snapshot != SnapshotStored::Existing {
+            std::fs::remove_file(&stored).map_err(io_error(&stored))?;
+        }
+        return Err(error);
+    }
     let mut stored_new = 0;
     let mut package_media: Vec<Option<_>> = package.media.into_iter().map(Some).collect();
     for index in &merged.media_added {
@@ -483,7 +567,6 @@ pub fn deck_import_store(
     if stored_new > 0 {
         dir_sync(&paths.media)?;
     }
-    let manifest = media_manifest_of(merged.media, &merged.rendered.media, merged.media_skipped);
     let manifest_sha256 = media_manifest_write(paths, &manifest)?;
     Ok(DeckImportStored {
         base,
@@ -596,6 +679,7 @@ struct Merge<'a> {
     base: &'a DeckImportBase,
     package: &'a AnkiPackage,
     base_content: &'a AnkiContent,
+    base_sort_fields: &'a HashMap<i64, String>,
     options: &'a DeckImportOptions,
     previous_media: BTreeMap<String, MediaManifestEntry>,
     previous_skipped: Vec<MediaSkipped>,
@@ -619,6 +703,7 @@ impl<'a> Merge<'a> {
         base: &'a DeckImportBase,
         package: &'a AnkiPackage,
         base_content: &'a AnkiContent,
+        base_sort_fields: &'a HashMap<i64, String>,
         options: &'a DeckImportOptions,
         previous: Option<crate::media::MediaManifest>,
     ) -> Merge<'a> {
@@ -637,6 +722,7 @@ impl<'a> Merge<'a> {
             base,
             package,
             base_content,
+            base_sort_fields,
             options,
             previous_media,
             previous_skipped,
@@ -763,6 +849,7 @@ impl<'a> Merge<'a> {
             .iter()
             .map(|notetype| (notetype.id, notetype))
             .collect();
+        let mut renderer = AnkiListingRenderer::new();
         for card in &base.cards {
             if existing.contains(&card.deck_home()) && !counterparts.contains(&(card.nid, card.ord))
             {
@@ -771,7 +858,12 @@ impl<'a> Merge<'a> {
                 self.plan.cards_missing.push(DeckImportCardMissing {
                     card_id: card.id,
                     deck_id: card.deck_home(),
-                    question: anki_card_question_text(card, note, notetype),
+                    question: renderer.question_text(
+                        card,
+                        note,
+                        notetype,
+                        self.base_sort_fields.get(&card.nid).map(String::as_str),
+                    ),
                 });
                 if self.options.remove_missing {
                     self.cards_removed.insert(card.id);
@@ -910,18 +1002,26 @@ impl<'a> Merge<'a> {
                 chosen.insert(*id, *id);
             }
         }
-        let mut next = base_ids
+        let fresh: Vec<i64> = create
             .iter()
-            .chain(&self.base.decks_handed_over)
-            .chain(chosen.values())
+            .filter(|id| !chosen.contains_key(id))
             .copied()
-            .max()
-            .unwrap_or(0)
-            + 1;
-        for id in &create {
-            if !chosen.contains_key(id) {
-                chosen.insert(*id, next);
-                next += 1;
+            .collect();
+        if !fresh.is_empty() {
+            let above = base_ids
+                .iter()
+                .chain(&self.base.decks_handed_over)
+                .chain(chosen.values())
+                .copied()
+                .max()
+                .unwrap_or(0);
+            for (offset, id) in (1_i64..).zip(fresh) {
+                let next = above.checked_add(offset).ok_or_else(|| {
+                    clash(format!(
+                        "a deck must be created with a new id, and the collection already has a deck id as high as ids go ({above})"
+                    ))
+                })?;
+                chosen.insert(id, next);
             }
         }
         // Names: parents first, each under its parent's name in the collection.
@@ -1194,7 +1294,11 @@ impl<'a> Merge<'a> {
             let due = if card.kind == ANKI_CARD_KIND_NEW {
                 card.due
             } else {
-                new_due + 1
+                new_due.checked_add(1).ok_or_else(|| {
+                    clash(format!(
+                        "card {card_id} goes after the new cards, and one of them is already due as late as dues go ({new_due})"
+                    ))
+                })?
             };
             new_due = new_due.max(due);
             let deck_id = self

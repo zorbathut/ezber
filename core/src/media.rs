@@ -322,11 +322,8 @@ pub(crate) fn media_manifest_of(
     }
 }
 
-/// Writes a manifest under the hash of its bytes, unless it is held already; its hash.
-pub(crate) fn media_manifest_write(
-    paths: &StorePaths,
-    manifest: &MediaManifest,
-) -> Result<String, Error> {
+/// A manifest's bytes as written, refused if the reader would refuse them.
+pub(crate) fn media_manifest_bytes(manifest: &MediaManifest) -> Result<Vec<u8>, Error> {
     manifest.check().map_err(|detail| {
         Error::Internal(format!(
             "refusing to write a media manifest the reader rejects: {detail}"
@@ -334,6 +331,15 @@ pub(crate) fn media_manifest_write(
     })?;
     let mut bytes = serde_json::to_vec_pretty(manifest)?;
     bytes.push(b'\n');
+    Ok(bytes)
+}
+
+/// Writes a manifest under the hash of its bytes, unless it is held already; its hash.
+pub(crate) fn media_manifest_write(
+    paths: &StorePaths,
+    manifest: &MediaManifest,
+) -> Result<String, Error> {
+    let bytes = media_manifest_bytes(manifest)?;
     let sha256 = hex::encode(Sha256::digest(&bytes));
     let target = media_manifest_path(paths, &sha256);
     if target.try_exists().map_err(io_error(&target))?
