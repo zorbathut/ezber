@@ -29,7 +29,7 @@ use crate::media::{
 use crate::store::{StorePaths, file_persist, file_temp, sqlite_busy_timeout_set};
 
 /// Bump whenever the index's tables or what is derived into them change; an index built by another version is rebuilt.
-pub const INDEX_VERSION: i64 = 7;
+pub const INDEX_VERSION: i64 = 8;
 
 const INDEX_SCHEMA: &str = "
 CREATE TABLE index_meta (key TEXT PRIMARY KEY NOT NULL, value ANY NOT NULL) STRICT;

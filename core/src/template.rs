@@ -408,6 +408,8 @@ pub enum TemplateProblem {
     ConditionalMismatched { open: String, closed: String },
     #[error("a tag is opened and never closed")]
     TagUnclosed,
+    #[error("conditionals are nested more than {limit} deep")]
+    NestingTooDeep { limit: usize },
 }
 
 fn refuse(part: CardPart, feature: Feature) -> Unsupported {
@@ -672,6 +674,9 @@ fn handle_classify(content: &str) -> Handle<'_> {
     }
 }
 
+/// How deep conditionals may nest in a template; one nested deeper is broken. Rendering walks the tree recursively, at every index build on every device, so a template nested without bound would overflow the stack there; this is far above what a person writes.
+pub const TEMPLATE_NESTING_MAX: usize = 64;
+
 struct Open<'a> {
     key: &'a str,
     negated: bool,
@@ -714,11 +719,18 @@ fn template_parse(template: &str) -> Result<Vec<Node<'_>>, TemplateProblem> {
                         filters: parts.collect(),
                     });
                 }
-                Handle::Open { key, negated } => open.push(Open {
-                    key,
-                    negated,
-                    outer: std::mem::take(&mut nodes),
-                }),
+                Handle::Open { key, negated } => {
+                    if open.len() == TEMPLATE_NESTING_MAX {
+                        return Err(TemplateProblem::NestingTooDeep {
+                            limit: TEMPLATE_NESTING_MAX,
+                        });
+                    }
+                    open.push(Open {
+                        key,
+                        negated,
+                        outer: std::mem::take(&mut nodes),
+                    });
+                }
                 Handle::Close(key) => match open.pop() {
                     Some(opened) if opened.key == key => {
                         let children = std::mem::replace(&mut nodes, opened.outer);

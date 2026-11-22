@@ -8,7 +8,8 @@ use ezber_core::anki_read::AnkiCollection;
 use ezber_core::anki_render::anki_card_render;
 use ezber_core::template::{
     CardPart, CardRendered, CardSide, CardSource, Feature, Field, MediaBase, MediaUrl,
-    MediaVersions, NotetypeKind, TemplateProblem, Unsupported, UnsupportedReason, card_answer_key,
+    MediaVersions, NotetypeKind, TEMPLATE_NESTING_MAX, TemplateProblem, Unsupported,
+    UnsupportedReason, card_answer_key,
     card_render, html_attribute_allowed, html_element_allowed,
 };
 use html5gum::{DefaultEmitter, Token, Tokenizer};
@@ -398,6 +399,55 @@ fn mustache_comment_is_an_unknown_field() {
             CardPart::Question,
             TemplateProblem::FieldUnknown { field: "".into() }
         )
+    );
+}
+
+/// Conditionals nested to the limit render; one level more is refused as broken, on either side, before a tree that deep is built: rendering walks it recursively.
+#[test]
+fn conditionals_nested_beyond_the_limit_are_refused() {
+    let nested = |depth: usize| {
+        format!(
+            "{}{{{{Front}}}}{}",
+            "{{#Front}}".repeat(depth),
+            "{{/Front}}".repeat(depth)
+        )
+    };
+    let fields = [("Front", "x")];
+    assert_eq!(
+        question_html(&fields, &nested(TEMPLATE_NESTING_MAX)),
+        "x",
+        "nested exactly to the limit"
+    );
+    let problem = TemplateProblem::NestingTooDeep {
+        limit: TEMPLATE_NESTING_MAX,
+    };
+    assert_eq!(
+        refusal(&fields, &nested(TEMPLATE_NESTING_MAX + 1), ""),
+        broken(CardPart::Question, problem.clone())
+    );
+    assert_eq!(
+        refusal(&fields, "{{Front}}", &nested(TEMPLATE_NESTING_MAX + 1)),
+        broken(CardPart::Answer, problem)
+    );
+    // Far deeper than any stack would take recursively, refused just the same.
+    assert!(matches!(
+        refusal(&fields, &nested(200_000), "").reason,
+        UnsupportedReason::TemplateBroken(TemplateProblem::NestingTooDeep { .. })
+    ));
+    assert_eq!(
+        card_answer_key(&CardSource {
+            kind: NotetypeKind::Standard,
+            fields: &[Field {
+                name: "Front",
+                value: "x"
+            }],
+            format_question: "",
+            format_answer: &nested(TEMPLATE_NESTING_MAX + 1),
+            css: "",
+            ordinal: 0,
+        }),
+        None,
+        "no answer key from a template nested too deep"
     );
 }
 
