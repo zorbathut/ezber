@@ -114,11 +114,37 @@ pub struct EventWritten {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
 pub struct ImportRunRequest {
     /// The collection file, e.g. `…/Anki2/User 1/collection.anki2`.
     pub collection_path: String,
-    /// Import even while the import in force is a deck import, whose cards and changes the collection replaces; without it the core refuses then (code `anki-import-over-deck-import`), saying how many cards would be dropped.
-    pub replace_everything: bool,
+    /// Replace everything as an `over-deck-import` answer showed it: the import is then refused (`anki-import-replace-changed`) unless the import in force and the cards it would drop are still those. Absent, an import over a deck import is answered `over-deck-import`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace: Option<ImportReplaceShown>,
+}
+
+/// What an `over-deck-import` answer showed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImportReplaceShown {
+    pub import_event_id: String,
+    pub cards_dropped: u64,
+}
+
+/// What importing an Anki collection did.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[schemars(deny_unknown_fields)]
+pub enum ImportRunOutcome {
+    Imported {
+        run: Box<ImportRun>,
+    },
+    /// Not imported: the import in force is the deck import `import_event_id`, and the collection would drop `cards_dropped` cards it brought; `message` is the core's. Importing again with `replace` set to these imports it.
+    OverDeckImport {
+        import_event_id: String,
+        cards_dropped: u64,
+        message: String,
+    },
 }
 
 /// One import as its event recorded it. The media and later fields are absent from imports made by versions that did not record them.

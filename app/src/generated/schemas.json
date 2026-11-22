@@ -873,6 +873,29 @@
     },
     "import_run": {
       "$defs": {
+        "ImportRun": {
+          "additionalProperties": false,
+          "properties": {
+            "snapshot": {
+              "$ref": "#/$defs/ImportSnapshot"
+            },
+            "summary": {
+              "$ref": "#/$defs/ImportSummary"
+            },
+            "warnings": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "summary",
+            "snapshot",
+            "warnings"
+          ],
+          "type": "object"
+        },
         "ImportSnapshot": {
           "description": "What became of the collection's file: stored as a new snapshot, identical to one already stored, or replacing a damaged copy.",
           "enum": [
@@ -1083,28 +1106,55 @@
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "additionalProperties": false,
-      "properties": {
-        "snapshot": {
-          "$ref": "#/$defs/ImportSnapshot"
-        },
-        "summary": {
-          "$ref": "#/$defs/ImportSummary"
-        },
-        "warnings": {
-          "items": {
-            "type": "string"
+      "description": "What importing an Anki collection did.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "imported",
+              "type": "string"
+            },
+            "run": {
+              "$ref": "#/$defs/ImportRun"
+            }
           },
-          "type": "array"
+          "required": [
+            "kind",
+            "run"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Not imported: the import in force is the deck import `import_event_id`, and the collection would drop `cards_dropped` cards it brought; `message` is the core's. Importing again with `replace` set to these imports it.",
+          "properties": {
+            "cards_dropped": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "import_event_id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "over-deck-import",
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "import_event_id",
+            "cards_dropped",
+            "message"
+          ],
+          "type": "object"
         }
-      },
-      "required": [
-        "summary",
-        "snapshot",
-        "warnings"
       ],
-      "title": "ImportRun",
-      "type": "object"
+      "title": "ImportRunOutcome"
     },
     "model_fit_start": {
       "$defs": {

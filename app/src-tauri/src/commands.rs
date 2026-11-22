@@ -4,7 +4,6 @@ use ezber_core::store::AnkiImportReplace;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use ezber_core::Error;
 use ezber_core::anki_package::PackageLimits;
 use ezber_core::anki_read::AnkiDeckKind;
 use ezber_core::anki_snapshot::SnapshotStored;
@@ -53,6 +52,7 @@ use ezber_core::session::{
 };
 use ezber_core::settings::SettingsChange;
 use ezber_core::store::anki_import_prepare;
+use ezber_core::{Error, ErrorUser};
 
 use ezber_sync::SyncError;
 use ezber_sync::account::account_password_check;
@@ -60,6 +60,7 @@ use ezber_sync::config::{sync_config_read, sync_server_url_check, sync_user_chec
 use zeroize::Zeroizing;
 
 use crate::app_state::{AppSession, AppState};
+use crate::dto::ImportRunOutcome;
 use crate::dto::{
     AnswerSecondsSource, AppInfo, CardNotice, CardProblem, DeckHandoverRequest,
     DeckImportCardMissing, DeckImportDeckState, DeckImportPlan, DeckImportPlanDeck,
@@ -991,19 +992,39 @@ pub fn model_fit_start(state: &AppState) -> Result<ModelFitRun, ErrorReport> {
     state.model_fit_start()
 }
 
-/// Imports the collection at the path given: the slow preparation without the session lock (so reviewing can go on meanwhile), then a short commit under it, then a fresh media snapshot for the scheme. While the import in force is a deck import it is refused (`anki-import-over-deck-import`, with how many cards would be dropped) unless the request says to replace everything. One import of either kind at a time.
-pub fn import_run(state: &AppState, request: ImportRunRequest) -> Result<ImportRun, ErrorReport> {
+/// Imports the collection at the path given: the slow preparation without the session lock (so reviewing can go on meanwhile), then a short commit under it, then a fresh media snapshot for the scheme. While the import in force is a deck import it is not imported but answered `over-deck-import`, naming that import and how many cards would be dropped, unless the request replaces exactly what such an answer showed. One import of either kind at a time.
+pub fn import_run(
+    state: &AppState,
+    request: ImportRunRequest,
+) -> Result<ImportRunOutcome, ErrorReport> {
     let _claim = state.import_claim()?;
     let prepared = anki_import_prepare(state.paths(), Path::new(&request.collection_path))?;
     let mut locked = state.lock()?;
-    let imported = locked.session.anki_import_commit(
-        prepared,
-        if request.replace_everything {
-            AnkiImportReplace::Everything
-        } else {
-            AnkiImportReplace::IfNoDeckImport
+    let replace = match request.replace {
+        None => AnkiImportReplace::IfNoDeckImport,
+        Some(shown) => AnkiImportReplace::AsShown {
+            import_event_id: shown.import_event_id,
+            cards_dropped: shown.cards_dropped,
         },
-    )?;
+    };
+    let imported = match locked.session.anki_import_commit(prepared, replace) {
+        Ok(imported) => imported,
+        Err(error) => {
+            // Not a failure but a question for the user, which Home asks with what it needs to replace exactly this.
+            if let Error::User(ErrorUser::AnkiImportOverDeckImport {
+                cards_dropped,
+                import_event_id,
+            }) = &error
+            {
+                return Ok(ImportRunOutcome::OverDeckImport {
+                    import_event_id: import_event_id.clone(),
+                    cards_dropped: *cards_dropped,
+                    message: error.to_string(),
+                });
+            }
+            return Err(error.into());
+        }
+    };
     let mut warnings: Vec<String> = imported
         .not_in_force
         .iter()
@@ -1017,19 +1038,21 @@ pub fn import_run(state: &AppState, request: ImportRunRequest) -> Result<ImportR
     drop(locked);
     // An import can make a fit due (a first one, or Anki's history changed enough); it lands at Home's next reading.
     state.model_fit_kick_automatic();
-    Ok(ImportRun {
-        summary: import_summary(
-            &imported.event.event_id,
-            imported.event.time_ms,
-            &imported.summary,
-            true,
-        ),
-        snapshot: match imported.snapshot {
-            SnapshotStored::New => ImportSnapshot::New,
-            SnapshotStored::Existing => ImportSnapshot::Existing,
-            SnapshotStored::Replaced => ImportSnapshot::Replaced,
-        },
-        warnings,
+    Ok(ImportRunOutcome::Imported {
+        run: Box::new(ImportRun {
+            summary: import_summary(
+                &imported.event.event_id,
+                imported.event.time_ms,
+                &imported.summary,
+                true,
+            ),
+            snapshot: match imported.snapshot {
+                SnapshotStored::New => ImportSnapshot::New,
+                SnapshotStored::Existing => ImportSnapshot::Existing,
+                SnapshotStored::Replaced => ImportSnapshot::Replaced,
+            },
+            warnings,
+        }),
     })
 }
 

@@ -409,14 +409,56 @@ describe("Home's deck import", () => {
     const pending = deferred<DeckImportPreview>();
     s.answer("deck_import_preview", () => pending.promise);
     const ticked = s.app.deckImportRemoveSet(true);
-    // The old plan stays on screen meanwhile, inert.
+    // No plan on screen meanwhile: the old one's sentences would stand beside the new choice.
     expect(deckImportPhase(s.app.model.deckImport)).toBe("previewing");
-    expect(deckImportPreviewShown(s.app.model.deckImport)?.plan.remove_missing).toBe(false);
+    expect(deckImportPreviewShown(s.app.model.deckImport)).toBeUndefined();
     expect(deckImportRunRequest(s.app.model.deckImport)).toBeUndefined();
     pending.resolve(previewOf(PACKAGE, true));
     await ticked;
     expect(s.calls.filter((call) => call.name === "deck_import_preview").at(-1)?.request).toEqual({ package_path: PACKAGE, remove_missing: true });
     expect(deckImportRunRequest(s.app.model.deckImport)?.remove_missing).toBe(true);
+  });
+
+  it("leaves a preview answered after the path was edited stale, with nothing to run", async () => {
+    const s = scene();
+    await s.app.start();
+    s.app.deckImportPathSet(PACKAGE);
+    const pending = deferred<DeckImportPreview>();
+    s.answer("deck_import_preview", () => pending.promise);
+    const previewing = s.app.deckImportPreview();
+    s.app.deckImportPathSet("/home/u/other.apkg");
+    pending.resolve(previewOf(PACKAGE, false));
+    await previewing;
+    expect(deckImportPhase(s.app.model.deckImport)).toBe("stale");
+    expect(deckImportPreviewShown(s.app.model.deckImport)).toBeUndefined();
+    expect(deckImportRunRequest(s.app.model.deckImport)).toBeUndefined();
+  });
+
+  it("turns the removal box off for another file, typed or browsed, and after a run", async () => {
+    const s = scene();
+    await s.app.start();
+    s.app.deckImportPathSet(PACKAGE);
+    s.answer("deck_import_preview", () => previewOf(PACKAGE, true));
+    await s.app.deckImportRemoveSet(true);
+    expect(s.app.model.deckImport.fields.removeMissing).toBe(true);
+    // The same path again changes nothing.
+    s.app.deckImportPathSet(PACKAGE);
+    expect(s.app.model.deckImport.fields.removeMissing).toBe(true);
+    s.app.deckImportPathSet("/home/u/b.apkg");
+    expect(s.app.model.deckImport.fields).toEqual({ path: "/home/u/b.apkg", removeMissing: false });
+    s.answer("deck_import_preview", () => previewOf("/home/u/b.apkg", false));
+    await s.app.deckImportPreview();
+    expect(s.calls.filter((call) => call.name === "deck_import_preview").at(-1)?.request).toEqual({ package_path: "/home/u/b.apkg", remove_missing: false });
+    s.answer("deck_import_preview", () => previewOf("/home/u/b.apkg", true));
+    await s.app.deckImportRemoveSet(true);
+    s.answer("deck_package_choose", () => ({ kind: "chosen", path: PACKAGE }));
+    await s.app.deckImportBrowse();
+    expect(s.app.model.deckImport.fields).toEqual({ path: PACKAGE, removeMissing: false });
+    s.answer("deck_import_preview", () => previewOf(PACKAGE, true));
+    await s.app.deckImportRemoveSet(true);
+    s.answer("deck_import_run", () => ({ kind: "imported", summary: importSummaryFixture(), plan: previewOf(PACKAGE, true).plan, warnings: [] }));
+    await s.app.deckImportRun();
+    expect(s.app.model.deckImport.fields).toEqual({ path: PACKAGE, removeMissing: false });
   });
 
   it("uses only the latest preview's answer", async () => {
@@ -471,26 +513,53 @@ describe("Home's deck import", () => {
 });
 
 describe("Home's Anki import over a deck import", () => {
-  it("holds the core's refusal for the collection refused, and replaces everything only when asked again", async () => {
-    const s = scene();
+  const COLLECTION = "/home/u/collection.anki2";
+  const question = { kind: "over-deck-import", import_event_id: "e-deck", cards_dropped: 3, message: "the import in force is a deck import: 3 cards" } as const;
+  const deckInForce = statusFixture({ import_latest: importSummaryFixture({ event_id: "e-deck" }) });
+
+  it("holds the question for the collection asked about, and replaces exactly what it showed only when asked again", async () => {
+    const s = scene(deckInForce);
     await s.app.start();
-    const refusal = {
-      kind: "user",
-      code: "anki-import-over-deck-import",
-      message: "the import in force is a deck import: 3 cards now in Ezber are not in this Anki collection and would be dropped",
-    } as const;
-    s.answer("import_run", () => {
-      throw new ErrorCommand("import_run", refusal);
-    });
-    await s.app.importRun("/home/u/collection.anki2", false);
-    expect(s.app.model.ankiRefusal).toEqual({ path: "/home/u/collection.anki2", message: refusal.message });
+    s.answer("import_run", () => question);
+    await s.app.importRun(COLLECTION);
+    expect(s.app.model.ankiRefusal).toEqual({ path: COLLECTION, message: question.message, importEventId: "e-deck", cardsDropped: 3 });
     expect(s.app.model.notices).toEqual([]);
-    s.answer("import_run", () => ({ summary: importSummaryFixture(), snapshot: "existing", warnings: [] }));
-    await s.app.importRun("/home/u/collection.anki2", true);
+    s.answer("import_run", () => ({ kind: "imported", run: { summary: importSummaryFixture(), snapshot: "existing", warnings: [] } }));
+    await s.app.importReplaceEverything();
     expect(s.calls.filter((call) => call.name === "import_run").map((call) => call.request)).toEqual([
-      { collection_path: "/home/u/collection.anki2", replace_everything: false },
-      { collection_path: "/home/u/collection.anki2", replace_everything: true },
+      { collection_path: COLLECTION },
+      { collection_path: COLLECTION, replace: { import_event_id: "e-deck", cards_dropped: 3 } },
     ]);
+    expect(s.app.model.ankiRefusal).toBeUndefined();
+    // Nothing held: replacing does nothing.
+    await s.app.importReplaceEverything();
+    expect(s.count("import_run")).toBe(2);
+  });
+
+  it("drops the question once another import is in force, however it came", async () => {
+    const s = scene(deckInForce);
+    await s.app.start();
+    s.answer("import_run", () => question);
+    await s.app.importRun(COLLECTION);
+    await s.app.statusLoad();
+    expect(s.app.model.ankiRefusal).toBeDefined();
+    // A sync brought another import, or another device's deck import: the next reading of the status drops it.
+    s.statusSet(statusFixture({ import_latest: importSummaryFixture({ event_id: "e-other" }) }));
+    await s.app.statusLoad();
+    expect(s.app.model.ankiRefusal).toBeUndefined();
+    // A deck import run here drops it at once.
+    s.statusSet(deckInForce);
+    await s.app.statusLoad();
+    await s.app.importRun(COLLECTION);
+    expect(s.app.model.ankiRefusal).toBeDefined();
+    s.app.deckImportPathSet(PACKAGE);
+    s.answer("deck_import_preview", () => previewOf(PACKAGE, false));
+    await s.app.deckImportPreview();
+    const pending = deferred<unknown>();
+    s.answer("deck_import_run", () => pending.promise);
+    const running = s.app.deckImportRun();
+    pending.resolve({ kind: "imported", summary: importSummaryFixture({ event_id: "e-deck-2" }), plan: previewOf(PACKAGE, false).plan, warnings: [] });
+    await running;
     expect(s.app.model.ankiRefusal).toBeUndefined();
   });
 
@@ -500,7 +569,7 @@ describe("Home's Anki import over a deck import", () => {
     s.answer("import_run", () => {
       throw new ErrorCommand("import_run", { kind: "user", code: "anki-missing", message: "no collection there" });
     });
-    await s.app.importRun("/nowhere.anki2", false);
+    await s.app.importRun("/nowhere.anki2");
     expect(s.app.model.ankiRefusal).toBeUndefined();
     expect(s.app.model.notices.map((notice) => notice.text)).toEqual(["no collection there"]);
   });

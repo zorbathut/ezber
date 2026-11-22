@@ -354,6 +354,18 @@ describe("the IPC boundary", () => {
     }
   });
 
+  it("checks an Anki import's answer: imported, or the question over a deck import with what it showed", async () => {
+    const run = { summary: importSummaryFixture(), snapshot: "new", warnings: [] };
+    const question = { kind: "over-deck-import", import_event_id: "e", cards_dropped: 2, message: "m" };
+    for (const outcome of [{ kind: "imported", run }, question]) {
+      await expect(ipcCreate(invokeReturning(outcome))("import_run", { collection_path: "/c" })).resolves.toEqual(outcome);
+    }
+    const { cards_dropped: _dropped, ...withoutCount } = question;
+    for (const outcome of [run, { kind: "imported" }, withoutCount, { ...question, import_event_id: 3 }, { ...question, extra: 1 }]) {
+      await expect(ipcCreate(invokeReturning(outcome))("import_run", { collection_path: "/c" }), JSON.stringify(outcome)).rejects.toBeInstanceOf(ErrorBoundary);
+    }
+  });
+
   it("checks the file dialog's answer", async () => {
     for (const chosen of [{ kind: "chosen", path: "/d.apkg" }, { kind: "cancelled" }]) {
       await expect(ipcCreate(invokeReturning(chosen))("deck_package_choose", null)).resolves.toEqual(chosen);
@@ -374,15 +386,11 @@ describe("the IPC boundary", () => {
 
   it("turns an error report into a typed error and anything else into a boundary error", async () => {
     const report = { kind: "user", code: "anki-open", message: "close Anki and retry" };
-    const refused = ipcCreate(invokeRejecting(report))("import_run", { collection_path: "/c", replace_everything: false });
+    const refused = ipcCreate(invokeRejecting(report))("import_run", { collection_path: "/c" });
     await expect(refused).rejects.toBeInstanceOf(ErrorCommand);
     await expect(refused).rejects.toMatchObject({ report, command: "import_run" });
-    await expect(
-      ipcCreate(invokeRejecting("command import_run not found"))("import_run", { collection_path: "/c", replace_everything: false }),
-    ).rejects.toBeInstanceOf(ErrorBoundary);
-    await expect(
-      ipcCreate(invokeRejecting({ ...report, kind: "fatal" }))("import_run", { collection_path: "/c", replace_everything: false }),
-    ).rejects.toBeInstanceOf(ErrorBoundary);
+    await expect(ipcCreate(invokeRejecting("command import_run not found"))("import_run", { collection_path: "/c" })).rejects.toBeInstanceOf(ErrorBoundary);
+    await expect(ipcCreate(invokeRejecting({ ...report, kind: "fatal" }))("import_run", { collection_path: "/c" })).rejects.toBeInstanceOf(ErrorBoundary);
   });
 
   it("sends the request as the one argument named request", async () => {

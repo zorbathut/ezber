@@ -5,10 +5,11 @@ use ezber_app::commands;
 use ezber_app::dto::{
     DeckHandoverRequest, DeckImportDeckState, DeckImportPlan, DeckImportPreview,
     DeckImportPreviewRequest, DeckImportRun, DeckImportRunRequest, ErrorKind, ErrorReport,
-    FocusLapse, ImportRunRequest, ImportSnapshot, ImportSummary, ModelDue, ModelKind, RevealButton,
-    ReviewAbandonRequest, ReviewAbandoned, ReviewCard, ReviewContinueRequest, ReviewCorrectRequest,
-    ReviewGradeRequest, ReviewNext, ReviewPick, ReviewPrevious, ReviewRevealRequest,
-    ReviewShownRequest, SettingsSetRequest, StatusOutlook,
+    FocusLapse, ImportReplaceShown, ImportRun, ImportRunOutcome, ImportRunRequest, ImportSnapshot,
+    ImportSummary, ModelDue, ModelKind, RevealButton, ReviewAbandonRequest, ReviewAbandoned,
+    ReviewCard, ReviewContinueRequest, ReviewCorrectRequest, ReviewGradeRequest, ReviewNext,
+    ReviewPick, ReviewPrevious, ReviewRevealRequest, ReviewShownRequest, SettingsSetRequest,
+    StatusOutlook,
 };
 use ezber_app::efficiency_build::{EfficiencyRunner, efficiency_runner_default};
 use ezber_app::media_scheme::{MEDIA_BASE_URL, media_respond};
@@ -46,15 +47,24 @@ fn fit_runner_unused() -> ezber_app::model_fit_run::ModelFitRunner {
     )
 }
 
+fn anki_imported(outcome: ImportRunOutcome) -> ImportRun {
+    match outcome {
+        ImportRunOutcome::Imported { run } => *run,
+        other => panic!("expected an import, got {other:?}"),
+    }
+}
+
 fn import(state: &AppState, scene: &SessionScene) {
-    commands::import_run(
-        state,
-        ImportRunRequest {
-            collection_path: scene.scene.collection.to_str().unwrap().to_string(),
-            replace_everything: false,
-        },
-    )
-    .expect("import");
+    anki_imported(
+        commands::import_run(
+            state,
+            ImportRunRequest {
+                collection_path: scene.scene.collection.to_str().unwrap().to_string(),
+                replace: None,
+            },
+        )
+        .expect("import"),
+    );
 }
 
 /// Imported, the Turkish deck handed over and a model loaded: ready to review.
@@ -612,7 +622,7 @@ fn errors_cross_as_reports_with_their_kind_and_code() {
                 .to_str()
                 .unwrap()
                 .to_string(),
-            replace_everything: false,
+            replace: None,
         },
     ));
     assert_eq!(
@@ -723,17 +733,18 @@ fn import_runs_again_after_a_failed_one_and_refreshes_the_media_the_scheme_serve
         &state,
         ImportRunRequest {
             collection_path: "/nonexistent/collection.anki2".to_string(),
-            replace_everything: false,
+            replace: None,
         },
     ));
     let first = commands::import_run(
         &state,
         ImportRunRequest {
             collection_path: scene.scene.collection.to_str().unwrap().to_string(),
-            replace_everything: false,
+            replace: None,
         },
     )
     .unwrap();
+    let first = anki_imported(first);
     assert_eq!(first.snapshot, ImportSnapshot::New);
     assert_eq!(
         (first.summary.media_files, first.summary.media_missing),
@@ -746,11 +757,11 @@ fn import_runs_again_after_a_failed_one_and_refreshes_the_media_the_scheme_serve
         &state,
         ImportRunRequest {
             collection_path: scene.scene.collection.to_str().unwrap().to_string(),
-            replace_everything: false,
+            replace: None,
         },
     )
     .unwrap();
-    assert_eq!(second.snapshot, ImportSnapshot::Existing);
+    assert_eq!(anki_imported(second).snapshot, ImportSnapshot::Existing);
 }
 
 #[test]
@@ -2193,30 +2204,108 @@ fn a_deck_import_run_is_refused_once_the_collection_or_the_file_changed_since_th
 }
 
 #[test]
-fn an_anki_import_over_a_deck_import_is_refused_with_the_count_until_everything_may_be_replaced() {
+fn an_anki_import_over_a_deck_import_is_answered_with_the_count_and_replaces_only_what_that_showed()
+{
     let scene = SessionScene::new();
     let state = state_ready(&scene);
     let package = package_one_out_one_in(&scene, "deck.apkg", "kalem");
     let plan = plan_changing(preview(&state, &package, false).unwrap());
-    deck_imported(commands::deck_import_run(&state, run_request(&plan)).unwrap());
-    let request = |replace_everything| ImportRunRequest {
+    let (summary, _) =
+        deck_imported(commands::deck_import_run(&state, run_request(&plan)).unwrap());
+    let request = |replace: Option<ImportReplaceShown>| ImportRunRequest {
         collection_path: scene.scene.collection.to_str().unwrap().to_string(),
-        replace_everything,
+        replace,
     };
     let before = events(&state);
-    let refused = error_of(commands::import_run(&state, request(false)));
-    assert_eq!(
-        (refused.kind, refused.code.as_str()),
-        (ErrorKind::User, "anki-import-over-deck-import")
-    );
-    // The card the deck import added is the one the collection lacks.
-    assert!(refused.message.contains("1 cards"), "{}", refused.message);
+    let shown = match commands::import_run(&state, request(None)).unwrap() {
+        ImportRunOutcome::OverDeckImport {
+            import_event_id,
+            cards_dropped,
+            message,
+        } => {
+            assert_eq!(import_event_id, summary.event_id);
+            // The card the deck import added is the one the collection lacks.
+            assert_eq!(cards_dropped, 1);
+            assert!(!message.is_empty());
+            ImportReplaceShown {
+                import_event_id,
+                cards_dropped,
+            }
+        }
+        other => panic!("expected the question, got {other:?}"),
+    };
     assert_eq!(events(&state), before);
-    let replaced = commands::import_run(&state, request(true)).unwrap();
+    let changed = |error: ErrorReport| {
+        assert_eq!(
+            (error.kind, error.code.as_str()),
+            (ErrorKind::User, "anki-import-replace-changed")
+        );
+    };
+    // Another count than it would drop.
+    changed(error_of(commands::import_run(
+        &state,
+        request(Some(ImportReplaceShown {
+            cards_dropped: 2,
+            ..shown.clone()
+        })),
+    )));
+    // Another deck import since the refusal was shown: refused, though the count happens to be alike.
+    let other = package_one_out_one_in(&scene, "other.apkg", "kitap");
+    let plan = plan_changing(preview(&state, &other, false).unwrap());
+    deck_imported(commands::deck_import_run(&state, run_request(&plan)).unwrap());
+    let before = events(&state);
+    changed(error_of(commands::import_run(&state, request(Some(shown)))));
+    assert_eq!(events(&state), before);
+    let shown = match commands::import_run(&state, request(None)).unwrap() {
+        ImportRunOutcome::OverDeckImport {
+            import_event_id,
+            cards_dropped,
+            ..
+        } => ImportReplaceShown {
+            import_event_id,
+            cards_dropped,
+        },
+        other => panic!("expected the question, got {other:?}"),
+    };
+    let replaced = anki_imported(commands::import_run(&state, request(Some(shown))).unwrap());
     assert_eq!(replaced.summary.deck_import, None);
     assert!(!cards_held(&state).contains(&CARD_ADDED));
     // An Anki import in force again, the next needs no replacing.
-    commands::import_run(&state, request(false)).unwrap();
+    anki_imported(commands::import_run(&state, request(None)).unwrap());
+}
+
+#[test]
+fn a_deck_import_serves_the_media_of_the_cards_it_adds_at_once() {
+    let scene = SessionScene::new();
+    let state = state_ready(&scene);
+    let mut export = turkish_export(&AnkiFixture::review_deck());
+    export
+        .notes
+        .push(note_basic(NOTE_ADDED, "<img src=\"kalem.png\">", "pen"));
+    export
+        .cards
+        .push(card_turkish(CARD_ADDED, NOTE_ADDED, Some(9)));
+    let package = scene.scene.root.path().join("media.apkg");
+    PackageFixture::new(export)
+        .with_media("kalem.png", b"png bytes")
+        .write(&package);
+    let base = ezber_core::template::MediaBase::new(MEDIA_BASE_URL).unwrap();
+    let get = |state: &AppState| {
+        let resolver = state.media_resolver();
+        let request = Request::builder()
+            .method(Method::GET)
+            .uri(base.with_versions(resolver.versions()).url("kalem.png"))
+            .body(Vec::new())
+            .unwrap();
+        media_respond(&resolver, &base, &request)
+    };
+    assert_eq!(get(&state).status(), StatusCode::NOT_FOUND);
+    let plan = plan_changing(preview(&state, package.to_str().unwrap(), false).unwrap());
+    assert_eq!(plan.media_added, 1);
+    deck_imported(commands::deck_import_run(&state, run_request(&plan)).unwrap());
+    let response = get(&state);
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.body().as_slice(), b"png bytes");
 }
 
 #[test]
@@ -2241,7 +2330,7 @@ fn one_import_of_either_kind_runs_at_a_time_and_a_preview_meanwhile_is_fine() {
         &state,
         ImportRunRequest {
             collection_path: scene.scene.collection.to_str().unwrap().to_string(),
-            replace_everything: false,
+            replace: None,
         },
     )));
     assert_eq!(events(&state), before);

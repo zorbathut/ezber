@@ -16,8 +16,8 @@ export type DeckImportFields = { readonly path: string; readonly removeMissing: 
 /** Where the section stands. Each preview and run names the fields it was asked for, which the fields on screen may since have left. */
 export type DeckImportState =
   | { readonly kind: "idle" }
-  /** A preview asked for; `shown` is the preview on screen meanwhile, if any, which cannot act. */
-  | { readonly kind: "previewing"; readonly fields: DeckImportFields; readonly shown: DeckImportPreview | undefined }
+  /** A preview asked for; no plan is on screen until it comes. */
+  | { readonly kind: "previewing"; readonly fields: DeckImportFields }
   | { readonly kind: "previewed"; readonly fields: DeckImportFields; readonly preview: DeckImportPreview }
   | { readonly kind: "importing"; readonly plan: DeckImportPlan }
   | { readonly kind: "done"; readonly run: DeckImportRun }
@@ -43,14 +43,13 @@ export function deckImportPhase(section: DeckImportSection): DeckImportPhase {
   return state.kind;
 }
 
-/** The preview on screen: the one made, or while another is asked for, the one before it; none once it is stale. */
+/** The preview on screen: the one made, while it is the fields' on screen; none while another is read, so no plan stands beside a choice it was not made for. */
 export function deckImportPreviewShown(section: DeckImportSection): DeckImportPreview | undefined {
   const { state } = section;
   switch (state.kind) {
     case "previewed":
       return deckImportPhase(section) === "stale" ? undefined : state.preview;
     case "previewing":
-      return state.shown !== undefined && state.shown.plan.package_path === section.fields.path ? state.shown : undefined;
     case "idle":
     case "importing":
     case "done":

@@ -179,7 +179,17 @@ export type FocusLapse = { lost_ms: number, regained_ms?: number, };
  */
 export type GuessableCommon = { share_cards: number, share_of: number, deck_answered_min: number, };
 
+/**
+ * What an `over-deck-import` answer showed.
+ */
+export type ImportReplaceShown = { import_event_id: string, cards_dropped: number, };
+
 export type ImportRun = { summary: ImportSummary, snapshot: ImportSnapshot, warnings: Array<string>, };
+
+/**
+ * What importing an Anki collection did.
+ */
+export type ImportRunOutcome = { "kind": "imported", run: ImportRun, } | { "kind": "over-deck-import", import_event_id: string, cards_dropped: number, message: string, };
 
 export type ImportRunRequest = { 
 /**
@@ -187,9 +197,9 @@ export type ImportRunRequest = {
  */
 collection_path: string, 
 /**
- * Import even while the import in force is a deck import, whose cards and changes the collection replaces; without it the core refuses then (code `anki-import-over-deck-import`), saying how many cards would be dropped.
+ * Replace everything as an `over-deck-import` answer showed it: the import is then refused (`anki-import-replace-changed`) unless the import in force and the cards it would drop are still those. Absent, an import over a deck import is answered `over-deck-import`.
  */
-replace_everything: boolean, };
+replace?: ImportReplaceShown, };
 
 /**
  * What became of the collection's file: stored as a new snapshot, identical to one already stored, or replacing a damaged copy.
@@ -935,7 +945,7 @@ export type Commands = {
   sync_forget: { request: null; response: SyncState };
   sync_now: { request: null; response: SyncState };
   sync_push: { request: null; response: SyncState };
-  import_run: { request: ImportRunRequest; response: ImportRun };
+  import_run: { request: ImportRunRequest; response: ImportRunOutcome };
   deck_import_preview: { request: DeckImportPreviewRequest; response: DeckImportPreview };
   deck_import_run: { request: DeckImportRunRequest; response: DeckImportRun };
   deck_handover: { request: DeckHandoverRequest; response: EventWritten };

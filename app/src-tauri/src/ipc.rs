@@ -10,7 +10,7 @@ use crate::app_state::{AppStartup, AppState};
 use crate::commands;
 use crate::dto::{
     AppInfo, DeckHandoverRequest, DeckImportPreview, DeckImportPreviewRequest, DeckImportRun,
-    DeckImportRunRequest, DeckPackageChosen, ErrorReport, EventWritten, ImportRun,
+    DeckImportRunRequest, DeckPackageChosen, ErrorReport, EventWritten, ImportRunOutcome,
     ImportRunRequest, ModelFitRun, ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer,
     ReviewContinueRequest, ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPrevious,
     ReviewRevealRequest, ReviewShownRequest, SelfdriveCloseRequest, SelfdriveSnapshotRequest,
@@ -117,7 +117,7 @@ commands! {
         sync_push => SyncState;
     }
     request {
-        import_run: ImportRunRequest => ImportRun;
+        import_run: ImportRunRequest => ImportRunOutcome;
         deck_import_preview: DeckImportPreviewRequest => DeckImportPreview;
         deck_import_run: DeckImportRunRequest => DeckImportRun;
         deck_handover: DeckHandoverRequest => EventWritten;

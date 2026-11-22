@@ -62,18 +62,16 @@ describe("the deck import section's states", () => {
     expect(deckImportRunRequest(previewed(plan))).not.toHaveProperty("base_import_event_id");
   });
 
-  it("keeps the preview on screen, inert, while the next for the same file is read, and offers no preview meanwhile", () => {
+  it("shows no plan while the next preview is read, and offers no preview meanwhile", () => {
     const plan = deckImportPlanFixture({ package_path: PATH });
-    const shown = { kind: "changes", plan } as const;
     const section: DeckImportSection = {
       fields: { path: PATH, removeMissing: true },
-      state: { kind: "previewing", fields: { path: PATH, removeMissing: true }, shown },
+      state: { kind: "previewing", fields: { path: PATH, removeMissing: true } },
     };
     expect(deckImportPhase(section)).toBe("previewing");
-    expect(deckImportPreviewShown(section)).toEqual(shown);
+    expect(deckImportPreviewShown(section)).toBeUndefined();
     expect(deckImportRunRequest(section)).toBeUndefined();
     expect(deckImportPreviewOffered(section)).toBe(false);
-    expect(deckImportPreviewShown({ ...section, fields: { path: "/other.apkg", removeMissing: true } })).toBeUndefined();
     expect(deckImportPreviewOffered({ ...section, state: { kind: "importing", plan } })).toBe(false);
   });
 

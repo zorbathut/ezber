@@ -881,7 +881,7 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     log(`result: ${document.querySelector("[data-deck-import-done]")?.textContent?.trim() ?? "(none)"}`);
     element('[data-field="deck-package-path"]').scrollIntoView();
     await snap("deck-imported");
-    element("[data-import-summary]").scrollIntoView();
+    (element("[data-import-summary]").closest("section") ?? element("[data-import-summary]")).scrollIntoView();
     await snap("deck-import-summary");
     element('[data-field="collection-path"]').scrollIntoView();
     fill("collection-path", collectionPath);
@@ -895,7 +895,7 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
       "the Anki import in force again",
       () => homeReady() && app.model.status?.import_latest !== undefined && app.model.status.import_latest.deck_import === undefined,
     );
-    element("[data-import-summary]").scrollIntoView();
+    (element("[data-import-summary]").closest("section") ?? element("[data-import-summary]")).scrollIntoView();
     await snap("anki-replaced");
   }
 

@@ -14,6 +14,9 @@ import type {
   SyncWarning,
 } from "./generated/ipc";
 import {
+  ANKI_REPLACE_LINES,
+  ankiReplaceButtonText,
+  ankiReplaceHeading,
   ankiReplaceOffered,
   cardsText,
   durationText,
@@ -190,11 +193,27 @@ describe("the home screen's figures", () => {
     expect(importPathInitial(undefined, { ...info, collection_path_default: undefined })).toBe("");
   });
 
-  it("offers replacing everything only for the collection the field still names", () => {
-    const refusal = { path: "/home/u/collection.anki2", message: "m" };
-    expect(ankiReplaceOffered(refusal, "/home/u/collection.anki2")).toEqual(refusal);
-    expect(ankiReplaceOffered(refusal, "/home/u/other.anki2")).toBeUndefined();
-    expect(ankiReplaceOffered(undefined, "/home/u/collection.anki2")).toBeUndefined();
+  it("offers replacing everything only for the collection the field still names, while the import it was worked out against is in force", () => {
+    const refusal = { path: "/home/u/collection.anki2", message: "m", importEventId: "e-deck", cardsDropped: 3 };
+    const inForce = { ...STATUS, import_latest: importSummaryFixture({ event_id: "e-deck" }) };
+    expect(ankiReplaceOffered(refusal, "/home/u/collection.anki2", inForce)).toEqual(refusal);
+    expect(ankiReplaceOffered(refusal, "/home/u/other.anki2", inForce)).toBeUndefined();
+    expect(
+      ankiReplaceOffered(refusal, "/home/u/collection.anki2", { ...STATUS, import_latest: importSummaryFixture({ event_id: "e-other" }) }),
+    ).toBeUndefined();
+    expect(ankiReplaceOffered(refusal, "/home/u/collection.anki2", undefined)).toBeUndefined();
+    expect(ankiReplaceOffered(undefined, "/home/u/collection.anki2", inForce)).toBeUndefined();
+  });
+
+  it("says in the warning and on its button how many cards replacing everything removes", () => {
+    for (const count of [1, 3]) {
+      expect(ankiReplaceHeading(count)).toContain(String(count));
+      expect(ankiReplaceButtonText(count)).toContain(String(count));
+    }
+    expect(ankiReplaceHeading(1)).not.toBe(ankiReplaceHeading(3).replace("3", "1"));
+    expect(ankiReplaceButtonText(0)).not.toContain("0");
+    expect(ankiReplaceHeading(0)).not.toContain("0");
+    expect(new Set(ANKI_REPLACE_LINES).size).toBe(3);
   });
 
   it("shows a time today without its date and another day's with it", () => {

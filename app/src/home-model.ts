@@ -821,17 +821,40 @@ export function importPathInitial(status: Status | undefined, info: AppInfo | un
   return status?.anki_import_path_here ?? info?.collection_path_default ?? "";
 }
 
-/** An Anki import the core refused because the import in force is a deck import, with the core's message, for the collection at `path`. */
-export type AnkiImportRefusal = { readonly path: string; readonly message: string };
+/** An Anki import the core answered `over-deck-import`: the collection at `path` would drop `cardsDropped` cards that the deck import `importEventId`, in force then, brought. */
+export type AnkiImportRefusal = { readonly path: string; readonly message: string; readonly importEventId: string; readonly cardsDropped: number };
 
-/** The refusal to offer replacing everything for: only while the field still names the collection refused, so the button never imports another. */
-export function ankiReplaceOffered(refusal: AnkiImportRefusal | undefined, path: string): AnkiImportRefusal | undefined {
-  return refusal !== undefined && refusal.path === path ? refusal : undefined;
+/** The refusal to offer replacing everything for: only while the field still names the collection refused and the import in force is still the one it was worked out against, so the button never does other than it says. */
+export function ankiReplaceOffered(refusal: AnkiImportRefusal | undefined, path: string, status: Status | undefined): AnkiImportRefusal | undefined {
+  return refusal !== undefined && refusal.path === path && ankiRefusalCurrent(refusal, status) ? refusal : undefined;
 }
 
-/** Said beside the refusal, over the button that replaces everything. */
-export const ANKI_REPLACE_NOTE =
-  "Replacing everything puts this Anki collection in force as it is: everything deck imports brought or changed will be gone. The reviews made in Ezber stay in its history.";
+/** Whether `status` still has in force the import a refusal was worked out against. */
+export function ankiRefusalCurrent(refusal: AnkiImportRefusal, status: Status | undefined): boolean {
+  return status?.import_latest?.event_id === refusal.importEventId;
+}
+
+/** The warning's heading: what replacing everything does, in the owner's terms. */
+export function ankiReplaceHeading(cardsDropped: number): string {
+  if (cardsDropped === 0) {
+    return "This will undo what deck files changed in Ezber";
+  }
+  return `This will remove ${cardsText(cardsDropped)} from Ezber`;
+}
+
+/** The warning's sentences, one each: which cards go, what else is undone, what is kept. */
+export const ANKI_REPLACE_LINES: readonly string[] = [
+  "The cards removed are those that deck files brought and this Anki collection does not hold.",
+  "Changes that deck files made to other cards are undone: those cards become as this Anki collection has them.",
+  "Review history is kept: every review made in Ezber stays in its log.",
+];
+
+/** The button that replaces everything, saying what it removes. */
+export function ankiReplaceButtonText(cardsDropped: number): string {
+  return cardsDropped === 0
+    ? "Replace everything with the Anki collection"
+    : `Remove ${cardsText(cardsDropped)} and replace everything with the Anki collection`;
+}
 
 /** A moment as local time: the time alone if it is today, else with the date. */
 export function timeLocalText(timeMs: number, nowMs: number): string {

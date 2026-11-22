@@ -4,6 +4,7 @@ import { DECK_IMPORT_INITIAL, type DeckImportFields, type DeckImportSection, dec
 import type {
   AppInfo,
   DeckHandoverRequest,
+  ImportReplaceShown,
   ImportRun,
   SettingsSetRequest,
   Status,
@@ -11,7 +12,16 @@ import type {
   SyncSetupRequest,
   SyncState,
 } from "./generated/ipc";
-import { type AnkiImportRefusal, HOME_SYNC_POLL_MS, homeBuildWakeAtMs, homeFitWakeAtMs, homeWakeAtMs, latestOnly, syncRunning } from "./home-model";
+import {
+  type AnkiImportRefusal,
+  ankiRefusalCurrent,
+  HOME_SYNC_POLL_MS,
+  homeBuildWakeAtMs,
+  homeFitWakeAtMs,
+  homeWakeAtMs,
+  latestOnly,
+  syncRunning,
+} from "./home-model";
 import { type CommandRun, ErrorCommand, errorText } from "./ipc";
 import { type ReviewController, type ReviewView, reviewControllerCreate, reviewDrawn, timerDue } from "./review-screen";
 import type { SoundPlayer } from "./sound-player";
@@ -133,6 +143,10 @@ export function appModelCreate(deps: AppDeps) {
         return;
       }
       model.status = status;
+      // A refusal worked out against another import in force than now's (a deck import run, an import a sync brought) says what replacing would no longer do.
+      if (model.ankiRefusal !== undefined && !ankiRefusalCurrent(model.ankiRefusal, status)) {
+        model.ankiRefusal = undefined;
+      }
       const outlook = status.outlook;
       const wakeAtMs = Math.min(
         homeWakeAtMs(outlook) ?? Number.POSITIVE_INFINITY,
@@ -236,12 +250,45 @@ export function appModelCreate(deps: AppDeps) {
     model.deckImport = { fields, state: model.deckImport.state };
   }
 
-  /** Asks for a preview of the fields as they are; only the latest preview's answer is used. The preview on screen stays, inert, until it comes. */
+  /** Another file starts with its cards kept: the box is ticked for one file's plan, never carried to the next. */
+  function deckImportPathSet(path: string): void {
+    if (path !== model.deckImport.fields.path) {
+      deckImportFieldsSet({ path, removeMissing: false });
+    }
+  }
+
+  async function importRunWith(collectionPath: string, replace: ImportReplaceShown | undefined): Promise<void> {
+    model.importing = true;
+    model.ankiRefusal = undefined;
+    try {
+      const outcome = await deps.run("import_run", replace === undefined ? { collection_path: collectionPath } : { collection_path: collectionPath, replace });
+      switch (outcome.kind) {
+        case "imported":
+          model.importLast = outcome.run;
+          warningsShow(outcome.run.warnings);
+          break;
+        case "over-deck-import":
+          model.ankiRefusal = { path: collectionPath, message: outcome.message, importEventId: outcome.import_event_id, cardsDropped: outcome.cards_dropped };
+          return;
+        default: {
+          const unknown: never = outcome;
+          throw new Error(`unknown import outcome ${JSON.stringify(unknown)}`);
+        }
+      }
+    } catch (error) {
+      errorShow(error);
+      return;
+    } finally {
+      model.importing = false;
+    }
+    await statusLoad();
+  }
+
+  /** Asks for a preview of the fields as they are; only the latest preview's answer is used. */
   async function deckImportPreview(): Promise<void> {
     const ticket = deckPreviewLatest.begin();
-    const { fields, state } = model.deckImport;
-    const shown = state.kind === "previewed" ? state.preview : state.kind === "previewing" ? state.shown : undefined;
-    model.deckImport = { fields, state: { kind: "previewing", fields, shown } };
+    const { fields } = model.deckImport;
+    model.deckImport = { fields, state: { kind: "previewing", fields } };
     try {
       const preview = await deps.run("deck_import_preview", { package_path: fields.path, remove_missing: fields.removeMissing });
       if (deckPreviewLatest.isLatest(ticket)) {
@@ -283,26 +330,20 @@ export function appModelCreate(deps: AppDeps) {
 
     statusLoad,
 
-    /** Imports the Anki collection at `collectionPath`. Refused because the import in force is a deck import, it is held for Home to offer replacing everything, which is this again with `replaceEverything`. */
-    importRun(collectionPath: string, replaceEverything: boolean): Promise<void> {
+    /** Imports the Anki collection at `collectionPath`. Answered that the import in force is a deck import, the answer is held for Home to offer replacing everything (`importReplaceEverything`). */
+    importRun(collectionPath: string): Promise<void> {
+      return homeRun(() => importRunWith(collectionPath, undefined));
+    },
+
+    /** Imports the collection a refusal named, replacing everything as that refusal showed it; the core refuses if the import in force or the cards it would drop are no longer those. */
+    importReplaceEverything(): Promise<void> {
       return homeRun(async () => {
-        model.importing = true;
-        model.ankiRefusal = undefined;
-        try {
-          const imported = await deps.run("import_run", { collection_path: collectionPath, replace_everything: replaceEverything });
-          model.importLast = imported;
-          warningsShow(imported.warnings);
-        } catch (error) {
-          if (error instanceof ErrorCommand && error.report.code === "anki-import-over-deck-import") {
-            model.ankiRefusal = { path: collectionPath, message: error.report.message };
-          } else {
-            errorShow(error);
-          }
+        const refusal = model.ankiRefusal;
+        if (refusal === undefined) {
+          // An expected race: a click landing after the block went.
           return;
-        } finally {
-          model.importing = false;
         }
-        await statusLoad();
+        await importRunWith(refusal.path, { import_event_id: refusal.importEventId, cards_dropped: refusal.cardsDropped });
       });
     },
 
@@ -311,9 +352,7 @@ export function appModelCreate(deps: AppDeps) {
       model.ankiRefusal = undefined;
     },
 
-    deckImportPathSet(path: string): void {
-      deckImportFieldsSet({ ...model.deckImport.fields, path });
-    },
+    deckImportPathSet,
 
     /** Ticks or unticks the box that removes the cards the file lacks, and previews again with it. */
     deckImportRemoveSet(removeMissing: boolean): Promise<void> {
@@ -329,7 +368,7 @@ export function appModelCreate(deps: AppDeps) {
         try {
           const chosen = await deps.run("deck_package_choose", null);
           if (chosen.kind === "chosen") {
-            deckImportFieldsSet({ ...model.deckImport.fields, path: chosen.path });
+            deckImportPathSet(chosen.path);
           }
         } catch (error) {
           errorShow(error);
@@ -349,8 +388,10 @@ export function appModelCreate(deps: AppDeps) {
         model.deckImport = { fields: model.deckImport.fields, state: { kind: "importing", plan: state.preview.plan } };
         try {
           const run = await deps.run("deck_import_run", request);
-          model.deckImport = { fields: model.deckImport.fields, state: { kind: "done", run } };
+          // The box goes back off: a run's choice is never carried to the next preview.
+          model.deckImport = { fields: { ...model.deckImport.fields, removeMissing: false }, state: { kind: "done", run } };
           if (run.kind === "imported") {
+            model.ankiRefusal = undefined;
             warningsShow(run.warnings);
           }
         } catch (error) {
