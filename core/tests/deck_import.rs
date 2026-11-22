@@ -1154,11 +1154,17 @@ fn an_anki_import_after_a_deck_import_is_refused_unless_it_replaces_everything()
         "deck.apkg",
         &PackageFixture::new(turkish_plus_one()),
     );
-    deck_import(&mut session, &package, &options());
+    let deck = deck_import(&mut session, &package, &options());
     let error =
         error_user(session.anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport));
     match error {
-        ErrorUser::AnkiImportOverDeckImport { cards_dropped } => assert_eq!(cards_dropped, 1),
+        ErrorUser::AnkiImportOverDeckImport {
+            cards_dropped,
+            import_event_id,
+        } => {
+            assert_eq!(cards_dropped, 1);
+            assert_eq!(import_event_id, deck.imported.event.event_id);
+        }
         other => panic!("{other:?}"),
     }
     let imported = session
@@ -1178,6 +1184,58 @@ fn an_anki_import_after_a_deck_import_is_refused_unless_it_replaces_everything()
     session
         .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
         .unwrap();
+}
+
+/// Replacing everything as it was shown: refused once the import in force or what it would drop is no longer what the refusal said, imported while it is.
+#[test]
+fn an_anki_import_replacing_what_was_shown_is_refused_once_that_changed() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    let package = package_write(
+        &scene,
+        "deck.apkg",
+        &PackageFixture::new(turkish_plus_one()),
+    );
+    let first = deck_import(&mut session, &package, &options());
+    let shown = |import_event_id: &str, cards_dropped: u64| AnkiImportReplace::AsShown {
+        import_event_id: import_event_id.to_string(),
+        cards_dropped,
+    };
+    let changed = |result| {
+        assert!(matches!(
+            error_user(result),
+            ErrorUser::AnkiImportReplaceChanged
+        ));
+    };
+    let before = session.store().events().unwrap().len();
+    // The count shown differs from what it would drop now.
+    changed(session.anki_import(
+        &scene.scene.collection,
+        shown(&first.imported.event.event_id, 2),
+    ));
+    // Another deck import since: another import in force, more cards dropped.
+    let mut more = turkish_plus_one();
+    more.notes.push(note_basic(NOTE_NEW + 1, "kitap", "book"));
+    more.cards
+        .push(card_turkish(CARD_NEW + 1, NOTE_NEW + 1, Some(10)));
+    let package = package_write(&scene, "more.apkg", &PackageFixture::new(more));
+    let second = deck_import(&mut session, &package, &options());
+    let events = session.store().events().unwrap().len();
+    assert_eq!(events, before + 1);
+    changed(session.anki_import(
+        &scene.scene.collection,
+        shown(&first.imported.event.event_id, 1),
+    ));
+    assert_eq!(session.store().events().unwrap().len(), events);
+    let imported = session
+        .anki_import(
+            &scene.scene.collection,
+            shown(&second.imported.event.event_id, 2),
+        )
+        .unwrap();
+    assert_eq!(imported.summary.deck_import, None);
+    // An Anki import in force: there is nothing a refusal showed to replace.
+    changed(session.anki_import(&scene.scene.collection, shown(&imported.event.event_id, 0)));
 }
 
 #[test]

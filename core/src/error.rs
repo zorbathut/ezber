@@ -201,7 +201,15 @@ pub enum ErrorUser {
     #[error(
         "the import in force is a deck import: {cards_dropped} cards now in Ezber are not in this Anki collection and would be dropped, and what deck imports changed in other cards would be undone; nothing was imported. Import it replacing everything to do so anyway"
     )]
-    AnkiImportOverDeckImport { cards_dropped: u64 },
+    AnkiImportOverDeckImport {
+        cards_dropped: u64,
+        /// The deck import in force, which the count was worked out against.
+        import_event_id: String,
+    },
+    #[error(
+        "the collection changed since replacing everything was shown: another import is in force, or the Anki collection would drop other cards; nothing was imported, look again"
+    )]
+    AnkiImportReplaceChanged,
     #[error(
         "the deck import's {what} would be {size} bytes, more than the {max} a store sends and a server takes, so other devices could never fetch it; nothing was recorded"
     )]
@@ -259,6 +267,7 @@ impl ErrorUser {
             ErrorUser::DeckImportStale { .. } => "deck-import-stale",
             ErrorUser::DeckImportClockBehind { .. } => "deck-import-clock-behind",
             ErrorUser::AnkiImportOverDeckImport { .. } => "anki-import-over-deck-import",
+            ErrorUser::AnkiImportReplaceChanged => "anki-import-replace-changed",
             ErrorUser::DeckImportTooLarge { .. } => "deck-import-too-large",
         }
     }

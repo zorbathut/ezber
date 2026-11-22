@@ -207,10 +207,15 @@ pub struct StoreOpened {
 }
 
 /// What an import of an Anki collection may do to cards a deck import brought, which a collection import replaces whole.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AnkiImportReplace {
-    /// Refused while the import in force is a deck import.
+    /// Refused while the import in force is a deck import (`ErrorUser::AnkiImportOverDeckImport`, naming it and how many cards would be dropped).
     IfNoDeckImport,
+    /// Imported only while the import in force is still the deck import `import_event_id` and the collection would drop exactly `cards_dropped` cards: what such a refusal said, shown to the user who then chose to replace everything. Refused otherwise (`ErrorUser::AnkiImportReplaceChanged`).
+    AsShown {
+        import_event_id: String,
+        cards_dropped: u64,
+    },
     /// Imported whatever the import in force is.
     Everything,
 }
@@ -1159,22 +1164,43 @@ impl Store {
     ) -> Result<(AnkiImported, Vec<EventRecord>), Error> {
         let ledger = self.ledger()?;
         let deck = match kind {
-            ImportKind::Collection(AnkiImportReplace::Everything) => None,
-            ImportKind::Collection(AnkiImportReplace::IfNoDeckImport) => {
-                if ledger
+            ImportKind::Collection(replace) => {
+                let latest_deck = ledger
                     .import_latest()
-                    .is_some_and(|latest| latest.payload.deck_import.is_some())
-                {
-                    // Counted here, where the index is open; the preparation has stored the snapshot and media by now, which is harmless: they are content-addressed, and merely unused.
+                    .filter(|latest| latest.payload.deck_import.is_some())
+                    .map(|latest| latest.event_id.clone());
+                // Counted here, where the index is open; the preparation has stored the snapshot and media by now, which is harmless: they are content-addressed, and merely unused.
+                let mut cards_dropped = || -> Result<u64, Error> {
                     let held: HashSet<i64> =
                         prepared.content.cards.iter().map(|card| card.id).collect();
-                    let cards_dropped = self
+                    Ok(self
                         .index()?
                         .cards()?
                         .iter()
                         .filter(|card| !held.contains(&card.id))
-                        .count() as u64;
-                    return Err(ErrorUser::AnkiImportOverDeckImport { cards_dropped }.into());
+                        .count() as u64)
+                };
+                match (replace, latest_deck) {
+                    (AnkiImportReplace::Everything, _)
+                    | (AnkiImportReplace::IfNoDeckImport, None) => {}
+                    (AnkiImportReplace::IfNoDeckImport, Some(import_event_id)) => {
+                        return Err(ErrorUser::AnkiImportOverDeckImport {
+                            cards_dropped: cards_dropped()?,
+                            import_event_id,
+                        }
+                        .into());
+                    }
+                    (
+                        AnkiImportReplace::AsShown {
+                            import_event_id,
+                            cards_dropped: shown,
+                        },
+                        latest,
+                    ) => {
+                        if latest.as_ref() != Some(&import_event_id) || cards_dropped()? != shown {
+                            return Err(ErrorUser::AnkiImportReplaceChanged.into());
+                        }
+                    }
                 }
                 None
             }
