@@ -81,98 +81,116 @@ fn snapshot_copy_observed(
     let source_path_canonical = path_text(&canonical)?;
     let before = anki_source_check(&canonical)?;
     let copy = file_temp(paths, "anki-", ".anki2")?.into_temp_path();
-    {
-        let from = sqlite_open_immutable(&canonical)?;
-        let mut to = Connection::open(&copy)?;
-        // A single step of all pages: `Connection::backup` would instead retry forever while busy. Neither side can be busy here: the immutable source takes no locks, and the destination is our own scratch file.
-        match Backup::new(&from, &mut to)?.step(-1) {
-            Ok(StepResult::Done) => {}
-            Ok(other) => {
-                return Err(Error::Internal(format!(
-                    "a backup step of all pages ended with {other:?}"
-                )));
-            }
-            Err(error) if error.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase) => {
-                return Err(ErrorUser::AnkiNotCollection {
-                    path: canonical.clone(),
-                    detail: error.to_string(),
-                }
-                .into());
-            }
-            Err(error) => return Err(error.into()),
+    sqlite_copy(&canonical, &copy)?;
+    after_copy();
+    if anki_source_check(&canonical)? != before {
+        return Err(ErrorUser::AnkiOpen {
+            path: canonical.clone(),
+            detail: "the collection changed while it was being copied".to_string(),
         }
-        drop(from);
-        after_copy();
-        if anki_source_check(&canonical)? != before {
-            return Err(ErrorUser::AnkiOpen {
-                path: canonical.clone(),
-                detail: "the collection changed while it was being copied".to_string(),
-            }
-            .into());
-        }
+        .into());
+    }
+    SnapshotCopy::of_scratch(copy, source_path, source_path_canonical, &canonical)
+}
 
-        // From here on only the copy is touched.
-        collation_unicase_register(&to)?;
-        let mode: String = to.query_row("PRAGMA journal_mode = delete", [], |row| row.get(0))?;
-        if mode != "delete" {
+/// Copies the database file `from`, opened immutable (see `sqlite_open_immutable`), whole into the scratch file `to`, with SQLite's online backup.
+pub(crate) fn sqlite_copy(from: &Path, to: &Path) -> Result<(), Error> {
+    let source = sqlite_open_immutable(from)?;
+    let mut target = Connection::open(to)?;
+    // A single step of all pages: `Connection::backup` would instead retry forever while busy. Neither side can be busy here: the immutable source takes no locks, and the destination is our own scratch file.
+    match Backup::new(&source, &mut target)?.step(-1) {
+        Ok(StepResult::Done) => {}
+        Ok(other) => {
             return Err(Error::Internal(format!(
-                "the copy stayed in journal mode {mode}"
+                "a backup step of all pages ended with {other:?}"
             )));
         }
-        let has_col: i64 = to.query_row(
-            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'col'",
-            [],
-            |row| row.get(0),
-        )?;
-        if has_col == 0 {
+        Err(error) if error.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase) => {
             return Err(ErrorUser::AnkiNotCollection {
-                path: canonical.clone(),
-                detail: "it has no col table".to_string(),
+                path: from.to_path_buf(),
+                detail: error.to_string(),
             }
             .into());
         }
-        let version: rusqlite::types::Value =
-            to.query_row("SELECT ver FROM col", [], |row| row.get(0))?;
-        match version {
-            rusqlite::types::Value::Integer(ANKI_SCHEMA_SUPPORTED) => {}
-            rusqlite::types::Value::Integer(found) => {
-                return Err(ErrorUser::AnkiSchemaUnsupported {
-                    path: canonical.clone(),
-                    found,
-                    supported: ANKI_SCHEMA_SUPPORTED,
-                }
-                .into());
-            }
-            other => {
-                return Err(ErrorUser::AnkiNotCollection {
-                    path: canonical.clone(),
-                    detail: format!("col.ver is {other:?}"),
-                }
-                .into());
-            }
-        }
-        let report = {
-            let mut statement = to.prepare("PRAGMA integrity_check")?;
-            statement
-                .query_map([], |row| row.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<String>>>()?
-        };
-        if report != ["ok"] {
-            return Err(ErrorUser::AnkiIntegrity {
-                path: canonical.clone(),
-                report: report.join("; "),
-            }
-            .into());
-        }
-        to.close().map_err(|(_, error)| error)?;
+        Err(error) => return Err(error.into()),
     }
-    let sha256 = file_sha256(&copy)?;
-    Ok(SnapshotCopy {
-        source_path,
-        source_path_canonical,
-        sha256,
-        file: copy,
-    })
+    target.close().map_err(|(_, error)| error)?;
+    Ok(())
+}
+
+impl SnapshotCopy {
+    /// Makes a scratch copy of a collection a snapshot to store: switched to DELETE journal mode so it stands alone, and checked to be a collection of the schema this version reads that passes SQLite's integrity check, then hashed. `named` is the file a refusal names.
+    pub(crate) fn of_scratch(
+        file: tempfile::TempPath,
+        source_path: String,
+        source_path_canonical: String,
+        named: &Path,
+    ) -> Result<SnapshotCopy, Error> {
+        {
+            let to = Connection::open(&file)?;
+            collation_unicase_register(&to)?;
+            let mode: String =
+                to.query_row("PRAGMA journal_mode = delete", [], |row| row.get(0))?;
+            if mode != "delete" {
+                return Err(Error::Internal(format!(
+                    "the copy stayed in journal mode {mode}"
+                )));
+            }
+            let has_col: i64 = to.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'col'",
+                [],
+                |row| row.get(0),
+            )?;
+            if has_col == 0 {
+                return Err(ErrorUser::AnkiNotCollection {
+                    path: named.to_path_buf(),
+                    detail: "it has no col table".to_string(),
+                }
+                .into());
+            }
+            let version: rusqlite::types::Value =
+                to.query_row("SELECT ver FROM col", [], |row| row.get(0))?;
+            match version {
+                rusqlite::types::Value::Integer(ANKI_SCHEMA_SUPPORTED) => {}
+                rusqlite::types::Value::Integer(found) => {
+                    return Err(ErrorUser::AnkiSchemaUnsupported {
+                        path: named.to_path_buf(),
+                        found,
+                        supported: ANKI_SCHEMA_SUPPORTED,
+                    }
+                    .into());
+                }
+                other => {
+                    return Err(ErrorUser::AnkiNotCollection {
+                        path: named.to_path_buf(),
+                        detail: format!("col.ver is {other:?}"),
+                    }
+                    .into());
+                }
+            }
+            let report = {
+                let mut statement = to.prepare("PRAGMA integrity_check")?;
+                statement
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<String>>>()?
+            };
+            if report != ["ok"] {
+                return Err(ErrorUser::AnkiIntegrity {
+                    path: named.to_path_buf(),
+                    report: report.join("; "),
+                }
+                .into());
+            }
+            to.close().map_err(|(_, error)| error)?;
+        }
+        let sha256 = file_sha256(&file)?;
+        Ok(SnapshotCopy {
+            source_path,
+            source_path_canonical,
+            sha256,
+            file,
+        })
+    }
 }
 
 /// Stores a copy under its hash. An existing file with that hash is verified, and replaced if it is damaged.
