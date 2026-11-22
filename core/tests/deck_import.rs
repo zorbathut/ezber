@@ -1228,6 +1228,7 @@ fn a_deck_import_whose_base_changed_or_whose_clock_is_behind_is_refused() {
         ErrorUser::DeckImportClockBehind { .. }
     ));
     assert!(deck_imports_stale(&session.store().ledger().unwrap()).is_empty());
+    assert!(session.status().unwrap().deck_imports_stale.is_empty());
 }
 
 #[test]
@@ -1359,6 +1360,23 @@ fn a_deck_import_merged_into_an_older_collection_is_reported_by_the_merge_and_th
     assert_eq!(
         deck_imports_stale(&a.session.store().ledger().unwrap()),
         expected
+    );
+    let status = a.session.status().unwrap();
+    assert_eq!(status.deck_imports_stale, expected);
+    // The import in force is the deck import; the latest collection import made on each device is that device's own.
+    let event_id =
+        |entry: Option<ezber_core::event_ledger::LedgerEntry<_>>| entry.map(|entry| entry.event_id);
+    assert_eq!(
+        event_id(status.import_latest),
+        Some(deck.imported.event.event_id.clone())
+    );
+    assert_eq!(
+        event_id(status.anki_import_here),
+        Some(base.event.event_id.clone())
+    );
+    assert_eq!(
+        event_id(b.session.status().unwrap().anki_import_here),
+        Some(other.event.event_id.clone())
     );
     // A merge that brings nothing new of the kind says nothing again.
     mailbox_send(&mut a.session, &mut mailbox, usize::MAX);

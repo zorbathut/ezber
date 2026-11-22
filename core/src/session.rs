@@ -32,7 +32,9 @@ use crate::deck_handover::{
     CardEligibility, CardLeft, Conflict, DeckSummary, cards_eligibility, cards_left_find,
     deck_handover_event, decks_missing_find, decks_summary,
 };
-use crate::deck_import::{DeckImportOptions, DeckImportStored};
+use crate::deck_import::{
+    DeckImportOptions, DeckImportStale, DeckImportStored, deck_imports_stale,
+};
 use crate::efficiency::{
     EfficiencyError, EfficiencyKey, EfficiencyNotReady, EfficiencyRecipe, EfficiencyReference,
     EfficiencyReferenceNone, EfficiencyStatus, EfficiencyTable, efficiency_of, efficiency_recipe,
@@ -1500,7 +1502,12 @@ pub struct SessionModelStatus {
 /// Everything the home screen and `status` show beyond the log's own counts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionStatus {
+    /// The import in force, of either kind.
     pub import_latest: Option<LedgerEntry<EventImport>>,
+    /// The latest import of an Anki collection (not a deck package) made on this store's device.
+    pub anki_import_here: Option<LedgerEntry<EventImport>>,
+    /// Deck imports merged into another collection than the one in force just before them (`deck_import::deck_imports_stale`).
+    pub deck_imports_stale: Vec<DeckImportStale>,
     /// None when the latest import recorded no media (made before media was imported) or there is none.
     pub media: Option<IndexMedia>,
     /// Cards of the latest import Ezber cannot render, by id, with why.
@@ -2295,6 +2302,7 @@ impl Session {
     /// The latest import's media, renderability and conflicts, the decks, the model and the settings, and everything in the log this version left out.
     pub fn status(&mut self) -> Result<SessionStatus, Error> {
         let now_ms = self.store.now().time_ms;
+        let device_id = self.store.device_id().to_string();
         let collected = collection_inputs(&mut self.store)?;
         let ledger = &collected.ledger;
         let index = self.store.index()?;
@@ -2381,6 +2389,15 @@ impl Session {
         }
         Ok(SessionStatus {
             import_latest: ledger.import_latest().cloned(),
+            anki_import_here: ledger
+                .imports
+                .iter()
+                .rev()
+                .find(|import| {
+                    import.payload.deck_import.is_none() && import.device_id == device_id
+                })
+                .cloned(),
+            deck_imports_stale: deck_imports_stale(ledger),
             media: index.media()?,
             unsupported: index.cards_unsupported()?,
             decks: decks_summary(index, ledger)?,
