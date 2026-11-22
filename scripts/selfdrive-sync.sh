@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the app's self-drive `sync` script (`app/src/selfdrive.ts`) against a throwaway `ezber-server`: `scripts/selfdrive-sync.sh <absolute shots dir>`. Builds the server and the command-line tool; the app must be built for self-driving first (`app/src-tauri/src/selfdrive.rs` says how), at `target/selfdrive/debug/ezber-app`.
 #
-# Everything lives in a temporary directory, deleted at the end: the server's data, with a user whose setup code this script passes to the page and throwaway passwords made from the port (`selfdriveSyncPassword`), a fresh store, and a command-line device of the same user's. The server listens on 127.0.0.1 only. As the page's snapshots appear in the shots directory, this script changes the server: after `sync-synced` it puts a record no device could have written on it, signed in with the store's `auth`; after `sync-records-unreadable` it changes the password from the command-line device; after `sync-password-changed` it stops it. The app runs under its own Xvfb display from :120 up. Exits with the app's status: 1 when the script failed, and 1 when a password, the setup code, an `auth` or the account's key appears in the app's or the server's output, which are kept in the shots directory.
+# Everything lives in a temporary directory under `target/selfdrive/`, deleted at the end: the server's data, with a user whose setup code this script passes to the page and throwaway passwords made from the port (`selfdriveSyncPassword`), a fresh store, and a command-line device of the same user's. The server listens on 127.0.0.1 only. As the page's snapshots appear in the shots directory, this script changes the server: after `sync-synced` it puts a record no device could have written on it, signed in with the store's `auth`; after `sync-records-unreadable` it changes the password from the command-line device; after `sync-password-changed` it stops it. The app runs under its own Xvfb display from :120 up. Exits with the app's status: 1 when the script failed, and 1 when a password, the setup code, an `auth` or the account's key appears in the app's or the server's output, which are kept in the shots directory.
 set -euo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -14,7 +14,9 @@ cargo build --quiet --manifest-path "$repo/Cargo.toml" -p ezber-server -p ezber-
 server="$repo/target/debug/ezber-server"
 cli="$repo/target/debug/ezber-cli"
 
-work=$(mktemp -d)
+# Under the self-drive build, never in /tmp: a small RAM disk shared by every session on this machine.
+mkdir -p "$repo/target/selfdrive"
+work=$(mktemp -d "$repo/target/selfdrive/sync-work.XXXXXX")
 server_pid=
 app_pid=
 cleanup() {
