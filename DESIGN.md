@@ -661,3 +661,15 @@ The owner asked for a way to import a deck file, with the option of removing car
 - Older package formats (Anki's legacy export, and most third-party generators) are refused as older; so are packages that were re-zipped with compression.
 - No import on the phone: there is no way to hand it a file yet. The desktop imports and the phone receives it by sync.
 - Adding cards to a deck changes the guessable shares of the cards already in it (section 16).
+
+## 20. Browsing cards (2026-11-23)
+
+The owner asked for a list of cards like Anki's Browse, with a text search to find a card. Built read-only: Home's "Browse cards" (desktop and phone) and `ezber-cli browse`.
+
+- **The list** is every card of the collection in force, ordered by deck, question and id (lowercased code points, not a language's collation: Turkish ç, ğ, ı, ö, ş, ü sort after z). Each row: question and answer as one line of text, deck, a state (can't be shown, suspended, in Anki, new, reset, learning, relearning, due and when, or reviewed but not scheduled) and the review count. The answer drops the question only when its template begins with `{{FrontSide}}` and a space follows the question's text, so text is never cut, only sometimes not shortened.
+- **Search**: case-insensitive (the whole string lowercased, the dot of a lowercased İ dropped; not accent-insensitive), every word of the query must occur in one of the question, answer, a field, the tags or the deck name. At most 1,000 characters.
+- **A card's detail**: question and answer in the review screen's card frame, its fields, tags, state and recall now, and its history of Anki rows and Ezber reviews.
+- **Cost [measured]** on 20,000 generated cards in a release build: a search 0.3 to 2.5 ms; the text built once per import in force, about 0.3 to 0.4 s, off the session lock in the app, one build at a time; a card's detail 25 to 38 ms (the higher figures on a loaded machine).
+- **Browsing writes nothing**, the index included (tested from a cold session).
+
+**Not verified**: not run on the owner's collection or on the phone. Sounds are listed by name in the detail, not playable. Editing, suspending, sorting by column and Anki's search syntax are not built.
