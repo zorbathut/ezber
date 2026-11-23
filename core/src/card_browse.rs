@@ -20,10 +20,11 @@ use crate::template::html_text_line;
 /// How many characters of a card's question or answer a listed row carries (`CardBrowseRow`); the rest is cut, with `…` where it was. A card's detail has its whole note.
 pub const CARD_BROWSE_TEXT_CHARS: usize = 200;
 
-/// Text as a search compares it: lowercased; a combining dot above (U+0307) straight after an `i` dropped, so that the `i̇` Turkish `İ` lowercases to is an `i`; NFC-normalised. Not language-aware otherwise: `I` is `i`, never `ı`, and accents are kept (`ş` is not `s`).
+/// Text as a search compares it: lowercased as a whole; a combining dot above (U+0307) straight after an `i` dropped, so that the `i̇` Turkish `İ` lowercases to is an `i`; NFC-normalised. Not language-aware otherwise: `I` is `i`, never `ı`, and accents are kept (`ş` is not `s`).
 pub fn browse_fold(text: &str) -> String {
     let mut folded = String::with_capacity(text.len());
-    for c in text.chars().flat_map(char::to_lowercase) {
+    // The whole string at once (`str::to_lowercase`), so that a capital sigma ending a word becomes a final sigma.
+    for c in text.to_lowercase().chars() {
         if c == '\u{307}' && folded.ends_with('i') {
             continue;
         }

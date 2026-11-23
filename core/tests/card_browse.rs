@@ -574,6 +574,9 @@ fn folding_lowercases_drops_the_dot_of_a_dotted_i_and_keeps_accents() {
     // NFD input comes out composed.
     assert_eq!(browse_fold("S\u{327}"), "ş");
     assert_eq!(browse_fold("I"), "i");
+    // Folded as a whole string: a capital sigma at the end of a word is a final sigma.
+    assert_eq!(browse_fold("ΟΔΟΣ ΟΔΟΣ"), "οδος οδος");
+    assert_eq!(browse_fold("İSTANBUL'DA İ"), "istanbul'da i");
 }
 
 #[test]
