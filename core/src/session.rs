@@ -24,13 +24,18 @@ use crate::anki_index::IndexMedia;
 use crate::anki_read::{ANKI_CARD_KIND_NEW, AnkiCard};
 use crate::anki_render::anki_card_render;
 use crate::answer_time::{AnswerSeconds, AnswerTimes};
+use crate::card_browse::{
+    CardBrowseDetail, CardBrowseEntry, CardBrowseField, CardBrowseFound, CardBrowseIndex,
+    CardBrowseJob, CardBrowsePrediction, CardBrowseRendered, CardBrowseReview, CardBrowseRow,
+    CardBrowseSource, CardBrowseState, CardBrowseStatus, browse_text_short,
+};
 use crate::card_history::{
     CardInputs, CardNotice, CardProblem, CardShowing, card_showings, collection_inputs,
     fit_instances, reviews_card,
 };
 use crate::deck_handover::{
-    CardEligibility, CardLeft, Conflict, DeckSummary, cards_eligibility, cards_left_find,
-    deck_handover_event, decks_missing_find, decks_summary,
+    CardEligibility, CardLeft, Conflict, ConflictKind, DeckSummary, cards_eligibility,
+    cards_left_find, deck_handover_event, decks_missing_find, decks_summary,
 };
 use crate::deck_import::{
     DeckImportOptions, DeckImportStale, DeckImportStored, deck_imports_stale,
@@ -56,7 +61,10 @@ use crate::event_ledger::{
     EventLater, EventLedger, EventNotInForce, EventOrder, LedgerEntry, LedgerUnreadable,
 };
 use crate::guessable::{GuessableRule, GuessableShare, guessable_first_sight, guessable_kind};
-use crate::history::{Grade, HistoryInForce, HistoryInstance, HistoryLearning};
+use crate::history::{
+    Grade, HistoryInForce, HistoryInstance, HistoryLearning, HistoryResponse, HistoryRowRole,
+    ezber_in_force, history_row_role,
+};
 use crate::indicator::{
     INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_COLLECTION_MIN, Indicator, IndicatorCrossing,
     IndicatorDeckIntake, IndicatorEfficiencyInput, IndicatorInput, IndicatorLevel, IndicatorMemory,
@@ -90,7 +98,7 @@ use crate::store::{
 };
 use crate::store_event::{EventRecord, EventWire};
 use crate::study::{StudyCounted, StudyLog, StudyShowing};
-use crate::template::{CardSide, MediaBase};
+use crate::template::{CardSide, MediaBase, html_text_line};
 use crate::{Error, ErrorUser};
 
 /// A card's memory with its threshold crossing for one threshold (the live one) worked out once.
@@ -1775,6 +1783,86 @@ pub struct Session {
     previous: Option<SessionPrevious>,
     scripted: bool,
     fault_refresh: bool,
+    /// The text index of the import in force for browsing, built on first use and again when another import comes into force.
+    browse: Option<CardBrowseIndex>,
+    /// Every card's browsing state, for the import and the log it was worked out from.
+    browse_statuses: Option<BrowseStatuses>,
+    /// How many times `browse` has been built.
+    browse_index_builds: u64,
+}
+
+/// Every card's state for browsing (`card_browse::CardBrowseStatus`), by card id, as worked out for one import and one reading of the log (the ledger the store hands out until the log changes).
+struct BrowseStatuses {
+    import_event_id: String,
+    ledger: Arc<EventLedger>,
+    statuses: HashMap<i64, CardBrowseStatus>,
+}
+
+/// A card's browsing state (see `card_browse::CardBrowseState` for the rules): from its entry, its eligibility, its history inputs and, with a model in use, the live state.
+fn browse_status(
+    entry: &CardBrowseEntry,
+    eligibility: Option<&CardEligibility>,
+    inputs: Option<&CardInputs>,
+    live: Option<&Live>,
+) -> Result<CardBrowseStatus, Error> {
+    let reviews = inputs.map_or(0, |inputs| {
+        inputs
+            .anki_rows
+            .iter()
+            .filter(|row| history_row_role(row) == HistoryRowRole::Review)
+            .count()
+            + inputs.reviews.len()
+    }) as u64;
+    let eligibility = eligibility.ok_or_else(|| {
+        Error::Internal(format!(
+            "card {} has no eligibility in the import in force",
+            entry.card_id
+        ))
+    })?;
+    let state = if entry.unsupported.is_some() {
+        CardBrowseState::Unsupported
+    } else {
+        match eligibility {
+            CardEligibility::Unsupported(_) => CardBrowseState::Unsupported,
+            CardEligibility::SuspendedAtHandover | CardEligibility::SuspendedWhenFirstSeen => {
+                CardBrowseState::Suspended
+            }
+            CardEligibility::NotHandedOver if entry.anki_suspended => CardBrowseState::Suspended,
+            CardEligibility::NotHandedOver => CardBrowseState::Anki,
+            CardEligibility::Eligible => match live {
+                None if reviews == 0 => CardBrowseState::New,
+                None => CardBrowseState::Unscheduled,
+                Some(live) => {
+                    let card = live.cards.get(&entry.card_id).ok_or_else(|| {
+                        Error::Internal(format!(
+                            "eligible card {} is not in the live state",
+                            entry.card_id
+                        ))
+                    })?;
+                    match &card.memory {
+                        Err(_) => CardBrowseState::Unscheduled,
+                        Ok(None) => CardBrowseState::New,
+                        Ok(Some(memory)) if memory.learning.is_some() => CardBrowseState::Learning,
+                        Ok(Some(memory)) if memory.failure_place.is_some() => {
+                            CardBrowseState::Relearning
+                        }
+                        Ok(Some(memory)) => CardBrowseState::Scheduled {
+                            due_at_ms: memory.cached.crossing.moment_ms(memory.last_review_ms),
+                        },
+                    }
+                }
+            },
+        }
+    };
+    Ok(CardBrowseStatus { state, reviews })
+}
+
+fn browse_status_of(statuses: &BrowseStatuses, card_id: i64) -> Result<CardBrowseStatus, Error> {
+    statuses
+        .statuses
+        .get(&card_id)
+        .copied()
+        .ok_or_else(|| Error::Internal(format!("card {card_id} has no browsing state")))
 }
 
 impl Session {
@@ -1793,6 +1881,9 @@ impl Session {
             previous: None,
             scripted: false,
             fault_refresh: false,
+            browse: None,
+            browse_statuses: None,
+            browse_index_builds: 0,
         }
     }
 
@@ -2297,6 +2388,290 @@ impl Session {
             }
         }
         Ok(prediction)
+    }
+
+    /// The cards of the import in force matching `query` (`card_browse`'s rules), at most `limit` of them in the listing's order, with how many match; none with no import. Writes nothing, in any phase.
+    pub fn browse_search(&mut self, query: &str, limit: usize) -> Result<CardBrowseFound, Error> {
+        if !self.browse_ensure()? {
+            return Ok(CardBrowseFound {
+                rows: Vec::new(),
+                total: 0,
+            });
+        }
+        let (browse, statuses) = self.browse_parts()?;
+        let (entries, total) = browse.search(query, limit);
+        let rows = entries
+            .into_iter()
+            .map(|entry| {
+                Ok(CardBrowseRow {
+                    card_id: entry.card_id,
+                    deck: entry.deck.clone(),
+                    question: browse_text_short(&entry.question),
+                    answer: browse_text_short(&entry.answer),
+                    status: browse_status_of(statuses, entry.card_id)?,
+                })
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        Ok(CardBrowseFound { rows, total })
+    }
+
+    /// One card of the import in force in full: its sides rendered as the review screen renders them, its note, the history the model is given and what the model says of it now. Writes nothing, in any phase.
+    pub fn browse_card(&mut self, card_id: i64) -> Result<CardBrowseDetail, Error> {
+        let unknown = || -> Error {
+            ErrorUser::CardUnknown {
+                card_id: card_id_anki(card_id),
+            }
+            .into()
+        };
+        if !self.browse_ensure()? {
+            return Err(unknown());
+        }
+        let (browse, statuses) = self.browse_parts()?;
+        let entry = browse
+            .entries
+            .iter()
+            .find(|entry| entry.card_id == card_id)
+            .ok_or_else(unknown)?;
+        let deck = entry.deck.clone();
+        let status = browse_status_of(statuses, card_id)?;
+        let versions = self.media_resolver()?.versions();
+        let media_base = self.media_base.with_versions(versions);
+        let index = self.store.index()?;
+        let card = index.card(card_id)?.ok_or_else(unknown)?;
+        let note = index.note(card.nid)?;
+        let notetype = match &note {
+            Some(note) => index.notetype(note.mid)?,
+            None => None,
+        };
+        let rendered = anki_card_render(&card, note.as_ref(), notetype.as_ref(), &media_base)
+            .map(|rendered| CardBrowseRendered {
+                question_document: rendered.frame_document(CardSide::Question),
+                answer_document: rendered.frame_document(CardSide::Answer),
+                question_sounds: rendered.question().sounds().to_vec(),
+                answer_sounds: rendered.answer().sounds().to_vec(),
+            })
+            .map_err(|reason| reason.to_string());
+        let fields = note.as_ref().map_or_else(Vec::new, |note| {
+            note.fields
+                .iter()
+                .enumerate()
+                .map(|(ord, value)| CardBrowseField {
+                    name: notetype
+                        .as_ref()
+                        .and_then(|notetype| notetype.fields.get(ord))
+                        .map(|field| field.name.clone()),
+                    text: html_text_line(value),
+                })
+                .collect()
+        });
+        let tags = note.as_ref().map_or_else(Vec::new, |note| {
+            note.tags.split_whitespace().map(str::to_string).collect()
+        });
+        let collected = collection_inputs(&mut self.store)?;
+        let anki_rows_dropped = collected
+            .conflicts
+            .iter()
+            .filter(|conflict| {
+                conflict.kind == ConflictKind::Dropped && conflict.row.cid == card_id
+            })
+            .count();
+        let inputs = collected
+            .inputs
+            .cards
+            .get(&card_id)
+            .cloned()
+            .unwrap_or_default();
+        let mut problem = inputs.history(card_id).err().map(|problem| problem.reason);
+        let mut history: Vec<CardBrowseReview> = inputs
+            .anki_rows
+            .iter()
+            .map(|row| {
+                let role = history_row_role(row);
+                CardBrowseReview {
+                    time_ms: row.time_ms,
+                    grade: match role {
+                        HistoryRowRole::Review => Grade::from_rating(row.ease),
+                        HistoryRowRole::Cram | HistoryRowRole::Reset | HistoryRowRole::Ungraded => {
+                            None
+                        }
+                    },
+                    source: CardBrowseSource::Anki {
+                        kind: row.kind,
+                        role,
+                    },
+                }
+            })
+            .collect();
+        let in_force = match ezber_in_force(&inputs.reviews, &inputs.corrections) {
+            Ok(in_force) => Some(in_force),
+            Err(error) => {
+                // The same failure makes the history unusable, so `problem` already says why; the reviews are listed as pressed.
+                problem.get_or_insert_with(|| error.to_string());
+                None
+            }
+        };
+        for (at, review) in inputs.reviews.iter().enumerate() {
+            let pressed = match review.response {
+                HistoryResponse::Graded(grade) => Some(grade),
+                HistoryResponse::Stuck => None,
+            };
+            let (grade, guessed) = match &in_force {
+                Some(in_force) => (in_force[at].grade, in_force[at].guessed),
+                None => (pressed, review.guessed),
+            };
+            history.push(CardBrowseReview {
+                time_ms: review.time_ms,
+                grade,
+                source: CardBrowseSource::Ezber {
+                    stuck: review.response == HistoryResponse::Stuck,
+                    guessed,
+                    corrected: in_force.is_some()
+                        && inputs
+                            .corrections
+                            .iter()
+                            .any(|correction| correction.review_id == review.review_id),
+                },
+            });
+        }
+        history.sort_by_key(|review| review.time_ms);
+        let now_ms = self.store.now().time_ms;
+        let prediction = if self.browse_live()? {
+            let live = self
+                .live
+                .as_ref()
+                .ok_or_else(|| Error::Internal("the live state was not built".to_string()))?;
+            match live.cards.get(&card_id).map(|card| &card.memory) {
+                Some(Ok(Some(memory))) => {
+                    // A review after now (a clock stepped back) counts as just made, as the scheduler counts it.
+                    let elapsed_ms =
+                        u64::try_from(now_ms.saturating_sub(memory.last_review_ms)).unwrap_or(0);
+                    Some(CardBrowsePrediction {
+                        recall_now: live.model.model.recall(&memory.cached.state, elapsed_ms),
+                        due_at_ms: memory.cached.crossing.moment_ms(memory.last_review_ms),
+                    })
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        Ok(CardBrowseDetail {
+            card_id,
+            deck,
+            notetype: notetype.map(|notetype| notetype.name),
+            tags,
+            fields,
+            rendered,
+            status,
+            history,
+            anki_rows_dropped,
+            problem,
+            prediction,
+        })
+    }
+
+    /// How many times the browsing text index has been built in this session.
+    #[doc(hidden)]
+    pub fn browse_index_builds(&self) -> u64 {
+        self.browse_index_builds
+    }
+
+    /// What building the browsing text index for the import in force takes, to run on any thread (`card_browse::CardBrowseJob::run`, most of the work of the first search after an import); `browse_store` then keeps it. None when it is built already, or there is no import.
+    pub fn browse_job(&mut self) -> Result<Option<CardBrowseJob>, Error> {
+        let Some(import) = self.store.index()?.import_latest()? else {
+            return Ok(None);
+        };
+        if self
+            .browse
+            .as_ref()
+            .is_some_and(|browse| browse.import_event_id == import.event_id)
+        {
+            return Ok(None);
+        }
+        Ok(Some(CardBrowseJob::read(
+            self.store.index()?,
+            import.event_id,
+        )?))
+    }
+
+    /// Keeps a browsing text index built from `browse_job`, if its import is still the one in force; whether it was kept.
+    pub fn browse_store(&mut self, built: CardBrowseIndex) -> Result<bool, Error> {
+        let Some(import) = self.store.index()?.import_latest()? else {
+            return Ok(false);
+        };
+        if built.import_event_id != import.event_id {
+            // An expected race: another import came into force while the index was built on another thread. The next search builds the one for it.
+            return Ok(false);
+        }
+        self.browse_statuses = None;
+        self.browse = Some(built);
+        self.browse_index_builds += 1;
+        Ok(true)
+    }
+
+    /// Brings the browsing text index and the cards' states up to the import in force and the log; false with no import.
+    fn browse_ensure(&mut self) -> Result<bool, Error> {
+        let Some(import) = self.store.index()?.import_latest()? else {
+            return Ok(false);
+        };
+        if let Some(job) = self.browse_job()? {
+            let built = job.run()?;
+            self.browse_store(built)?;
+        }
+        let ledger = self.store.ledger()?;
+        if self.browse_statuses.as_ref().is_some_and(|statuses| {
+            statuses.import_event_id == import.event_id && Arc::ptr_eq(&statuses.ledger, &ledger)
+        }) {
+            return Ok(true);
+        }
+        let collected = collection_inputs(&mut self.store)?;
+        let eligibility = cards_eligibility(self.store.index()?, &collected.ledger)?;
+        let live = if self.browse_live()? {
+            self.live.as_ref()
+        } else {
+            None
+        };
+        let browse = self
+            .browse
+            .as_ref()
+            .ok_or_else(|| Error::Internal("the browsing index was not built".to_string()))?;
+        let statuses = browse
+            .entries
+            .iter()
+            .map(|entry| {
+                Ok((
+                    entry.card_id,
+                    browse_status(
+                        entry,
+                        eligibility.get(&entry.card_id),
+                        collected.inputs.cards.get(&entry.card_id),
+                        live,
+                    )?,
+                ))
+            })
+            .collect::<Result<HashMap<_, _>, Error>>()?;
+        self.browse_statuses = Some(BrowseStatuses {
+            import_event_id: import.event_id,
+            ledger: collected.ledger,
+            statuses,
+        });
+        Ok(true)
+    }
+
+    /// Builds the live state if it is not built and there is a model in use; whether it is there.
+    fn browse_live(&mut self) -> Result<bool, Error> {
+        match self.live() {
+            Ok(_) => Ok(true),
+            Err(Error::User(ErrorUser::ModelNone)) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn browse_parts(&self) -> Result<(&CardBrowseIndex, &BrowseStatuses), Error> {
+        self.browse
+            .as_ref()
+            .zip(self.browse_statuses.as_ref())
+            .ok_or_else(|| Error::Internal("browsing was not brought up to date".to_string()))
     }
 
     /// The latest import's media, renderability and conflicts, the decks, the model and the settings, and everything in the log this version left out.

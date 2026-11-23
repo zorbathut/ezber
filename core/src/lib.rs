@@ -8,6 +8,7 @@ pub mod anki_read;
 pub mod anki_render;
 pub mod anki_snapshot;
 pub mod answer_time;
+pub mod card_browse;
 pub mod card_history;
 pub mod deck_handover;
 pub mod deck_import;

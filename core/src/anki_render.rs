@@ -7,6 +7,7 @@ use crate::guessable::GuessableShare;
 use crate::template::{
     CardRendered, CardSource, CssPrepared, Field, MediaBase, NotetypeKind, Unsupported,
     card_answer_key, card_render, card_render_css, css_prepare, html_text_line,
+    template_shows_front_side,
 };
 
 /// The base `anki_cards_render` renders under: only the media names matter there, never the URLs.
@@ -138,7 +139,7 @@ impl AnkiListingRenderer {
 }
 
 impl AnkiListingRenderer {
-    /// A card's question as plain text on one line, for listing the card: the rendered question with its markup removed; when that leaves nothing (a question that is a picture), or the card cannot be rendered, the note's sort field `sort_field` so, and failing that its first field with any text; empty when nothing has any.
+    /// A card's question as plain text on one line, for listing the card: the rendered question with its markup removed (`template::html_text_line`); when that leaves nothing (a question that is a picture), or the card cannot be rendered, the note's sort field `sort_field` so, and failing that its first field with any text; empty when nothing has any.
     pub(crate) fn question_text(
         &mut self,
         card: &AnkiCard,
@@ -146,22 +147,61 @@ impl AnkiListingRenderer {
         notetype: Option<&AnkiNotetype>,
         sort_field: Option<&str>,
     ) -> String {
-        if let Ok(rendered) = self.render(card, note, notetype) {
-            let text = html_text_line(rendered.question().html());
-            if !text.is_empty() {
-                return text;
-            }
-        }
-        sort_field
-            .into_iter()
-            .chain(
-                note.into_iter()
-                    .flat_map(|note| note.fields.iter().map(String::as_str)),
-            )
-            .map(html_text_line)
-            .find(|text| !text.is_empty())
-            .unwrap_or_default()
+        let rendered = self.render(card, note, notetype).ok();
+        question_text_of(rendered.as_ref(), note, sort_field)
     }
+
+    /// A card's question (`question_text`, with no sort field) and answer as plain text on one line each, rendering it once. The answer is the rendered answer's text, from which the question's is taken off the front when the card's answer template shows `{{FrontSide}}`, the text starts with the question's and something follows; otherwise all of it, which may repeat the question but never loses text. Empty for a card that cannot be rendered.
+    pub(crate) fn texts(
+        &mut self,
+        card: &AnkiCard,
+        note: Option<&AnkiNote>,
+        notetype: Option<&AnkiNotetype>,
+    ) -> (String, String) {
+        let rendered = self.render(card, note, notetype).ok();
+        let question = question_text_of(rendered.as_ref(), note, None);
+        let Some(rendered) = rendered else {
+            return (question, String::new());
+        };
+        let answer = html_text_line(rendered.answer().html());
+        let shown = html_text_line(rendered.question().html());
+        // The card rendered, so it has a source.
+        let front_side = anki_card_source(card, note, notetype, |source| {
+            template_shows_front_side(source.format_answer)
+        })
+        .unwrap_or(false);
+        let rest = answer
+            .strip_prefix(shown.as_str())
+            .map(str::trim)
+            .filter(|rest| front_side && !shown.is_empty() && !rest.is_empty());
+        let answer = match rest {
+            Some(rest) => rest.to_string(),
+            None => answer,
+        };
+        (question, answer)
+    }
+}
+
+fn question_text_of(
+    rendered: Option<&CardRendered>,
+    note: Option<&AnkiNote>,
+    sort_field: Option<&str>,
+) -> String {
+    if let Some(rendered) = rendered {
+        let text = html_text_line(rendered.question().html());
+        if !text.is_empty() {
+            return text;
+        }
+    }
+    sort_field
+        .into_iter()
+        .chain(
+            note.into_iter()
+                .flat_map(|note| note.fields.iter().map(String::as_str)),
+        )
+        .map(html_text_line)
+        .find(|text| !text.is_empty())
+        .unwrap_or_default()
 }
 
 pub fn anki_cards_render(content: &AnkiContent) -> AnkiCardsRendered {
