@@ -180,13 +180,14 @@ pub fn browse_text_short(text: &str) -> String {
 /// 1. `Unsupported`: Ezber cannot render it.
 /// 2. `Suspended`: in a handed-over deck, as Ezber has it (suspended in Anki at the latest handover that lists it, or when first seen in the deck: `deck_handover::CardEligibility`), which is what decides whether Ezber shows it; in a deck not handed over, as Anki has it now.
 /// 3. `Anki`: its deck has not been handed over, so Anki schedules it and Ezber never shows it.
-/// 4. Of the cards Ezber schedules: `New` without an open learning run; `Learning` in its first day and `Relearning` with a lapse return pending, both on the scheduler's own timers; otherwise `Scheduled`, due when its predicted recall falls below the threshold (the crossing the live state keeps for every card, so no model is run for a listing). `Unscheduled` when there is no model in use, or its history cannot be used.
+/// 4. Of the cards Ezber schedules: without an open learning run, `New` when it has never been reviewed and `Reset` when it has (Anki's "Forget" started it over); `Learning` in its first day and `Relearning` with a lapse return pending, both on the scheduler's own timers; otherwise `Scheduled`, due when its predicted recall falls below the threshold (the crossing the live state keeps for every card, so no model is run for a listing). `Unscheduled` when there is no model in use, or its history cannot be used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CardBrowseState {
     Unsupported,
     Suspended,
     Anki,
     New,
+    Reset,
     Learning,
     Relearning,
     /// None when recall stays above the threshold for the model's whole horizon. A moment at or before now means due now.

@@ -1787,6 +1787,8 @@ pub enum BrowseState {
     /// Its deck has not been handed over: Anki schedules it.
     Anki,
     New,
+    /// Reviewed before, then reset to new (Anki's "Forget"): it starts over.
+    Reset,
     /// In its first day, on the scheduler's timers.
     Learning,
     /// Failed, its return pending.

@@ -132,7 +132,7 @@ answer_sounds: Array<MediaSound>, };
 /**
  * A card's state in the listing (`card_browse::CardBrowseState`).
  */
-export type BrowseState = { "kind": "unsupported" } | { "kind": "suspended" } | { "kind": "anki" } | { "kind": "new" } | { "kind": "learning" } | { "kind": "relearning" } | { "kind": "scheduled", due_at_ms?: number, } | { "kind": "unscheduled" };
+export type BrowseState = { "kind": "unsupported" } | { "kind": "suspended" } | { "kind": "anki" } | { "kind": "new" } | { "kind": "reset" } | { "kind": "learning" } | { "kind": "relearning" } | { "kind": "scheduled", due_at_ms?: number, } | { "kind": "unscheduled" };
 
 /**
  * A review event left out of the histories.

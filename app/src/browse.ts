@@ -209,6 +209,8 @@ export function browseStateText(state: BrowseState, nowMs: number): string {
       return "In Anki";
     case "new":
       return "New";
+    case "reset":
+      return "Reset";
     case "learning":
       return "Learning";
     case "relearning":
@@ -241,6 +243,8 @@ export function browseStateDetailText(state: BrowseState, nowMs: number): string
       return "Its deck hasn't been handed over: Anki schedules it, not Ezber.";
     case "new":
       return "New: never reviewed.";
+    case "reset":
+      return "Reset to new: reviewed before, starts over.";
     case "learning":
       return "Learning: in its first day.";
     case "relearning":

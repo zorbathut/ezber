@@ -3126,6 +3126,7 @@ fn browse_state_text(status: &CardBrowseStatus, now_ms: i64) -> String {
         CardBrowseState::Suspended => "suspended".to_string(),
         CardBrowseState::Anki => "in Anki (deck not handed over)".to_string(),
         CardBrowseState::New => "new".to_string(),
+        CardBrowseState::Reset => "reset to new".to_string(),
         CardBrowseState::Learning => "learning".to_string(),
         CardBrowseState::Relearning => "relearning".to_string(),
         CardBrowseState::Scheduled {

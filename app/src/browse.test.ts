@@ -235,6 +235,7 @@ describe("the Browse screen's wording", () => {
       { kind: "suspended" },
       { kind: "anki" },
       { kind: "new" },
+      { kind: "reset" },
       { kind: "learning" },
       { kind: "relearning" },
       { kind: "scheduled", due_at_ms: NOW_MS - 1 },

@@ -1462,6 +1462,7 @@ fn browse_state(state: CardBrowseState) -> BrowseState {
         CardBrowseState::Suspended => BrowseState::Suspended,
         CardBrowseState::Anki => BrowseState::Anki,
         CardBrowseState::New => BrowseState::New,
+        CardBrowseState::Reset => BrowseState::Reset,
         CardBrowseState::Learning => BrowseState::Learning,
         CardBrowseState::Relearning => BrowseState::Relearning,
         CardBrowseState::Scheduled { due_at_ms } => BrowseState::Scheduled { due_at_ms },

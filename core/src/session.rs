@@ -1841,7 +1841,8 @@ fn browse_status(
                     })?;
                     match &card.memory {
                         Err(_) => CardBrowseState::Unscheduled,
-                        Ok(None) => CardBrowseState::New,
+                        Ok(None) if reviews == 0 => CardBrowseState::New,
+                        Ok(None) => CardBrowseState::Reset,
                         Ok(Some(memory)) if memory.learning.is_some() => CardBrowseState::Learning,
                         Ok(Some(memory)) if memory.failure_place.is_some() => {
                             CardBrowseState::Relearning

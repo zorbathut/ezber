@@ -306,6 +306,20 @@
             },
             {
               "additionalProperties": false,
+              "description": "Reviewed before, then reset to new (Anki's \"Forget\"): it starts over.",
+              "properties": {
+                "kind": {
+                  "const": "reset",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
               "description": "In its first day, on the scheduler's timers.",
               "properties": {
                 "kind": {
@@ -547,6 +561,20 @@
               "properties": {
                 "kind": {
                   "const": "new",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Reviewed before, then reset to new (Anki's \"Forget\"): it starts over.",
+              "properties": {
+                "kind": {
+                  "const": "reset",
                   "type": "string"
                 }
               },

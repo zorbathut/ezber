@@ -12,10 +12,10 @@ use ezber_core::history::{Grade, HistoryRowRole};
 use ezber_core::session::{Session, SessionNext};
 use ezber_core::store::AnkiImportReplace;
 use support::{
-    AnkiFixture, FIXTURE_CARD_FILTERED, FIXTURE_DECK_TURKISH, FIXTURE_NOTETYPE_BASIC, MEDIA_HOUSE,
-    REVIEW_CARD_LEARNED, REVIEW_CARD_NEW_EARLY, REVIEW_CARD_NEW_LATE, REVIEW_CARD_SUSPENDED,
-    REVIEW_LEARNED_FIRST_MS, REVIEW_LEARNED_SECOND_MS, SESSION_MEDIA_BASE, SessionScene,
-    card_turkish, error_user, note_basic, sha256_hex, tree_state,
+    AnkiFixture, DAY_MS, FIXTURE_CARD_FILTERED, FIXTURE_DECK_TURKISH, FIXTURE_NOTETYPE_BASIC,
+    MEDIA_HOUSE, REVIEW_CARD_LEARNED, REVIEW_CARD_NEW_EARLY, REVIEW_CARD_NEW_LATE,
+    REVIEW_CARD_SUSPENDED, REVIEW_LEARNED_FIRST_MS, REVIEW_LEARNED_SECOND_MS, SESSION_MEDIA_BASE,
+    SessionScene, card_turkish, error_user, note_basic, sha256_hex, tree_state,
 };
 
 /// The Default deck's card, not handed over: "ev", with a picture on its back.
@@ -206,6 +206,26 @@ fn every_card_is_listed_with_its_state_and_reviews() {
             (FIXTURE_CARD_FILTERED, CardBrowseState::Unsupported, 2),
             (CARD_DEFAULT, CardBrowseState::Anki, 2),
         ]
+    );
+}
+
+/// A card Anki reset ("Forget") after reviews has no open learning run, as a new card has, but it has been reviewed: it is not called new.
+#[test]
+fn a_card_reset_in_anki_after_reviews_is_reset_not_new() {
+    let mut fixture = AnkiFixture::review_deck();
+    let mut reset =
+        support::revlog_kind(REVIEW_LEARNED_SECOND_MS + DAY_MS, REVIEW_CARD_LEARNED, 0, 4);
+    reset.factor = 0;
+    fixture.revlog.push(reset);
+    fixture.revlog.sort_by_key(|row| row.id);
+    let scene = SessionScene::with_fixture(&fixture);
+    let mut session = scene.session();
+    let status = row(&mut session, REVIEW_CARD_LEARNED).status;
+    assert_eq!(status.state, CardBrowseState::Reset);
+    assert_eq!(status.reviews, 2);
+    assert_eq!(
+        row(&mut session, REVIEW_CARD_NEW_LATE).status.state,
+        CardBrowseState::New
     );
 }
 
