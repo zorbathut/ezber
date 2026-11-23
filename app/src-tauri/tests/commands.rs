@@ -3,6 +3,7 @@
 use ezber_app::app_state::{AppState, BACKUP_EVERY_WRITES};
 use ezber_app::commands;
 use ezber_app::dto::{
+    BrowseAnkiRole, BrowseCardRequest, BrowseReview, BrowseSearchRequest, BrowseState,
     DeckHandoverRequest, DeckImportDeckState, DeckImportPlan, DeckImportPreview,
     DeckImportPreviewRequest, DeckImportRun, DeckImportRunRequest, ErrorKind, ErrorReport,
     FocusLapse, ImportReplaceShown, ImportRun, ImportRunOutcome, ImportRunRequest, ImportSnapshot,
@@ -2368,4 +2369,142 @@ fn a_deck_package_can_be_the_first_import_and_its_deck_is_created_and_handed_ove
             .filter(|deck| deck.cards > 0)
             .all(|deck| deck.handed_over_ms.is_some())
     );
+}
+
+fn search(
+    state: &AppState,
+    query: &str,
+    limit: u32,
+) -> Result<ezber_app::dto::BrowseFound, ErrorReport> {
+    commands::browse_search(
+        state,
+        BrowseSearchRequest {
+            query: query.to_string(),
+            limit,
+        },
+    )
+}
+
+#[test]
+fn browse_search_lists_the_cards_found_with_their_states_and_the_total() {
+    let scene = SessionScene::new();
+    let state = state_ready(&scene);
+    let found = search(&state, "TÜRKÇE", 2).unwrap();
+    assert_eq!(found.total, 5);
+    let rows: Vec<(&str, &str, BrowseState, u64)> = found
+        .rows
+        .iter()
+        .map(|row| {
+            (
+                row.card_id.as_str(),
+                row.question.as_str(),
+                row.state,
+                row.reviews,
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("anki:1710000000005", "ekmek", BrowseState::New, 0),
+            ("anki:1710000000006", "elma", BrowseState::Suspended, 1),
+        ]
+    );
+    let learned = search(&state, "kitap", 10).unwrap();
+    assert_eq!(learned.rows[0].answer, "book");
+    assert!(matches!(
+        learned.rows[0].state,
+        BrowseState::Scheduled { due_at_ms: Some(_) }
+    ));
+    // Nothing was written.
+    let before = events(&state).len();
+    search(&state, "", 1_000).unwrap();
+    assert_eq!(events(&state).len(), before);
+}
+
+#[test]
+fn browse_search_before_any_import_lists_nothing() {
+    let scene = SessionScene::new();
+    let state = state_open(&scene, false, BACKUP_EVERY_WRITES);
+    let found = search(&state, "", 10).unwrap();
+    assert_eq!(found.total, 0);
+    assert!(found.rows.is_empty());
+}
+
+#[test]
+fn browse_search_refuses_a_limit_out_of_range() {
+    let scene = SessionScene::new();
+    let state = state_ready(&scene);
+    for limit in [0, ezber_app::dto::BROWSE_LIMIT_MAX + 1] {
+        assert_eq!(
+            error_of(search(&state, "", limit)).kind,
+            ErrorKind::Internal
+        );
+    }
+    assert_eq!(
+        search(&state, "", ezber_app::dto::BROWSE_LIMIT_MAX)
+            .unwrap()
+            .total,
+        6
+    );
+}
+
+#[test]
+fn browse_card_gives_its_sides_note_and_history() {
+    let scene = SessionScene::new();
+    let state = state_ready(&scene);
+    let card = commands::browse_card(
+        &state,
+        BrowseCardRequest {
+            card_id: card_id_anki(REVIEW_CARD_LEARNED),
+        },
+    )
+    .unwrap();
+    assert_eq!(card.notetype.as_deref(), Some("Basic"));
+    assert_eq!(card.tags, vec!["turkish", "vocab"]);
+    let sides = card.sides.unwrap();
+    assert!(sides.question_document.contains("kitap"));
+    assert!(sides.answer_document.contains("book"));
+    assert_eq!(card.unsupported, None);
+    assert_eq!(card.reviews, 2);
+    assert!(card.history.iter().all(|review| matches!(
+        review,
+        BrowseReview::Anki {
+            grade: Some(3),
+            role: BrowseAnkiRole::Review,
+            ..
+        }
+    )));
+    assert!(card.prediction.is_some());
+    let cloze = commands::browse_card(
+        &state,
+        BrowseCardRequest {
+            card_id: "anki:1710000000003".to_string(),
+        },
+    )
+    .unwrap();
+    assert!(cloze.sides.is_none());
+    assert!(cloze.unsupported.is_some());
+    assert_eq!(cloze.state, BrowseState::Unsupported);
+}
+
+#[test]
+fn browse_card_refuses_an_unknown_card_and_a_malformed_id() {
+    let scene = SessionScene::new();
+    let state = state_ready(&scene);
+    let unknown = error_of(commands::browse_card(
+        &state,
+        BrowseCardRequest {
+            card_id: "anki:1".to_string(),
+        },
+    ));
+    assert_eq!(unknown.kind, ErrorKind::User);
+    assert_eq!(unknown.code, "card-unknown");
+    let malformed = error_of(commands::browse_card(
+        &state,
+        BrowseCardRequest {
+            card_id: "1710000000001".to_string(),
+        },
+    ));
+    assert_eq!(malformed.kind, ErrorKind::Internal);
 }

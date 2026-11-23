@@ -9,12 +9,13 @@ use tauri::State;
 use crate::app_state::{AppStartup, AppState};
 use crate::commands;
 use crate::dto::{
-    AppInfo, DeckHandoverRequest, DeckImportPreview, DeckImportPreviewRequest, DeckImportRun,
-    DeckImportRunRequest, DeckPackageChosen, ErrorReport, EventWritten, ImportRunOutcome,
-    ImportRunRequest, ModelFitRun, ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer,
-    ReviewContinueRequest, ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPrevious,
-    ReviewRevealRequest, ReviewShownRequest, SelfdriveCloseRequest, SelfdriveSnapshotRequest,
-    SettingsSetRequest, Status, SyncPasswordChangeRequest, SyncSetupRequest, SyncState,
+    AppInfo, BrowseCard, BrowseCardRequest, BrowseFound, BrowseSearchRequest, DeckHandoverRequest,
+    DeckImportPreview, DeckImportPreviewRequest, DeckImportRun, DeckImportRunRequest,
+    DeckPackageChosen, ErrorReport, EventWritten, ImportRunOutcome, ImportRunRequest, ModelFitRun,
+    ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer, ReviewContinueRequest,
+    ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPrevious, ReviewRevealRequest,
+    ReviewShownRequest, SelfdriveCloseRequest, SelfdriveSnapshotRequest, SettingsSetRequest,
+    Status, SyncPasswordChangeRequest, SyncSetupRequest, SyncState,
 };
 use crate::generate::CommandSpec;
 
@@ -130,6 +131,8 @@ commands! {
         review_correct: ReviewCorrectRequest => EventWritten;
         sync_setup: SyncSetupRequest => SyncState;
         sync_password_change: SyncPasswordChangeRequest => SyncState;
+        browse_search: BrowseSearchRequest => BrowseFound;
+        browse_card: BrowseCardRequest => BrowseCard;
     }
     window {
         deck_package_choose => DeckPackageChosen;

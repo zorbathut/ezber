@@ -1760,6 +1760,182 @@ pub enum SyncWarning {
     DeckImportStale { message: String },
 }
 
+// Browse
+
+/// The most cards `browse_search` lists at once.
+pub const BROWSE_LIMIT_MAX: u32 = 1_000;
+
+/// The cards to list: those matching every word of `query` (case aside) in their question, answer, fields, tags or deck name; every card for an empty query.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BrowseSearchRequest {
+    pub query: String,
+    /// At most this many, 1 to `BROWSE_LIMIT_MAX`.
+    #[schemars(range(min = 1, max = BROWSE_LIMIT_MAX))]
+    pub limit: u32,
+}
+
+/// A card's state in the listing (`card_browse::CardBrowseState`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[schemars(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub enum BrowseState {
+    /// Ezber cannot show it.
+    Unsupported,
+    Suspended,
+    /// Its deck has not been handed over: Anki schedules it.
+    Anki,
+    New,
+    /// In its first day, on the scheduler's timers.
+    Learning,
+    /// Failed, its return pending.
+    Relearning,
+    /// Due when its predicted recall falls below the threshold, at `due_at_ms` (at or before now: due now); absent when not within the model's horizon.
+    Scheduled {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        due_at_ms: Option<i64>,
+    },
+    /// Reviewed, but no model is in use or its history cannot be used.
+    Unscheduled,
+}
+
+/// One listed card. The question and answer are plain text, cut to 200 characters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BrowseRow {
+    pub card_id: String,
+    pub deck: String,
+    pub question: String,
+    pub answer: String,
+    /// Its Anki reviews and Ezber reviews.
+    pub reviews: u64,
+    pub state: BrowseState,
+}
+
+/// The cards listed, and how many match, those beyond the limit included.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BrowseFound {
+    pub rows: Vec<BrowseRow>,
+    pub total: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BrowseCardRequest {
+    /// As `anki:<id>`.
+    pub card_id: String,
+}
+
+/// A note field, its markup removed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct BrowseField {
+    /// Absent when the note type is not in the collection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub text: String,
+}
+
+/// A card's two sides as the review screen shows them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BrowseSides {
+    /// Complete documents for the sandboxed card frame.
+    pub question_document: String,
+    pub answer_document: String,
+    pub question_sounds: Vec<MediaSound>,
+    /// Leaving out the question's.
+    pub answer_sounds: Vec<MediaSound>,
+}
+
+/// What the history makes of an Anki row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum BrowseAnkiRole {
+    /// A graded review.
+    Review,
+    /// A filtered-deck review without rescheduling: not used.
+    Cram,
+    /// "Forget": starts the card over.
+    Reset,
+    /// Any other row without a grade (rescheduling): not used.
+    Ungraded,
+}
+
+/// One entry of a card's history.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "source", rename_all = "kebab-case")]
+#[schemars(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub enum BrowseReview {
+    /// An Anki revlog row: its `type` column and what the history makes of it; a grade only for a review.
+    Anki {
+        time_ms: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(type = "1 | 2 | 3 | 4")]
+        #[schemars(range(min = 1, max = 4))]
+        grade: Option<u8>,
+        kind: i64,
+        role: BrowseAnkiRole,
+    },
+    /// An Ezber review, with the grade and guess mark in force; no grade for a stuck press no correction graded.
+    Ezber {
+        time_ms: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(type = "1 | 2 | 3 | 4")]
+        #[schemars(range(min = 1, max = 4))]
+        grade: Option<u8>,
+        stuck: bool,
+        guessed: bool,
+        corrected: bool,
+    },
+}
+
+/// What the model says of a card now.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct BrowsePrediction {
+    pub recall_now: f32,
+    /// When recall falls below the threshold; absent when not within the model's horizon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_at_ms: Option<i64>,
+}
+
+/// One card in full.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[ts(optional_fields)]
+pub struct BrowseCard {
+    pub card_id: String,
+    pub deck: String,
+    /// Absent when the note type is not in the collection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notetype: Option<String>,
+    pub tags: Vec<String>,
+    pub fields: Vec<BrowseField>,
+    /// Absent when Ezber cannot show the card; `unsupported` says why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sides: Option<BrowseSides>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsupported: Option<String>,
+    pub reviews: u64,
+    pub state: BrowseState,
+    /// The history the model is given, by time.
+    pub history: Vec<BrowseReview>,
+    /// Anki rows after the card's handover that are not reviews, left out of the history.
+    pub anki_rows_dropped: u64,
+    /// Why the card's history cannot be used, if it cannot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// Absent with no model in use, or for a card Ezber does not schedule or has no history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prediction: Option<BrowsePrediction>,
+}
+
 // Self-drive (development builds only)
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]

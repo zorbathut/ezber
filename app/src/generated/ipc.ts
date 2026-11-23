@@ -31,6 +31,110 @@ selfdrive?: string,
 warnings: Array<string>, };
 
 /**
+ * What the history makes of an Anki row.
+ */
+export type BrowseAnkiRole = "review" | "cram" | "reset" | "ungraded";
+
+/**
+ * One card in full.
+ */
+export type BrowseCard = { card_id: string, deck: string, 
+/**
+ * Absent when the note type is not in the collection.
+ */
+notetype?: string, tags: Array<string>, fields: Array<BrowseField>, 
+/**
+ * Absent when Ezber cannot show the card; `unsupported` says why.
+ */
+sides?: BrowseSides, unsupported?: string, reviews: number, state: BrowseState, 
+/**
+ * The history the model is given, by time.
+ */
+history: Array<BrowseReview>, 
+/**
+ * Anki rows after the card's handover that are not reviews, left out of the history.
+ */
+anki_rows_dropped: number, 
+/**
+ * Why the card's history cannot be used, if it cannot.
+ */
+problem?: string, 
+/**
+ * Absent with no model in use, or for a card Ezber does not schedule or has no history.
+ */
+prediction?: BrowsePrediction, };
+
+export type BrowseCardRequest = { 
+/**
+ * As `anki:<id>`.
+ */
+card_id: string, };
+
+/**
+ * A note field, its markup removed.
+ */
+export type BrowseField = { 
+/**
+ * Absent when the note type is not in the collection.
+ */
+name?: string, text: string, };
+
+/**
+ * The cards listed, and how many match, those beyond the limit included.
+ */
+export type BrowseFound = { rows: Array<BrowseRow>, total: number, };
+
+/**
+ * What the model says of a card now.
+ */
+export type BrowsePrediction = { recall_now: number, 
+/**
+ * When recall falls below the threshold; absent when not within the model's horizon.
+ */
+due_at_ms?: number, };
+
+/**
+ * One entry of a card's history.
+ */
+export type BrowseReview = { "source": "anki", time_ms: number, grade?: 1 | 2 | 3 | 4, kind: number, role: BrowseAnkiRole, } | { "source": "ezber", time_ms: number, grade?: 1 | 2 | 3 | 4, stuck: boolean, guessed: boolean, corrected: boolean, };
+
+/**
+ * One listed card. The question and answer are plain text, cut to 200 characters.
+ */
+export type BrowseRow = { card_id: string, deck: string, question: string, answer: string, 
+/**
+ * Its Anki reviews and Ezber reviews.
+ */
+reviews: number, state: BrowseState, };
+
+/**
+ * The cards to list: those matching every word of `query` (case aside) in their question, answer, fields, tags or deck name; every card for an empty query.
+ */
+export type BrowseSearchRequest = { query: string, 
+/**
+ * At most this many, 1 to `BROWSE_LIMIT_MAX`.
+ */
+limit: number, };
+
+/**
+ * A card's two sides as the review screen shows them.
+ */
+export type BrowseSides = { 
+/**
+ * Complete documents for the sandboxed card frame.
+ */
+question_document: string, answer_document: string, question_sounds: Array<MediaSound>, 
+/**
+ * Leaving out the question's.
+ */
+answer_sounds: Array<MediaSound>, };
+
+/**
+ * A card's state in the listing (`card_browse::CardBrowseState`).
+ */
+export type BrowseState = { "kind": "unsupported" } | { "kind": "suspended" } | { "kind": "anki" } | { "kind": "new" } | { "kind": "learning" } | { "kind": "relearning" } | { "kind": "scheduled", due_at_ms?: number, } | { "kind": "unscheduled" };
+
+/**
  * A review event left out of the histories.
  */
 export type CardNotice = { card_id?: string, event_id: string, reason: string, };
@@ -958,6 +1062,8 @@ export type Commands = {
   review_correct: { request: ReviewCorrectRequest; response: EventWritten };
   sync_setup: { request: SyncSetupRequest; response: SyncState };
   sync_password_change: { request: SyncPasswordChangeRequest; response: SyncState };
+  browse_search: { request: BrowseSearchRequest; response: BrowseFound };
+  browse_card: { request: BrowseCardRequest; response: BrowseCard };
   deck_package_choose: { request: null; response: DeckPackageChosen };
   selfdrive_snapshot: { request: SelfdriveSnapshotRequest; response: null };
   selfdrive_close: { request: SelfdriveCloseRequest; response: null };
@@ -989,6 +1095,8 @@ export const COMMAND_NAMES: readonly CommandName[] = [
   "review_correct",
   "sync_setup",
   "sync_password_change",
+  "browse_search",
+  "browse_card",
   "deck_package_choose",
   "selfdrive_snapshot",
   "selfdrive_close",

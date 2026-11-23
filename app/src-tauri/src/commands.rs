@@ -10,6 +10,7 @@ use ezber_core::anki_snapshot::SnapshotStored;
 use ezber_core::answer_time::{
     ANSWER_TIME_OBSERVATIONS_MIN, AnswerSecondsSource as CoreAnswerSource,
 };
+use ezber_core::card_browse::{CardBrowseSource, CardBrowseState};
 use ezber_core::deck_handover::{CardLeftTo, ConflictKind};
 use ezber_core::deck_import::{
     DeckImportOptions, DeckImportPlan as CoreDeckImportPlan,
@@ -22,10 +23,10 @@ use ezber_core::efficiency::{
 use ezber_core::event::{
     EventFocusLapse, EventImport, EventLearningConfirm, EventModelFitChosen,
     EventModelFitKeptReason, EventModelFitRequest, EventModelKind, EventModelSource,
-    EventRevealButton, EventSchedulerReason, card_id_anki,
+    EventRevealButton, EventSchedulerReason, card_id_anki, card_id_anki_parse,
 };
 use ezber_core::guessable::{GUESSABLE_ANSWER_SHARE_MIN, GUESSABLE_DECK_CARDS_MIN};
-use ezber_core::history::Grade;
+use ezber_core::history::{Grade, HistoryRowRole};
 use ezber_core::indicator::{
     INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_CARDS_MIN, INDICATOR_REFERENCE_COLLECTION_MIN,
     INDICATOR_URGENT_MINUTES_MIN, Indicator as CoreIndicator, IndicatorBand as CoreBand,
@@ -62,25 +63,26 @@ use zeroize::Zeroizing;
 use crate::app_state::{AppSession, AppState};
 use crate::dto::ImportRunOutcome;
 use crate::dto::{
-    AnswerSecondsSource, AppInfo, CardNotice, CardProblem, DeckHandoverRequest,
-    DeckImportCardMissing, DeckImportDeckState, DeckImportPlan, DeckImportPlanDeck,
-    DeckImportPlanNotetype, DeckImportPreview, DeckImportPreviewRequest, DeckImportRun,
-    DeckImportRunRequest, EfficiencyBuild, EfficiencyNotReadyWhy, ErrorKind, ErrorReport,
-    EventSkipped, EventUnreadable, EventWritten, FocusLapse, GuessableCommon, ImportRun,
-    ImportRunRequest, ImportSnapshot, ImportSummary, ImportSummaryDeck, Indicator,
-    IndicatorAnswerSeconds, IndicatorBand, IndicatorDeck, IndicatorEfficiency as DtoEfficiency,
-    IndicatorLevel, IndicatorMinimum, IndicatorReason, IndicatorReasonGuessable,
-    IndicatorReasonNew, IndicatorReasonRaise, IndicatorReasonSum, IndicatorReference,
-    IndicatorReturning, IndicatorUnfinished, LearningConfirm, MediaSkipKind, MediaSkipped,
-    MediaSound, ModelDue, ModelFitDue, ModelFitRun, ModelFitSince, ModelKind, ModelSource,
-    OutlookIntake, OutlookLearners, ReferenceOver, ReferenceUnknownWhy, RevealButton,
-    ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer, ReviewCard, ReviewContinueRequest,
-    ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPick, ReviewPrevious,
-    ReviewPreviousCard, ReviewReason, ReviewRevealRequest, ReviewShownRequest, SchedulerAnomaly,
-    SchedulerAnomalyKind as AnomalyKind, SettingsSetRequest, Status, StatusCardLeft, StatusDeck,
-    StatusMedia, StatusModel, StatusModelComparison, StatusModelFingerprint, StatusModelFit,
-    StatusModelKept, StatusModelReplaced, StatusOutlook, StatusSettings, StatusUnsupported,
-    SyncPasswordChangeRequest, SyncSetupRequest, SyncState,
+    AnswerSecondsSource, AppInfo, BROWSE_LIMIT_MAX, BrowseAnkiRole, BrowseCard, BrowseCardRequest,
+    BrowseField, BrowseFound, BrowsePrediction, BrowseReview, BrowseRow, BrowseSearchRequest,
+    BrowseSides, BrowseState, CardNotice, CardProblem, DeckHandoverRequest, DeckImportCardMissing,
+    DeckImportDeckState, DeckImportPlan, DeckImportPlanDeck, DeckImportPlanNotetype,
+    DeckImportPreview, DeckImportPreviewRequest, DeckImportRun, DeckImportRunRequest,
+    EfficiencyBuild, EfficiencyNotReadyWhy, ErrorKind, ErrorReport, EventSkipped, EventUnreadable,
+    EventWritten, FocusLapse, GuessableCommon, ImportRun, ImportRunRequest, ImportSnapshot,
+    ImportSummary, ImportSummaryDeck, Indicator, IndicatorAnswerSeconds, IndicatorBand,
+    IndicatorDeck, IndicatorEfficiency as DtoEfficiency, IndicatorLevel, IndicatorMinimum,
+    IndicatorReason, IndicatorReasonGuessable, IndicatorReasonNew, IndicatorReasonRaise,
+    IndicatorReasonSum, IndicatorReference, IndicatorReturning, IndicatorUnfinished,
+    LearningConfirm, MediaSkipKind, MediaSkipped, MediaSound, ModelDue, ModelFitDue, ModelFitRun,
+    ModelFitSince, ModelKind, ModelSource, OutlookIntake, OutlookLearners, ReferenceOver,
+    ReferenceUnknownWhy, RevealButton, ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer,
+    ReviewCard, ReviewContinueRequest, ReviewCorrectRequest, ReviewGradeRequest, ReviewNext,
+    ReviewPick, ReviewPrevious, ReviewPreviousCard, ReviewReason, ReviewRevealRequest,
+    ReviewShownRequest, SchedulerAnomaly, SchedulerAnomalyKind as AnomalyKind, SettingsSetRequest,
+    Status, StatusCardLeft, StatusDeck, StatusMedia, StatusModel, StatusModelComparison,
+    StatusModelFingerprint, StatusModelFit, StatusModelKept, StatusModelReplaced, StatusOutlook,
+    StatusSettings, StatusUnsupported, SyncPasswordChangeRequest, SyncSetupRequest, SyncState,
 };
 
 pub fn app_info(state: &AppState) -> Result<AppInfo, ErrorReport> {
@@ -1452,6 +1454,133 @@ pub fn review_correct(
             .session
             .review_correct(&request.review_event_id, grade, request.guessed)?;
     Ok(written(&mut locked, outcome))
+}
+
+fn browse_state(state: CardBrowseState) -> BrowseState {
+    match state {
+        CardBrowseState::Unsupported => BrowseState::Unsupported,
+        CardBrowseState::Suspended => BrowseState::Suspended,
+        CardBrowseState::Anki => BrowseState::Anki,
+        CardBrowseState::New => BrowseState::New,
+        CardBrowseState::Learning => BrowseState::Learning,
+        CardBrowseState::Relearning => BrowseState::Relearning,
+        CardBrowseState::Scheduled { due_at_ms } => BrowseState::Scheduled { due_at_ms },
+        CardBrowseState::Unscheduled => BrowseState::Unscheduled,
+    }
+}
+
+/// The cards a search finds. The first search after an import builds the text index off the session's lock (`Session::browse_job`), so that it holds up no other command; the cards' states are worked out under it.
+pub fn browse_search(
+    state: &AppState,
+    request: BrowseSearchRequest,
+) -> Result<BrowseFound, ErrorReport> {
+    if !(1..=BROWSE_LIMIT_MAX).contains(&request.limit) {
+        return Err(ErrorReport::internal(format!(
+            "a listing of {} cards is not 1 to {BROWSE_LIMIT_MAX}",
+            request.limit
+        )));
+    }
+    let job = state.lock()?.session.browse_job()?;
+    if let Some(job) = job {
+        let built = job.run()?;
+        // Not kept when another import came into force meanwhile: the search below builds the index for that one.
+        state.lock()?.session.browse_store(built)?;
+    }
+    let found = state
+        .lock()?
+        .session
+        .browse_search(&request.query, request.limit as usize)?;
+    Ok(BrowseFound {
+        rows: found
+            .rows
+            .into_iter()
+            .map(|row| BrowseRow {
+                card_id: card_id_anki(row.card_id),
+                deck: row.deck,
+                question: row.question,
+                answer: row.answer,
+                reviews: row.status.reviews,
+                state: browse_state(row.status.state),
+            })
+            .collect(),
+        total: found.total as u64,
+    })
+}
+
+/// One card in full.
+pub fn browse_card(
+    state: &AppState,
+    request: BrowseCardRequest,
+) -> Result<BrowseCard, ErrorReport> {
+    let card_id = card_id_anki_parse(&request.card_id).map_err(|reason| {
+        ErrorReport::internal(format!("card id {:?}: {reason}", request.card_id))
+    })?;
+    let detail = state.lock()?.session.browse_card(card_id)?;
+    let (sides, unsupported) = match detail.rendered {
+        Ok(rendered) => (
+            Some(BrowseSides {
+                question_document: rendered.question_document,
+                answer_document: rendered.answer_document,
+                question_sounds: sounds(state, &rendered.question_sounds),
+                answer_sounds: sounds(state, &rendered.answer_sounds),
+            }),
+            None,
+        ),
+        Err(reason) => (None, Some(reason)),
+    };
+    let rating = |grade: Option<Grade>| grade.map(|grade| grade.rating() as u8);
+    Ok(BrowseCard {
+        card_id: card_id_anki(detail.card_id),
+        deck: detail.deck,
+        notetype: detail.notetype,
+        tags: detail.tags,
+        fields: detail
+            .fields
+            .into_iter()
+            .map(|field| BrowseField {
+                name: field.name,
+                text: field.text,
+            })
+            .collect(),
+        sides,
+        unsupported,
+        reviews: detail.status.reviews,
+        state: browse_state(detail.status.state),
+        history: detail
+            .history
+            .into_iter()
+            .map(|review| match review.source {
+                CardBrowseSource::Anki { kind, role } => BrowseReview::Anki {
+                    time_ms: review.time_ms,
+                    grade: rating(review.grade),
+                    kind,
+                    role: match role {
+                        HistoryRowRole::Review => BrowseAnkiRole::Review,
+                        HistoryRowRole::Cram => BrowseAnkiRole::Cram,
+                        HistoryRowRole::Reset => BrowseAnkiRole::Reset,
+                        HistoryRowRole::Ungraded => BrowseAnkiRole::Ungraded,
+                    },
+                },
+                CardBrowseSource::Ezber {
+                    stuck,
+                    guessed,
+                    corrected,
+                } => BrowseReview::Ezber {
+                    time_ms: review.time_ms,
+                    grade: rating(review.grade),
+                    stuck,
+                    guessed,
+                    corrected,
+                },
+            })
+            .collect(),
+        anki_rows_dropped: detail.anki_rows_dropped as u64,
+        problem: detail.problem,
+        prediction: detail.prediction.map(|prediction| BrowsePrediction {
+            recall_now: prediction.recall_now,
+            due_at_ms: prediction.due_at_ms,
+        }),
+    })
 }
 
 /// Where syncing stands (`sync_run`), without the session's lock.

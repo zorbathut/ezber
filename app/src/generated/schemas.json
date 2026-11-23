@@ -75,6 +75,572 @@
       "title": "AppInfo",
       "type": "object"
     },
+    "browse_card": {
+      "$defs": {
+        "BrowseAnkiRole": {
+          "description": "What the history makes of an Anki row.",
+          "oneOf": [
+            {
+              "const": "review",
+              "description": "A graded review.",
+              "type": "string"
+            },
+            {
+              "const": "cram",
+              "description": "A filtered-deck review without rescheduling: not used.",
+              "type": "string"
+            },
+            {
+              "const": "reset",
+              "description": "\"Forget\": starts the card over.",
+              "type": "string"
+            },
+            {
+              "const": "ungraded",
+              "description": "Any other row without a grade (rescheduling): not used.",
+              "type": "string"
+            }
+          ]
+        },
+        "BrowseField": {
+          "additionalProperties": false,
+          "description": "A note field, its markup removed.",
+          "properties": {
+            "name": {
+              "description": "Absent when the note type is not in the collection.",
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "type": "object"
+        },
+        "BrowsePrediction": {
+          "additionalProperties": false,
+          "description": "What the model says of a card now.",
+          "properties": {
+            "due_at_ms": {
+              "description": "When recall falls below the threshold; absent when not within the model's horizon.",
+              "format": "int64",
+              "type": "integer"
+            },
+            "recall_now": {
+              "format": "float",
+              "type": "number"
+            }
+          },
+          "required": [
+            "recall_now"
+          ],
+          "type": "object"
+        },
+        "BrowseReview": {
+          "description": "One entry of a card's history.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "An Anki revlog row: its `type` column and what the history makes of it; a grade only for a review.",
+              "properties": {
+                "grade": {
+                  "format": "uint8",
+                  "maximum": 4,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "kind": {
+                  "format": "int64",
+                  "type": "integer"
+                },
+                "role": {
+                  "$ref": "#/$defs/BrowseAnkiRole"
+                },
+                "source": {
+                  "const": "anki",
+                  "type": "string"
+                },
+                "time_ms": {
+                  "format": "int64",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "source",
+                "time_ms",
+                "kind",
+                "role"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "An Ezber review, with the grade and guess mark in force; no grade for a stuck press no correction graded.",
+              "properties": {
+                "corrected": {
+                  "type": "boolean"
+                },
+                "grade": {
+                  "format": "uint8",
+                  "maximum": 4,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "guessed": {
+                  "type": "boolean"
+                },
+                "source": {
+                  "const": "ezber",
+                  "type": "string"
+                },
+                "stuck": {
+                  "type": "boolean"
+                },
+                "time_ms": {
+                  "format": "int64",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "source",
+                "time_ms",
+                "stuck",
+                "guessed",
+                "corrected"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "BrowseSides": {
+          "additionalProperties": false,
+          "description": "A card's two sides as the review screen shows them.",
+          "properties": {
+            "answer_document": {
+              "type": "string"
+            },
+            "answer_sounds": {
+              "description": "Leaving out the question's.",
+              "items": {
+                "$ref": "#/$defs/MediaSound"
+              },
+              "type": "array"
+            },
+            "question_document": {
+              "description": "Complete documents for the sandboxed card frame.",
+              "type": "string"
+            },
+            "question_sounds": {
+              "items": {
+                "$ref": "#/$defs/MediaSound"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "question_document",
+            "answer_document",
+            "question_sounds",
+            "answer_sounds"
+          ],
+          "type": "object"
+        },
+        "BrowseState": {
+          "description": "A card's state in the listing (`card_browse::CardBrowseState`).",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "Ezber cannot show it.",
+              "properties": {
+                "kind": {
+                  "const": "unsupported",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "suspended",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Its deck has not been handed over: Anki schedules it.",
+              "properties": {
+                "kind": {
+                  "const": "anki",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "new",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "In its first day, on the scheduler's timers.",
+              "properties": {
+                "kind": {
+                  "const": "learning",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Failed, its return pending.",
+              "properties": {
+                "kind": {
+                  "const": "relearning",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Due when its predicted recall falls below the threshold, at `due_at_ms` (at or before now: due now); absent when not within the model's horizon.",
+              "properties": {
+                "due_at_ms": {
+                  "format": "int64",
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "scheduled",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Reviewed, but no model is in use or its history cannot be used.",
+              "properties": {
+                "kind": {
+                  "const": "unscheduled",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "MediaSound": {
+          "additionalProperties": false,
+          "description": "A media file to play, by name, with the URL the media scheme serves it at.",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "url"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "One card in full.",
+      "properties": {
+        "anki_rows_dropped": {
+          "description": "Anki rows after the card's handover that are not reviews, left out of the history.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "card_id": {
+          "type": "string"
+        },
+        "deck": {
+          "type": "string"
+        },
+        "fields": {
+          "items": {
+            "$ref": "#/$defs/BrowseField"
+          },
+          "type": "array"
+        },
+        "history": {
+          "description": "The history the model is given, by time.",
+          "items": {
+            "$ref": "#/$defs/BrowseReview"
+          },
+          "type": "array"
+        },
+        "notetype": {
+          "description": "Absent when the note type is not in the collection.",
+          "type": "string"
+        },
+        "prediction": {
+          "$ref": "#/$defs/BrowsePrediction",
+          "description": "Absent with no model in use, or for a card Ezber does not schedule or has no history."
+        },
+        "problem": {
+          "description": "Why the card's history cannot be used, if it cannot.",
+          "type": "string"
+        },
+        "reviews": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sides": {
+          "$ref": "#/$defs/BrowseSides",
+          "description": "Absent when Ezber cannot show the card; `unsupported` says why."
+        },
+        "state": {
+          "$ref": "#/$defs/BrowseState"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "unsupported": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "card_id",
+        "deck",
+        "tags",
+        "fields",
+        "reviews",
+        "state",
+        "history",
+        "anki_rows_dropped"
+      ],
+      "title": "BrowseCard",
+      "type": "object"
+    },
+    "browse_search": {
+      "$defs": {
+        "BrowseRow": {
+          "additionalProperties": false,
+          "description": "One listed card. The question and answer are plain text, cut to 200 characters.",
+          "properties": {
+            "answer": {
+              "type": "string"
+            },
+            "card_id": {
+              "type": "string"
+            },
+            "deck": {
+              "type": "string"
+            },
+            "question": {
+              "type": "string"
+            },
+            "reviews": {
+              "description": "Its Anki reviews and Ezber reviews.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "state": {
+              "$ref": "#/$defs/BrowseState"
+            }
+          },
+          "required": [
+            "card_id",
+            "deck",
+            "question",
+            "answer",
+            "reviews",
+            "state"
+          ],
+          "type": "object"
+        },
+        "BrowseState": {
+          "description": "A card's state in the listing (`card_browse::CardBrowseState`).",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "Ezber cannot show it.",
+              "properties": {
+                "kind": {
+                  "const": "unsupported",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "suspended",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Its deck has not been handed over: Anki schedules it.",
+              "properties": {
+                "kind": {
+                  "const": "anki",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "new",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "In its first day, on the scheduler's timers.",
+              "properties": {
+                "kind": {
+                  "const": "learning",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Failed, its return pending.",
+              "properties": {
+                "kind": {
+                  "const": "relearning",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Due when its predicted recall falls below the threshold, at `due_at_ms` (at or before now: due now); absent when not within the model's horizon.",
+              "properties": {
+                "due_at_ms": {
+                  "format": "int64",
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "scheduled",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Reviewed, but no model is in use or its history cannot be used.",
+              "properties": {
+                "kind": {
+                  "const": "unscheduled",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "The cards listed, and how many match, those beyond the limit included.",
+      "properties": {
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/BrowseRow"
+          },
+          "type": "array"
+        },
+        "total": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rows",
+        "total"
+      ],
+      "title": "BrowseFound",
+      "type": "object"
+    },
     "deck_handover": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,

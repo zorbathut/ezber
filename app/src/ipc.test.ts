@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { COMMAND_NAMES, type CommandName, type ReviewCard, type Status } from "./generated/ipc";
 import { ErrorBoundary, ErrorCommand, type Invoke, ipcCreate } from "./ipc";
+import { browseCardFixture, browseFoundFixture, browseRowFixture } from "./test-support/browse";
 import { deckImportPlanFixture, importSummaryFixture } from "./test-support/deck-import";
 import { efficiencyReadyFixture, indicatorFixture } from "./test-support/indicator";
 
@@ -351,6 +352,48 @@ describe("the IPC boundary", () => {
       { kind: "nothing" },
     ]) {
       await expect(ipcCreate(invokeReturning(run))("deck_import_run", request), JSON.stringify(run)).rejects.toBeInstanceOf(ErrorBoundary);
+    }
+  });
+
+  it("checks a search's answer and a card in full: each state and history entry with its fields, and nothing else", async () => {
+    const row = browseRowFixture();
+    for (const found of [
+      browseFoundFixture([row], 3),
+      browseFoundFixture([]),
+      browseFoundFixture([
+        { ...row, state: { kind: "scheduled" } },
+        { ...row, state: { kind: "new" } },
+        { ...row, state: { kind: "anki" } },
+      ]),
+    ]) {
+      await expect(ipcCreate(invokeReturning(found))("browse_search", { query: "", limit: 10 }), JSON.stringify(found)).resolves.toEqual(found);
+    }
+    const malformed = (rows: readonly unknown[]) => ({ rows, total: rows.length });
+    for (const found of [
+      { rows: [row] },
+      malformed([{ ...row, state: { kind: "due" } }]),
+      malformed([{ ...row, state: { kind: "new", due_at_ms: 1 } }]),
+      malformed([{ ...row, state: { kind: "scheduled", due_at_ms: null } }]),
+      malformed([{ ...row, reviews: "2" }]),
+      { ...browseFoundFixture([row]), extra: 1 },
+    ]) {
+      await expect(ipcCreate(invokeReturning(found))("browse_search", { query: "", limit: 10 }), JSON.stringify(found)).rejects.toBeInstanceOf(ErrorBoundary);
+    }
+    const card = browseCardFixture();
+    const { sides: _sides, ...withoutSides } = card;
+    for (const shown of [card, { ...withoutSides, unsupported: "cloze" }, { ...card, prediction: undefined, notetype: undefined }]) {
+      await expect(ipcCreate(invokeReturning(shown))("browse_card", { card_id: "anki:1" }), JSON.stringify(shown)).resolves.toEqual(shown);
+    }
+    for (const shown of [
+      { ...card, history: [{ source: "anki", time_ms: 1, grade: 5, kind: 1, role: "review" }] },
+      { ...card, history: [{ source: "anki", time_ms: 1, kind: 1, role: "guess" }] },
+      { ...card, history: [{ source: "ezber", time_ms: 1, grade: 3, stuck: false, guessed: false }] },
+      { ...card, history: [{ source: "other", time_ms: 1 }] },
+      { ...card, sides: { ...card.sides, question_sounds: undefined } },
+      { ...card, fields: [{ name: "Front" }] },
+      { ...card, extra: 1 },
+    ]) {
+      await expect(ipcCreate(invokeReturning(shown))("browse_card", { card_id: "anki:1" }), JSON.stringify(shown)).rejects.toBeInstanceOf(ErrorBoundary);
     }
   });
 
