@@ -1,5 +1,6 @@
 <script lang="ts">
 import type { AppModel } from "./app-model.svelte";
+import BrowseScreen from "./browse-screen.svelte";
 import HomeScreen from "./home-screen.svelte";
 import NoticeArea from "./notice-area.svelte";
 import ReviewScreen from "./review-screen.svelte";
@@ -47,6 +48,8 @@ function visibilityChanged(event: Event): void {
     <NoticeArea notices={model.notices} onDismiss={(id) => app.noticeDismiss(id)} onClear={() => app.noticesClear()} />
     {#if model.screen === "review" && model.review !== undefined}
       <ReviewScreen {app} view={model.review} />
+    {:else if model.screen === "browse" && model.browse !== undefined}
+      <BrowseScreen {app} view={model.browse} />
     {:else if model.screen === "home"}
       <HomeScreen {app} />
     {/if}

@@ -1,5 +1,6 @@
-// The app's state for the views: which screen is up, the home screen's data, the review screen's controller, and the notices shown to the user. Glue between the commands and the views; the logic worth testing lives in `review-screen.ts`, `home-model.ts`, `deck-import.ts` and `ipc.ts`.
+// The app's state for the views: which screen is up, the home screen's data, the review and Browse screens' controllers, and the notices shown to the user. Glue between the commands and the views; the logic worth testing lives in `review-screen.ts`, `browse.ts`, `home-model.ts`, `deck-import.ts` and `ipc.ts`.
 
+import { type BrowseController, type BrowseView, browseControllerCreate } from "./browse";
 import { DECK_IMPORT_INITIAL, type DeckImportFields, type DeckImportSection, deckImportRunRequest } from "./deck-import";
 import type {
   AppInfo,
@@ -46,7 +47,7 @@ type AppModelState = {
   info?: AppInfo;
   /** Why the app cannot go on (it could not start, or a bug left its state untrustworthy); nothing else is shown then. */
   fatal?: string;
-  screen: "home" | "review";
+  screen: "home" | "review" | "browse";
   status?: Status;
   statusLoading: boolean;
   /** Where syncing stands: read apart from the status, which can fail while sync works. */
@@ -61,6 +62,7 @@ type AppModelState = {
   deckImport: DeckImportSection;
   notices: Notice[];
   review?: ReviewView;
+  browse?: BrowseView;
   /** The time the views render times against, updated each minute (so "today" stays right past midnight). */
   nowMs: number;
 };
@@ -84,6 +86,7 @@ export function appModelCreate(deps: AppDeps) {
   });
   let noticeNext = 1;
   let controller: ReviewController | undefined;
+  let browseController: BrowseController | undefined;
   let outlookTimerCancel: (() => void) | undefined;
   let syncTimerCancel: (() => void) | undefined;
   /** The sync state's generation Home last acted on: a round that took events in or ended since makes Home read the status again. */
@@ -207,17 +210,22 @@ export function appModelCreate(deps: AppDeps) {
     }
   }
 
-  /** The back key on the review screen does what its Back button does; Home leaves the key to the platform. Called wherever the screen changes. */
+  /** The back key on the review and Browse screens does what their Back button does; Home leaves the key to the platform. Called wherever the screen changes. */
   function backKeyFollowScreen(): void {
-    if (model.screen === "review" && backKeyStop === undefined) {
+    const listening = model.screen === "review" || model.screen === "browse";
+    if (listening && backKeyStop === undefined) {
       backKeyStop = deps.backButtonListen?.(backKeyPressed);
-    } else if (model.screen !== "review" && backKeyStop !== undefined) {
+    } else if (!listening && backKeyStop !== undefined) {
       backKeyStop();
       backKeyStop = undefined;
     }
   }
 
   function backKeyPressed(): void {
+    if (model.screen === "browse") {
+      browseController?.back();
+      return;
+    }
     // A press while Back is disabled (a step running, a card loading) is dropped, as a tap on the disabled button would be.
     if (model.review === undefined || !reviewDrawn(model.review).backEnabled) {
       return;
@@ -454,6 +462,42 @@ export function appModelCreate(deps: AppDeps) {
       });
     },
 
+    /** Opens the Browse screen, from Home only, and lists every card; a press while a home command runs is an expected double click and is dropped. */
+    browseOpen(): Promise<void> {
+      if (model.screen !== "home" || model.homeBusy) {
+        return Promise.resolve();
+      }
+      outlookTimerClear();
+      syncTimerClear();
+      const created = browseControllerCreate({
+        run: deps.run,
+        timerSet: deps.timerSet,
+        onChange: (view) => {
+          model.browse = view;
+        },
+        onLeave: () => {
+          browseController = undefined;
+          model.browse = undefined;
+          model.screen = "home";
+          backKeyFollowScreen();
+          statusLoad().catch(errorShow);
+          // Home shown again: a round, as after a sitting.
+          syncRun("sync_now").catch(errorShow);
+        },
+        onError: (error) => {
+          console.error(`[ezber] ${errorText(error)}`);
+        },
+      });
+      browseController = created;
+      model.screen = "browse";
+      backKeyFollowScreen();
+      return created.start();
+    },
+
+    browseController(): BrowseController | undefined {
+      return browseController;
+    },
+
     reviewController(): ReviewController | undefined {
       return controller;
     },
@@ -528,6 +572,7 @@ export function appModelCreate(deps: AppDeps) {
     async close(): Promise<void> {
       outlookTimerClear();
       syncTimerClear();
+      browseController?.destroy();
       await controller?.close();
     },
   };

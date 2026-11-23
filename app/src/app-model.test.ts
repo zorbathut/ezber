@@ -4,6 +4,7 @@ import { deckImportPhase, deckImportPreviewShown, deckImportRunRequest } from ".
 import type { CommandName, Commands, DeckImportPreview, ReviewNext, Status, SyncState } from "./generated/ipc";
 import { ErrorCommand } from "./ipc";
 import { reviewStateIndicator } from "./review-screen";
+import { browseCardFixture, browseFoundFixture, browseRowFixture } from "./test-support/browse";
 import { deckImportPlanFixture, importSummaryFixture } from "./test-support/deck-import";
 import { indicatorReviewingFixture } from "./test-support/indicator";
 import { statusFixture } from "./test-support/status";
@@ -249,6 +250,43 @@ describe("the back key", () => {
     s.backListener()?.();
     await s.settle();
     expect(s.app.model.screen).toBe("home");
+  });
+});
+
+describe("the Browse screen", () => {
+  it("opens from Home only, lists every card, and goes back card, listing, Home on the back key, reading the status again", async () => {
+    const s = scene(statusReady(), true);
+    s.answer("browse_search", () => browseFoundFixture([browseRowFixture()]));
+    s.answer("browse_card", () => browseCardFixture());
+    await s.app.start();
+    const statuses = s.statuses();
+    await s.app.browseOpen();
+    expect(s.app.model.screen).toBe("browse");
+    expect(s.app.model.browse?.list.kind).toBe("ready");
+    expect(s.backListener()).toBeDefined();
+    await s.app.browseController()?.choose("anki:1");
+    expect(s.app.model.browse?.detail?.kind).toBe("ready");
+    s.backListener()?.();
+    expect(s.app.model.screen).toBe("browse");
+    expect(s.app.model.browse?.detail).toBeUndefined();
+    s.backListener()?.();
+    await s.settle();
+    expect(s.app.model.screen).toBe("home");
+    expect(s.app.model.browse).toBeUndefined();
+    expect(s.backListener()).toBeUndefined();
+    expect(s.statuses()).toBe(statuses + 1);
+    expect(s.count("sync_now")).toBe(1);
+  });
+
+  it("does not open over the review screen", async () => {
+    const s = scene(statusReady());
+    s.answer("browse_search", () => browseFoundFixture([]));
+    await s.app.start();
+    await s.app.reviewStart(false);
+    expect(s.app.model.screen).toBe("review");
+    await s.app.browseOpen();
+    expect(s.app.model.screen).toBe("review");
+    expect(s.count("browse_search")).toBe(0);
   });
 });
 

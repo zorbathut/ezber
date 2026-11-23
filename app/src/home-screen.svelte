@@ -233,6 +233,9 @@ function count(value: number | undefined): string {
       {/if}
       <p class="muted" data-indicator-note>{INDICATOR_NOTE}</p>
     {/if}
+    {#if status?.import_latest !== undefined}
+      <p><button type="button" data-action="browse" disabled={busy} onclick={() => run(app.browseOpen())}>Browse cards</button></p>
+    {/if}
     {#if notices.length > 0}
       <details class="notices">
         <summary>{notices.length} {notices.length === 1 ? "notice" : "notices"}</summary>
