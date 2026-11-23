@@ -611,7 +611,7 @@ const ANSWER_BLOCK_ELEMENTS: [&str; 33] = [
     "ul",
 ];
 
-/// `html` with a space before each open or close tag of `ANSWER_BLOCK_ELEMENTS` (by name, case-insensitively), for `html_strip` to take the tag and leave the space. Only the answer key does this: rendering's `text:` filter follows Anki's, which leaves no space.
+/// `html` with a space before each open or close tag of `ANSWER_BLOCK_ELEMENTS` (by name, case-insensitively), for `html_strip` to take the tag and leave the space. The answer key and text for listing a card do this (`html_text_line`); rendering's `text:` filter follows Anki's, which leaves no space.
 fn block_tags_spaced(html: &str) -> Cow<'_, str> {
     let mut out = String::new();
     let mut copied = 0;
@@ -993,9 +993,9 @@ fn empty_tag_length(tag: &[u8]) -> Option<usize> {
 
 // The `text:` filter (`text.rs:81-90`, `227-245`)
 
-/// HTML as plain text on one line, for listing a card: its markup removed as the `text:` filter removes it, whitespace collapsed to single spaces.
+/// HTML as plain text on one line, for listing a card: a space put where a block tag or a line break stood (`block_tags_spaced`), so that two lines read as two words, then its markup removed as the `text:` filter removes it, whitespace collapsed to single spaces.
 pub(crate) fn html_text_line(html: &str) -> String {
-    html_strip(html)
+    html_strip(&block_tags_spaced(html))
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")

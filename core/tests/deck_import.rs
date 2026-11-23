@@ -1762,6 +1762,32 @@ fn a_missing_card_whose_question_is_a_picture_is_listed_by_its_sort_field() {
     assert_eq!(question(&mut session), "Ayşe Yılmaz");
 }
 
+/// A missing card's question reads with a space where a block tag or a line break stood, so that two lines are two words; inline tags part nothing.
+#[test]
+fn a_missing_card_whose_question_has_lines_is_listed_with_a_space_between_them() {
+    let mut collection = AnkiFixture::review_deck();
+    collection
+        .notes
+        .iter_mut()
+        .find(|note| note.id == 1_705_000_000_006)
+        .unwrap()
+        .fields = vec![
+        "<div>el<b>ma</b></div><div>kırmızı</div>bir<br>iki".to_string(),
+        "apple".to_string(),
+    ];
+    let scene = SessionScene::with_fixture(&collection);
+    let mut session = scene.session();
+    let mut export = plus_one(&collection);
+    export.cards.retain(|card| card.id != REVIEW_CARD_SUSPENDED);
+    export.notes.retain(|note| note.id != 1_705_000_000_006);
+    let package = package_write(&scene, "deck.apkg", &PackageFixture::new(export));
+    let plan = session
+        .store()
+        .deck_import_preview(&package, &options())
+        .unwrap();
+    assert_eq!(plan.cards_missing[0].question, "elma kırmızı bir iki");
+}
+
 #[test]
 fn a_listing_of_missing_cards_is_capped_and_each_question_cut_where_it_is_long() {
     use ezber_core::deck_import::{
