@@ -71,7 +71,7 @@ function focusOnMount(element: HTMLInputElement): void {
       <p class="muted">Searching…</p>
     {:else}
       <p class="muted count" data-browse-count={shown.found.total}>{browseCountText(shown.found, shown.query)}{list.kind === "loading" ? " · searching…" : ""}</p>
-      <ul class="rows" class:stale={list.kind === "loading"}>
+      <ul class="rows" class:stale={list.kind === "loading"} data-browse-rows>
         {#each shown.found.rows as row (row.card_id)}
           <li>
             <button
@@ -96,56 +96,58 @@ function focusOnMount(element: HTMLInputElement): void {
       <header>
         <button type="button" class="list-back" data-action="browse-list" onclick={back}>← Back to list</button>
       </header>
-      {#if detail.kind === "loading"}
-        <p class="muted">Loading…</p>
-      {:else if detail.kind === "failed"}
-        <p class="error">{detail.message}</p>
-      {:else}
-        {@const card = detail.card}
-        {#if card.sides !== undefined}
-          <h3>Question</h3>
-          <div class="frame"><CardFrame frame={{ document: card.sides.question_document, generation: detail.generation }} eventTime={app.eventTime} onLoaded={frameLoaded} /></div>
-          <h3>Answer</h3>
-          <div class="frame"><CardFrame frame={{ document: card.sides.answer_document, generation: detail.generation }} eventTime={app.eventTime} onLoaded={frameLoaded} /></div>
-          {#if card.sides.question_sounds.length + card.sides.answer_sounds.length > 0}
-            <p class="muted">Sounds: {[...card.sides.question_sounds, ...card.sides.answer_sounds].map((sound) => sound.name).join(", ")}</p>
-          {/if}
+      <div class="detail-body">
+        {#if detail.kind === "loading"}
+          <p class="muted">Loading…</p>
+        {:else if detail.kind === "failed"}
+          <p class="error">{detail.message}</p>
         {:else}
-          <p class="error">Ezber can't show this card: {card.unsupported}</p>
-        {/if}
-        <dl>
-          <dt>State</dt>
-          <dd data-browse-state={card.state.kind}>{browseStateDetailText(card.state, nowMs)}{card.prediction !== undefined ? ` ${browseRecallText(card.prediction.recall_now)}.` : ""}</dd>
-          <dt>Deck</dt>
-          <dd>{card.deck}</dd>
-          <dt>Note type</dt>
-          <dd>{card.notetype ?? "Not in the collection"}</dd>
-          {#if card.tags.length > 0}
-            <dt>Tags</dt>
-            <dd>{card.tags.join(" ")}</dd>
+          {@const card = detail.card}
+          {#if card.sides !== undefined}
+            <h3>Question</h3>
+            <div class="frame"><CardFrame frame={{ document: card.sides.question_document, generation: detail.generation }} eventTime={app.eventTime} onLoaded={frameLoaded} /></div>
+            <h3>Answer</h3>
+            <div class="frame"><CardFrame frame={{ document: card.sides.answer_document, generation: detail.generation }} eventTime={app.eventTime} onLoaded={frameLoaded} /></div>
+            {#if card.sides.question_sounds.length + card.sides.answer_sounds.length > 0}
+              <p class="muted">Sounds: {[...card.sides.question_sounds, ...card.sides.answer_sounds].map((sound) => sound.name).join(", ")}</p>
+            {/if}
+          {:else}
+            <p class="error">Ezber can't show this card: {card.unsupported}</p>
           {/if}
-          {#each card.fields as field, index (index)}
-            <dt>{field.name ?? `Field ${index + 1}`}</dt>
-            <dd>{field.text}</dd>
-          {/each}
-        </dl>
-        {#if card.problem !== undefined}
-          <p class="error">Its history can't be used: {card.problem}</p>
-        {/if}
-        <h3>History</h3>
-        {#if card.history.length === 0}
-          <p class="muted">Never reviewed.</p>
-        {:else}
-          <ul class="history" data-browse-history={card.history.length}>
-            {#each card.history as review, index (index)}
-              <li><span class="muted">{timeLocalText(review.time_ms, nowMs)}</span> {browseReviewText(review)}</li>
+          <dl>
+            <dt>State</dt>
+            <dd data-browse-state={card.state.kind}>{browseStateDetailText(card.state, nowMs)}{card.prediction !== undefined ? ` ${browseRecallText(card.prediction.recall_now)}.` : ""}</dd>
+            <dt>Deck</dt>
+            <dd>{card.deck}</dd>
+            <dt>Note type</dt>
+            <dd>{card.notetype ?? "Not in the collection"}</dd>
+            {#if card.tags.length > 0}
+              <dt>Tags</dt>
+              <dd>{card.tags.join(" ")}</dd>
+            {/if}
+            {#each card.fields as field, index (index)}
+              <dt>{field.name ?? `Field ${index + 1}`}</dt>
+              <dd>{field.text}</dd>
             {/each}
-          </ul>
+          </dl>
+          {#if card.problem !== undefined}
+            <p class="error">Its history can't be used: {card.problem}</p>
+          {/if}
+          <h3>History</h3>
+          {#if card.history.length === 0}
+            <p class="muted">Never reviewed.</p>
+          {:else}
+            <ul class="history" data-browse-history={card.history.length}>
+              {#each card.history as review, index (index)}
+                <li><span class="muted">{timeLocalText(review.time_ms, nowMs)}</span> {browseReviewText(review)}</li>
+              {/each}
+            </ul>
+          {/if}
+          {#if card.anki_rows_dropped > 0}
+            <p class="muted">{card.anki_rows_dropped} Anki {card.anki_rows_dropped === 1 ? "row" : "rows"} after the handover that {card.anki_rows_dropped === 1 ? "isn't a review" : "aren't reviews"}, not used.</p>
+          {/if}
         {/if}
-        {#if card.anki_rows_dropped > 0}
-          <p class="muted">{card.anki_rows_dropped} Anki {card.anki_rows_dropped === 1 ? "row" : "rows"} after the handover that {card.anki_rows_dropped === 1 ? "isn't a review" : "aren't reviews"}, not used.</p>
-        {/if}
-      {/if}
+      </div>
     </section>
   {/if}
 </main>
@@ -158,13 +160,22 @@ function focusOnMount(element: HTMLInputElement): void {
     min-height: 0;
     padding: 0 1em;
   }
+  /* Each column keeps its header on screen and scrolls only what is under it. */
   .list,
   .detail {
     display: flex;
     flex-direction: column;
     min-height: 0;
+  }
+  .rows,
+  .detail-body {
+    flex: 1;
+    min-height: 0;
     overflow-y: auto;
     padding-bottom: 1em;
+  }
+  header {
+    flex: none;
   }
   .list {
     flex: 1 1 24em;

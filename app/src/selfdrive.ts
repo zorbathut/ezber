@@ -920,6 +920,26 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     };
     const countText = () => document.querySelector("[data-browse-count]")?.textContent?.trim() ?? "(no count)";
     const rows = () => document.querySelectorAll("[data-browse-row]").length;
+    /** Fails unless Back and the whole search box are on screen with the listing scrolled to its end: they stay above the listing, which scrolls on its own. */
+    const headerKept = async (where: string) => {
+      const scroller = element("[data-browse-rows]");
+      scroller.scrollTop = scroller.scrollHeight;
+      await sleep(100);
+      if (scroller.scrollTop === 0) {
+        throw new Error(`${where}: the listing does not scroll on its own (${scroller.scrollHeight} px in ${scroller.clientHeight} px)`);
+      }
+      for (const selector of ["[data-browse-query]", '[data-action="browse-back"]']) {
+        const box = element(selector).getBoundingClientRect();
+        if (box.top < 0 || box.left < 0 || box.right > document.documentElement.clientWidth || box.bottom > window.innerHeight) {
+          throw new Error(
+            `${where}: ${selector} is not wholly on screen with the listing scrolled (${JSON.stringify(box)}, window ${document.documentElement.clientWidth} px wide)`,
+          );
+        }
+      }
+      log(`${where}: Back and the search box on screen with the listing scrolled ${scroller.scrollTop} px`);
+      scroller.scrollTop = 0;
+      await sleep(100);
+    };
     await click("start");
     await waitFor("a question on screen", questionShown);
     if (cardId() !== learned) {
@@ -939,6 +959,7 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     }
     log(`listing: ${countText()}; ${rows()} rows`);
     await snap("browse-list");
+    await headerKept("desktop");
     const query = element("[data-browse-query]");
     if (!(query instanceof HTMLInputElement)) {
       throw new Error("the search box is not an input");
@@ -968,6 +989,7 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     await click("browse");
     await waitFor("every card listed", listed(""));
     await snap("browse-phone-list");
+    await headerKept("phone");
     element(`[data-browse-row="${learned}"]`).click();
     await waitFor("the learned card in full", cardShown(learned));
     await sleep(1_500);
