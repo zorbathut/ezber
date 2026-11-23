@@ -1765,10 +1765,15 @@ pub enum SyncWarning {
 /// The most cards `browse_search` lists at once.
 pub const BROWSE_LIMIT_MAX: u32 = 1_000;
 
+/// The longest query `browse_search` takes, in characters; the search box holds no more.
+pub const BROWSE_QUERY_CHARS_MAX: u32 = 1_000;
+
 /// The cards to list: those matching every word of `query` (case aside) in their question, answer, fields, tags or deck name; every card for an empty query.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BrowseSearchRequest {
+    /// At most `BROWSE_QUERY_CHARS_MAX` characters.
+    #[schemars(length(max = BROWSE_QUERY_CHARS_MAX))]
     pub query: String,
     /// At most this many, 1 to `BROWSE_LIMIT_MAX`.
     #[schemars(range(min = 1, max = BROWSE_LIMIT_MAX))]
@@ -1965,6 +1970,23 @@ pub struct SelfdriveCloseRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The search box's cap (`app/src/browse.ts`) is the command's, so that the box never holds a query the command refuses.
+    #[test]
+    fn the_search_box_holds_no_longer_a_query_than_browse_search_takes() {
+        let page = include_str!("../../src/browse.ts");
+        let line = page
+            .lines()
+            .find(|line| line.starts_with("export const BROWSE_QUERY_CHARS_MAX = "))
+            .expect("browse.ts states its cap");
+        let value: u32 = line
+            .trim_start_matches("export const BROWSE_QUERY_CHARS_MAX = ")
+            .trim_end_matches(';')
+            .replace('_', "")
+            .parse()
+            .expect("the cap is a number");
+        assert_eq!(value, BROWSE_QUERY_CHARS_MAX);
+    }
 
     #[test]
     fn reason_cases_are_reasons_the_app_sends() {

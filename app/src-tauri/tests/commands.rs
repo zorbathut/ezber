@@ -2529,3 +2529,14 @@ fn browse_searches_at_once_after_an_import_build_the_text_index_once() {
         1
     );
 }
+
+#[test]
+fn browse_search_refuses_a_query_longer_than_the_cap() {
+    let scene = SessionScene::new();
+    let state = state_ready(&scene);
+    let cap = ezber_app::dto::BROWSE_QUERY_CHARS_MAX as usize;
+    // Counted in characters, not bytes.
+    assert_eq!(search(&state, &"ğ".repeat(cap), 10).unwrap().total, 0);
+    let refused = error_of(search(&state, &"ğ".repeat(cap + 1), 10));
+    assert_eq!(refused.kind, ErrorKind::Internal);
+}

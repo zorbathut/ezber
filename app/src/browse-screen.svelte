@@ -1,6 +1,7 @@
 <script lang="ts">
 import type { AppModel } from "./app-model.svelte";
 import {
+  BROWSE_QUERY_CHARS_MAX,
   type BrowseView,
   browseCountText,
   browseRecallText,
@@ -59,6 +60,7 @@ function focusOnMount(element: HTMLInputElement): void {
         type="search"
         placeholder="Search cards"
         aria-label="Search cards"
+        maxlength={BROWSE_QUERY_CHARS_MAX}
         data-browse-query
         value={view.query}
         oninput={(event) => app.browseController()?.queryChanged(event.currentTarget.value)}

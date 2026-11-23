@@ -63,26 +63,27 @@ use zeroize::Zeroizing;
 use crate::app_state::{AppSession, AppState};
 use crate::dto::ImportRunOutcome;
 use crate::dto::{
-    AnswerSecondsSource, AppInfo, BROWSE_LIMIT_MAX, BrowseAnkiRole, BrowseCard, BrowseCardRequest,
-    BrowseField, BrowseFound, BrowsePrediction, BrowseReview, BrowseRow, BrowseSearchRequest,
-    BrowseSides, BrowseState, CardNotice, CardProblem, DeckHandoverRequest, DeckImportCardMissing,
-    DeckImportDeckState, DeckImportPlan, DeckImportPlanDeck, DeckImportPlanNotetype,
-    DeckImportPreview, DeckImportPreviewRequest, DeckImportRun, DeckImportRunRequest,
-    EfficiencyBuild, EfficiencyNotReadyWhy, ErrorKind, ErrorReport, EventSkipped, EventUnreadable,
-    EventWritten, FocusLapse, GuessableCommon, ImportRun, ImportRunRequest, ImportSnapshot,
-    ImportSummary, ImportSummaryDeck, Indicator, IndicatorAnswerSeconds, IndicatorBand,
-    IndicatorDeck, IndicatorEfficiency as DtoEfficiency, IndicatorLevel, IndicatorMinimum,
-    IndicatorReason, IndicatorReasonGuessable, IndicatorReasonNew, IndicatorReasonRaise,
-    IndicatorReasonSum, IndicatorReference, IndicatorReturning, IndicatorUnfinished,
-    LearningConfirm, MediaSkipKind, MediaSkipped, MediaSound, ModelDue, ModelFitDue, ModelFitRun,
-    ModelFitSince, ModelKind, ModelSource, OutlookIntake, OutlookLearners, ReferenceOver,
-    ReferenceUnknownWhy, RevealButton, ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer,
-    ReviewCard, ReviewContinueRequest, ReviewCorrectRequest, ReviewGradeRequest, ReviewNext,
-    ReviewPick, ReviewPrevious, ReviewPreviousCard, ReviewReason, ReviewRevealRequest,
-    ReviewShownRequest, SchedulerAnomaly, SchedulerAnomalyKind as AnomalyKind, SettingsSetRequest,
-    Status, StatusCardLeft, StatusDeck, StatusMedia, StatusModel, StatusModelComparison,
-    StatusModelFingerprint, StatusModelFit, StatusModelKept, StatusModelReplaced, StatusOutlook,
-    StatusSettings, StatusUnsupported, SyncPasswordChangeRequest, SyncSetupRequest, SyncState,
+    AnswerSecondsSource, AppInfo, BROWSE_LIMIT_MAX, BROWSE_QUERY_CHARS_MAX, BrowseAnkiRole,
+    BrowseCard, BrowseCardRequest, BrowseField, BrowseFound, BrowsePrediction, BrowseReview,
+    BrowseRow, BrowseSearchRequest, BrowseSides, BrowseState, CardNotice, CardProblem,
+    DeckHandoverRequest, DeckImportCardMissing, DeckImportDeckState, DeckImportPlan,
+    DeckImportPlanDeck, DeckImportPlanNotetype, DeckImportPreview, DeckImportPreviewRequest,
+    DeckImportRun, DeckImportRunRequest, EfficiencyBuild, EfficiencyNotReadyWhy, ErrorKind,
+    ErrorReport, EventSkipped, EventUnreadable, EventWritten, FocusLapse, GuessableCommon,
+    ImportRun, ImportRunRequest, ImportSnapshot, ImportSummary, ImportSummaryDeck, Indicator,
+    IndicatorAnswerSeconds, IndicatorBand, IndicatorDeck, IndicatorEfficiency as DtoEfficiency,
+    IndicatorLevel, IndicatorMinimum, IndicatorReason, IndicatorReasonGuessable,
+    IndicatorReasonNew, IndicatorReasonRaise, IndicatorReasonSum, IndicatorReference,
+    IndicatorReturning, IndicatorUnfinished, LearningConfirm, MediaSkipKind, MediaSkipped,
+    MediaSound, ModelDue, ModelFitDue, ModelFitRun, ModelFitSince, ModelKind, ModelSource,
+    OutlookIntake, OutlookLearners, ReferenceOver, ReferenceUnknownWhy, RevealButton,
+    ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer, ReviewCard, ReviewContinueRequest,
+    ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPick, ReviewPrevious,
+    ReviewPreviousCard, ReviewReason, ReviewRevealRequest, ReviewShownRequest, SchedulerAnomaly,
+    SchedulerAnomalyKind as AnomalyKind, SettingsSetRequest, Status, StatusCardLeft, StatusDeck,
+    StatusMedia, StatusModel, StatusModelComparison, StatusModelFingerprint, StatusModelFit,
+    StatusModelKept, StatusModelReplaced, StatusOutlook, StatusSettings, StatusUnsupported,
+    SyncPasswordChangeRequest, SyncSetupRequest, SyncState,
 };
 
 pub fn app_info(state: &AppState) -> Result<AppInfo, ErrorReport> {
@@ -1498,6 +1499,12 @@ pub fn browse_search(
         return Err(ErrorReport::internal(format!(
             "a listing of {} cards is not 1 to {BROWSE_LIMIT_MAX}",
             request.limit
+        )));
+    }
+    let query_chars = request.query.chars().count();
+    if query_chars > BROWSE_QUERY_CHARS_MAX as usize {
+        return Err(ErrorReport::internal(format!(
+            "a query of {query_chars} characters is longer than {BROWSE_QUERY_CHARS_MAX}"
         )));
     }
     loop {

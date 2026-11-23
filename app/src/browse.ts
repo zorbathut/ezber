@@ -7,6 +7,9 @@ import { type CommandRun, errorText } from "./ipc";
 /** How long typing must pause before the query is searched. */
 export const BROWSE_DEBOUNCE_MS = 200;
 
+/** The longest query the search box holds, in characters: what `browse_search` takes (`BROWSE_QUERY_CHARS_MAX` in `dto.rs`). */
+export const BROWSE_QUERY_CHARS_MAX = 1_000;
+
 /** How many cards a search lists at most; the count line says how many more match. */
 export const BROWSE_LIMIT = 300;
 

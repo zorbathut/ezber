@@ -110,7 +110,11 @@ reviews: number, state: BrowseState, };
 /**
  * The cards to list: those matching every word of `query` (case aside) in their question, answer, fields, tags or deck name; every card for an empty query.
  */
-export type BrowseSearchRequest = { query: string, 
+export type BrowseSearchRequest = { 
+/**
+ * At most `BROWSE_QUERY_CHARS_MAX` characters.
+ */
+query: string, 
 /**
  * At most this many, 1 to `BROWSE_LIMIT_MAX`.
  */
