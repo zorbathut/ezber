@@ -7,7 +7,7 @@ use crate::guessable::GuessableShare;
 use crate::template::{
     CardRendered, CardSource, CssPrepared, Field, MediaBase, NotetypeKind, Unsupported,
     card_answer_key, card_render, card_render_css, css_prepare, html_text_line,
-    template_shows_front_side,
+    template_starts_with_front_side,
 };
 
 /// The base `anki_cards_render` renders under: only the media names matter there, never the URLs.
@@ -151,7 +151,7 @@ impl AnkiListingRenderer {
         question_text_of(rendered.as_ref(), note, sort_field)
     }
 
-    /// A card's question (`question_text`, with no sort field) and answer as plain text on one line each, rendering it once. The answer is the rendered answer's text, from which the question's is taken off the front when the card's answer template shows `{{FrontSide}}`, the text starts with the question's and something follows; otherwise all of it, which may repeat the question but never loses text. Empty for a card that cannot be rendered.
+    /// A card's question (`question_text`, with no sort field) and answer as plain text on one line each, rendering it once. The answer is the rendered answer's text, from which the question's is taken off the front when the card's answer template begins with `{{FrontSide}}` and the text starts with the question's followed by a space (a word boundary: what follows is not the rest of a word the question began) and more; otherwise all of it, which may repeat the question but never loses text. Empty for a card that cannot be rendered.
     pub(crate) fn texts(
         &mut self,
         card: &AnkiCard,
@@ -167,13 +167,14 @@ impl AnkiListingRenderer {
         let shown = html_text_line(rendered.question().html());
         // The card rendered, so it has a source.
         let front_side = anki_card_source(card, note, notetype, |source| {
-            template_shows_front_side(source.format_answer)
+            template_starts_with_front_side(source.format_answer)
         })
         .unwrap_or(false);
         let rest = answer
             .strip_prefix(shown.as_str())
+            .filter(|rest| front_side && !shown.is_empty() && rest.starts_with(' '))
             .map(str::trim)
-            .filter(|rest| front_side && !shown.is_empty() && !rest.is_empty());
+            .filter(|rest| !rest.is_empty());
         let answer = match rest {
             Some(rest) => rest.to_string(),
             None => answer,

@@ -25,6 +25,10 @@ const NOTETYPE_FRONT_LAST: i64 = 1_600_000_000_011;
 const CARD_BACK_ONLY: i64 = 1_710_000_000_020;
 const CARD_FRONT_LAST: i64 = 1_710_000_000_021;
 const CARD_ISTANBUL: i64 = 1_710_000_000_022;
+const NOTETYPE_GLUED: i64 = 1_600_000_000_012;
+const NOTETYPE_INDENTED: i64 = 1_600_000_000_013;
+const CARD_GLUED: i64 = 1_710_000_000_023;
+const CARD_INDENTED: i64 = 1_710_000_000_024;
 
 fn notetype_with_answer(id: i64, name: &str, a_format: &str) -> AnkiNotetype {
     AnkiNotetype {
@@ -53,7 +57,7 @@ fn notetype_with_answer(id: i64, name: &str, a_format: &str) -> AnkiNotetype {
     }
 }
 
-/// The review deck with a Basic field shown on neither side, "Hint", set on the learned card's note; and, new in its Turkish deck, a card whose answer template does not show the question ("a" / "apple"), one whose answer shows it last ("el" / "ma"), and one whose question starts with a dotted capital İ.
+/// The review deck with a Basic field shown on neither side, "Hint", set on the learned card's note; and, new in its Turkish deck, a card whose answer template does not show the question ("a" / "apple"), one whose answer shows it last ("el" / "elma"), one whose answer puts the back straight after it with nothing between ("ev" / "ler"), one whose answer template shows it first after blank lines ("göz" / "eye"), and one whose question starts with a dotted capital İ.
 fn browse_fixture() -> AnkiFixture {
     let mut fixture = AnkiFixture::review_deck();
     let basic = fixture
@@ -78,18 +82,32 @@ fn browse_fixture() -> AnkiFixture {
             "Front last",
             "{{Back}}<hr id=answer>{{FrontSide}}",
         ),
+        notetype_with_answer(NOTETYPE_GLUED, "Glued", "{{FrontSide}}{{Back}}"),
+        notetype_with_answer(
+            NOTETYPE_INDENTED,
+            "Indented",
+            "\n  {{FrontSide}}\n\n<hr id=answer>\n\n{{Back}}",
+        ),
     ]);
     let mut back_only = note_basic(1_705_000_000_020, "a", "apple");
     back_only.mid = NOTETYPE_BACK_ONLY;
-    let mut front_last = note_basic(1_705_000_000_021, "el", "ma");
+    let mut front_last = note_basic(1_705_000_000_021, "el", "elma");
     front_last.mid = NOTETYPE_FRONT_LAST;
     let mut istanbul = note_basic(1_705_000_000_022, "İstanbul", "city");
     istanbul.fields.push(String::new());
-    fixture.notes.extend([back_only, front_last, istanbul]);
+    let mut glued = note_basic(1_705_000_000_023, "ev", "ler");
+    glued.mid = NOTETYPE_GLUED;
+    let mut indented = note_basic(1_705_000_000_024, "göz", "eye");
+    indented.mid = NOTETYPE_INDENTED;
+    fixture
+        .notes
+        .extend([back_only, front_last, istanbul, glued, indented]);
     fixture.cards.extend([
         card_turkish(CARD_BACK_ONLY, 1_705_000_000_020, Some(20)),
         card_turkish(CARD_FRONT_LAST, 1_705_000_000_021, Some(21)),
         card_turkish(CARD_ISTANBUL, 1_705_000_000_022, Some(22)),
+        card_turkish(CARD_GLUED, 1_705_000_000_023, Some(23)),
+        card_turkish(CARD_INDENTED, 1_705_000_000_024, Some(24)),
     ]);
     fixture
 }
@@ -327,7 +345,7 @@ fn a_search_reads_the_question_answer_fields_tags_and_deck() {
     assert_eq!(found(&mut session, "vocab"), vec![REVIEW_CARD_LEARNED]);
     // The deck's name, which every card of the Turkish deck has, the unsupported cloze card among them.
     let turkish = found(&mut session, "türkçe");
-    assert_eq!(turkish.len(), 8);
+    assert_eq!(turkish.len(), 10);
     assert!(turkish.contains(&FIXTURE_CARD_FILTERED));
     assert_eq!(found(&mut session, "default"), vec![CARD_DEFAULT]);
     // A word never matches across two parts: the question "kitap" and the answer "book" are not "kitapbook".
@@ -340,14 +358,14 @@ fn an_empty_query_lists_every_card_and_the_limit_caps_the_rows_not_the_total() {
     let scene = SessionScene::with_fixture(&browse_fixture());
     let mut session = scene.session();
     let all = session.browse_search("", 1_000).unwrap();
-    assert_eq!(all.total, 9);
-    assert_eq!(all.rows.len(), 9);
+    assert_eq!(all.total, 11);
+    assert_eq!(all.rows.len(), 11);
     assert_eq!(session.browse_search("   ", 1_000).unwrap(), all);
     let capped = session.browse_search("", 2).unwrap();
-    assert_eq!(capped.total, 9);
+    assert_eq!(capped.total, 11);
     assert_eq!(ids(&capped.rows), ids(&all.rows[..2]));
     let turkish = session.browse_search("türkçe", 3).unwrap();
-    assert_eq!(turkish.total, 8);
+    assert_eq!(turkish.total, 10);
     assert_eq!(turkish.rows.len(), 3);
 }
 
@@ -359,8 +377,12 @@ fn the_question_is_taken_off_the_answer_only_where_the_answer_template_shows_it_
     assert_eq!(row(&mut session, REVIEW_CARD_LEARNED).answer, "book");
     // No `{{FrontSide}}`: the answer as it is, though it starts with the question's letters.
     assert_eq!(row(&mut session, CARD_BACK_ONLY).answer, "apple");
-    // `{{FrontSide}}` last: the whole answer.
-    assert_eq!(row(&mut session, CARD_FRONT_LAST).answer, "ma el");
+    // `{{FrontSide}}` last: the whole answer, though it starts with the question's letters.
+    assert_eq!(row(&mut session, CARD_FRONT_LAST).answer, "elma el");
+    // `{{FrontSide}}` first but the back straight after it: no word boundary to cut at, so the whole answer.
+    assert_eq!(row(&mut session, CARD_GLUED).answer, "evler");
+    // `{{FrontSide}}` first after blank lines: what follows it.
+    assert_eq!(row(&mut session, CARD_INDENTED).answer, "eye");
 }
 
 #[test]

@@ -636,14 +636,21 @@ fn block_tags_spaced(html: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// Whether an answer template shows `{{FrontSide}}` anywhere (in any branch of a conditional); false for a template that does not parse.
-pub(crate) fn template_shows_front_side(format_answer: &str) -> bool {
+/// Whether an answer template begins with `{{FrontSide}}`, only whitespace before it; false for a template that does not parse.
+pub(crate) fn template_starts_with_front_side(format_answer: &str) -> bool {
     let Ok(nodes) = template_parse(format_answer) else {
         return false;
     };
-    let mut keys = Vec::new();
-    replacement_keys(&nodes, true, &mut keys);
-    keys.contains(&"FrontSide")
+    let first = nodes
+        .iter()
+        .find(|node| !matches!(node, Node::Text(text) if text.trim().is_empty()));
+    matches!(
+        first,
+        Some(Node::Replacement {
+            key: "FrontSide",
+            ..
+        })
+    )
 }
 
 /// The field names of every replacement in `nodes` that shows its field, conditionals' children included, in order. On the question (`typed` false) a `type:` filter shows no field but the box its answer is typed into; on the answer it shows the field, compared with what was typed.
