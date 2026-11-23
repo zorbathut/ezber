@@ -37,7 +37,7 @@ pub fn browse_fold(text: &str) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CardBrowseEntry {
     pub card_id: i64,
-    /// Its home deck (`AnkiCard::deck_home`), by its full name.
+    /// Its home deck (`AnkiCard::deck_home`), by its full name; empty when the collection lacks it.
     pub deck_id: i64,
     pub deck: String,
     pub question: String,
@@ -103,12 +103,14 @@ impl CardBrowseJob {
             let notetype = note.and_then(|note| notetypes.get(&note.mid));
             let (question, answer) = renderer.texts(&card, note, notetype);
             let deck_id = card.deck_home();
-            let deck = decks.get(&deck_id).cloned().ok_or_else(|| {
-                Error::Internal(format!(
-                    "card {} is in deck {deck_id}, which the index does not have",
-                    card.id
-                ))
-            })?;
+            // A card whose home deck the collection lacks is listed, under no deck, as one Ezber cannot show.
+            let (deck, deck_missing) = match decks.get(&deck_id) {
+                Some(deck) => (deck.clone(), None),
+                None => (
+                    String::new(),
+                    Some(format!("its deck {deck_id} is not in the collection")),
+                ),
+            };
             let mut parts = vec![question.clone(), answer.clone()];
             if let Some(note) = note {
                 parts.extend(note.fields.iter().map(|field| html_text_line(field)));
@@ -125,7 +127,7 @@ impl CardBrowseJob {
                     deck,
                     question,
                     answer,
-                    unsupported: unsupported.remove(&card.id),
+                    unsupported: unsupported.remove(&card.id).or(deck_missing),
                     anki_suspended: card.queue == ANKI_QUEUE_SUSPENDED,
                     haystack,
                 },

@@ -1809,15 +1809,17 @@ struct BrowseStatuses {
     import_event_id: String,
     ledger: Arc<EventLedger>,
     statuses: HashMap<i64, CardBrowseStatus>,
+    /// Why cards the index cannot account for are shown as ones Ezber cannot show (`browse_status`), by card id.
+    problems: HashMap<i64, String>,
 }
 
-/// A card's browsing state (see `card_browse::CardBrowseState` for the rules): from its entry, its eligibility, its history inputs and, with a model in use, the live state.
+/// A card's browsing state (see `card_browse::CardBrowseState` for the rules): from its entry, its eligibility, its history inputs and, with a model in use, the live state. A card these do not account for (no eligibility, or eligible and not in the live state) is one Ezber cannot show, with why, so that it never stops the listing of the others.
 fn browse_status(
     entry: &CardBrowseEntry,
     eligibility: Option<&CardEligibility>,
     inputs: Option<&CardInputs>,
     live: Option<&Live>,
-) -> Result<CardBrowseStatus, Error> {
+) -> (CardBrowseStatus, Option<String>) {
     let reviews = inputs.map_or(0, |inputs| {
         inputs
             .anki_rows
@@ -1826,12 +1828,18 @@ fn browse_status(
             .count()
             + inputs.reviews.len()
     }) as u64;
-    let eligibility = eligibility.ok_or_else(|| {
-        Error::Internal(format!(
-            "card {} has no eligibility in the import in force",
-            entry.card_id
-        ))
-    })?;
+    let unsupported = |reason: &str| {
+        (
+            CardBrowseStatus {
+                state: CardBrowseState::Unsupported,
+                reviews,
+            },
+            Some(reason.to_string()),
+        )
+    };
+    let Some(eligibility) = eligibility else {
+        return unsupported("the index does not say whether Ezber may show it");
+    };
     let state = if entry.unsupported.is_some() {
         CardBrowseState::Unsupported
     } else {
@@ -1846,12 +1854,9 @@ fn browse_status(
                 None if reviews == 0 => CardBrowseState::New,
                 None => CardBrowseState::Unscheduled,
                 Some(live) => {
-                    let card = live.cards.get(&entry.card_id).ok_or_else(|| {
-                        Error::Internal(format!(
-                            "eligible card {} is not in the live state",
-                            entry.card_id
-                        ))
-                    })?;
+                    let Some(card) = live.cards.get(&entry.card_id) else {
+                        return unsupported("it may be shown, but the scheduler does not have it");
+                    };
                     match &card.memory {
                         Err(_) => CardBrowseState::Unscheduled,
                         Ok(None) if reviews == 0 => CardBrowseState::New,
@@ -1868,7 +1873,7 @@ fn browse_status(
             },
         }
     };
-    Ok(CardBrowseStatus { state, reviews })
+    (CardBrowseStatus { state, reviews }, None)
 }
 
 fn browse_status_of(statuses: &BrowseStatuses, card_id: i64) -> Result<CardBrowseStatus, Error> {
@@ -2449,6 +2454,11 @@ impl Session {
             .ok_or_else(unknown)?;
         let deck = entry.deck.clone();
         let status = browse_status_of(statuses, card_id)?;
+        // Why the listing has it as one Ezber cannot show where rendering alone would not say: a card the index cannot account for.
+        let unsupported = entry
+            .unsupported
+            .clone()
+            .or_else(|| statuses.problems.get(&card_id).cloned());
         let versions = self.media_resolver()?.versions();
         let media_base = self.media_base.with_versions(versions);
         let index = self.store.index()?;
@@ -2465,7 +2475,11 @@ impl Session {
                 question_sounds: rendered.question().sounds().to_vec(),
                 answer_sounds: rendered.answer().sounds().to_vec(),
             })
-            .map_err(|reason| reason.to_string());
+            .map_err(|reason| reason.to_string())
+            .and_then(|rendered| match unsupported {
+                Some(reason) => Err(reason),
+                None => Ok(rendered),
+            });
         let fields = note.as_ref().map_or_else(Vec::new, |note| {
             note.fields
                 .iter()
@@ -2674,25 +2688,25 @@ impl Session {
             .browse
             .as_ref()
             .ok_or_else(|| Error::Internal("the browsing index was not built".to_string()))?;
-        let statuses = browse
-            .entries
-            .iter()
-            .map(|entry| {
-                Ok((
-                    entry.card_id,
-                    browse_status(
-                        entry,
-                        eligibility.get(&entry.card_id),
-                        collected.inputs.cards.get(&entry.card_id),
-                        live,
-                    )?,
-                ))
-            })
-            .collect::<Result<HashMap<_, _>, Error>>()?;
+        let mut statuses = HashMap::new();
+        let mut problems = HashMap::new();
+        for entry in &browse.entries {
+            let (status, problem) = browse_status(
+                entry,
+                eligibility.get(&entry.card_id),
+                collected.inputs.cards.get(&entry.card_id),
+                live,
+            );
+            statuses.insert(entry.card_id, status);
+            if let Some(problem) = problem {
+                problems.insert(entry.card_id, problem);
+            }
+        }
         self.browse_statuses = Some(BrowseStatuses {
             import_event_id: import.event_id,
             ledger: collected.ledger,
             statuses,
+            problems,
         });
         Ok(true)
     }

@@ -646,3 +646,28 @@ fn one_text_index_build_at_a_time_per_import_and_a_stored_one_is_never_replaced(
     assert_eq!(found(&mut session, "kitap"), vec![REVIEW_CARD_LEARNED]);
     assert_eq!(session.browse_job().unwrap(), SessionBrowseJob::Ready);
 }
+
+/// A card whose home deck the collection lacks is listed as one Ezber cannot show, with why, and the rest of the listing stands.
+#[test]
+fn a_card_whose_deck_is_missing_cannot_be_shown_and_the_rest_are_listed() {
+    const CARD_ORPHAN: i64 = 1_710_000_000_030;
+    let mut fixture = AnkiFixture::review_deck();
+    fixture
+        .notes
+        .push(note_basic(1_705_000_000_030, "yetim", "orphan"));
+    let mut orphan = card_turkish(CARD_ORPHAN, 1_705_000_000_030, Some(30));
+    orphan.did = 1_700_000_000_999;
+    fixture.cards.push(orphan);
+    let scene = SessionScene::with_fixture(&fixture);
+    let mut session = scene.session();
+    let listed = session.browse_search("", 1_000).unwrap();
+    assert_eq!(listed.total, 7);
+    let orphan = row(&mut session, CARD_ORPHAN);
+    assert_eq!(orphan.status.state, CardBrowseState::Unsupported);
+    assert_eq!(orphan.deck, "");
+    assert_eq!(found(&mut session, "yetim"), vec![CARD_ORPHAN]);
+    let detail = session.browse_card(CARD_ORPHAN).unwrap();
+    let reason = detail.rendered.unwrap_err();
+    assert!(reason.contains("1700000000999"), "{reason}");
+    assert_eq!(row(&mut session, REVIEW_CARD_LEARNED).status.reviews, 2);
+}
