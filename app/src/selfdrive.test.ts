@@ -20,6 +20,7 @@ describe("the self-drive script", () => {
     expect(selfdriveScriptParse("stage4:learn=yes").learn).toBe(true);
     expect(selfdriveScriptParse("indicator").name).toBe("indicator");
     expect(selfdriveScriptParse("home").name).toBe("home");
+    expect(selfdriveScriptParse("browse").name).toBe("browse");
     for (const refused of ["stage4:import=collection.anki2", "stage4:import=", "stage4:import=no", "stage4:imports=/c", "stage4:import", "stage5"]) {
       expect(() => selfdriveScriptParse(refused), refused).toThrow();
     }

@@ -708,6 +708,11 @@ export type SelfdriveSnapshotRequest = {
 name: string, };
 
 /**
+ * The window's inner size, in logical pixels, for a script to see the page as on a phone.
+ */
+export type SelfdriveWindowSizeRequest = { width: number, height: number, };
+
+/**
  * New settings; a value left out keeps its current one.
  */
 export type SettingsSetRequest = { recall_threshold?: number, reshow_gap_ms?: number, learning_confirm?: LearningConfirm, amount_min_minutes?: number, amount_max_minutes?: number, urgent_reference_multiple?: number, daily_target_minutes?: number, efficiency_good?: number, efficiency_fair?: number, efficiency_low?: number, refit_after_reviews?: number, };
@@ -1067,6 +1072,7 @@ export type Commands = {
   deck_package_choose: { request: null; response: DeckPackageChosen };
   selfdrive_snapshot: { request: SelfdriveSnapshotRequest; response: null };
   selfdrive_close: { request: SelfdriveCloseRequest; response: null };
+  selfdrive_window_size: { request: SelfdriveWindowSizeRequest; response: null };
 };
 
 export type CommandName = keyof Commands;
@@ -1100,4 +1106,5 @@ export const COMMAND_NAMES: readonly CommandName[] = [
   "deck_package_choose",
   "selfdrive_snapshot",
   "selfdrive_close",
+  "selfdrive_window_size",
 ];

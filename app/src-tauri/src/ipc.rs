@@ -14,8 +14,9 @@ use crate::dto::{
     DeckPackageChosen, ErrorReport, EventWritten, ImportRunOutcome, ImportRunRequest, ModelFitRun,
     ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer, ReviewContinueRequest,
     ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPrevious, ReviewRevealRequest,
-    ReviewShownRequest, SelfdriveCloseRequest, SelfdriveSnapshotRequest, SettingsSetRequest,
-    Status, SyncPasswordChangeRequest, SyncSetupRequest, SyncState,
+    ReviewShownRequest, SelfdriveCloseRequest, SelfdriveSnapshotRequest,
+    SelfdriveWindowSizeRequest, SettingsSetRequest, Status, SyncPasswordChangeRequest,
+    SyncSetupRequest, SyncState,
 };
 use crate::generate::CommandSpec;
 
@@ -140,5 +141,6 @@ commands! {
     debug {
         selfdrive_snapshot: SelfdriveSnapshotRequest => ();
         selfdrive_close: SelfdriveCloseRequest => ();
+        selfdrive_window_size: SelfdriveWindowSizeRequest => ();
     }
 }

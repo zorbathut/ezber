@@ -16,6 +16,8 @@
 //
 // Script `deck:package=<absolute path>:import=<absolute path>`: Home's deck import, on a scratch store with the collection `import=` names imported and its Turkish deck handed over, run by `scripts/selfdrive-deck.sh` on the scene `selfdrive_scene_deck_write` writes: the package's path typed in (the script never opens the file dialog); Preview, the plan with the cards the file lacks and the box to remove them; the box ticked, the plan previewed again with them removed; Import, the result; then an Anki import of the collection, which the core refuses over the deck import, the refusal with the button that replaces everything; that button, the Anki import in force again. Each import is written to the store, so run it on a scratch store.
 //
+// Script `browse`: the Browse screen, run by `scripts/selfdrive-browse.sh` on the scene `selfdrive_scene_browse_write` writes (the stage4 scene, its learned card with a picture on its back and the only card due, and 30 more cards in the Default deck, not handed over), imported, its Turkish deck handed over and the library's defaults in use. Start, which must put up the learned card, and answer it Good, so that it has Ezber's history beside Anki's; back to Home; Browse cards, every card listed; a search typed; the learned card chosen, in full with its picture and history; Escape back to the listing and to Home; the window made phone-width, Browse cards again, the listing, the learned card in its place, and back. The review is written to the store, so run it on a scratch store.
+
 // Script `home`: Home as the store has it, and nothing else: the script waits for Home, snapshots it, logs its level, why it is that level, and the cards left unfinished, and closes the window. Opening the app may still write to the store (a backup at close, say), so run it on a scratch copy all the same.
 //
 // The scene: the collection `selfdrive_scene_write` writes (`app/src-tauri/tests/selfdrive_scene.rs`), its Turkish deck handed over and a model loaded. Where the script needs the next question at once, after a guessed card, a card never shown must be on offer, since a failed card comes back only after its re-show gap and a lapse later still; the script checks that before it relies on it.
@@ -68,7 +70,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 export type SelfdriveScript = {
-  readonly name: "stage4" | "indicator" | "efficiency" | "frame" | "fit" | "autofit" | "home" | "sync" | "deck";
+  readonly name: "stage4" | "indicator" | "efficiency" | "frame" | "fit" | "autofit" | "home" | "sync" | "deck" | "browse";
   readonly threshold: string | undefined;
   readonly handover: string | undefined;
   readonly hold: boolean;
@@ -98,7 +100,8 @@ export function selfdriveScriptParse(text: string): SelfdriveScript {
     name !== "autofit" &&
     name !== "home" &&
     name !== "sync" &&
-    name !== "deck"
+    name !== "deck" &&
+    name !== "browse"
   ) {
     throw new Error(`unknown self-drive script ${name}`);
   }
@@ -331,6 +334,10 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
   }
 
   function describe(): string {
+    const browse = app.model.browse;
+    if (app.model.screen === "browse" && browse !== undefined) {
+      return `browse; query ${JSON.stringify(browse.query)}; listing ${browse.list.kind}; card ${browse.detail === undefined ? "none" : browse.detail.kind}`;
+    }
     const at = review();
     if (app.model.screen === "home" || at === undefined) {
       return `home; outlook ${app.model.status?.outlook.kind ?? "none"}; notices ${app.model.notices.length}`;
@@ -899,6 +906,81 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     await snap("anki-replaced");
   }
 
+  /** The `browse` script (see the top of this file). */
+  async function browseRun(): Promise<void> {
+    const learned = "anki:1710000000001";
+    const browse = () => app.model.browse;
+    const listed = (query: string) => () => {
+      const list = browse()?.list;
+      return app.model.screen === "browse" && list?.kind === "ready" && list.query === query;
+    };
+    const cardShown = (cardId: string) => () => {
+      const detail = browse()?.detail;
+      return detail?.kind === "ready" && detail.card.card_id === cardId && document.querySelectorAll("[data-browse-card] iframe").length === 2;
+    };
+    const countText = () => document.querySelector("[data-browse-count]")?.textContent?.trim() ?? "(no count)";
+    const rows = () => document.querySelectorAll("[data-browse-row]").length;
+    await click("start");
+    await waitFor("a question on screen", questionShown);
+    if (cardId() !== learned) {
+      throw new Error(`the first card up is ${cardId()}, not the learned card ${learned}`);
+    }
+    key(" ");
+    await waitFor("the answer on screen", answerLoaded("show"));
+    key("3");
+    await waitFor("the review written", () => idle() && review()?.kind !== "answer");
+    await click("back");
+    await waitFor("the home screen", homeReady);
+    element('[data-action="browse"]').scrollIntoView();
+    await click("browse");
+    await waitFor("every card listed", listed(""));
+    if (document.activeElement !== element("[data-browse-query]")) {
+      throw new Error("the search box does not have the focus");
+    }
+    log(`listing: ${countText()}; ${rows()} rows`);
+    await snap("browse-list");
+    const query = element("[data-browse-query]");
+    if (!(query instanceof HTMLInputElement)) {
+      throw new Error("the search box is not an input");
+    }
+    log("type kitap");
+    query.value = "kitap";
+    query.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor("the search's listing", listed("kitap"));
+    log(`search kitap: ${countText()}; ${rows()} rows`);
+    await snap("browse-search");
+    log(`choose ${learned}`);
+    element(`[data-browse-row="${learned}"]`).click();
+    await waitFor("the learned card in full", cardShown(learned));
+    // Time for the frames to load the picture and paint.
+    await sleep(1_500);
+    log(
+      `detail: state ${document.querySelector("[data-browse-state]")?.textContent?.trim()}; history ${document.querySelector("[data-browse-history]")?.getAttribute("data-browse-history")} entries`,
+    );
+    await snap("browse-detail");
+    key("Escape");
+    await waitFor("the listing without a card", () => browse()?.detail === undefined && listed("kitap")());
+    key("Escape");
+    await waitFor("the home screen", homeReady);
+    log("window 400 x 800");
+    await deps.run("selfdrive_window_size", { width: 400, height: 800 });
+    await waitFor("the window at phone width", () => window.innerWidth <= 420);
+    await click("browse");
+    await waitFor("every card listed", listed(""));
+    await snap("browse-phone-list");
+    element(`[data-browse-row="${learned}"]`).click();
+    await waitFor("the learned card in full", cardShown(learned));
+    await sleep(1_500);
+    if (document.querySelector("[data-browse-row]")?.checkVisibility() !== false) {
+      throw new Error("at phone width the listing is still on screen beside the card");
+    }
+    await snap("browse-phone-detail");
+    await click("browse-list");
+    await waitFor("the listing without a card", () => browse()?.detail === undefined && listed("")());
+    await click("browse-back");
+    await waitFor("the home screen", homeReady);
+  }
+
   // The app exits with a failure status when the script failed, so that whoever ran it can tell without reading the log.
   let failed = false;
   try {
@@ -914,6 +996,12 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     }
     if (script.name === "deck" && script.package !== undefined && script.import !== undefined) {
       await deckRun(script.package, script.import);
+      log(`done; closing the window with ${describe()}`);
+      await deps.run("selfdrive_close", { failed: false });
+      return;
+    }
+    if (script.name === "browse") {
+      await browseRun();
       log(`done; closing the window with ${describe()}`);
       await deps.run("selfdrive_close", { failed: false });
       return;

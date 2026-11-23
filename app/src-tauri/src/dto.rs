@@ -1938,6 +1938,14 @@ pub struct BrowseCard {
 
 // Self-drive (development builds only)
 
+/// The window's inner size, in logical pixels, for a script to see the page as on a phone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SelfdriveWindowSizeRequest {
+    pub width: u32,
+    pub height: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SelfdriveSnapshotRequest {

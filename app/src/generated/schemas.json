@@ -4831,6 +4831,11 @@
       "title": "null",
       "type": "null"
     },
+    "selfdrive_window_size": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "null",
+      "type": "null"
+    },
     "settings_set": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,

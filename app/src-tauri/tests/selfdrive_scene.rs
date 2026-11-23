@@ -1,7 +1,8 @@
-//! The scenes the app's self-drive scripts run on (`app/src/selfdrive.ts`), written on request. For `stage4`: the review deck of the core's tests (a learned card due, two new cards, a suspended one) with one more new card, so that a card never shown is on offer where the script needs a question at once. For `indicator`: the same with 40 more learned cards, all long overdue, so that the indicator's reference rate is known and it is time to work now.
+//! The scenes the app's self-drive scripts run on (`app/src/selfdrive.ts`), written on request. For `stage4`: the review deck of the core's tests (a learned card due, two new cards, a suspended one) with one more new card, so that a card never shown is on offer where the script needs a question at once. For `indicator`: the same with 40 more learned cards, all long overdue, so that the indicator's reference rate is known and it is time to work now. For `browse`: the `stage4` scene with a picture on the learned card's back and 30 more cards in the Default deck, which is not handed over.
 
 use ezber_core::test_support::{
-    AnkiFixture, PackageFixture, card_turkish, note_basic, turkish_export,
+    AnkiFixture, FIXTURE_DECK_DEFAULT, PackageFixture, REVIEW_CARD_LEARNED, card_turkish,
+    note_basic, turkish_export,
 };
 
 /// The fourth card of the Turkish deck: new, after the other two in Anki's order.
@@ -166,4 +167,148 @@ fn selfdrive_scene_media_write() {
     scene.notes[0].fields[1] = format!("{} [sound:tone.wav]", scene.notes[0].fields[1]);
     std::fs::write(media.join("tone.wav"), scene_tone()).unwrap();
     scene.write(&out.join("collection.anki2"));
+}
+
+/// The note of the `browse` scene's learned card, the only card due, which the script reviews and then looks at in full.
+const BROWSE_NOTE_LEARNED: i64 = 1_705_000_000_001;
+
+/// The `browse` script's scene: the `stage4` scene with a picture on the learned card's back and 30 more new cards in the Default deck, which is not handed over.
+fn selfdrive_scene_browse() -> AnkiFixture {
+    let mut fixture = selfdrive_scene();
+    let learned = fixture
+        .notes
+        .iter_mut()
+        .find(|note| note.id == BROWSE_NOTE_LEARNED)
+        .expect("the learned card's note");
+    learned.fields[1] = "book<br><img src=\"kitap.png\">".to_string();
+    assert!(
+        fixture
+            .cards
+            .iter()
+            .any(|card| card.id == REVIEW_CARD_LEARNED && card.nid == BROWSE_NOTE_LEARNED)
+    );
+    for (index, (front, back)) in [
+        ("ev", "house"),
+        ("okul", "school"),
+        ("araba", "car"),
+        ("kapı", "door"),
+        ("pencere", "window"),
+        ("masa", "table"),
+        ("sandalye", "chair"),
+        ("kedi", "cat"),
+        ("köpek", "dog"),
+        ("kuş", "bird"),
+        ("balık", "fish"),
+        ("ağaç", "tree"),
+        ("çiçek", "flower"),
+        ("deniz", "sea"),
+        ("dağ", "mountain"),
+        ("şehir", "city"),
+        ("köy", "village"),
+        ("yol", "road"),
+        ("köprü", "bridge"),
+        ("nehir", "river"),
+        ("güneş", "sun"),
+        ("ay", "moon"),
+        ("yıldız", "star"),
+        ("bulut", "cloud"),
+        ("yağmur", "rain"),
+        ("kar", "snow"),
+        ("rüzgar", "wind"),
+        ("ateş", "fire"),
+        ("toprak", "earth"),
+        ("İstanbul", "Istanbul"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let note_id = 1_706_000_000_000 + index as i64;
+        fixture.notes.push(note_basic(note_id, front, back));
+        let mut card = card_turkish(
+            1_716_000_000_000 + index as i64,
+            note_id,
+            Some(100 + index as i64),
+        );
+        card.did = FIXTURE_DECK_DEFAULT;
+        fixture.cards.push(card);
+    }
+    fixture
+}
+
+/// A PNG of `width` by `height` pixels, colour stripes over a checkerboard, written without a compressor (stored deflate blocks): a real picture for the card frame to show.
+fn png_pattern(width: u32, height: u32) -> Vec<u8> {
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffff_u32;
+        for &byte in bytes {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend((data.len() as u32).to_be_bytes());
+        let mut body = kind.to_vec();
+        body.extend(data);
+        out.extend(&body);
+        out.extend(crc32(&body).to_be_bytes());
+    }
+    let mut raw = Vec::new();
+    for y in 0..height {
+        raw.push(0);
+        for x in 0..width {
+            let checker = ((x / 10) + (y / 10)) % 2 == 0;
+            let stripe = (x * 3 / width) as usize;
+            let colours = [[0xd9, 0x48, 0x3b], [0x2e, 0x8b, 0x57], [0x3b, 0x6e, 0xd9]];
+            let [r, g, b] = colours[stripe];
+            let shade = |c: u8| if checker { c } else { c / 2 + 0x40 };
+            raw.extend([shade(r), shade(g), shade(b)]);
+        }
+    }
+    let mut zlib = vec![0x78, 0x01];
+    let blocks: Vec<&[u8]> = raw.chunks(65_535).collect();
+    for (index, block) in blocks.iter().enumerate() {
+        zlib.push(u8::from(index + 1 == blocks.len()));
+        let len = block.len() as u16;
+        zlib.extend(len.to_le_bytes());
+        zlib.extend((!len).to_le_bytes());
+        zlib.extend(*block);
+    }
+    let (mut a, mut b) = (1_u32, 0_u32);
+    for &byte in &raw {
+        a = (a + u32::from(byte)) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    zlib.extend(((b << 16) | a).to_be_bytes());
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut header = Vec::new();
+    header.extend(width.to_be_bytes());
+    header.extend(height.to_be_bytes());
+    header.extend([8, 2, 0, 0, 0]);
+    chunk(&mut png, b"IHDR", &header);
+    chunk(&mut png, b"IDAT", &zlib);
+    chunk(&mut png, b"IEND", &[]);
+    png
+}
+
+/// Writes the `browse` script's scene likewise, its picture in the collection's media folder: `EZBER_SELFDRIVE_SCENE_OUT=<dir> cargo test -p ezber-app --test selfdrive_scene -- --ignored selfdrive_scene_browse_write`. Then import it, hand over deck 1700000000001 and put the library's defaults in use (`scripts/selfdrive-browse.sh` does all of it).
+#[test]
+#[ignore = "writes the self-drive scene where it is asked to"]
+fn selfdrive_scene_browse_write() {
+    let out = std::path::PathBuf::from(
+        std::env::var("EZBER_SELFDRIVE_SCENE_OUT")
+            .expect("set EZBER_SELFDRIVE_SCENE_OUT to a directory"),
+    );
+    std::fs::create_dir_all(out.join("collection.media")).unwrap();
+    selfdrive_scene_browse().write(&out.join("collection.anki2"));
+    std::fs::write(
+        out.join("collection.media").join("kitap.png"),
+        png_pattern(240, 160),
+    )
+    .unwrap();
 }

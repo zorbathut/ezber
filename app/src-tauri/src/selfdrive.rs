@@ -14,7 +14,10 @@ use std::path::PathBuf;
 
 use tauri::{Manager, State};
 
-use crate::dto::{ErrorKind, ErrorReport, SelfdriveCloseRequest, SelfdriveSnapshotRequest};
+use crate::dto::{
+    ErrorKind, ErrorReport, SelfdriveCloseRequest, SelfdriveSnapshotRequest,
+    SelfdriveWindowSizeRequest,
+};
 
 pub const SELFDRIVE_ENV: &str = "EZBER_SELFDRIVE";
 pub const SELFDRIVE_SHOTS_ENV: &str = "EZBER_SELFDRIVE_SHOTS";
@@ -168,4 +171,21 @@ pub async fn selfdrive_close(
     window
         .close()
         .map_err(|error| ErrorReport::internal(format!("closing the window: {error}")))
+}
+
+/// Sets the window's inner size in logical pixels, so that a script sees the page laid out as on a phone; the page's media queries follow the real width.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn selfdrive_window_size(
+    window: tauri::WebviewWindow,
+    selfdrive: State<'_, SelfdriveState>,
+    request: SelfdriveWindowSizeRequest,
+) -> Result<(), ErrorReport> {
+    if selfdrive.0.is_none() {
+        return Err(ErrorReport::internal(
+            "resizing the window was asked for outside self-drive mode",
+        ));
+    }
+    window
+        .set_size(tauri::LogicalSize::new(request.width, request.height))
+        .map_err(|error| ErrorReport::internal(format!("resizing the window: {error}")))
 }
