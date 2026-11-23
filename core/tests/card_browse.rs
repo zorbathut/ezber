@@ -543,29 +543,31 @@ fn an_unsupported_cards_detail_says_why_and_still_has_its_note() {
     assert_eq!(detail.fields[0].text, "{{c1::Ankara}} is the capital");
 }
 
+/// From a session opened afresh on the store (nothing built in memory: the first search builds the text index, the states and the live state), browsing changes no file of the store, the index's included.
 #[test]
 fn browsing_writes_nothing() {
     let scene = SessionScene::new();
     scene.scene.media_put("house.jpg", MEDIA_HOUSE);
-    let mut session = scene.session();
-    review(&mut session, Grade::Good);
-    // The index is a cache any read may bring up to date; everything else is left as it was.
-    let state = || -> Vec<(String, String)> {
-        tree_state(&scene.scene.data)
-            .into_iter()
-            .filter(|(path, _)| !path.starts_with("index"))
-            .collect()
-    };
+    {
+        let mut session = scene.session();
+        review(&mut session, Grade::Good);
+    }
+    let mut session = scene.session_bare();
     let events = session.store().events().unwrap().len();
-    let before = state();
+    let before = tree_state(&scene.scene.data);
+    assert!(
+        before.iter().any(|(path, _)| path == "index.db"),
+        "{before:?}"
+    );
     for query in ["", "kitap", "türkçe su"] {
         session.browse_search(query, 3).unwrap();
     }
     for card_id in [REVIEW_CARD_LEARNED, CARD_DEFAULT, FIXTURE_CARD_FILTERED] {
         session.browse_card(card_id).unwrap();
     }
+    assert_eq!(session.browse_index_builds(), 1);
     assert_eq!(session.store().events().unwrap().len(), events);
-    assert_eq!(state(), before);
+    assert_eq!(tree_state(&scene.scene.data), before);
 }
 
 #[test]
