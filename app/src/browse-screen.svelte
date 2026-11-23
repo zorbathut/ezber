@@ -28,7 +28,7 @@ function back(): void {
 function keyDown(event: KeyboardEvent): void {
   if (event.key === "Escape") {
     event.preventDefault();
-    back();
+    app.browseController()?.escape(event.target instanceof HTMLElement && event.target.hasAttribute("data-browse-query"));
   }
 }
 

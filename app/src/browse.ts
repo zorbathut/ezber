@@ -51,6 +51,8 @@ export type BrowseController = {
   choose(cardId: string): Promise<void>;
   /** From a card back to the listing, from the listing back to Home. */
   back(): void;
+  /** Escape: in the search box (`inSearchBox`) with text in it, clears it; otherwise `back`. */
+  escape(inSearchBox: boolean): void;
   /** Stops the pending search's timer; answers still coming are dropped. */
   destroy(): void;
 };
@@ -105,22 +107,39 @@ export function browseControllerCreate(deps: BrowseDeps): BrowseController {
     }
   }
 
+  function queryChanged(query: string): void {
+    if (destroyed) {
+      return;
+    }
+    set({ ...view, query });
+    timerClear();
+    timerCancel = deps.timerSet(BROWSE_DEBOUNCE_MS, () => {
+      timerCancel = undefined;
+      search(query).catch(deps.onError);
+    });
+  }
+
+  function back(): void {
+    if (destroyed) {
+      return;
+    }
+    if (view.detail !== undefined) {
+      // Any answer still coming for it is dropped.
+      detailLatest.begin();
+      set({ ...view, detail: undefined });
+      return;
+    }
+    destroyed = true;
+    timerClear();
+    deps.onLeave();
+  }
+
   return {
     start(): Promise<void> {
       return search(view.query);
     },
 
-    queryChanged(query: string): void {
-      if (destroyed) {
-        return;
-      }
-      set({ ...view, query });
-      timerClear();
-      timerCancel = deps.timerSet(BROWSE_DEBOUNCE_MS, () => {
-        timerCancel = undefined;
-        search(query).catch(deps.onError);
-      });
-    },
+    queryChanged,
 
     async choose(cardId: string): Promise<void> {
       if (destroyed) {
@@ -145,19 +164,14 @@ export function browseControllerCreate(deps: BrowseDeps): BrowseController {
       }
     },
 
-    back(): void {
-      if (destroyed) {
-        return;
+    back,
+
+    escape(inSearchBox: boolean): void {
+      if (inSearchBox && view.query !== "") {
+        queryChanged("");
+      } else {
+        back();
       }
-      if (view.detail !== undefined) {
-        // Any answer still coming for it is dropped.
-        detailLatest.begin();
-        set({ ...view, detail: undefined });
-        return;
-      }
-      destroyed = true;
-      timerClear();
-      deps.onLeave();
     },
 
     destroy(): void {

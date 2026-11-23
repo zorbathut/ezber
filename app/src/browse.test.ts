@@ -200,6 +200,32 @@ describe("the Browse screen", () => {
     expect(generationOf(s.view())).not.toBe(generation);
   });
 
+  it("takes Escape in a search box with text as clearing it, and anywhere else as back", async () => {
+    const s = scene();
+    s.controller.queryChanged("kitap");
+    s.advance(BROWSE_DEBOUNCE_MS);
+    s.controller.escape(true);
+    expect(s.view().query).toBe("");
+    s.advance(BROWSE_DEBOUNCE_MS);
+    expect(s.sent("browse_search")).toEqual([
+      { query: "kitap", limit: BROWSE_LIMIT },
+      { query: "", limit: BROWSE_LIMIT },
+    ]);
+    expect(s.left()).toBe(0);
+    // Outside the box, with text in it: back, from the card to the listing, the text kept.
+    s.controller.queryChanged("su");
+    const chosen = s.controller.choose("anki:1");
+    await s.answer(2, browseCardFixture());
+    await chosen;
+    s.controller.escape(false);
+    expect(s.view().detail).toBeUndefined();
+    expect(s.view().query).toBe("su");
+    // In the box, empty: back to Home.
+    s.controller.queryChanged("");
+    s.controller.escape(true);
+    expect(s.left()).toBe(1);
+  });
+
   it("leaves no timer behind once destroyed", async () => {
     const s = scene();
     s.controller.queryChanged("kitap");
