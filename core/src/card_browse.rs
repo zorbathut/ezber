@@ -57,7 +57,7 @@ pub struct CardBrowseIndex {
 }
 
 /// What building the text index takes, read from the index under the store, to build on any thread (`CardBrowseJob::run`): the import's cards, notes, note types, decks and the cards it cannot render.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CardBrowseJob {
     pub import_event_id: String,
     cards: Vec<AnkiCard>,

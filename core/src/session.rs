@@ -1789,6 +1789,19 @@ pub struct Session {
     browse_statuses: Option<BrowseStatuses>,
     /// How many times `browse` has been built.
     browse_index_builds: u64,
+    /// The import whose text index a job is building off the lock (`browse_job`), if one is.
+    browse_claim: Option<String>,
+}
+
+/// What `Session::browse_job` asks of its caller.
+#[derive(Debug, PartialEq)]
+pub enum SessionBrowseJob {
+    /// Nothing to build: the index for the import in force is kept, or there is no import.
+    Ready,
+    /// Another caller is building it: wait, and ask again.
+    Claimed,
+    /// Build it with this job, and give it to `browse_store`, or back with `browse_job_release` if the build fails.
+    Build(Box<CardBrowseJob>),
 }
 
 /// Every card's state for browsing (`card_browse::CardBrowseStatus`), by card id, as worked out for one import and one reading of the log (the ledger the store hands out until the log changes).
@@ -1885,6 +1898,7 @@ impl Session {
             browse: None,
             browse_statuses: None,
             browse_index_builds: 0,
+            browse_claim: None,
         }
     }
 
@@ -2577,31 +2591,49 @@ impl Session {
         self.browse_index_builds
     }
 
-    /// What building the browsing text index for the import in force takes, to run on any thread (`card_browse::CardBrowseJob::run`, most of the work of the first search after an import); `browse_store` then keeps it. None when it is built already, or there is no import.
-    pub fn browse_job(&mut self) -> Result<Option<CardBrowseJob>, Error> {
+    /// What building the browsing text index for the import in force takes, to run on any thread (`card_browse::CardBrowseJob::run`, most of the work of the first search after an import); `browse_store` then keeps it. At most one build is in flight per import: the job claims it until it is stored or given back (`browse_job_release`), and meanwhile every other caller is answered `Claimed`, to wait for it.
+    pub fn browse_job(&mut self) -> Result<SessionBrowseJob, Error> {
         let Some(import) = self.store.index()?.import_latest()? else {
-            return Ok(None);
+            return Ok(SessionBrowseJob::Ready);
         };
         if self
             .browse
             .as_ref()
             .is_some_and(|browse| browse.import_event_id == import.event_id)
         {
-            return Ok(None);
+            return Ok(SessionBrowseJob::Ready);
         }
-        Ok(Some(CardBrowseJob::read(
-            self.store.index()?,
-            import.event_id,
-        )?))
+        if self.browse_claim.as_deref() == Some(import.event_id.as_str()) {
+            return Ok(SessionBrowseJob::Claimed);
+        }
+        let job = CardBrowseJob::read(self.store.index()?, import.event_id.clone())?;
+        self.browse_claim = Some(import.event_id);
+        Ok(SessionBrowseJob::Build(Box::new(job)))
     }
 
-    /// Keeps a browsing text index built from `browse_job`, if its import is still the one in force; whether it was kept.
+    /// Gives back the claim a job for `import_event_id` took, when its build failed, so that the next caller builds.
+    pub fn browse_job_release(&mut self, import_event_id: &str) {
+        if self.browse_claim.as_deref() == Some(import_event_id) {
+            self.browse_claim = None;
+        }
+    }
+
+    /// Keeps a browsing text index built from `browse_job`, if its import is still the one in force and no index for it is kept already; whether it was kept. Either way the job's claim is given back.
     pub fn browse_store(&mut self, built: CardBrowseIndex) -> Result<bool, Error> {
+        self.browse_job_release(&built.import_event_id);
         let Some(import) = self.store.index()?.import_latest()? else {
             return Ok(false);
         };
         if built.import_event_id != import.event_id {
             // An expected race: another import came into force while the index was built on another thread. The next search builds the one for it.
+            return Ok(false);
+        }
+        if self
+            .browse
+            .as_ref()
+            .is_some_and(|browse| browse.import_event_id == built.import_event_id)
+        {
+            // Built already, by a search that did not wait for the claim (`browse_ensure`): the index kept stays, with the states worked out against it.
             return Ok(false);
         }
         self.browse_statuses = None;
@@ -2615,7 +2647,13 @@ impl Session {
         let Some(import) = self.store.index()?.import_latest()? else {
             return Ok(false);
         };
-        if let Some(job) = self.browse_job()? {
+        // Built in place even while another caller holds the claim: only the app waits for claims (before it searches), and the command-line tool and the tests do not take them.
+        if self
+            .browse
+            .as_ref()
+            .is_none_or(|browse| browse.import_event_id != import.event_id)
+        {
+            let job = CardBrowseJob::read(self.store.index()?, import.event_id.clone())?;
             let built = job.run()?;
             self.browse_store(built)?;
         }

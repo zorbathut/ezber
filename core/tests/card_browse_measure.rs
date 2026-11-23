@@ -100,7 +100,9 @@ fn card_browse_measure() {
         .peek(SchedulerAsk::Next, IndicatorMinimum::Zero)
         .unwrap();
     let start = Instant::now();
-    let job = session.browse_job().unwrap().unwrap();
+    let ezber_core::session::SessionBrowseJob::Build(job) = session.browse_job().unwrap() else {
+        panic!("another import is in force")
+    };
     let job_read_ms = ms(start);
     let start = Instant::now();
     let built = job.run().unwrap();

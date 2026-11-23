@@ -48,8 +48,8 @@ use ezber_core::scheduler::{
     SchedulerReason,
 };
 use ezber_core::session::{
-    Session, SessionModelComparison, SessionModelRefit, SessionModelStatus, SessionNext,
-    SessionOutlook, SessionStatus, SessionWritten,
+    Session, SessionBrowseJob, SessionModelComparison, SessionModelRefit, SessionModelStatus,
+    SessionNext, SessionOutlook, SessionStatus, SessionWritten,
 };
 use ezber_core::settings::SettingsChange;
 use ezber_core::store::anki_import_prepare;
@@ -1470,6 +1470,25 @@ fn browse_state(state: CardBrowseState) -> BrowseState {
     }
 }
 
+/// How long a search waits before asking again whether another search has finished building the text index.
+const BROWSE_CLAIM_WAIT: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// A claim on building the text index (`Session::browse_job`), given back if the build fails or panics, so that searches waiting for it do not wait for ever.
+struct BrowseClaim<'a> {
+    state: &'a AppState,
+    import_event_id: String,
+}
+
+impl Drop for BrowseClaim<'_> {
+    fn drop(&mut self) {
+        // Recovered: the claim is given back even after a panic poisoned the lock.
+        self.state
+            .lock_recovered()
+            .session
+            .browse_job_release(&self.import_event_id);
+    }
+}
+
 /// The cards a search finds. The first search after an import builds the text index off the session's lock (`Session::browse_job`), so that it holds up no other command; the cards' states are worked out under it.
 pub fn browse_search(
     state: &AppState,
@@ -1481,11 +1500,24 @@ pub fn browse_search(
             request.limit
         )));
     }
-    let job = state.lock()?.session.browse_job()?;
-    if let Some(job) = job {
-        let built = job.run()?;
-        // Not kept when another import came into force meanwhile: the search below builds the index for that one.
-        state.lock()?.session.browse_store(built)?;
+    loop {
+        let job = state.lock()?.session.browse_job()?;
+        match job {
+            SessionBrowseJob::Ready => break,
+            // Another search is building the index: it is waited for, not built twice.
+            SessionBrowseJob::Claimed => std::thread::sleep(BROWSE_CLAIM_WAIT),
+            SessionBrowseJob::Build(job) => {
+                let claim = BrowseClaim {
+                    state,
+                    import_event_id: job.import_event_id.clone(),
+                };
+                let built = job.run()?;
+                // Not kept when another import came into force meanwhile: the loop goes on to build the index for that one.
+                state.lock()?.session.browse_store(built)?;
+                // Stored: `browse_store` gave the claim back.
+                std::mem::forget(claim);
+            }
+        }
     }
     let found = state
         .lock()?

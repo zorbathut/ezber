@@ -5,11 +5,12 @@ mod support;
 use ezber_core::ErrorUser;
 use ezber_core::anki_read::{AnkiField, AnkiNotetype, AnkiNotetypeKind, AnkiTemplate};
 use ezber_core::card_browse::{
-    CARD_BROWSE_TEXT_CHARS, CardBrowseRow, CardBrowseSource, CardBrowseState, browse_fold,
+    CARD_BROWSE_TEXT_CHARS, CardBrowseIndex, CardBrowseRow, CardBrowseSource, CardBrowseState,
+    browse_fold,
 };
 use ezber_core::event::{EventRevealButton, card_id_anki_parse};
 use ezber_core::history::{Grade, HistoryRowRole};
-use ezber_core::session::{Session, SessionNext};
+use ezber_core::session::{Session, SessionBrowseJob, SessionNext};
 use ezber_core::store::AnkiImportReplace;
 use support::{
     AnkiFixture, DAY_MS, FIXTURE_CARD_FILTERED, FIXTURE_DECK_TURKISH, FIXTURE_NOTETYPE_BASIC,
@@ -579,14 +580,16 @@ fn folding_lowercases_drops_the_dot_of_a_dotted_i_and_keeps_accents() {
 fn a_text_index_built_on_another_thread_is_kept_only_for_the_import_in_force() {
     let scene = SessionScene::new();
     let mut session = scene.session();
-    let job = session.browse_job().unwrap().unwrap();
+    let SessionBrowseJob::Build(job) = session.browse_job().unwrap() else {
+        panic!("nothing built yet")
+    };
     let built = std::thread::spawn(move || job.run().unwrap())
         .join()
         .unwrap();
     assert!(session.browse_store(built).unwrap());
     assert_eq!(session.browse_index_builds(), 1);
     // Built already: nothing to do, and a search does not build it again.
-    assert!(session.browse_job().unwrap().is_none());
+    assert_eq!(session.browse_job().unwrap(), SessionBrowseJob::Ready);
     assert_eq!(found(&mut session, "kitap"), vec![REVIEW_CARD_LEARNED]);
     assert_eq!(session.browse_index_builds(), 1);
     // An index built for an import no longer in force is refused, and the next search builds the one for the import in force.
@@ -596,7 +599,9 @@ fn a_text_index_built_on_another_thread_is_kept_only_for_the_import_in_force() {
     session
         .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
         .unwrap();
-    let job = session.browse_job().unwrap().unwrap();
+    let SessionBrowseJob::Build(job) = session.browse_job().unwrap() else {
+        panic!("another import is in force")
+    };
     let built = job.run().unwrap();
     fixture.notes[0].fields[1] = "tome".to_string();
     fixture.write(&scene.scene.collection);
@@ -606,4 +611,35 @@ fn a_text_index_built_on_another_thread_is_kept_only_for_the_import_in_force() {
     assert!(!session.browse_store(built).unwrap());
     assert_eq!(found(&mut session, "tome"), vec![REVIEW_CARD_LEARNED]);
     assert_eq!(found(&mut session, "volume"), Vec::<i64>::new());
+}
+
+#[test]
+fn one_text_index_build_at_a_time_per_import_and_a_stored_one_is_never_replaced() {
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    let SessionBrowseJob::Build(job) = session.browse_job().unwrap() else {
+        panic!("nothing built yet")
+    };
+    // Claimed: another caller waits for this build rather than starting one of its own.
+    assert_eq!(session.browse_job().unwrap(), SessionBrowseJob::Claimed);
+    let import_event_id = job.import_event_id.clone();
+    // A build that fails gives its claim back, and the next caller builds.
+    session.browse_job_release(&import_event_id);
+    let SessionBrowseJob::Build(job) = session.browse_job().unwrap() else {
+        panic!("the claim was given back")
+    };
+    assert!(session.browse_store(job.run().unwrap()).unwrap());
+    assert_eq!(session.browse_job().unwrap(), SessionBrowseJob::Ready);
+    // An index built for the same import is not kept over the one stored.
+    let again = CardBrowseIndex::build(session.store().index().unwrap(), import_event_id).unwrap();
+    assert!(!session.browse_store(again).unwrap());
+    assert_eq!(session.browse_index_builds(), 1);
+    // Searching with a claim taken builds in place (the command-line tool and the tests do not wait).
+    let scene = SessionScene::new();
+    let mut session = scene.session();
+    let SessionBrowseJob::Build(_) = session.browse_job().unwrap() else {
+        panic!("nothing built yet")
+    };
+    assert_eq!(found(&mut session, "kitap"), vec![REVIEW_CARD_LEARNED]);
+    assert_eq!(session.browse_job().unwrap(), SessionBrowseJob::Ready);
 }

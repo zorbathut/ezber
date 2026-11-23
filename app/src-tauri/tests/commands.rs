@@ -2508,3 +2508,24 @@ fn browse_card_refuses_an_unknown_card_and_a_malformed_id() {
     ));
     assert_eq!(malformed.kind, ErrorKind::Internal);
 }
+
+#[test]
+fn browse_searches_at_once_after_an_import_build_the_text_index_once() {
+    let scene = SessionScene::new();
+    let state = std::sync::Arc::new(state_ready(&scene));
+    let searches: Vec<_> = (0..4)
+        .map(|_| {
+            let state = std::sync::Arc::clone(&state);
+            std::thread::spawn(move || search(&state, "kitap", 10).unwrap().total)
+        })
+        .collect();
+    for search in searches {
+        assert_eq!(search.join().unwrap(), 1);
+    }
+    assert_eq!(
+        state
+            .with_session(|session| session.browse_index_builds())
+            .unwrap(),
+        1
+    );
+}
