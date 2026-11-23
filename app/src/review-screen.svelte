@@ -40,9 +40,8 @@ function keyDown(event: KeyboardEvent): void {
 }
 
 function keyHint(action: ReviewAction): string {
-  return reviewActionKeys(action)
-    .map((key) => (key === " " ? "Space" : key))
-    .join("/");
+  const keys = reviewActionKeys(action).map((key) => (key === " " ? "Space" : key));
+  return (action.kind === "undo" ? [...keys, "Ctrl+Z"] : keys).join("/");
 }
 
 function frameLoaded(generation: number, timeMs: number): void {

@@ -120,6 +120,7 @@ export type ReviewKeyEvent = {
   readonly key: string;
   readonly repeat: boolean;
   readonly ctrlKey: boolean;
+  readonly shiftKey: boolean;
   readonly altKey: boolean;
   readonly metaKey: boolean;
   /** The event's `timeStamp`, turned into Unix ms by `ReviewDeps.eventTime`. */
@@ -299,10 +300,14 @@ export function reviewActionKeys(action: ReviewAction): readonly string[] {
   }
 }
 
-/** The action a key press triggers among those allowed, if any. A held key's repeats and a key pressed with Ctrl, Alt or Meta trigger nothing. */
+/** The action a key press triggers among those allowed, if any. A held key's repeats trigger nothing, and neither does a key pressed with Ctrl, Alt or Meta, except Ctrl+Z (Cmd+Z), which is undo where undo is offered. */
 export function reviewKeyEventAction(actions: readonly ReviewAction[], event: ReviewKeyEvent): ReviewAction | undefined {
-  if (event.repeat || event.ctrlKey || event.altKey || event.metaKey) {
+  if (event.repeat || event.altKey) {
     return undefined;
+  }
+  if (event.ctrlKey || event.metaKey) {
+    const undoChord = event.ctrlKey !== event.metaKey && !event.shiftKey && event.key.toLowerCase() === "z";
+    return undoChord ? actions.find((action) => action.kind === "undo") : undefined;
   }
   return actions.find((action) => reviewActionKeys(action).includes(event.key));
 }

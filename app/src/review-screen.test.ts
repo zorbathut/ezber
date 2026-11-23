@@ -171,7 +171,7 @@ function scene(awayInitially = false) {
 type Scene = ReturnType<typeof scene>;
 
 function key(key: string, timeStamp: number, extra: Partial<ReviewKeyEvent> = {}): ReviewKeyEvent {
-  return { key, timeStamp, repeat: false, ctrlKey: false, altKey: false, metaKey: false, ...extra };
+  return { key, timeStamp, repeat: false, ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, ...extra };
 }
 
 function state(controller: ReviewController): ReviewState {
@@ -342,6 +342,20 @@ describe("review actions", () => {
     for (const modifier of ["ctrlKey", "altKey", "metaKey"] as const) {
       expect(reviewKeyEventAction(actions, key("u", 0, { [modifier]: true })), modifier).toBeUndefined();
     }
+  });
+
+  it("take Ctrl+Z, and Cmd+Z, as undo where undo is offered", () => {
+    const question: ReviewState = { kind: "question", card: card(1), frame: { document: "", generation: 1 }, shown: true, onScreen: true };
+    const offered = reviewActions(question, true);
+    expect(reviewKeyEventAction(offered, key("z", 0, { ctrlKey: true }))).toEqual({ kind: "undo" });
+    expect(reviewKeyEventAction(offered, key("Z", 0, { ctrlKey: true })), "caps lock").toEqual({ kind: "undo" });
+    expect(reviewKeyEventAction(offered, key("z", 0, { metaKey: true }))).toEqual({ kind: "undo" });
+    expect(reviewKeyEventAction(reviewActions(question, false), key("z", 0, { ctrlKey: true })), "nothing to undo").toBeUndefined();
+    expect(reviewKeyEventAction(offered, key("z", 0)), "a bare z").toBeUndefined();
+    expect(reviewKeyEventAction(offered, key("z", 0, { ctrlKey: true, shiftKey: true })), "redo's chord").toBeUndefined();
+    expect(reviewKeyEventAction(offered, key("z", 0, { ctrlKey: true, altKey: true })), "with Alt").toBeUndefined();
+    expect(reviewKeyEventAction(offered, key("z", 0, { ctrlKey: true, metaKey: true })), "both").toBeUndefined();
+    expect(reviewKeyEventAction(offered, key("z", 0, { ctrlKey: true, repeat: true })), "held").toBeUndefined();
   });
 });
 
