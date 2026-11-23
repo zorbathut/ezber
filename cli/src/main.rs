@@ -11,6 +11,7 @@ use ezber_core::Error;
 use ezber_core::anki_package::PackageLimits;
 use ezber_core::anki_snapshot::SnapshotStored;
 use ezber_core::answer_time::{ANSWER_TIME_OBSERVATIONS_MIN, AnswerSecondsSource};
+use ezber_core::card_browse::{CardBrowseSource, CardBrowseState, CardBrowseStatus};
 use ezber_core::deck_handover::{CardLeftTo, ConflictKind};
 use ezber_core::deck_import::{DeckImportOptions, DeckImportPlan, deck_imports_stale};
 use ezber_core::efficiency::{
@@ -24,7 +25,7 @@ use ezber_core::event::{
 };
 use ezber_core::event_ledger::EventNotInForce;
 use ezber_core::guessable::{GUESSABLE_ANSWER_SHARE_MIN, GUESSABLE_DECK_CARDS_MIN};
-use ezber_core::history::{Grade, HISTORY_LAPSE_GAP_MIN_MS};
+use ezber_core::history::{Grade, HISTORY_LAPSE_GAP_MIN_MS, HistoryRowRole};
 use ezber_core::indicator::{
     INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_CARDS_MIN, INDICATOR_REFERENCE_COLLECTION_MIN,
     INDICATOR_URGENT_MINUTES_MIN, Indicator, IndicatorEfficiency, IndicatorLevel, IndicatorMinimum,
@@ -179,6 +180,20 @@ enum Command {
     Next {
         #[command(flatten)]
         data: DataDir,
+    },
+    /// List the cards of the import in force a search finds (every word of the query in a card's question, answer, fields, tags or deck name, case aside), one per line: card, deck, state, question; or, with --card, one card in full. Writes nothing.
+    Browse {
+        #[command(flatten)]
+        data: DataDir,
+        /// The words to search for; every card without.
+        #[arg(long, conflicts_with = "card")]
+        query: Option<String>,
+        /// How many cards to list at most.
+        #[arg(long, default_value_t = 50, conflicts_with = "card", value_parser = clap::value_parser!(u64).range(1..))]
+        limit: u64,
+        /// Show this card in full, as `anki:<id>` or the bare Anki id.
+        #[arg(long)]
+        card: Option<String>,
     },
     /// Show the model's view of one card now.
     Predict {
@@ -3097,6 +3112,174 @@ fn card_arg(text: &str) -> Result<i64, Failure> {
         })
 }
 
+fn reviews_text(reviews: u64) -> String {
+    match reviews {
+        1 => "1 review".to_string(),
+        n => format!("{n} reviews"),
+    }
+}
+
+/// A card's browsing state as `browse` shows it, against the moment `now_ms`.
+fn browse_state_text(status: &CardBrowseStatus, now_ms: i64) -> String {
+    let state = match status.state {
+        CardBrowseState::Unsupported => "unsupported".to_string(),
+        CardBrowseState::Suspended => "suspended".to_string(),
+        CardBrowseState::Anki => "in Anki (deck not handed over)".to_string(),
+        CardBrowseState::New => "new".to_string(),
+        CardBrowseState::Learning => "learning".to_string(),
+        CardBrowseState::Relearning => "relearning".to_string(),
+        CardBrowseState::Scheduled {
+            due_at_ms: Some(due_at_ms),
+        } if due_at_ms <= now_ms => "due".to_string(),
+        CardBrowseState::Scheduled {
+            due_at_ms: Some(due_at_ms),
+        } => format!("due {}", time_text(due_at_ms)),
+        CardBrowseState::Scheduled { due_at_ms: None } => {
+            "not due within the model's horizon".to_string()
+        }
+        CardBrowseState::Unscheduled => "unscheduled".to_string(),
+    };
+    format!("{state}, {}", reviews_text(status.reviews))
+}
+
+fn browse_run(data: &DataDir, query: &str, limit: u64) -> Result<(), Failure> {
+    let mut session = session_open(data, StoreOpenMode::ReadOnly)?;
+    let now_ms = session.store().now().time_ms;
+    let found = session.browse_search(query, usize::try_from(limit).unwrap_or(usize::MAX))?;
+    let mut out = String::new();
+    for row in &found.rows {
+        out_line!(
+            out,
+            "{}\t{}\t{}\t{}",
+            card_id_anki(row.card_id),
+            row.deck,
+            browse_state_text(&row.status, now_ms),
+            row.question
+        );
+    }
+    let cards = |count: usize| match count {
+        1 => "1 card".to_string(),
+        n => format!("{n} cards"),
+    };
+    out_line!(
+        out,
+        "{}",
+        match (found.total, found.rows.len()) {
+            (0, _) if query.trim().is_empty() => "no cards".to_string(),
+            (0, _) => "no cards match".to_string(),
+            (total, shown) if shown < total => format!("showing {shown} of {}", cards(total)),
+            (total, _) => cards(total),
+        }
+    );
+    stdout_write(&out)
+}
+
+fn grade_text(grade: Grade) -> &'static str {
+    match grade {
+        Grade::Again => "Again",
+        Grade::Hard => "Hard",
+        Grade::Good => "Good",
+        Grade::Easy => "Easy",
+    }
+}
+
+fn browse_card_run(data: &DataDir, card: &str) -> Result<(), Failure> {
+    let card_id = card_arg(card)?;
+    let mut session = session_open(data, StoreOpenMode::ReadOnly)?;
+    let now_ms = session.store().now().time_ms;
+    let detail = session.browse_card(card_id)?;
+    let mut out = String::new();
+    out_line!(out, "card: {}", card_id_anki(detail.card_id));
+    out_line!(out, "deck: {}", detail.deck);
+    out_line!(
+        out,
+        "note type: {}",
+        detail
+            .notetype
+            .as_deref()
+            .unwrap_or("(not in the collection)")
+    );
+    out_line!(out, "tags: {}", detail.tags.join(" "));
+    out_line!(out, "state: {}", browse_state_text(&detail.status, now_ms));
+    for (ord, field) in detail.fields.iter().enumerate() {
+        match &field.name {
+            Some(name) => out_line!(out, "field {name}: {}", field.text),
+            None => out_line!(out, "field {}: {}", ord + 1, field.text),
+        }
+    }
+    match &detail.rendered {
+        Ok(rendered) => {
+            for (side, sounds) in [
+                ("question", &rendered.question_sounds),
+                ("answer", &rendered.answer_sounds),
+            ] {
+                if !sounds.is_empty() {
+                    out_line!(out, "{side} sounds: {}", sounds.join(", "));
+                }
+            }
+        }
+        Err(reason) => out_line!(out, "cannot be shown: {reason}"),
+    }
+    if let Some(problem) = &detail.problem {
+        out_line!(out, "history cannot be used: {problem}");
+    }
+    if let Some(prediction) = &detail.prediction {
+        out_line!(
+            out,
+            "recall now: {:.4}; below the threshold {}",
+            prediction.recall_now,
+            prediction
+                .due_at_ms
+                .map_or("never within the model's horizon".to_string(), time_text)
+        );
+    }
+    out_line!(out, "history: {}", detail.history.len());
+    for review in &detail.history {
+        let grade = review.grade.map_or("no grade", grade_text);
+        let what = match review.source {
+            CardBrowseSource::Anki { kind, role } => {
+                let role = match role {
+                    HistoryRowRole::Review => "review",
+                    HistoryRowRole::Cram => "cram (not used)",
+                    HistoryRowRole::Reset => "reset",
+                    HistoryRowRole::Ungraded => "rescheduled (not used)",
+                };
+                format!("anki {role} (type {kind}): {grade}")
+            }
+            CardBrowseSource::Ezber {
+                stuck,
+                guessed,
+                corrected,
+            } => {
+                let mut marks = Vec::new();
+                if stuck {
+                    marks.push("stuck");
+                }
+                if guessed {
+                    marks.push("guess");
+                }
+                if corrected {
+                    marks.push("corrected");
+                }
+                if marks.is_empty() {
+                    format!("ezber: {grade}")
+                } else {
+                    format!("ezber: {grade} ({})", marks.join(", "))
+                }
+            }
+        };
+        out_line!(out, "  {}  {what}", time_text(review.time_ms));
+    }
+    if detail.anki_rows_dropped > 0 {
+        out_line!(
+            out,
+            "Anki rows after the handover that are not reviews, not used: {}",
+            detail.anki_rows_dropped
+        );
+    }
+    stdout_write(&out)
+}
+
 fn predict_run(data: &DataDir, card: &str) -> Result<(), Failure> {
     let card_id = card_arg(card)?;
     let mut session = session_open(data, StoreOpenMode::ReadOnly)?;
@@ -3330,6 +3513,15 @@ fn run(command: &Command) -> Result<(), Failure> {
         }
         Command::EfficiencyBuild { data } => efficiency_build_run(data),
         Command::Next { data } => next_run(data),
+        Command::Browse {
+            data,
+            query,
+            limit,
+            card,
+        } => match card {
+            Some(card) => browse_card_run(data, card),
+            None => browse_run(data, query.as_deref().unwrap_or(""), *limit),
+        },
         Command::Predict { data, card } => predict_run(data, card),
         Command::ReviewOnce {
             data,
