@@ -176,6 +176,8 @@ pub struct HistoryInstance {
     reviews: Vec<HistoryReview>,
     /// Its first day, for a run the rule built from a card's log; None for a made-up one.
     first_day: Option<HistoryFirstDay>,
+    /// Where the rule closed it, for a run of a card's log that is closed: the reset, logged (a "Forget" row) or not (the Learning row that began the next run).
+    closed_at: Option<HistoryKey>,
 }
 
 impl HistoryInstance {
@@ -184,6 +186,7 @@ impl HistoryInstance {
         HistoryInstance {
             reviews: vec![first],
             first_day: None,
+            closed_at: None,
         }
     }
 
@@ -194,6 +197,11 @@ impl HistoryInstance {
     /// Its first day as a window of the card's merge order; None for a made-up run (`new`, `extended`).
     pub fn first_day(&self) -> Option<HistoryFirstDay> {
         self.first_day
+    }
+
+    /// Where the rule closed the run in the card's merge order (`closed_at`); None while it is open, and for a made-up run.
+    pub fn closed_at(&self) -> Option<HistoryKey> {
+        self.closed_at
     }
 
     /// Whether the run opened with a first exposure: its first review is not a pass (Again, which a stuck press and a guess are too). The card was being shown, not failing to recall, so a first exposure is never a lapse.
@@ -241,6 +249,7 @@ impl HistoryInstance {
         Ok(HistoryInstance {
             reviews,
             first_day: None,
+            closed_at: None,
         })
     }
 }
@@ -434,7 +443,7 @@ impl HistoryCard {
                         HistoryRowRole::Cram => continue,
                         HistoryRowRole::Reset => {
                             if open {
-                                first_day_cut(&mut instances);
+                                run_close(&mut instances, HistoryKey::anki(row.time_ms));
                             }
                             open = false;
                             learning_continues = false;
@@ -450,7 +459,7 @@ impl HistoryCard {
                     let key = HistoryKey::anki(row.time_ms);
                     if is_learning && !learning_continues {
                         if open {
-                            first_day_cut(&mut instances);
+                            run_close(&mut instances, key);
                         }
                         instances.push(HistoryInstance::opened(key));
                         open = true;
@@ -596,6 +605,7 @@ impl HistoryInstance {
                 first,
                 end: HistoryFirstDayEnd::Going,
             }),
+            closed_at: None,
         }
     }
 }
@@ -615,9 +625,11 @@ fn first_day_step(
     }
 }
 
-/// Marks the open run's first day cut, if it was going on, as the run is closed.
-fn first_day_cut(instances: &mut [HistoryInstance]) {
-    if let Some(first_day) = &mut instance_last(instances).first_day
+/// Closes the open run at the entry at `key`, its first day cut if it was going on.
+fn run_close(instances: &mut [HistoryInstance], key: HistoryKey) {
+    let run = instance_last(instances);
+    run.closed_at = Some(key);
+    if let Some(first_day) = &mut run.first_day
         && first_day.end == HistoryFirstDayEnd::Going
     {
         first_day.end = HistoryFirstDayEnd::Cut;

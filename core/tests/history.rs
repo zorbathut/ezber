@@ -1570,6 +1570,14 @@ fn first_day_windows_agree_with_replaying_every_prefix() {
             let going = instance.first_day().unwrap().end == HistoryFirstDayEnd::Going;
             let last_open = index + 1 == full.instances().len() && full.current().is_some();
             assert_eq!(going, last_open && full.learning().is_some(), "case {case}");
+            // Every run but the open one was closed, after it began.
+            match instance.closed_at() {
+                None => assert!(last_open, "case {case}: run {index} not closed"),
+                Some(closed) => {
+                    assert!(!last_open, "case {case}");
+                    assert!(closed >= instance.first_day().unwrap().first, "case {case}");
+                }
+            }
         }
     }
 }

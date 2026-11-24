@@ -302,3 +302,36 @@ fn a_card_whose_history_cannot_be_built_counts_nothing() {
     card.inputs.reviews[1].place = card.inputs.reviews[0].place;
     assert_eq!(card.cost(), DeckCostCard::default());
 }
+
+#[test]
+fn a_showing_between_a_reset_and_the_next_run_counts_toward_that_run_and_one_past_a_first_day_toward_none()
+ {
+    // Learned in Anki, reset, shown in Ezber and taken down, then learned again in Ezber: the abandonment is the new run's first showing.
+    let mut card = Card::default()
+        .anki(HOUR_MS, ANKI_KIND_LEARNING, 3, 1, 10 * SECOND_MS)
+        .anki(2 * HOUR_MS, ANKI_KIND_MANUAL, 0, 0, 0);
+    card.inputs.anki_rows[1].factor = 0;
+    let card = card
+        .abandoned(3 * HOUR_MS, 30 * SECOND_MS)
+        .review(4 * HOUR_MS, Grade::Good, Some(5 * SECOND_MS))
+        .review(4 * HOUR_MS + MINUTE_MS, Grade::Good, Some(5 * SECOND_MS))
+        .review(4 * HOUR_MS + 13 * HOUR_MS, Grade::Good, Some(5 * SECOND_MS));
+    assert_eq!(
+        card.cost().runs,
+        vec![
+            DeckCostRun {
+                so_far_ms: 10 * SECOND_MS,
+                going: None
+            },
+            DeckCostRun {
+                so_far_ms: 45 * SECOND_MS,
+                going: None
+            },
+        ]
+    );
+    // Without the reset, the abandonment comes after the first day ended, in the same run: it counts toward none.
+    let card = Card::default()
+        .anki(HOUR_MS, ANKI_KIND_LEARNING, 3, 1, 10 * SECOND_MS)
+        .abandoned(3 * HOUR_MS, 30 * SECOND_MS);
+    assert_eq!(card.cost(), ended(10 * SECOND_MS));
+}
