@@ -2330,7 +2330,7 @@
         },
         "IndicatorDeck": {
           "additionalProperties": false,
-          "description": "A deck's cards not yet seen, and how long they last at the last `rate_days` days' intake (absent when none were introduced then).",
+          "description": "A deck's cards not yet seen, how long they last at the last `rate_days` days' intake (absent when none were introduced then), and what its new card costs on its first day.",
           "properties": {
             "cards_left": {
               "format": "uint64",
@@ -2344,6 +2344,19 @@
             "deck_id": {
               "format": "int64",
               "type": "integer"
+            },
+            "first_day_cards": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "first_day_minutes": {
+              "description": "What a new card of the deck costs on its first day, in minutes (`deck_cost::DeckCost`), the cards that rests on (none: the collection's figure), and whether they are few enough that it is a rough estimate.",
+              "format": "double",
+              "type": "number"
+            },
+            "first_day_rough": {
+              "type": "boolean"
             },
             "introduced_recent": {
               "format": "uint64",
@@ -2364,7 +2377,10 @@
             "name",
             "cards_left",
             "introduced_recent",
-            "rate_days"
+            "rate_days",
+            "first_day_minutes",
+            "first_day_cards",
+            "first_day_rough"
           ],
           "type": "object"
         },
@@ -3651,7 +3667,7 @@
         },
         "IndicatorDeck": {
           "additionalProperties": false,
-          "description": "A deck's cards not yet seen, and how long they last at the last `rate_days` days' intake (absent when none were introduced then).",
+          "description": "A deck's cards not yet seen, how long they last at the last `rate_days` days' intake (absent when none were introduced then), and what its new card costs on its first day.",
           "properties": {
             "cards_left": {
               "format": "uint64",
@@ -3665,6 +3681,19 @@
             "deck_id": {
               "format": "int64",
               "type": "integer"
+            },
+            "first_day_cards": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "first_day_minutes": {
+              "description": "What a new card of the deck costs on its first day, in minutes (`deck_cost::DeckCost`), the cards that rests on (none: the collection's figure), and whether they are few enough that it is a rough estimate.",
+              "format": "double",
+              "type": "number"
+            },
+            "first_day_rough": {
+              "type": "boolean"
             },
             "introduced_recent": {
               "format": "uint64",
@@ -3685,7 +3714,10 @@
             "name",
             "cards_left",
             "introduced_recent",
-            "rate_days"
+            "rate_days",
+            "first_day_minutes",
+            "first_day_cards",
+            "first_day_rough"
           ],
           "type": "object"
         },
@@ -5538,7 +5570,7 @@
         },
         "IndicatorDeck": {
           "additionalProperties": false,
-          "description": "A deck's cards not yet seen, and how long they last at the last `rate_days` days' intake (absent when none were introduced then).",
+          "description": "A deck's cards not yet seen, how long they last at the last `rate_days` days' intake (absent when none were introduced then), and what its new card costs on its first day.",
           "properties": {
             "cards_left": {
               "format": "uint64",
@@ -5552,6 +5584,19 @@
             "deck_id": {
               "format": "int64",
               "type": "integer"
+            },
+            "first_day_cards": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "first_day_minutes": {
+              "description": "What a new card of the deck costs on its first day, in minutes (`deck_cost::DeckCost`), the cards that rests on (none: the collection's figure), and whether they are few enough that it is a rough estimate.",
+              "format": "double",
+              "type": "number"
+            },
+            "first_day_rough": {
+              "type": "boolean"
             },
             "introduced_recent": {
               "format": "uint64",
@@ -5572,7 +5617,10 @@
             "name",
             "cards_left",
             "introduced_recent",
-            "rate_days"
+            "rate_days",
+            "first_day_minutes",
+            "first_day_cards",
+            "first_day_rough"
           ],
           "type": "object"
         },

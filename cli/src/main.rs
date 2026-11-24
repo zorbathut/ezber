@@ -12,6 +12,7 @@ use ezber_core::anki_package::PackageLimits;
 use ezber_core::anki_snapshot::SnapshotStored;
 use ezber_core::answer_time::{ANSWER_TIME_OBSERVATIONS_MIN, AnswerSecondsSource};
 use ezber_core::card_browse::{CardBrowseSource, CardBrowseState, CardBrowseStatus};
+use ezber_core::deck_cost::DeckCost;
 use ezber_core::deck_handover::{CardLeftTo, ConflictKind};
 use ezber_core::deck_import::{DeckImportOptions, DeckImportPlan, deck_imports_stale};
 use ezber_core::efficiency::{
@@ -2196,6 +2197,42 @@ fn intake_text(intake: &SchedulerIntakeState) -> String {
     )
 }
 
+/// What a new card of a deck costs on its first day, and what that rests on: the cards whose first day ended, at their mean, and those still in it, at their mean so far (the shrunk figure counts each of these with the rest its phase still costs).
+fn first_day_text(cost: &DeckCost) -> String {
+    if cost.runs == 0 {
+        return format!(
+            "first day {SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES} min per new card, the collection's figure, until some of its cards are studied"
+        );
+    }
+    let mean = |ms: i64, runs: u64| ms as f64 / runs as f64 / 60_000.0;
+    let going = cost.runs - cost.runs_ended;
+    let mut parts = Vec::new();
+    if cost.runs_ended > 0 {
+        parts.push(format!(
+            "{} finished at {:.2} min on average",
+            cost.runs_ended,
+            mean(cost.ended_ms, cost.runs_ended)
+        ));
+    }
+    if going > 0 {
+        parts.push(format!(
+            "{going} under way at {:.2} min so far",
+            mean(cost.going_ms, going)
+        ));
+    }
+    format!(
+        "first day about {:.2} min per new card ({}{}: {})",
+        cost.minutes(),
+        if cost.rough() {
+            "rough, from "
+        } else {
+            "from "
+        },
+        cards_text(cost.runs as usize),
+        parts.join(", ")
+    )
+}
+
 /// A count of cards, singular for one.
 fn cards_text(cards: usize) -> String {
     if cards == 1 {
@@ -2921,7 +2958,7 @@ fn indicator_text(out: &mut String, indicator: &Indicator) {
     for deck in &indicator.decks {
         out_line!(
             out,
-            "  deck {}: {} left, {}",
+            "  deck {}: {} left, {}; {}",
             deck.name,
             cards_text(deck.cards_left),
             match deck.days_left {
@@ -2930,7 +2967,20 @@ fn indicator_text(out: &mut String, indicator: &Indicator) {
                     deck.introduced_recent
                 ),
                 None => format!("none introduced in the last {INDICATOR_DECK_RATE_DAYS} days"),
-            }
+            },
+            first_day_text(&deck.first_day)
+        );
+    }
+    for deck in indicator
+        .decks_all
+        .iter()
+        .filter(|deck| deck.cards_left == 0)
+    {
+        out_line!(
+            out,
+            "  deck {}: none left unseen; {}",
+            deck.name,
+            first_day_text(&deck.first_day)
         );
     }
     let answer = &indicator.answer;
@@ -3038,8 +3088,10 @@ fn next_text(outlook: &SessionOutlook, asked: &str, indicator: &Indicator) -> St
     out_line!(out, "study: {}", intake_text(&survey.intake));
     out_line!(
         out,
-        "new cards that fit: {} (a new card's first day is reckoned at {SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES} minutes)",
-        survey.intake.new_fit
+        "new cards that fit: {}, their first days {:.2} minutes at their decks' figures, in {:.2} minutes left of the target",
+        survey.intake.new_fit,
+        survey.intake.new_fit_minutes,
+        survey.intake.room_ms as f64 / 60_000.0
     );
     out_line!(
         out,
@@ -3575,6 +3627,30 @@ mod tests {
     use super::*;
     use ezber_core::ErrorUser;
     use ezber_core::settings::SETTINGS_NAMES;
+
+    #[test]
+    fn a_deck_s_first_day_reads_apart_with_no_cards_few_and_enough() {
+        let cost = |runs: u64, runs_ended: u64| DeckCost {
+            cost_ms: 150_000,
+            runs,
+            runs_ended,
+            ended_ms: runs_ended as i64 * 180_000,
+            going_ms: (runs - runs_ended) as i64 * 120_000,
+        };
+        let none = first_day_text(&DeckCost::PRIOR);
+        let rough = first_day_text(&cost(6, 4));
+        let settled = first_day_text(&cost(30, 30));
+        let going = first_day_text(&cost(2, 0));
+        for text in [&none, &rough, &settled, &going] {
+            assert!(!text.is_empty());
+        }
+        let all = [&none, &rough, &settled, &going];
+        for (index, text) in all.iter().enumerate() {
+            assert!(all[index + 1..].iter().all(|other| other != text));
+        }
+        // The raw means are shown, for a reader checking the figure.
+        assert!(rough.contains("3.00") && rough.contains("2.00"));
+    }
 
     #[test]
     fn user_errors_are_reported_and_others_are_bugs() {

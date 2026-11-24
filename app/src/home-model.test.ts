@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type {
   EfficiencyBuild,
+  IndicatorDeck,
   IndicatorEfficiency,
   IndicatorLevel,
   IndicatorReason,
@@ -19,6 +20,7 @@ import {
   ankiReplaceHeading,
   ankiReplaceOffered,
   cardsText,
+  deckFirstDayText,
   durationText,
   figureBeside,
   HOME_BUILD_POLL_MS,
@@ -486,7 +488,19 @@ describe("what Home says of the indicator", () => {
       newCards: indicatorFixture({
         new_fit_cards: 4,
         new_fit_minutes: 2.6,
-        decks: [{ deck_id: 1, name: "Faces", cards_left: 40, introduced_recent: 14, rate_days: 7, days_left: 20 }],
+        decks: [
+          {
+            deck_id: 1,
+            name: "Faces",
+            cards_left: 40,
+            introduced_recent: 14,
+            rate_days: 7,
+            days_left: 20,
+            first_day_minutes: 0.63,
+            first_day_cards: 451,
+            first_day_rough: false,
+          },
+        ],
       }),
       defaultSeconds: indicatorFixture({
         answer: { recalled: 6, not_recalled: 6, source: "default", observations_recalled: 3, observations_not_recalled: 1, observations_min: 200 },
@@ -508,6 +522,29 @@ describe("what Home says of the indicator", () => {
     expect(lineCount(states.newCards)).toBe(lineCount(states.good) + 2);
     // Nothing held: no share of it to give.
     expect(lineCount(indicatorFixture({ cost_day_share: undefined }))).toBe(lineCount(states.good) - 1);
+  });
+
+  it("gives each deck's first-day figure on its line, differently with none to go on, few cards and enough", () => {
+    const deck = (minutes: number, cards: number, rough: boolean): IndicatorDeck => ({
+      deck_id: 1,
+      name: "Summaries",
+      cards_left: 30,
+      introduced_recent: 6,
+      rate_days: 7,
+      days_left: 35,
+      first_day_minutes: minutes,
+      first_day_cards: cards,
+      first_day_rough: rough,
+    });
+    const none = deckFirstDayText(deck(0.65, 0, true));
+    const rough = deckFirstDayText(deck(2.2, 6, true));
+    const settled = deckFirstDayText(deck(2.2, 40, false));
+    expect(new Set([none, rough, settled]).size).toBe(3);
+    expect(rough).toContain("2.2");
+    expect(rough).toContain("6");
+    // On the deck's own line.
+    const lines = indicatorLines(indicatorFixture({ decks: [deck(2.2, 6, true)] }), now);
+    expect(lines.some((line) => line.startsWith("Summaries") && line.includes(rough))).toBe(true);
   });
 
   it("says how many cards due, returning or new and how many not yet due are on offer, and when the next one not yet on offer comes only as that", () => {

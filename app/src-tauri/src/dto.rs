@@ -977,7 +977,7 @@ pub struct GuessableCommon {
     pub deck_answered_min: u64,
 }
 
-/// A deck's cards not yet seen, and how long they last at the last `rate_days` days' intake (absent when none were introduced then).
+/// A deck's cards not yet seen, how long they last at the last `rate_days` days' intake (absent when none were introduced then), and what its new card costs on its first day.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[ts(optional_fields)]
@@ -989,6 +989,10 @@ pub struct IndicatorDeck {
     pub rate_days: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub days_left: Option<f64>,
+    /// What a new card of the deck costs on its first day, in minutes (`deck_cost::DeckCost`), the cards that rests on (none: the collection's figure), and whether they are few enough that it is a rough estimate.
+    pub first_day_minutes: f64,
+    pub first_day_cards: u64,
+    pub first_day_rough: bool,
 }
 
 /// Where the expected answer seconds come from: the owner's medians, or a default with too few answers.

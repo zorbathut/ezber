@@ -3,6 +3,7 @@ import type {
   EfficiencyBuild,
   Indicator,
   IndicatorBand,
+  IndicatorDeck,
   IndicatorEfficiency,
   IndicatorLevel,
   IndicatorMinimum,
@@ -271,6 +272,16 @@ export function figureBeside(value: number, decimals: number, limits: readonly n
 function minutesText(minutes: number, limits: readonly number[] = []): string {
   const shown = figureBeside(minutes, 1, limits);
   return `${shown} ${Number(shown) === 1 ? "minute" : "minutes"}`;
+}
+
+/** What a deck's new card costs on its first day, as the intake charges it: the collection's figure while none of the deck's cards has been studied, marked as a rough estimate while it rests on few. */
+export function deckFirstDayText(deck: IndicatorDeck): string {
+  if (deck.first_day_cards === 0) {
+    return `${deck.first_day_minutes} minutes per new card on its first day until some are studied (the collection's figure)`;
+  }
+  const minutes = deck.first_day_minutes < 1 ? deck.first_day_minutes.toFixed(2) : deck.first_day_minutes.toFixed(1);
+  const rough = deck.first_day_rough ? ` (a rough estimate, from ${cardsText(deck.first_day_cards)})` : "";
+  return `about ${minutes} minutes per new card on its first day${rough}`;
 }
 
 /** What is on offer now, the cards due, returning or new apart from those not yet due (which come after them), and when the next card not yet on offer comes: the one wording of it, so that the time is never read as that of the cards already on offer. */
@@ -596,8 +607,8 @@ export function indicatorLines(indicator: Indicator, nowMs: number): string[] {
   for (const deck of indicator.decks) {
     lines.push(
       deck.days_left === undefined
-        ? `${deck.name}: ${cardsText(deck.cards_left)} not yet seen; none introduced in the last ${deck.rate_days} days.`
-        : `${deck.name}: ${cardsText(deck.cards_left)} not yet seen, about ${deck.days_left.toFixed(0)} days at the last ${deck.rate_days} days' rate.`,
+        ? `${deck.name}: ${cardsText(deck.cards_left)} not yet seen; none introduced in the last ${deck.rate_days} days; ${deckFirstDayText(deck)}.`
+        : `${deck.name}: ${cardsText(deck.cards_left)} not yet seen, about ${deck.days_left.toFixed(0)} days at the last ${deck.rate_days} days' rate; ${deckFirstDayText(deck)}.`,
     );
   }
   if (indicator.answer.source === "default") {

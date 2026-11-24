@@ -409,9 +409,13 @@ observations_min: number, };
 export type IndicatorBand = { cutoff: number, cards: number, minutes: number, };
 
 /**
- * A deck's cards not yet seen, and how long they last at the last `rate_days` days' intake (absent when none were introduced then).
+ * A deck's cards not yet seen, how long they last at the last `rate_days` days' intake (absent when none were introduced then), and what its new card costs on its first day.
  */
-export type IndicatorDeck = { deck_id: number, name: string, cards_left: number, introduced_recent: number, rate_days: number, days_left?: number, };
+export type IndicatorDeck = { deck_id: number, name: string, cards_left: number, introduced_recent: number, rate_days: number, days_left?: number, 
+/**
+ * What a new card of the deck costs on its first day, in minutes (`deck_cost::DeckCost`), the cards that rests on (none: the collection's figure), and whether they are few enough that it is a rough estimate.
+ */
+first_day_minutes: number, first_day_cards: number, first_day_rough: boolean, };
 
 /**
  * The model's estimate of the efficiency of work not due (`ezber_core::indicator::IndicatorEfficiency`).

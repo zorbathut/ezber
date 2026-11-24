@@ -240,7 +240,11 @@ describe("the IPC boundary", () => {
         returning_soon: { cards: 2, first_at_ms: 5 },
       }),
       indicatorFixture({ cost_day_share: undefined, next_on_offer_ms: undefined }),
-      indicatorFixture({ decks: [{ deck_id: 1, name: "D", cards_left: 3, introduced_recent: 0, rate_days: 7 }] }),
+      indicatorFixture({
+        decks: [
+          { deck_id: 1, name: "D", cards_left: 3, introduced_recent: 0, rate_days: 7, first_day_minutes: 2.5, first_day_cards: 6, first_day_rough: true },
+        ],
+      }),
     ];
     for (const value of accepted) {
       await expect(run(value), JSON.stringify(value)).resolves.toEqual(value);
@@ -258,6 +262,14 @@ describe("the IPC boundary", () => {
       { ...indicator, answer: { ...indicator.answer, source: "guessed" } },
       { ...indicator, unfinished: { returns_cards: 2, returns_minutes: 0.1, first_day_cards: 0 } },
       { ...indicator, finishing: { cards: 2, minutes: 0.6 } },
+      // A deck without its first-day figure, or with it not a number.
+      { ...indicator, decks: [{ deck_id: 1, name: "D", cards_left: 3, introduced_recent: 0, rate_days: 7, first_day_cards: 6, first_day_rough: true }] },
+      {
+        ...indicator,
+        decks: [
+          { deck_id: 1, name: "D", cards_left: 3, introduced_recent: 0, rate_days: 7, first_day_minutes: "2.5", first_day_cards: 6, first_day_rough: true },
+        ],
+      },
       { ...indicator, reference: { kind: "unknown", cards: 3, cards_min: 30, over: { kind: "collection" } } },
       { ...indicator, reference: { kind: "unknown", cards: 3, cards_min: 30, over: { kind: "collection" }, why: { kind: "median-zero" } } },
       { ...indicator, reference: { kind: "known", u_ref: 1, cards: 3, urgent_cutoff: 1.5, over: { kind: "grid" } } },
