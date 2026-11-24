@@ -31,8 +31,6 @@ pub struct CardInputs {
     pub corrections: Vec<HistoryCorrection>,
     /// The latest time (core clock) the card was reported shown in Ezber, reviewed or abandoned.
     pub last_shown_ms: Option<i64>,
-    /// Each Anki row's answer time, its revlog `time` column as Anki logged it, by the row's id (`HistoryAnkiRow::time_ms`).
-    pub anki_taken_ms: BTreeMap<i64, i64>,
     /// Every Ezber showing of the card in fold order: each review, those the history leaves out included, and each abandonment of the card reported shown.
     pub showings: Vec<CardStudy>,
 }
@@ -272,15 +270,19 @@ pub fn cards_inputs(
         if dropped.contains(&row.id) {
             continue;
         }
-        let card = inputs.cards.entry(row.cid).or_default();
-        card.anki_taken_ms.insert(row.id, row.time);
-        card.anki_rows.push(HistoryAnkiRow {
-            time_ms: row.id,
-            kind: row.kind,
-            ease: row.ease,
-            factor: row.factor,
-            ivl: row.ivl,
-        });
+        inputs
+            .cards
+            .entry(row.cid)
+            .or_default()
+            .anki_rows
+            .push(HistoryAnkiRow {
+                time_ms: row.id,
+                kind: row.kind,
+                ease: row.ease,
+                factor: row.factor,
+                ivl: row.ivl,
+                taken_ms: row.time,
+            });
     }
     let review_cards = reviews_card(ledger);
     // Reviews and abandonments merged in fold order, then corrections in fold order: a correction refers to its review by id and applies to it wherever each sorts (another device's clock may put a correction before its review).

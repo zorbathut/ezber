@@ -31,8 +31,8 @@ impl Card {
             ease,
             factor: 2500,
             ivl,
+            taken_ms,
         });
-        self.inputs.anki_taken_ms.insert(time_ms, taken_ms);
         self
     }
 

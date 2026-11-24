@@ -19,6 +19,7 @@ fn row(time_ms: i64, kind: i64, ease: i64, factor: i64) -> HistoryAnkiRow {
         ease,
         factor,
         ivl: if kind == ANKI_KIND_LEARNING { -600 } else { 1 },
+        taken_ms: 0,
     }
 }
 
@@ -1405,6 +1406,7 @@ fn an_anki_learning_row_that_graduated_the_card_ends_its_first_day() {
         ease,
         factor: 0,
         ivl,
+        taken_ms: 0,
     };
     // Easy on the first showing graduates the card in Anki: a positive interval in days.
     assert_eq!(learning(&[graduated(0, 4, 4)], &[]), None);

@@ -2,7 +2,7 @@
 //!
 //! **A first day** is a learning run's, as the history rule has it (`history::HistoryInstance::first_day`): from the run's first review through the review after which the card is no longer in its first day (`history::HistoryCard::learning`), that review included. In Ezber that is the follow-up after the hold, or a recall hours after the review before; under Anki, graduation. So an Ezber first day holds the next day's follow-up, and an Anki one ends without Anki's one-day review: the same asymmetry the intake's rests carry (`scheduler::SCHEDULER_FIRST_DAY_REST_HELD_MINUTES` is the follow-up). Each run is one sample; a run closed by a reset while in its first day is left out, its first day never having ended.
 //!
-//! **What counts**, each showing capped at `study::STUDY_SHOWING_MAX_MS`: every graded Anki row in the window (cram rows too: the card was shown), at its revlog `time`; every Ezber showing in it (`card_history::CardInputs::showings`), at its study time: the reviews the history takes in, at their place in its merge order, and the others (abandonments reported shown, reviews the history leaves out), placed among the card's Ezber reviews by fold place, at the time of the review before them (the history's running maximum), or their own end before any. Such a showing before the card's first run began counts toward that run: the card was being shown for the first time. A run with a showing a script drove in its first day, or an Anki row with no time or a negative one, is left out rather than counted at less than it cost.
+//! **What counts**, each showing capped at `study::STUDY_SHOWING_MAX_MS`: every graded Anki row in the window (cram rows too: the card was shown), at its revlog `time`; every Ezber showing in it (`card_history::CardInputs::showings`), at its study time: the reviews the history takes in, at their place in its merge order, and the others (abandonments reported shown, reviews the history leaves out), placed among the card's Ezber reviews by fold place, at the time of the review before them (the history's running maximum), or their own end before any. Such a showing before the card's first run began counts toward that run: the card was being shown for the first time. A run with a showing a script drove in its first day, or an Anki row with a negative time, is left out rather than counted at less than it cost.
 //!
 //! **A deck's figure** (`DeckCost`), in whole milliseconds so that it does not depend on the order cards are taken in. With `P` the prior (`scheduler::SCHEDULER_NEW_CARD_FIRST_DAY_MS`) and `k` `DECK_COST_SHRINK_CARDS`, a sum `S` over `n` samples is shrunk to the collection as `(S + k·P) / (n + k)`, rounded; with no samples that is `P`. First the runs whose first day has ended give `E0`. A run still in its first day contributes its minutes so far plus the rest its phase still costs scaled by `E0 / P` (`scheduler::SCHEDULER_FIRST_DAY_REST_UNRECALLED_MINUTES` and the two after it), and never less than `E0`: so a card just started does not count as a cheap one, while a hard card under way raises the figure at once, rather than only once its first day ends the next day. `E0` comes from the ended runs alone, so the figure is not circular. The deck's figure is the shrunk sum of both kinds.
 
@@ -158,11 +158,7 @@ pub fn deck_cost_card(card_id: i64, inputs: &CardInputs) -> DeckCostCard {
         if Grade::from_rating(row.ease).is_none() {
             continue;
         }
-        let ms = inputs
-            .anki_taken_ms
-            .get(&row.time_ms)
-            .copied()
-            .filter(|ms| *ms >= 0);
+        let ms = (row.taken_ms >= 0).then_some(row.taken_ms);
         placed.push(Placed {
             key: HistoryKey::anki(row.time_ms),
             ms,

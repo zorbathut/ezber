@@ -810,6 +810,7 @@ fn anki_and_ezber_halves_of_one_history_give_one_state() {
                 ease: 3,
                 factor: 0,
                 ivl: 0,
+                taken_ms: 0,
             },
             HistoryAnkiRow {
                 time_ms: 2 * DAY_MS,
@@ -817,6 +818,7 @@ fn anki_and_ezber_halves_of_one_history_give_one_state() {
                 ease: 1,
                 factor: 2500,
                 ivl: 2,
+                taken_ms: 0,
             },
         ],
         &[],
@@ -830,6 +832,7 @@ fn anki_and_ezber_halves_of_one_history_give_one_state() {
             ease: 3,
             factor: 0,
             ivl: 0,
+            taken_ms: 0,
         }],
         &[HistoryEzberReview {
             review_id: "a".to_string(),

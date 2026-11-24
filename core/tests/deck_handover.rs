@@ -566,6 +566,7 @@ fn merged_anki_and_ezber_histories_match_the_rule_applied_by_hand() {
             ease: 3,
             factor: 2500,
             ivl: 3,
+            taken_ms: 4_321,
         },
         HistoryAnkiRow {
             time_ms: REVIEW_LEARNED_SECOND_MS,
@@ -573,6 +574,7 @@ fn merged_anki_and_ezber_histories_match_the_rule_applied_by_hand() {
             ease: 3,
             factor: 2500,
             ivl: 3,
+            taken_ms: 4_321,
         },
     ];
     let ezber: Vec<HistoryEzberReview> = answered

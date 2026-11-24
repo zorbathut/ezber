@@ -64,6 +64,8 @@ pub struct HistoryAnkiRow {
     pub factor: i64,
     /// The revlog `ivl` column: the interval Anki set, in days if positive and in seconds if negative (a learning step). On a Learning row a positive one means Anki graduated the card.
     pub ivl: i64,
+    /// The revlog `time` column: how long the answer took, in milliseconds, as Anki logged it. The rule does not read it; a deck's first-day cost does (`deck_cost`).
+    pub taken_ms: i64,
 }
 
 /// How the user answered an Ezber review.
