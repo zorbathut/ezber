@@ -45,6 +45,14 @@ pub const SCHEDULER_LEARNING_HOLD_MS: i64 = 12 * 3_600_000;
 /// **[measured]** in simulation (stage 0 of the indicator plan, under the first-day rules here): the study minutes a new card takes on its first day. A new card is admitted automatically only while the day's target leaves at least this much.
 pub const SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES: f64 = 0.65;
 
+/// `SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES` in whole milliseconds (`scheduler_minutes_ms`): also the prior a deck's own first-day cost is shrunk toward (`deck_cost`). The history's pooled mean of first-day minutes over its decks, 0.645 (deck study of 2026-11-24), agrees.
+pub const SCHEDULER_NEW_CARD_FIRST_DAY_MS: i64 = 39_000;
+
+/// Minutes in whole milliseconds, as the intake reckons them.
+pub fn scheduler_minutes_ms(minutes: f64) -> i64 {
+    (minutes * 60_000.0).round() as i64
+}
+
 /// **[guess]**, splitting the measured `SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES` over the steps of a first day: the study minutes still to come for a card not yet recalled (re-shows, its confirmation and its follow-up), for one awaiting its confirmation (the confirmation and the follow-up), and for one held or awaiting its follow-up.
 pub const SCHEDULER_FIRST_DAY_REST_UNRECALLED_MINUTES: f64 = 0.50;
 pub const SCHEDULER_FIRST_DAY_REST_CONFIRMING_MINUTES: f64 = 0.15;
