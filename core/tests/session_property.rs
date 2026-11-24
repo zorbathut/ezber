@@ -775,3 +775,117 @@ fn live_state_with_the_efficiency_table_built_always_equals_a_fresh_build_from_t
         total.fits_card_up
     );
 }
+
+/// Two decks of very different speed, the dear deck's cards answered in most of a minute and the Turkish ones in seconds: through random sittings, with corrections and abandonments, the live state equals a rebuild after every step, the dear deck's figure stays above the Turkish one, and each figure moves as its cards' first days end.
+#[test]
+fn two_decks_of_different_speed_keep_figures_apart_that_move_as_first_days_end() {
+    use ezber_core::deck_cost::DeckCost;
+    use support::{
+        DECK_COST_DEAR, DECK_COST_DEAR_LEARNED_FIRST, DECK_COST_DEAR_NEW_FIRST, deck_cost_fixture,
+    };
+    let (mut moved_dear, mut moved_turkish) = (0, 0);
+    for seed in 1..=6 {
+        let mut rng = Rng(seed * 0x9e37_79b9);
+        let scene = SessionScene::with_fixture(&deck_cost_fixture());
+        let mut session = scene.session();
+        session.deck_handover(DECK_COST_DEAR).unwrap();
+        session
+            .settings_set(&SettingsChange {
+                daily_target_minutes: Some(5.0),
+                ..Default::default()
+            })
+            .unwrap();
+        let dear_card = |card_id: &str| {
+            let id = ezber_core::event::card_id_anki_parse(card_id).unwrap();
+            (DECK_COST_DEAR_NEW_FIRST..DECK_COST_DEAR_LEARNED_FIRST + 100).contains(&id)
+        };
+        let figures = |session: &mut Session| -> (DeckCost, DeckCost) {
+            let indicator = session
+                .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+                .unwrap()
+                .indicator
+                .unwrap();
+            let of = |deck_id| {
+                indicator
+                    .decks_all
+                    .iter()
+                    .find(|deck| deck.deck_id == deck_id)
+                    .unwrap()
+                    .first_day
+            };
+            (of(DECK_COST_DEAR), of(FIXTURE_DECK_TURKISH))
+        };
+        let mut last = figures(&mut session);
+        for step in 0..150 {
+            let label = format!("seed {seed} step {step}");
+            let next = if rng.below(4) == 0 {
+                session.review_new()
+            } else {
+                session.review_next()
+            };
+            match next.unwrap() {
+                SessionNext::Presented(card) => {
+                    session.review_shown(1).unwrap();
+                    let think_ms = if dear_card(&card.card_id) {
+                        40_000 + rng.below(20_000) as i64
+                    } else {
+                        1_000 + rng.below(4_000) as i64
+                    };
+                    scene.clock.advance(think_ms);
+                    if rng.below(10) == 0 {
+                        session.review_abandon(None, Vec::new()).unwrap();
+                    } else {
+                        session
+                            .review_reveal(EventRevealButton::Show, 2, Vec::new())
+                            .unwrap();
+                        let written = session
+                            .review_grade(grade(&mut rng), false, 3, 4, Vec::new())
+                            .unwrap();
+                        if rng.below(12) == 0 {
+                            session
+                                .review_correct(
+                                    &written.event.event_id,
+                                    Some(grade(&mut rng)),
+                                    None,
+                                )
+                                .unwrap();
+                        }
+                    }
+                }
+                SessionNext::Nothing(_) => {}
+            }
+            scene.clock.advance(match rng.below(6) {
+                0 => 13 * 3_600_000,
+                1 => 3_600_000,
+                _ => 60_000 * (1 + rng.below(10) as i64),
+            });
+            assert_eq!(
+                session.live_verify().unwrap(),
+                Vec::<String>::new(),
+                "{label}"
+            );
+            let now = figures(&mut session);
+            // Each deck's figure moves when one of its first days ends, and only with its own cards.
+            if now.0.runs_ended > last.0.runs_ended && now.0.cost_ms != last.0.cost_ms {
+                moved_dear += 1;
+            }
+            if now.1.runs_ended > last.1.runs_ended && now.1.cost_ms != last.1.cost_ms {
+                moved_turkish += 1;
+            }
+            assert!(
+                now.0.cost_ms > now.1.cost_ms,
+                "{label}: the dear deck {:?} against the Turkish {:?}",
+                now.0,
+                now.1
+            );
+            last = now;
+        }
+        let events = session.store().events().unwrap();
+        support::records_rebuilt_check(&scene.scene.data, &events, None, &mut Default::default());
+    }
+    eprintln!("figures moved as first days ended: dear {moved_dear}, Turkish {moved_turkish}");
+    assert!(
+        moved_dear > 0 && moved_turkish > 0,
+        "both decks' figures moved"
+    );
+}

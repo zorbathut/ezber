@@ -186,3 +186,22 @@ fn the_record_lists_the_decks_whose_cards_in_their_first_day_scaled_the_rests() 
     assert_eq!(outlook.intake_cost.decks_count, Some(2));
     assert_eq!(session.live_verify().unwrap(), Vec::<String>::new());
 }
+
+#[test]
+fn cards_of_no_deck_in_the_collection_and_suspended_cards_count_toward_nothing() {
+    // The review deck with the revlog of 60 cards deleted from the collection, each learned and reviewed: none is in a deck, so none counts; nor does the Turkish deck's suspended card, which is not eligible.
+    let scene = SessionScene::with_fixture(&support::AnkiFixture::trainable());
+    let mut session = scene.session();
+    let indicator = session
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+        .unwrap()
+        .indicator
+        .unwrap();
+    let decks: Vec<(i64, u64)> = indicator
+        .decks_all
+        .iter()
+        .map(|deck| (deck.deck_id, deck.first_day.runs))
+        .collect();
+    // The Turkish deck's one learned card alone.
+    assert_eq!(decks, vec![(FIXTURE_DECK_TURKISH, 1)]);
+}
