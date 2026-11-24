@@ -64,10 +64,7 @@ impl StudyShowing {
         if review.scripted == Some(true) {
             return None;
         }
-        let end_ms = review
-            .answered_received_ms
-            .or(review.continued_received_ms)
-            .unwrap_or(entry.time_ms);
+        let end_ms = StudyShowing::review_end_ms(entry);
         Some(StudyShowing::of_span(
             review.shown_ms,
             review.shown_received_ms,
@@ -75,6 +72,15 @@ impl StudyShowing {
             &review.focus_lapses,
             &review.scheduler,
         ))
+    }
+
+    /// When a review's showing ended, by the core's clock: the grade, the continue after a stuck press, or, for a stuck press with neither, when it was written.
+    pub fn review_end_ms(entry: &LedgerEntry<EventReview>) -> i64 {
+        let review = &entry.payload;
+        review
+            .answered_received_ms
+            .or(review.continued_received_ms)
+            .unwrap_or(entry.time_ms)
     }
 
     /// None for a card taken down before it was reported shown, and for a showing a script drove.

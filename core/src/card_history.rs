@@ -21,8 +21,9 @@ use crate::history::{
     HistoryInForce, HistoryInstance, HistoryResponse, ezber_in_force,
 };
 use crate::store::Store;
+use crate::study::StudyShowing;
 
-/// Everything one card's history is built from.
+/// Everything one card's history is built from, and the study time of its showings.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CardInputs {
     pub anki_rows: Vec<HistoryAnkiRow>,
@@ -30,6 +31,20 @@ pub struct CardInputs {
     pub corrections: Vec<HistoryCorrection>,
     /// The latest time (core clock) the card was reported shown in Ezber, reviewed or abandoned.
     pub last_shown_ms: Option<i64>,
+    /// Each Anki row's answer time, its revlog `time` column as Anki logged it, by the row's id (`HistoryAnkiRow::time_ms`).
+    pub anki_taken_ms: BTreeMap<i64, i64>,
+    /// Every Ezber showing of the card in fold order: each review, those the history leaves out included, and each abandonment of the card reported shown.
+    pub showings: Vec<CardStudy>,
+}
+
+/// One Ezber showing of a card and its study time (`study::StudyShowing`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CardStudy {
+    pub place: i64,
+    /// When it ended, by the core's clock.
+    pub end_ms: i64,
+    /// None for a showing a script drove, which is nobody's study.
+    pub active_ms: Option<i64>,
 }
 
 /// An event left out of the histories, and why.
@@ -118,6 +133,11 @@ impl CardInputs {
     /// Adds a review, which must come after every review already added in the fold. Returns why it is left out of the history, if it is.
     pub(crate) fn review_add(&mut self, entry: &LedgerEntry<EventReview>) -> Result<(), String> {
         self.shown_at(entry.payload.shown_received_ms);
+        self.showings.push(CardStudy {
+            place: entry.place,
+            end_ms: StudyShowing::review_end_ms(entry),
+            active_ms: StudyShowing::of_review(entry).map(|showing| showing.active_ms),
+        });
         let (received_ms, response) = review_interpret(&entry.payload)?;
         let time_ms = self
             .reviews
@@ -168,10 +188,16 @@ impl CardInputs {
         Ok(())
     }
 
-    pub(crate) fn abandoned_add(&mut self, shown_received_ms: Option<i64>) {
-        if let Some(shown_ms) = shown_received_ms {
-            self.shown_at(shown_ms);
-        }
+    pub(crate) fn abandoned_add(&mut self, entry: &LedgerEntry<EventReviewAbandoned>) {
+        let Some(shown_ms) = entry.payload.shown_received_ms else {
+            return;
+        };
+        self.shown_at(shown_ms);
+        self.showings.push(CardStudy {
+            place: entry.place,
+            end_ms: entry.payload.abandoned_received_ms,
+            active_ms: StudyShowing::of_abandoned(entry).map(|showing| showing.active_ms),
+        });
     }
 }
 
@@ -246,18 +272,15 @@ pub fn cards_inputs(
         if dropped.contains(&row.id) {
             continue;
         }
-        inputs
-            .cards
-            .entry(row.cid)
-            .or_default()
-            .anki_rows
-            .push(HistoryAnkiRow {
-                time_ms: row.id,
-                kind: row.kind,
-                ease: row.ease,
-                factor: row.factor,
-                ivl: row.ivl,
-            });
+        let card = inputs.cards.entry(row.cid).or_default();
+        card.anki_taken_ms.insert(row.id, row.time);
+        card.anki_rows.push(HistoryAnkiRow {
+            time_ms: row.id,
+            kind: row.kind,
+            ease: row.ease,
+            factor: row.factor,
+            ivl: row.ivl,
+        });
     }
     let review_cards = reviews_card(ledger);
     // Reviews and abandonments merged in fold order, then corrections in fold order: a correction refers to its review by id and applies to it wherever each sorts (another device's clock may put a correction before its review).
@@ -323,7 +346,7 @@ pub fn cards_inputs(
                         .cards
                         .entry(card_id)
                         .or_default()
-                        .abandoned_add(entry.payload.shown_received_ms);
+                        .abandoned_add(entry);
                     (Some(card_id), &entry.event_id, Ok(()))
                 }
                 Err(reason) => (None, &entry.event_id, Err(reason)),

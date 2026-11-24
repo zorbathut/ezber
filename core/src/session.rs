@@ -3340,7 +3340,7 @@ impl Session {
                         answer: WrittenAnswer::None,
                     },
                     |inputs| {
-                        inputs.abandoned_add(entry.payload.shown_received_ms);
+                        inputs.abandoned_add(&entry);
                         Ok(())
                     },
                 )
