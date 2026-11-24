@@ -558,20 +558,21 @@ fn merged_anki_and_ezber_histories_match_the_rule_applied_by_hand() {
         .review_correct(&answered[0].0, Some(Grade::Easy), None)
         .unwrap()
         .event;
+    // As the fixture's rows have them (`support::revlog_row`): a three-day interval, so the Learning row graduates the card.
     let anki = [
         HistoryAnkiRow {
             time_ms: REVIEW_LEARNED_FIRST_MS,
             kind: 0,
             ease: 3,
             factor: 2500,
-            ivl: 0,
+            ivl: 3,
         },
         HistoryAnkiRow {
             time_ms: REVIEW_LEARNED_SECOND_MS,
             kind: 1,
             ease: 3,
             factor: 2500,
-            ivl: 0,
+            ivl: 3,
         },
     ];
     let ezber: Vec<HistoryEzberReview> = answered

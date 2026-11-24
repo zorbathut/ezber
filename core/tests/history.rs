@@ -1418,3 +1418,156 @@ fn an_anki_learning_row_that_graduated_the_card_ends_its_first_day() {
     // An interval of nothing is no graduation either.
     assert!(learning(&[graduated(0, 3, 0)], &[]).is_some());
 }
+
+// The first day as a window of the merge order (`HistoryInstance::first_day`).
+
+fn first_day(card: &HistoryCard, instance: usize) -> ezber_core::history::HistoryFirstDay {
+    card.instances()[instance].first_day().unwrap()
+}
+
+#[test]
+fn an_ezber_first_day_runs_through_its_follow_up() {
+    use ezber_core::history::{HistoryFirstDayEnd, HistoryKey};
+    let reviews = [
+        ezber("a", MINUTE_MS, Grade::Again),
+        ezber("b", 2 * MINUTE_MS, Grade::Good),
+        ezber("c", 12 * MINUTE_MS, Grade::Good),
+        ezber("d", 13 * HOUR_MS, Grade::Good),
+        ezber("e", 3 * DAY_MS, Grade::Good),
+    ];
+    let card = HistoryCard::from_reviews(&[], &reviews, &[]).unwrap();
+    let window = first_day(&card, 0);
+    assert_eq!(window.first, HistoryKey::ezber(MINUTE_MS, MINUTE_MS));
+    assert_eq!(
+        window.end,
+        HistoryFirstDayEnd::Ended {
+            last: HistoryKey::ezber(13 * HOUR_MS, 13 * HOUR_MS)
+        }
+    );
+    assert!(window.holds(HistoryKey::ezber(13 * HOUR_MS, 13 * HOUR_MS)));
+    assert!(!window.holds(HistoryKey::ezber(3 * DAY_MS, 3 * DAY_MS)));
+    // Until the follow-up, it is still going on.
+    let card = HistoryCard::from_reviews(&[], &reviews[..3], &[]).unwrap();
+    assert_eq!(first_day(&card, 0).end, HistoryFirstDayEnd::Going);
+}
+
+#[test]
+fn an_anki_first_day_ends_at_graduation_and_a_reset_cuts_one_going_on() {
+    use ezber_core::history::{HistoryFirstDayEnd, HistoryKey};
+    let mut graduate = learn(2 * MINUTE_MS);
+    graduate.ivl = 1;
+    let card = anki_only(&[learn(MINUTE_MS), graduate, rev(DAY_MS)]);
+    assert_eq!(
+        first_day(&card, 0).end,
+        HistoryFirstDayEnd::Ended {
+            last: HistoryKey::anki(2 * MINUTE_MS)
+        }
+    );
+    let card = anki_only(&[learn(MINUTE_MS), reset(2 * MINUTE_MS)]);
+    assert_eq!(first_day(&card, 0).end, HistoryFirstDayEnd::Cut);
+    assert!(!first_day(&card, 0).holds(HistoryKey::anki(MINUTE_MS)));
+    // A made-up run has none.
+    let made_up = ezber_core::history::HistoryInstance::new(HistoryReview {
+        time_ms: 0,
+        grade: Grade::Good,
+    });
+    assert_eq!(made_up.first_day(), None);
+}
+
+/// Over random histories of both sources, the windows say exactly what replaying the rule on every prefix says (the study's method): an entry the history takes in is of its run's first day when it opens the run or the run was in its first day before it; a run closed while it was in its first day is cut.
+#[test]
+fn first_day_windows_agree_with_replaying_every_prefix() {
+    use ezber_core::history::{HistoryFirstDayEnd, HistoryKey};
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = move |n: u64| {
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        state.wrapping_mul(0x2545_f491_4f6c_dd1d) % n
+    };
+    for case in 0..400 {
+        let mut rows = Vec::new();
+        let mut reviews = Vec::new();
+        let mut time_ms = 0;
+        for step in 0..(3 + next(14) as i64) {
+            time_ms += match next(4) {
+                0 => MINUTE_MS,
+                1 => 10 * MINUTE_MS,
+                2 => 5 * HOUR_MS,
+                _ => 13 * HOUR_MS,
+            };
+            let grade = [Grade::Again, Grade::Hard, Grade::Good, Grade::Easy][next(4) as usize];
+            match next(9) {
+                0..=3 => reviews.push(ezber(&format!("r{case}-{step}"), time_ms, grade)),
+                4 | 5 => {
+                    let mut row = learn(time_ms);
+                    row.ease = i64::from(grade.rating());
+                    if next(4) == 0 {
+                        row.ivl = 1;
+                    }
+                    rows.push(row);
+                }
+                6 => rows.push(rev_rated(time_ms, i64::from(grade.rating()))),
+                7 => rows.push(if next(2) == 0 {
+                    reset(time_ms)
+                } else {
+                    cram(time_ms)
+                }),
+                _ => rows.push(relearn(time_ms)),
+            }
+        }
+        let full = HistoryCard::from_reviews(&rows, &reviews, &[]).unwrap();
+        let mut keys: Vec<(
+            HistoryKey,
+            Option<HistoryAnkiRow>,
+            Option<HistoryEzberReview>,
+        )> = rows
+            .iter()
+            .map(|row| (HistoryKey::anki(row.time_ms), Some(*row), None))
+            .chain(reviews.iter().map(|review| {
+                (
+                    HistoryKey::ezber(review.time_ms, review.place),
+                    None,
+                    Some(review.clone()),
+                )
+            }))
+            .collect();
+        keys.sort_by_key(|(key, _, _)| *key);
+        let mut prefix_rows = Vec::new();
+        let mut prefix_reviews = Vec::new();
+        let mut before = HistoryCard::from_reviews(&[], &[], &[]).unwrap();
+        for (key, row, review) in keys {
+            prefix_rows.extend(row);
+            prefix_reviews.extend(review);
+            let after = HistoryCard::from_reviews(&prefix_rows, &prefix_reviews, &[]).unwrap();
+            let total = |card: &HistoryCard| {
+                card.instances()
+                    .iter()
+                    .map(|i| i.reviews().len())
+                    .sum::<usize>()
+            };
+            if total(&after) > total(&before) {
+                let index = after.instances().len() - 1;
+                let opened = after.instances().len() > before.instances().len();
+                let expected = opened || before.learning().is_some();
+                let window = full.instances()[index].first_day().unwrap();
+                if window.end == HistoryFirstDayEnd::Cut {
+                    assert!(expected, "case {case}: an entry past a cut first day");
+                } else {
+                    assert_eq!(
+                        window.holds(key),
+                        expected,
+                        "case {case} at {key:?}: {window:?}"
+                    );
+                }
+            }
+            before = after;
+        }
+        // Only the open run can still be in its first day, and exactly when the history says it is.
+        for (index, instance) in full.instances().iter().enumerate() {
+            let going = instance.first_day().unwrap().end == HistoryFirstDayEnd::Going;
+            let last_open = index + 1 == full.instances().len() && full.current().is_some();
+            assert_eq!(going, last_open && full.learning().is_some(), "case {case}");
+        }
+    }
+}

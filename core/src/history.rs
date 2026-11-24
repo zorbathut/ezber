@@ -105,10 +105,75 @@ pub struct HistoryReview {
     pub grade: Grade,
 }
 
+/// Where an entry of a card's history falls in the rule's merge order: by answer time; at one millisecond Anki rows first, then Ezber reviews by place in the fold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct HistoryKey {
+    pub time_ms: i64,
+    pub source: HistorySource,
+    /// An Ezber review's place in the fold; 0 for an Anki row.
+    pub place: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum HistorySource {
+    Anki,
+    Ezber,
+}
+
+impl HistoryKey {
+    pub fn anki(time_ms: i64) -> HistoryKey {
+        HistoryKey {
+            time_ms,
+            source: HistorySource::Anki,
+            place: 0,
+        }
+    }
+
+    pub fn ezber(time_ms: i64, place: i64) -> HistoryKey {
+        HistoryKey {
+            time_ms,
+            source: HistorySource::Ezber,
+            place,
+        }
+    }
+}
+
+/// A run's first day (`HistoryCard::learning`) as a window of the merge order: from its first review through the review after which it was over, that review included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HistoryFirstDay {
+    pub first: HistoryKey,
+    pub end: HistoryFirstDayEnd,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryFirstDayEnd {
+    /// Still going on: the card's open run, in its first day.
+    Going,
+    /// Over at the review at `last`.
+    Ended { last: HistoryKey },
+    /// The run was closed (a reset, logged or not) while its first day was going on.
+    Cut,
+}
+
+impl HistoryFirstDay {
+    /// Whether an entry at `key` falls in the window.
+    pub fn holds(&self, key: HistoryKey) -> bool {
+        // on purpose: both ends are part of the first day, the review that ends it included.
+        key >= self.first
+            && match self.end {
+                HistoryFirstDayEnd::Going => true,
+                HistoryFirstDayEnd::Ended { last } => key <= last,
+                HistoryFirstDayEnd::Cut => false,
+            }
+    }
+}
+
 /// One learning run of a card: its reviews in time order, never empty.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryInstance {
     reviews: Vec<HistoryReview>,
+    /// Its first day, for a run the rule built from a card's log; None for a made-up one.
+    first_day: Option<HistoryFirstDay>,
 }
 
 impl HistoryInstance {
@@ -116,11 +181,17 @@ impl HistoryInstance {
     pub fn new(first: HistoryReview) -> HistoryInstance {
         HistoryInstance {
             reviews: vec![first],
+            first_day: None,
         }
     }
 
     pub fn reviews(&self) -> &[HistoryReview] {
         &self.reviews
+    }
+
+    /// Its first day as a window of the card's merge order; None for a made-up run (`new`, `extended`).
+    pub fn first_day(&self) -> Option<HistoryFirstDay> {
+        self.first_day
     }
 
     /// Whether the run opened with a first exposure: its first review is not a pass (Again, which a stuck press and a guess are too). The card was being shown, not failing to recall, so a first exposure is never a lapse.
@@ -165,7 +236,10 @@ impl HistoryInstance {
         }
         let mut reviews = self.reviews.clone();
         reviews.push(review);
-        Ok(HistoryInstance { reviews })
+        Ok(HistoryInstance {
+            reviews,
+            first_day: None,
+        })
     }
 }
 
@@ -357,6 +431,9 @@ impl HistoryCard {
                     match history_row_role(&row) {
                         HistoryRowRole::Cram => continue,
                         HistoryRowRole::Reset => {
+                            if open {
+                                first_day_cut(&mut instances);
+                            }
                             open = false;
                             learning_continues = false;
                             lapsed = false;
@@ -368,10 +445,12 @@ impl HistoryCard {
                     }
                     let grade = Grade::from_rating(row.ease);
                     let is_learning = grade.is_some() && row.kind == ANKI_KIND_LEARNING;
+                    let key = HistoryKey::anki(row.time_ms);
                     if is_learning && !learning_continues {
-                        instances.push(HistoryInstance {
-                            reviews: Vec::new(),
-                        });
+                        if open {
+                            first_day_cut(&mut instances);
+                        }
+                        instances.push(HistoryInstance::opened(key));
                         open = true;
                         learning = Some(HistoryLearning::Unrecalled);
                     }
@@ -379,11 +458,13 @@ impl HistoryCard {
                         && open
                     {
                         let graduated = row.kind != ANKI_KIND_LEARNING || row.ivl > 0;
+                        let before = learning;
                         learning = if graduated {
                             None
                         } else {
                             learning_step(learning, &instances, grade, row.time_ms)
                         };
+                        first_day_step(&mut instances, before, learning, key);
                         instance_last(&mut instances).reviews.push(HistoryReview {
                             time_ms: row.time_ms,
                             grade,
@@ -415,13 +496,18 @@ impl HistoryCard {
                         }
                     } else {
                         lapsed = false;
-                        instances.push(HistoryInstance {
-                            reviews: Vec::new(),
-                        });
+                        instances.push(HistoryInstance::opened(HistoryKey::ezber(time_ms, place)));
                         open = true;
                         learning = Some(HistoryLearning::Unrecalled);
                     }
+                    let before = learning;
                     learning = learning_step(learning, &instances, grade, time_ms);
+                    first_day_step(
+                        &mut instances,
+                        before,
+                        learning,
+                        HistoryKey::ezber(time_ms, place),
+                    );
                     instance_last(&mut instances)
                         .reviews
                         .push(HistoryReview { time_ms, grade });
@@ -499,6 +585,43 @@ fn learning_step(
     learning.and_then(|state| state.after(recalled, time_ms))
 }
 
+impl HistoryInstance {
+    /// A run the rule opens at the entry at `first`, its reviews to come, in its first day.
+    fn opened(first: HistoryKey) -> HistoryInstance {
+        HistoryInstance {
+            reviews: Vec::new(),
+            first_day: Some(HistoryFirstDay {
+                first,
+                end: HistoryFirstDayEnd::Going,
+            }),
+        }
+    }
+}
+
+/// Ends the open run's first day at the review at `key` when that review took it out of its first day (`before` to `after`).
+fn first_day_step(
+    instances: &mut [HistoryInstance],
+    before: Option<HistoryLearning>,
+    after: Option<HistoryLearning>,
+    key: HistoryKey,
+) {
+    if before.is_some()
+        && after.is_none()
+        && let Some(first_day) = &mut instance_last(instances).first_day
+    {
+        first_day.end = HistoryFirstDayEnd::Ended { last: key };
+    }
+}
+
+/// Marks the open run's first day cut, if it was going on, as the run is closed.
+fn first_day_cut(instances: &mut [HistoryInstance]) {
+    if let Some(first_day) = &mut instance_last(instances).first_day
+        && first_day.end == HistoryFirstDayEnd::Going
+    {
+        first_day.end = HistoryFirstDayEnd::Cut;
+    }
+}
+
 fn instance_last(instances: &mut [HistoryInstance]) -> &mut HistoryInstance {
     instances.last_mut().expect("an instance is open")
 }
@@ -513,10 +636,10 @@ enum Entry {
     },
 }
 
-fn entry_key(entry: &Entry) -> (i64, u8, i64) {
+fn entry_key(entry: &Entry) -> HistoryKey {
     match *entry {
-        Entry::Anki(row) => (row.time_ms, 0, 0),
-        Entry::Ezber { time_ms, place, .. } => (time_ms, 1, place),
+        Entry::Anki(row) => HistoryKey::anki(row.time_ms),
+        Entry::Ezber { time_ms, place, .. } => HistoryKey::ezber(time_ms, place),
     }
 }
 
