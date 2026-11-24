@@ -25,8 +25,8 @@ use crate::efficiency::{EfficiencyNotReady, EfficiencyReference, EfficiencyRefer
 use crate::history::Grade;
 use crate::model::{MODEL_DAY_MS, Model, ModelCrossing, ModelError, ModelState};
 use crate::scheduler::{
-    SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES, SchedulerIntakeState, SchedulerKind, SchedulerOffer,
-    SchedulerReason, SchedulerSurvey, SchedulerTier, SchedulerWait,
+    SchedulerIntakeState, SchedulerKind, SchedulerOffer, SchedulerReason, SchedulerSurvey,
+    SchedulerTier, SchedulerWait,
 };
 
 /// **[measured]** in simulation (stage 0): the exponent of κ, fitted against simulated one-day skip costs to within 20%.
@@ -1041,7 +1041,11 @@ pub fn indicator_read(input: &IndicatorInput) -> Result<Indicator, IndicatorErro
         memory_saving_minutes,
         urgent_minutes,
         urgent_judged: urgent_cutoff.is_some(),
-        new_fit_minutes: new_fit_cards as f64 * SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES,
+        new_fit_minutes: if intake.admitted {
+            intake.new_fit_minutes
+        } else {
+            0.0
+        },
         early: match &efficiency {
             IndicatorEfficiency::Ready(efficient) => Some(efficient.early(&input.settings)),
             IndicatorEfficiency::NotReady(_) | IndicatorEfficiency::Unreferenced { .. } => None,

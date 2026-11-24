@@ -85,11 +85,12 @@ use crate::model_source::{
 };
 use crate::scheduler::{
     SCHEDULER_AHEAD_RECALL_MAX, SCHEDULER_CONFIRM_ARM_PROBABILITY, SCHEDULER_LAPSE_RETURN_MS,
-    SCHEDULER_LAPSE_RETURN_SHOWINGS, SCHEDULER_LEARNING_HOLD_MS, SCHEDULER_PACED_NAME,
-    SchedulerAnomaly, SchedulerAnomalyKind, SchedulerAsk, SchedulerCard, SchedulerChoice,
-    SchedulerConfirmArm, SchedulerDecision, SchedulerEfficiency, SchedulerIntake, SchedulerMemory,
-    SchedulerNothing, SchedulerOffer, SchedulerPaced, SchedulerPhase, SchedulerPick,
-    SchedulerReason, SchedulerRecall, SchedulerSurvey, SchedulerTier, scheduler_confirm_draw,
+    SCHEDULER_LAPSE_RETURN_SHOWINGS, SCHEDULER_LEARNING_HOLD_MS, SCHEDULER_NEW_CARD_FIRST_DAY_MS,
+    SCHEDULER_PACED_NAME, SchedulerAnomaly, SchedulerAnomalyKind, SchedulerAsk, SchedulerCard,
+    SchedulerChoice, SchedulerConfirmArm, SchedulerDecision, SchedulerEfficiency, SchedulerIntake,
+    SchedulerIntakeCost, SchedulerMemory, SchedulerNothing, SchedulerOffer, SchedulerPaced,
+    SchedulerPhase, SchedulerPick, SchedulerReason, SchedulerRecall, SchedulerSurvey,
+    SchedulerTier, scheduler_confirm_draw,
 };
 use crate::settings::{EventUnusable, Settings, SettingsChange};
 use crate::store::{
@@ -829,6 +830,7 @@ impl Live {
                 memory,
                 last_shown_ms: card.inputs.last_shown_ms,
                 new_order: card.new_order,
+                first_day_ms: SCHEDULER_NEW_CARD_FIRST_DAY_MS,
             });
         }
         Ok(cards)
@@ -862,6 +864,7 @@ impl Live {
                     target_minutes: self.settings.daily_target_minutes,
                     study: &self.study,
                     counted: self.study_counted,
+                    cost: SchedulerIntakeCost::Fixed,
                 },
                 efficiency
                     .as_ref()

@@ -12,13 +12,14 @@ use ezber_core::scheduler::{
     SCHEDULER_FIRST_DAY_REST_CONFIRMING_MINUTES, SCHEDULER_FIRST_DAY_REST_HELD_MINUTES,
     SCHEDULER_FIRST_DAY_REST_UNRECALLED_MINUTES, SCHEDULER_LAPSE_RETURN_MS,
     SCHEDULER_LAPSE_RETURN_SHOWINGS, SCHEDULER_LEARNING_HOLD_MS,
-    SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES, SCHEDULER_RESHOW_GAP_MAX_MS, SchedulerAnomaly,
-    SchedulerAnomalyKind, SchedulerAsk, SchedulerCard, SchedulerChoice, SchedulerConfirmArm,
-    SchedulerDecision, SchedulerEfficiency, SchedulerError, SchedulerIntake, SchedulerIntakeState,
-    SchedulerKind, SchedulerLapseReturns, SchedulerLearners, SchedulerMemory, SchedulerNothing,
-    SchedulerOffer, SchedulerOffered, SchedulerPaced, SchedulerPhase, SchedulerPick,
-    SchedulerReason, SchedulerRecall, SchedulerSurvey, SchedulerTier, SchedulerWait,
-    SchedulerWaiting, scheduler_confirm_draw,
+    SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES, SCHEDULER_NEW_CARD_FIRST_DAY_MS,
+    SCHEDULER_RESHOW_GAP_MAX_MS, SchedulerAnomaly, SchedulerAnomalyKind, SchedulerAsk,
+    SchedulerCard, SchedulerChoice, SchedulerConfirmArm, SchedulerDecision, SchedulerEfficiency,
+    SchedulerError, SchedulerIntake, SchedulerIntakeCost, SchedulerIntakeState, SchedulerKind,
+    SchedulerLapseReturns, SchedulerLearners, SchedulerMemory, SchedulerNothing, SchedulerOffer,
+    SchedulerOffered, SchedulerPaced, SchedulerPhase, SchedulerPick, SchedulerReason,
+    SchedulerRecall, SchedulerSurvey, SchedulerTier, SchedulerWait, SchedulerWaiting,
+    scheduler_confirm_draw, scheduler_first_day_rest_ms,
 };
 use ezber_core::study::{STUDY_WINDOW_MS, StudyCounted, StudyLog, StudyShowing};
 
@@ -53,6 +54,7 @@ fn reviewed(card_id: &str, length_ms: u64, elapsed_ms: i64) -> SchedulerCard<u64
         }),
         last_shown_ms: Some(NOW_MS - elapsed_ms),
         new_order: 0,
+        first_day_ms: SCHEDULER_NEW_CARD_FIRST_DAY_MS,
     }
 }
 
@@ -74,6 +76,7 @@ fn new_card(card_id: &str, new_order: i64) -> SchedulerCard<u64> {
         memory: None,
         last_shown_ms: None,
         new_order,
+        first_day_ms: SCHEDULER_NEW_CARD_FIRST_DAY_MS,
     }
 }
 
@@ -87,6 +90,7 @@ fn open() -> SchedulerIntake<'static> {
         target_minutes: TARGET_MINUTES,
         study: &STUDY,
         counted: StudyCounted::ExceptEarly,
+        cost: SchedulerIntakeCost::DeckFirstDay,
     }
 }
 
@@ -169,7 +173,9 @@ fn nothing_at(next_at_ms: Option<i64>) -> SchedulerNothing {
             target_minutes: TARGET_MINUTES,
             admitted: true,
             new_fit: 0,
+            new_fit_minutes: 0.0,
             admits_at_ms: None,
+            room_ms: 20 * 60_000,
             learning_cards: 0,
             learning_minutes: 0.0,
             learning_active_cards: 0,
@@ -1374,6 +1380,7 @@ fn extreme_times_do_not_overflow() {
         }),
         last_shown_ms: None,
         new_order: 0,
+        first_day_ms: SCHEDULER_NEW_CARD_FIRST_DAY_MS,
     };
     let mut ancient_lapse = ancient.clone();
     ancient_lapse.card_id = "ancient-lapse".to_string();
@@ -1474,6 +1481,7 @@ fn card_real(
         }),
         last_shown_ms: Some(instance.last_review_ms()),
         new_order: 0,
+        first_day_ms: SCHEDULER_NEW_CARD_FIRST_DAY_MS,
     }
 }
 
@@ -1510,6 +1518,7 @@ fn the_real_model_schedules_a_failed_new_card_after_the_gap() {
                 learning_minutes: 0.5,
                 learning_active_cards: 1,
                 learning_active_minutes: 0.5,
+                room_ms: 20 * 60_000 - 30_000,
                 ..nothing_at(None).intake
             },
             ..nothing_at(None)
@@ -1679,6 +1688,7 @@ fn report_snapshot_scheduler() {
             }),
             last_shown_ms: None,
             new_order: card.card_id,
+            first_day_ms: SCHEDULER_NEW_CARD_FIRST_DAY_MS,
         })
         .collect();
     let mut recalls: Vec<(f32, &str)> = cards
@@ -2153,6 +2163,7 @@ fn decide_counted(
         target_minutes,
         study,
         counted,
+        cost: SchedulerIntakeCost::DeckFirstDay,
     };
     let decision = paced()
         .decide(&CurveLinear, NOW_MS, cards, ask, intake, None)
@@ -2289,6 +2300,7 @@ fn the_rolling_window_frees_room_as_study_ages_and_a_target_too_small_never_admi
                 target_minutes: TARGET_MINUTES,
                 study: &study,
                 counted: StudyCounted::ExceptEarly,
+                cost: SchedulerIntakeCost::DeckFirstDay,
             },
             None,
         )
@@ -2850,5 +2862,200 @@ fn early_cards_do_not_depend_on_input_order() {
             decide_estimated(&reversed, ask),
             "{ask:?}"
         );
+    }
+}
+
+// A first day charged at its deck's own figure (`SchedulerIntakeCost::DeckFirstDay`).
+
+/// `card` of a deck whose new card costs `first_day_ms` on its first day.
+fn of_deck(mut card: SchedulerCard<u64>, first_day_ms: i64) -> SchedulerCard<u64> {
+    card.first_day_ms = first_day_ms;
+    card
+}
+
+/// The decision with study counted as in force, under `cost`.
+fn decide_costed(
+    cards: &[SchedulerCard<u64>],
+    ask: SchedulerAsk,
+    study: &StudyLog,
+    target_minutes: f64,
+    cost: SchedulerIntakeCost,
+) -> SchedulerDecision {
+    let intake = SchedulerIntake {
+        target_minutes,
+        study,
+        counted: StudyCounted::ExceptEarly,
+        cost,
+    };
+    let decision = paced()
+        .decide(&CurveLinear, NOW_MS, cards, ask, intake, None)
+        .unwrap();
+    answer_check_intake(cards, ask, &decision, intake);
+    decision
+}
+
+#[test]
+fn a_dear_deck_s_new_card_waits_while_a_cheap_deck_s_card_behind_it_is_offered() {
+    // Three minutes left of the target: a 3.5-minute deck's card first in order, a 0.5-minute deck's second.
+    let cards = [
+        of_deck(new_card("dear", 1), 210_000),
+        of_deck(new_card("cheap", 2), 30_000),
+    ];
+    let study = studied(&[(17.0, 3_600_000)]);
+    let decision = decide_costed(
+        &cards,
+        SchedulerAsk::Next,
+        &study,
+        TARGET_MINUTES,
+        SchedulerIntakeCost::DeckFirstDay,
+    );
+    assert_eq!(offered(&decision), vec![("cheap", SchedulerReason::New)]);
+    assert_eq!(picked(&decision), "cheap");
+    let dear = waiting(&decision, "dear");
+    assert_eq!(dear.wait, SchedulerWait::Intake);
+    // It fits once the hour-old study leaves the window.
+    assert_eq!(dear.until_ms, Some(NOW_MS - 3_600_000 + STUDY_WINDOW_MS));
+    let intake = decision.survey.intake;
+    assert!(intake.admitted);
+    assert_eq!(intake.room_ms, 180_000);
+    assert_eq!((intake.new_fit, intake.new_fit_minutes), (1, 0.5));
+    // The "New card" button still gives the first in order, whatever it costs.
+    let decision = decide_costed(
+        &cards,
+        SchedulerAsk::New,
+        &study,
+        TARGET_MINUTES,
+        SchedulerIntakeCost::DeckFirstDay,
+    );
+    assert_eq!(
+        (picked(&decision), pick(&decision).user_override),
+        ("dear", true)
+    );
+    // Under the fixed rule both cost 0.65 minutes, so both fit, in their order.
+    let decision = decide_costed(
+        &cards,
+        SchedulerAsk::Next,
+        &study,
+        TARGET_MINUTES,
+        SchedulerIntakeCost::Fixed,
+    );
+    assert_eq!(picked(&decision), "dear");
+    assert_eq!(decision.survey.intake.new_fit, 2);
+    // With only the dear deck's cards new, none is admitted, until the room holds the cheapest of them.
+    let decision = decide_costed(
+        &cards[..1],
+        SchedulerAsk::Next,
+        &study,
+        TARGET_MINUTES,
+        SchedulerIntakeCost::DeckFirstDay,
+    );
+    let held_back = nothing(&decision);
+    assert!(!held_back.intake.admitted);
+    assert_eq!(
+        held_back.intake.admits_at_ms,
+        Some(NOW_MS - 3_600_000 + STUDY_WINDOW_MS)
+    );
+    // A deck dearer than the whole target never fits.
+    let decision = decide_costed(
+        &[of_deck(new_card("huge", 1), 21 * 60_000)],
+        SchedulerAsk::Next,
+        &StudyLog::default(),
+        TARGET_MINUTES,
+        SchedulerIntakeCost::DeckFirstDay,
+    );
+    assert_eq!(nothing(&decision).intake.admits_at_ms, None);
+    assert_eq!(waiting(&decision, "huge").until_ms, None);
+}
+
+#[test]
+fn the_new_cards_that_fit_are_taken_in_order_each_while_its_first_day_fits_in_what_is_left() {
+    // 2 minutes of room: 1.5 fits, then 1.0 does not (0.5 left), then 0.5 does, then 0.25 does not.
+    let cards = [
+        of_deck(new_card("a", 1), 90_000),
+        of_deck(new_card("b", 2), 60_000),
+        of_deck(new_card("c", 3), 30_000),
+        of_deck(new_card("d", 4), 15_000),
+    ];
+    let intake = decide_costed(
+        &cards,
+        SchedulerAsk::Next,
+        &studied(&[(18.0, 60_000)]),
+        TARGET_MINUTES,
+        SchedulerIntakeCost::DeckFirstDay,
+    )
+    .survey
+    .intake;
+    assert_eq!((intake.new_fit, intake.new_fit_minutes), (2, 2.0));
+    assert_eq!(intake.room_ms, 120_000);
+}
+
+#[test]
+fn a_card_in_its_first_day_still_costs_its_phase_s_rest_scaled_by_its_deck_s_figure() {
+    // A deck at twice the prior: an unrecalled learner still costs a minute, a held card 0.2.
+    let dear = 2 * SCHEDULER_NEW_CARD_FIRST_DAY_MS;
+    assert_eq!(
+        scheduler_first_day_rest_ms(SchedulerPhase::Learning, dear),
+        Some(60_000)
+    );
+    assert_eq!(
+        scheduler_first_day_rest_ms(SchedulerPhase::Review, dear),
+        None
+    );
+    let cards = [
+        of_deck(learner("l", 1_000, 1), dear),
+        of_deck(held("h", 1_000, 1), dear),
+        of_deck(new_card("n", 1), SCHEDULER_NEW_CARD_FIRST_DAY_MS),
+    ];
+    let intake = |cost| {
+        decide_costed(&cards, SchedulerAsk::Next, &StudyLog::default(), 2.0, cost)
+            .survey
+            .intake
+    };
+    let scaled = intake(SchedulerIntakeCost::DeckFirstDay);
+    assert!((scaled.learning_minutes - 1.2).abs() < 1e-12);
+    assert!((scaled.learning_active_minutes - 1.0).abs() < 1e-12);
+    assert_eq!(scaled.room_ms, 120_000 - 72_000);
+    assert_eq!(scaled.new_fit, 1);
+    // The fixed rule leaves the rests as they are.
+    let fixed = intake(SchedulerIntakeCost::Fixed);
+    assert!((fixed.learning_minutes - 0.6).abs() < 1e-12);
+    assert_eq!(fixed.room_ms, 120_000 - 36_000);
+}
+
+/// The fixed rule ignores what the cards say a first day of their deck costs, and with every deck at the prior the two rules decide alike.
+#[test]
+fn the_fixed_rule_is_the_deck_rule_with_every_deck_at_the_prior() {
+    let base = [
+        new_card("n1", 1),
+        new_card("n2", 2),
+        new_card("n3", 3),
+        learner("l1", 1_000, 1),
+        confirming("c1", 1_000, 1, 600_000),
+        held("h1", 1_000, 1),
+        reviewed("r1", 1_000, 900),
+    ];
+    let dear: Vec<SchedulerCard<u64>> = base
+        .iter()
+        .cloned()
+        .map(|card| of_deck(card, 5 * SCHEDULER_NEW_CARD_FIRST_DAY_MS))
+        .collect();
+    for minutes in [0.0, 1.0, 2.4, 2.5, 19.0] {
+        let study = studied(&[(minutes, 3_600_000)]);
+        for ask in [SchedulerAsk::Next, SchedulerAsk::New] {
+            let fixed = decide_costed(&dear, ask, &study, 4.0, SchedulerIntakeCost::Fixed);
+            let mut at_prior =
+                decide_costed(&base, ask, &study, 4.0, SchedulerIntakeCost::DeckFirstDay);
+            // The same first days, counted as cards times the prior under the fixed rule.
+            assert!(
+                (at_prior.survey.intake.new_fit_minutes - fixed.survey.intake.new_fit_minutes)
+                    .abs()
+                    < 1e-12
+            );
+            at_prior.survey.intake.new_fit_minutes = fixed.survey.intake.new_fit_minutes;
+            if let SchedulerChoice::Nothing(nothing) = &mut at_prior.choice {
+                nothing.intake = at_prior.survey.intake;
+            }
+            assert_eq!(fixed, at_prior, "{minutes} minutes, {ask:?}");
+        }
     }
 }

@@ -14,10 +14,10 @@
 //!
 //! Stated plainly, as the design does: with the ten-minute confirmation this is Anki's learning steps with the gap enforced. Under Anki the owner's face cards got 6 to 8 showings on their first day and were passed 26% of the time the next day. The model's own preference, about four passes a minute apart, is not supported by his history either. Which confirmation delay is better is therefore tested rather than asserted: each card is assigned one of two delays, a minute or ten (`SchedulerConfirmArm`), by a draw from its id and the device's (`scheduler_confirm_draw`; the session takes a card's first recorded assignment instead when the log has one), recorded with every learning pick, unless a setting fixes one. The setting in force at each decision governs: a change between a card's recall and its confirmation changes that card's delay. Its records stay truthful (each states the delay that applied), but an analysis of the experiment must leave such cards out.
 //!
-//! **Intake.** For the scheduler's own choice, new cards are on offer, after everything due and before the cards not yet due, only while the study of the last rolling 24 hours that counts toward the day's target (`study`, under the rule `SchedulerIntake::counted`: in force, every showing but those of cards picked as not yet due) and what the cards in their first day still cost (`scheduler_first_day_rest_minutes`) leave room in the day's target for a new card's first day (`scheduler_intake_fit`); otherwise they wait, until the window frees enough if it ever can. A new card asked for is on offer regardless.
+//! **Intake.** For the scheduler's own choice, a new card is on offer, after everything due and before the cards not yet due, only while the room the day's target leaves holds its first day: the target, less the study of the last rolling 24 hours that counts toward it (`study`, under the rule `SchedulerIntake::counted`: in force, every showing but those of cards picked as not yet due), less what the cards in their first day still cost. What a first day costs is the intake's rule (`SchedulerIntakeCost`): in force, the card's own deck's figure (`SchedulerCard::first_day_ms`, `deck_cost`), and a card in its first day still costs its phase's rest (`scheduler_first_day_rest_minutes`) scaled by its deck's figure over `SCHEDULER_NEW_CARD_FIRST_DAY_MS`; so a cheap deck's new card can be on offer while a dear deck's waits, in the one new-card order. A card that does not fit waits until the window frees enough for it, if it ever can; a deck dearer than the whole target never fits. A new card asked for is on offer regardless. Everything is worked out in whole milliseconds, so that a boundary falls exactly where the minutes say.
 
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sha2::{Digest, Sha256};
 
@@ -183,6 +183,8 @@ pub struct SchedulerCard<S> {
     pub last_shown_ms: Option<i64>,
     /// New cards are offered lowest key first.
     pub new_order: i64,
+    /// What a new card of its deck costs on its first day (`deck_cost::DeckCost::cost_ms`), positive; read under `SchedulerIntakeCost::DeckFirstDay`.
+    pub first_day_ms: i64,
 }
 
 /// What a decision is asked for.
@@ -450,16 +452,35 @@ pub struct SchedulerIntake<'a> {
     pub study: &'a StudyLog,
     /// Which of `study`'s showings count against the target: `StudyCounted::ExceptEarly` for every decision but one worked out again under the rule its record states.
     pub counted: StudyCounted,
+    /// What a first day is charged at: `SchedulerIntakeCost::DeckFirstDay` for every decision but one worked out again under the rule its record states.
+    pub cost: SchedulerIntakeCost,
 }
 
-/// How many new cards' first days fit in what `study_ms` of study counted in the last 24 hours (with what the first days under way still cost) leaves of a target of `target_minutes`: none past the target, otherwise the whole number of `SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES` in the rest. Worked out in whole milliseconds, so that a boundary falls exactly where the minutes say.
-pub fn scheduler_intake_fit(target_minutes: f64, study_ms: i64) -> u64 {
-    let minute_ms = |minutes: f64| (minutes * 60_000.0).round() as i64;
-    let rest_ms = minute_ms(target_minutes).saturating_sub(study_ms);
-    if rest_ms <= 0 {
-        return 0;
+/// What the intake charges for a new card's first day (see the module documentation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchedulerIntakeCost {
+    /// `SCHEDULER_NEW_CARD_FIRST_DAY_MS` for every card, and the rests as they are: the rule of decisions recorded before `DeckFirstDay`.
+    Fixed,
+    /// The card's deck's own figure (`SchedulerCard::first_day_ms`), and the rests scaled by it: the rule in force.
+    DeckFirstDay,
+}
+
+impl SchedulerIntakeCost {
+    /// What `card`'s first day is charged at under this rule.
+    pub fn card_ms<S>(self, card: &SchedulerCard<S>) -> i64 {
+        match self {
+            SchedulerIntakeCost::Fixed => SCHEDULER_NEW_CARD_FIRST_DAY_MS,
+            SchedulerIntakeCost::DeckFirstDay => card.first_day_ms,
+        }
     }
-    (rest_ms / minute_ms(SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES)) as u64
+}
+
+/// What a card in `phase` still costs of its first day, in whole milliseconds, when a whole first day of its deck costs `first_day_ms`: its phase's rest scaled by that over `SCHEDULER_NEW_CARD_FIRST_DAY_MS`, rounded; None for a card past its first day.
+pub fn scheduler_first_day_rest_ms(phase: SchedulerPhase, first_day_ms: i64) -> Option<i64> {
+    let rest_ms = scheduler_minutes_ms(scheduler_first_day_rest_minutes(phase)?);
+    let scaled = i128::from(rest_ms) * i128::from(first_day_ms);
+    let prior = i128::from(SCHEDULER_NEW_CARD_FIRST_DAY_MS);
+    Some(i64::try_from((2 * scaled + prior) / (2 * prior)).unwrap_or(i64::MAX))
 }
 
 /// The intake at a decision.
@@ -470,13 +491,17 @@ pub struct SchedulerIntakeState {
     /// Of those, the minutes counted toward the day's target (`SchedulerIntake::counted`), which decide the intake.
     pub study_counted_minutes: f64,
     pub target_minutes: f64,
-    /// Whether new cards are on offer for the scheduler's own choice: while the rest of the target holds a new card's first day (`scheduler_intake_fit`); a new card asked for is on offer either way.
+    /// Whether new cards are on offer for the scheduler's own choice: while the room left holds the first day of the cheapest new card (of any new card under `SchedulerIntakeCost::Fixed`); a new card asked for is on offer either way.
     pub admitted: bool,
-    /// How many new cards the rest of the target holds (`scheduler_intake_fit`), at most the new cards out of their re-show gap.
+    /// How many new cards the room holds: the new cards out of their re-show gap in their order, each taken while its first day fits in what is left and then taken from it (one that does not fit is passed over, as what is left only shrinks).
     pub new_fit: usize,
+    /// What those cards' first days cost in all, in minutes (the number of them times `SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES` under `SchedulerIntakeCost::Fixed`).
+    pub new_fit_minutes: f64,
     /// When, if no more study comes, new cards are admitted again; None when they are now, or never would be.
     pub admits_at_ms: Option<i64>,
-    /// The cards in their first day, and the study minutes their first days still cost (`scheduler_first_day_rest_minutes`), which the intake counts as already spent.
+    /// The target less the counted study and what the first days under way still cost, in whole milliseconds: what new cards' first days must fit in. Negative past the target.
+    pub room_ms: i64,
+    /// The cards in their first day, and the study minutes their first days still cost (`scheduler_first_day_rest_ms`), which the intake counts as already spent.
     pub learning_cards: usize,
     pub learning_minutes: f64,
     /// The same, of those not held after their confirmation: every card in its first day but those held whose follow-up is not yet on offer.
@@ -749,29 +774,57 @@ impl SchedulerPaced {
     ) -> Result<SchedulerSurvey, SchedulerError> {
         let study_minutes = intake.study.minutes(now_ms, StudyCounted::All);
         let study_counted_ms = intake.study.milliseconds(now_ms, intake.counted);
-        let learning_rest: Vec<f64> = cards
-            .iter()
-            .filter_map(|card| scheduler_first_day_rest_minutes(card.memory.as_ref()?.phase))
-            .collect();
+        let rest_ms = |card: &SchedulerCard<S>| {
+            scheduler_first_day_rest_ms(card.memory.as_ref()?.phase, intake.cost.card_ms(card))
+        };
+        let learning_rest: Vec<i64> = cards.iter().filter_map(rest_ms).collect();
         let committed_ms: i64 = learning_rest
             .iter()
-            .map(|minutes| (minutes * 60_000.0).round() as i64)
-            .sum();
-        let fit = scheduler_intake_fit(
-            intake.target_minutes,
-            study_counted_ms.saturating_add(committed_ms),
-        );
-        let admits = |study_ms: i64| {
-            scheduler_intake_fit(intake.target_minutes, study_ms.saturating_add(committed_ms)) > 0
+            .fold(0, |sum, ms| sum.saturating_add(*ms));
+        let target_ms = scheduler_minutes_ms(intake.target_minutes);
+        let room = |study_ms: i64| {
+            target_ms
+                .saturating_sub(study_ms)
+                .saturating_sub(committed_ms)
         };
-        let admitted = fit > 0;
+        let room_ms = room(study_counted_ms);
+        // When a first day of `cost_ms` fits, if no more study comes: worked out once per cost.
+        let mut fits_at: BTreeMap<i64, Option<i64>> = BTreeMap::new();
+        let mut fits_at_of = |cost_ms: i64| {
+            *fits_at.entry(cost_ms).or_insert_with(|| {
+                intake
+                    .study
+                    .first_at(now_ms, intake.counted, |study_ms| room(study_ms) >= cost_ms)
+            })
+        };
+        let cheapest_ms = cards
+            .iter()
+            .filter(|card| card.memory.is_none())
+            .map(|card| intake.cost.card_ms(card))
+            .min()
+            .unwrap_or(SCHEDULER_NEW_CARD_FIRST_DAY_MS);
+        let admitted = room_ms >= cheapest_ms;
         let admits_at_ms = if admitted {
             None
         } else {
-            intake.study.first_at(now_ms, intake.counted, admits)
+            fits_at_of(cheapest_ms)
         };
-        let new_admitted = admitted || ask == SchedulerAsk::New;
-        let mut new_free = 0;
+        let mut new_free: Vec<&SchedulerCard<S>> = cards
+            .iter()
+            .filter(|card| {
+                card.memory.is_none() && self.reshow_at(card).is_none_or(|at_ms| at_ms <= now_ms)
+            })
+            .collect();
+        new_free.sort_by(|a, b| (a.new_order, &a.card_id).cmp(&(b.new_order, &b.card_id)));
+        let (mut new_fit, mut new_fit_ms, mut left_ms) = (0_usize, 0_i64, room_ms);
+        for card in new_free {
+            let cost_ms = intake.cost.card_ms(card);
+            if cost_ms <= left_ms {
+                new_fit += 1;
+                new_fit_ms = new_fit_ms.saturating_add(cost_ms);
+                left_ms -= cost_ms;
+            }
+        }
         let (mut active_cards, mut active_ms) = (0, 0_i64);
         let mut seen = BTreeSet::new();
         let mut anomalies = Vec::new();
@@ -802,20 +855,27 @@ impl SchedulerPaced {
                     });
                 }
             }
-            if card.memory.is_none() && self.reshow_at(card).is_none_or(|at_ms| at_ms <= now_ms) {
-                new_free += 1;
-            }
-            let standing =
-                self.standing(recall, now_ms, card, efficiency, new_admitted, admits_at_ms);
+            let new_admitted = match &card.memory {
+                Some(_) => None,
+                None => {
+                    let cost_ms = intake.cost.card_ms(card);
+                    Some(if ask == SchedulerAsk::New || room_ms >= cost_ms {
+                        Ok(())
+                    } else {
+                        Err(fits_at_of(cost_ms))
+                    })
+                }
+            };
+            let standing = self.standing(recall, now_ms, card, efficiency, new_admitted);
             if let Some(memory) = &card.memory
-                && let Some(minutes) = scheduler_first_day_rest_minutes(memory.phase)
+                && let Some(ms) = rest_ms(card)
                 && !matches!(
                     (&standing, memory.phase),
                     (Err(_), SchedulerPhase::LearningHold { .. })
                 )
             {
                 active_cards += 1;
-                active_ms += (minutes * 60_000.0).round() as i64;
+                active_ms += ms;
             }
             match standing {
                 Ok(offer) => offered.push(SchedulerOffered {
@@ -838,8 +898,15 @@ impl SchedulerPaced {
                 study_counted_minutes: study_counted_ms as f64 / 60_000.0,
                 target_minutes: intake.target_minutes,
                 admitted,
-                new_fit: usize::try_from(fit).unwrap_or(usize::MAX).min(new_free),
+                new_fit,
+                new_fit_minutes: match intake.cost {
+                    SchedulerIntakeCost::Fixed => {
+                        new_fit as f64 * SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES
+                    }
+                    SchedulerIntakeCost::DeckFirstDay => new_fit_ms as f64 / 60_000.0,
+                },
                 admits_at_ms,
+                room_ms,
                 learning_cards: learning_rest.len(),
                 // From the whole milliseconds, so that it does not depend on the order of the cards.
                 learning_minutes: committed_ms as f64 / 60_000.0,
@@ -850,21 +917,20 @@ impl SchedulerPaced {
     }
 
     /// The moment the card may be shown again: the re-show gap after the later of its last showing and its last review. None if it has never been either.
-    fn reshow_at<S>(&self, card: &SchedulerCard<S>) -> Option<i64> {
+    pub fn reshow_at<S>(&self, card: &SchedulerCard<S>) -> Option<i64> {
         let reviewed_ms = card.memory.as_ref().map(|memory| memory.last_review_ms);
         let seen_ms = card.last_shown_ms.max(reviewed_ms)?;
         Some(seen_ms.saturating_add(self.reshow_gap_ms))
     }
 
-    /// One card's standing: on offer, or waiting. A new card is on offer only if `new_admitted` (the intake admits new cards, or one was asked for); otherwise it waits until `admits_at_ms`.
+    /// One card's standing: on offer, or waiting. A new card is on offer only if `new_admitted` is `Ok` (its first day fits in the room the intake leaves, or one was asked for); otherwise it waits until the moment it holds. `new_admitted` is None for a card that is not new.
     fn standing<S>(
         &self,
         recall: &dyn SchedulerRecall<State = S>,
         now_ms: i64,
         card: &SchedulerCard<S>,
         efficiency: Option<&dyn SchedulerEfficiency<State = S>>,
-        new_admitted: bool,
-        admits_at_ms: Option<i64>,
+        new_admitted: Option<Result<(), Option<i64>>>,
     ) -> Result<SchedulerOffer, SchedulerWaiting> {
         let reshow_at_ms = self.reshow_at(card);
         let reshow_free = reshow_at_ms.is_none_or(|reshow_ms| reshow_ms <= now_ms);
@@ -879,7 +945,7 @@ impl SchedulerPaced {
             at_ms.map(|at_ms| reshow_at_ms.map_or(at_ms, |gap_ms| at_ms.max(gap_ms)))
         };
         let Some(memory) = &card.memory else {
-            return if !new_admitted {
+            return if let Some(Err(admits_at_ms)) = new_admitted {
                 Err(waiting(
                     SchedulerWait::Intake,
                     after_gap(admits_at_ms),

@@ -22,10 +22,10 @@ use ezber_core::indicator::{
 };
 use ezber_core::model::{MODEL_DAY_MS, MODEL_DEFAULT_PARAMETERS, Model, ModelCrossing, ModelState};
 use ezber_core::scheduler::{
-    SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES, SchedulerAsk, SchedulerCard, SchedulerChoice,
-    SchedulerIntake, SchedulerIntakeState, SchedulerKind, SchedulerMemory, SchedulerOffer,
-    SchedulerOffered, SchedulerPaced, SchedulerPhase, SchedulerSurvey, SchedulerWait,
-    SchedulerWaiting,
+    SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES, SCHEDULER_NEW_CARD_FIRST_DAY_MS, SchedulerAsk,
+    SchedulerCard, SchedulerChoice, SchedulerIntake, SchedulerIntakeCost, SchedulerIntakeState,
+    SchedulerKind, SchedulerMemory, SchedulerOffer, SchedulerOffered, SchedulerPaced,
+    SchedulerPhase, SchedulerSurvey, SchedulerWait, SchedulerWaiting,
 };
 use ezber_core::session::{Session, SessionNext};
 use ezber_core::study::{StudyCounted, StudyLog};
@@ -93,7 +93,9 @@ fn intake() -> SchedulerIntakeState {
         target_minutes: 20.0,
         admitted: true,
         new_fit: 0,
+        new_fit_minutes: 0.0,
         admits_at_ms: None,
+        room_ms: 20 * 60_000,
         learning_cards: 0,
         learning_minutes: 0.0,
         learning_active_cards: 0,
@@ -768,6 +770,7 @@ fn new_cards_count_only_when_the_intake_admits_them() {
     let model = model();
     let mut survey = survey(vec![], vec![]);
     survey.intake.new_fit = 4;
+    survey.intake.new_fit_minutes = 4.0 * SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES;
     let indicator = read(&model, &survey, &[], minute_each(), known(1.0));
     assert_eq!(indicator.new_fit_cards, 4);
     assert_eq!(
@@ -980,6 +983,7 @@ fn cards_in_their_first_day_on_offer_or_back_within_the_gap_are_left_unfinished_
     );
     good.intake = SchedulerIntakeState {
         new_fit: 10,
+        new_fit_minutes: 6.5,
         ..learning_intake
     };
     let good = read(&model, &good, &[], minute_each(), known(1.0));
@@ -1049,6 +1053,7 @@ fn a_lapse_return_on_offer_is_left_unfinished_apart_from_cards_in_their_first_da
         vec![lapse("anki:1", 0.3)],
         SchedulerIntakeState {
             new_fit: 10,
+            new_fit_minutes: 6.5,
             ..intake()
         },
     );
@@ -1322,6 +1327,7 @@ fn the_reading_does_not_depend_on_the_order_of_the_cards_or_the_memories() {
             }),
             last_shown_ms: Some(card.memory.last_review_ms),
             new_order: 0,
+            first_day_ms: SCHEDULER_NEW_CARD_FIRST_DAY_MS,
         });
         memories.push(card.memory);
     }
@@ -1337,6 +1343,7 @@ fn the_reading_does_not_depend_on_the_order_of_the_cards_or_the_memories() {
                     target_minutes: 20.0,
                     study: &study,
                     counted: StudyCounted::ExceptEarly,
+                    cost: SchedulerIntakeCost::DeckFirstDay,
                 },
                 None,
             )
@@ -2111,6 +2118,7 @@ fn read_one(
 ) -> Indicator {
     let mut survey = survey(offered, Vec::new());
     survey.intake.new_fit = new_fit;
+    survey.intake.new_fit_minutes = new_fit as f64 * SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES;
     indicator_read(&IndicatorInput {
         survey: &survey,
         model,
