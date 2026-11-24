@@ -985,7 +985,7 @@ pub struct EventSchedulerIntakeCost {
     /// The picked card's deck's figure, on a new-card pick.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pick_minutes: Option<f64>,
-    /// The figure of each deck with a new card out of its re-show gap then, by deck id, the first `EVENT_INTAKE_DECKS_MAX`; `decks_count` counts them all.
+    /// The figure of each deck with a new card out of its re-show gap then or a card in its first day (whose rest its figure scaled), by deck id, the first `EVENT_INTAKE_DECKS_MAX`; `decks_count` counts them all.
     #[serde(default, skip_serializing_if = "Vec::is_empty", with = "event_parts")]
     pub decks: Vec<EventSchedulerIntakeDeck>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

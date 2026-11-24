@@ -162,3 +162,27 @@ fn under_the_fixed_charge_every_deck_s_card_costs_the_same() {
     assert_eq!(outlook.decision.survey.intake.new_fit, 1);
     assert!(outlook.intake_cost.decks.is_empty());
 }
+
+#[test]
+fn the_record_lists_the_decks_whose_cards_in_their_first_day_scaled_the_rests() {
+    let (scene, mut session) = scene_two_decks();
+    // Every dear new card asked for and failed: the deck has no new card left, only cards in their first day.
+    for index in 0..support::DECK_COST_DEAR_NEW {
+        let card = presented(session.review_new().unwrap());
+        assert_eq!(card.card_id, card_id_anki(DECK_COST_DEAR_NEW_FIRST + index));
+        answer(&scene, &mut session, Grade::Again, 20_000);
+    }
+    let outlook = session
+        .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+        .unwrap();
+    assert_eq!(outlook.decision.survey.intake.learning_cards, 3);
+    let decks: Vec<i64> = outlook
+        .intake_cost
+        .decks
+        .iter()
+        .map(|deck| deck.deck_id)
+        .collect();
+    assert_eq!(decks, vec![FIXTURE_DECK_TURKISH, DECK_COST_DEAR]);
+    assert_eq!(outlook.intake_cost.decks_count, Some(2));
+    assert_eq!(session.live_verify().unwrap(), Vec::<String>::new());
+}

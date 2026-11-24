@@ -1079,15 +1079,17 @@ impl Live {
                 .map(|card| card.deck_id)
                 .ok_or_else(|| Error::Internal(format!("card {card_id} is not in the live state")))
         };
-        // The decks of the new cards out of their re-show gap, as the scheduler takes them: a card whose history cannot be used is left out of decisions.
+        // The decks whose figures decided the intake, as the scheduler takes the cards (a card whose history cannot be used is left out of decisions): those of the new cards out of their re-show gap, and of the cards in their first day, whose rests are scaled by them (`scheduler::SchedulerPhase`: a pending lapse return is not in its first day).
         let decks: std::collections::BTreeSet<i64> = self
             .cards
             .values()
-            .filter(|card| matches!(card.memory, Ok(None)))
-            .filter(|card| {
-                self.scheduler
+            .filter(|card| match &card.memory {
+                Ok(None) => self
+                    .scheduler
                     .reshow_at_of(card.inputs.last_shown_ms, None)
-                    .is_none_or(|at_ms| at_ms <= now_ms)
+                    .is_none_or(|at_ms| at_ms <= now_ms),
+                Ok(Some(memory)) => memory.failure_place.is_none() && memory.learning.is_some(),
+                Err(_) => false,
             })
             .map(|card| card.deck_id)
             .collect();
