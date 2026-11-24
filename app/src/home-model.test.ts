@@ -421,7 +421,7 @@ describe("what the outlook says about learners and the day's target", () => {
       rate_days: 7,
       days_left: 35,
       first_day_minutes: 2.31,
-      first_day_cards: 6,
+      first_days: 6,
       first_day_rough: true,
       ...(held === undefined ? {} : { held }),
     });
@@ -522,7 +522,7 @@ describe("what Home says of the indicator", () => {
             rate_days: 7,
             days_left: 20,
             first_day_minutes: 0.63,
-            first_day_cards: 451,
+            first_days: 451,
             first_day_rough: false,
           },
         ],
@@ -558,7 +558,7 @@ describe("what Home says of the indicator", () => {
       rate_days: 7,
       days_left: 35,
       first_day_minutes: minutes,
-      first_day_cards: cards,
+      first_days: cards,
       first_day_rough: rough,
     });
     const none = deckFirstDayText(deck(0.65, 0, true));

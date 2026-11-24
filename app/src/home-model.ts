@@ -281,9 +281,9 @@ function minutesText(minutes: number, limits: readonly number[] = []): string {
 /** What a deck's new card costs on its first day, as the intake charges it: the collection's figure while none of the deck's cards has been studied, marked as a rough estimate while it rests on few. */
 export function deckFirstDayText(deck: IndicatorDeck): string {
   const figure =
-    deck.first_day_cards === 0
+    deck.first_days === 0
       ? `${deck.first_day_minutes} minutes per new card on its first day until some are studied (the collection's figure)`
-      : `about ${firstDayMinutesText(deck.first_day_minutes)} per new card on its first day${deck.first_day_rough ? ` (a rough estimate, from ${cardsText(deck.first_day_cards)})` : ""}`;
+      : `about ${firstDayMinutesText(deck.first_day_minutes)} per new card on its first day${deck.first_day_rough ? ` (a rough estimate, from ${deck.first_days === 1 ? "1 first day" : `${deck.first_days} first days`})` : ""}`;
   return deck.held === undefined ? figure : `${figure}; ${deckHeldText(deck.held)}`;
 }
 

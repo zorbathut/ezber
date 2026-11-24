@@ -241,9 +241,7 @@ describe("the IPC boundary", () => {
       }),
       indicatorFixture({ cost_day_share: undefined, next_on_offer_ms: undefined }),
       indicatorFixture({
-        decks: [
-          { deck_id: 1, name: "D", cards_left: 3, introduced_recent: 0, rate_days: 7, first_day_minutes: 2.5, first_day_cards: 6, first_day_rough: true },
-        ],
+        decks: [{ deck_id: 1, name: "D", cards_left: 3, introduced_recent: 0, rate_days: 7, first_day_minutes: 2.5, first_days: 6, first_day_rough: true }],
       }),
     ];
     for (const value of accepted) {
@@ -263,12 +261,10 @@ describe("the IPC boundary", () => {
       { ...indicator, unfinished: { returns_cards: 2, returns_minutes: 0.1, first_day_cards: 0 } },
       { ...indicator, finishing: { cards: 2, minutes: 0.6 } },
       // A deck without its first-day figure, or with it not a number.
-      { ...indicator, decks: [{ deck_id: 1, name: "D", cards_left: 3, introduced_recent: 0, rate_days: 7, first_day_cards: 6, first_day_rough: true }] },
+      { ...indicator, decks: [{ deck_id: 1, name: "D", cards_left: 3, introduced_recent: 0, rate_days: 7, first_days: 6, first_day_rough: true }] },
       {
         ...indicator,
-        decks: [
-          { deck_id: 1, name: "D", cards_left: 3, introduced_recent: 0, rate_days: 7, first_day_minutes: "2.5", first_day_cards: 6, first_day_rough: true },
-        ],
+        decks: [{ deck_id: 1, name: "D", cards_left: 3, introduced_recent: 0, rate_days: 7, first_day_minutes: "2.5", first_days: 6, first_day_rough: true }],
       },
       { ...indicator, reference: { kind: "unknown", cards: 3, cards_min: 30, over: { kind: "collection" } } },
       { ...indicator, reference: { kind: "unknown", cards: 3, cards_min: 30, over: { kind: "collection" }, why: { kind: "median-zero" } } },

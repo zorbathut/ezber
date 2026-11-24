@@ -996,9 +996,9 @@ pub struct IndicatorDeck {
     pub rate_days: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub days_left: Option<f64>,
-    /// What a new card of the deck costs on its first day, in minutes (`deck_cost::DeckCost`), the cards that rests on (none: the collection's figure), and whether they are few enough that it is a rough estimate.
+    /// What a new card of the deck costs on its first day, in minutes (`deck_cost::DeckCost`), the first days (learning runs) that rests on (none: the collection's figure), and whether they are few enough that it is a rough estimate.
     pub first_day_minutes: f64,
-    pub first_day_cards: u64,
+    pub first_days: u64,
     pub first_day_rough: bool,
     /// Why its new cards out of their re-show gap do not come by themselves, when that is their own first day's cost (`ezber_core::indicator::IndicatorDeckHeld`).
     #[serde(default, skip_serializing_if = "Option::is_none")]

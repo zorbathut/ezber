@@ -458,7 +458,7 @@ fn indicator_dto(indicator: &CoreIndicator) -> Result<Indicator, Error> {
                 rate_days: INDICATOR_DECK_RATE_DAYS as u64,
                 days_left: deck.days_left,
                 first_day_minutes: deck.first_day.minutes(),
-                first_day_cards: deck.first_day.runs,
+                first_days: deck.first_day.runs,
                 first_day_rough: deck.first_day.rough(),
                 held: deck.held.map(|held| match held {
                     CoreDeckHeld::Room {

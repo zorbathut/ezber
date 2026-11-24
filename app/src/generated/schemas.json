@@ -2345,18 +2345,18 @@
               "format": "int64",
               "type": "integer"
             },
-            "first_day_cards": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
             "first_day_minutes": {
-              "description": "What a new card of the deck costs on its first day, in minutes (`deck_cost::DeckCost`), the cards that rests on (none: the collection's figure), and whether they are few enough that it is a rough estimate.",
+              "description": "What a new card of the deck costs on its first day, in minutes (`deck_cost::DeckCost`), the first days (learning runs) that rests on (none: the collection's figure), and whether they are few enough that it is a rough estimate.",
               "format": "double",
               "type": "number"
             },
             "first_day_rough": {
               "type": "boolean"
+            },
+            "first_days": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
             },
             "held": {
               "$ref": "#/$defs/IndicatorDeckHeld",
@@ -2383,7 +2383,7 @@
             "introduced_recent",
             "rate_days",
             "first_day_minutes",
-            "first_day_cards",
+            "first_days",
             "first_day_rough"
           ],
           "type": "object"
@@ -3765,18 +3765,18 @@
               "format": "int64",
               "type": "integer"
             },
-            "first_day_cards": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
             "first_day_minutes": {
-              "description": "What a new card of the deck costs on its first day, in minutes (`deck_cost::DeckCost`), the cards that rests on (none: the collection's figure), and whether they are few enough that it is a rough estimate.",
+              "description": "What a new card of the deck costs on its first day, in minutes (`deck_cost::DeckCost`), the first days (learning runs) that rests on (none: the collection's figure), and whether they are few enough that it is a rough estimate.",
               "format": "double",
               "type": "number"
             },
             "first_day_rough": {
               "type": "boolean"
+            },
+            "first_days": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
             },
             "held": {
               "$ref": "#/$defs/IndicatorDeckHeld",
@@ -3803,7 +3803,7 @@
             "introduced_recent",
             "rate_days",
             "first_day_minutes",
-            "first_day_cards",
+            "first_days",
             "first_day_rough"
           ],
           "type": "object"
@@ -5751,18 +5751,18 @@
               "format": "int64",
               "type": "integer"
             },
-            "first_day_cards": {
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            },
             "first_day_minutes": {
-              "description": "What a new card of the deck costs on its first day, in minutes (`deck_cost::DeckCost`), the cards that rests on (none: the collection's figure), and whether they are few enough that it is a rough estimate.",
+              "description": "What a new card of the deck costs on its first day, in minutes (`deck_cost::DeckCost`), the first days (learning runs) that rests on (none: the collection's figure), and whether they are few enough that it is a rough estimate.",
               "format": "double",
               "type": "number"
             },
             "first_day_rough": {
               "type": "boolean"
+            },
+            "first_days": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
             },
             "held": {
               "$ref": "#/$defs/IndicatorDeckHeld",
@@ -5789,7 +5789,7 @@
             "introduced_recent",
             "rate_days",
             "first_day_minutes",
-            "first_day_cards",
+            "first_days",
             "first_day_rough"
           ],
           "type": "object"

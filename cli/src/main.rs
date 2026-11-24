@@ -2197,7 +2197,7 @@ fn intake_text(intake: &SchedulerIntakeState) -> String {
     )
 }
 
-/// What a new card of a deck costs on its first day, and what that rests on: the cards whose first day ended, at their mean, and those still in it, at their mean so far (the shrunk figure counts each of these with the rest its phase still costs).
+/// What a new card of a deck costs on its first day, and what that rests on, in first days (learning runs; a card reset in Anki has one per run): those that ended, at their mean, and those still going on, at their mean so far (the shrunk figure counts each of these with the rest its phase still costs).
 fn first_day_text(cost: &DeckCost) -> String {
     if cost.runs == 0 {
         return format!(
@@ -2221,16 +2221,31 @@ fn first_day_text(cost: &DeckCost) -> String {
         ));
     }
     format!(
-        "first day about {:.2} min per new card ({}{}: {})",
+        "first day about {:.2} min per new card ({}{} {}: {})",
         cost.minutes(),
         if cost.rough() {
             "rough, from "
         } else {
             "from "
         },
-        cards_text(cost.runs as usize),
+        cost.runs,
+        if cost.runs == 1 {
+            "first day"
+        } else {
+            "first days"
+        },
         parts.join(", ")
     )
+}
+
+/// What the target leaves for new cards' first days, or how far past it the study and the rests are.
+fn room_text(room_ms: i64) -> String {
+    let minutes = room_ms.unsigned_abs() as f64 / 60_000.0;
+    if room_ms < 0 {
+        format!("over the target by {minutes:.2} minutes")
+    } else {
+        format!("in {minutes:.2} minutes left of the target")
+    }
 }
 
 /// A first day's minutes as the wording gives them, about: two decimals below a minute, one above.
@@ -3132,10 +3147,10 @@ fn next_text(outlook: &SessionOutlook, asked: &str, indicator: &Indicator) -> St
     out_line!(out, "study: {}", intake_text(&survey.intake));
     out_line!(
         out,
-        "new cards that fit: {}, their first days {:.2} minutes at their decks' figures, in {:.2} minutes left of the target",
+        "new cards that fit: {}, their first days {:.2} minutes at their decks' figures, {}",
         survey.intake.new_fit,
         survey.intake.new_fit_minutes,
-        survey.intake.room_ms as f64 / 60_000.0
+        room_text(survey.intake.room_ms)
     );
     out_line!(
         out,
@@ -3709,6 +3724,14 @@ mod tests {
         assert!(!room.is_empty() && room != target);
         assert!(room.contains("2.3") && room.contains("1.4"));
         assert!(target.contains("New card"));
+    }
+
+    #[test]
+    fn the_room_reads_as_left_or_as_over_the_target_never_negative() {
+        let left = room_text(84_000);
+        let over = room_text(-124_800);
+        assert!(left.contains("1.40") && over.contains("2.08"));
+        assert!(!over.contains('-') && left != over);
     }
 
     #[test]

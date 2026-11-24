@@ -413,9 +413,9 @@ export type IndicatorBand = { cutoff: number, cards: number, minutes: number, };
  */
 export type IndicatorDeck = { deck_id: number, name: string, cards_left: number, introduced_recent: number, rate_days: number, days_left?: number, 
 /**
- * What a new card of the deck costs on its first day, in minutes (`deck_cost::DeckCost`), the cards that rests on (none: the collection's figure), and whether they are few enough that it is a rough estimate.
+ * What a new card of the deck costs on its first day, in minutes (`deck_cost::DeckCost`), the first days (learning runs) that rests on (none: the collection's figure), and whether they are few enough that it is a rough estimate.
  */
-first_day_minutes: number, first_day_cards: number, first_day_rough: boolean, 
+first_day_minutes: number, first_days: number, first_day_rough: boolean, 
 /**
  * Why its new cards out of their re-show gap do not come by themselves, when that is their own first day's cost (`ezber_core::indicator::IndicatorDeckHeld`).
  */
