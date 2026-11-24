@@ -3059,3 +3059,40 @@ fn the_fixed_rule_is_the_deck_rule_with_every_deck_at_the_prior() {
         }
     }
 }
+
+#[test]
+fn the_intake_admits_by_the_cheapest_new_card_out_of_its_gap_only() {
+    // A cheap deck's card just shown, inside its re-show gap, and a dear deck's card free: three minutes left hold only the cheap one, which cannot come yet, so none is admitted.
+    let mut cheap = of_deck(new_card("cheap", 1), 30_000);
+    cheap.last_shown_ms = Some(NOW_MS - 1);
+    let cards = [cheap, of_deck(new_card("dear", 2), 210_000)];
+    let study = studied(&[(17.0, 3_600_000)]);
+    let decision = decide_costed(
+        &cards,
+        SchedulerAsk::Next,
+        &study,
+        TARGET_MINUTES,
+        SchedulerIntakeCost::DeckFirstDay,
+    );
+    let intake = decision.survey.intake;
+    assert!(!intake.admitted, "{intake:?}");
+    assert_eq!(intake.new_fit, 0);
+    assert_eq!(
+        intake.admits_at_ms,
+        Some(NOW_MS - 3_600_000 + STUDY_WINDOW_MS)
+    );
+    // Once out of its gap, it is.
+    let mut later = cards.to_vec();
+    later[0].last_shown_ms = Some(NOW_MS - GAP_MS);
+    let intake = decide_costed(
+        &later,
+        SchedulerAsk::Next,
+        &study,
+        TARGET_MINUTES,
+        SchedulerIntakeCost::DeckFirstDay,
+    )
+    .survey
+    .intake;
+    assert!(intake.admitted);
+    assert_eq!(intake.new_fit, 1);
+}

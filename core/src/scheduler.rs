@@ -491,7 +491,7 @@ pub struct SchedulerIntakeState {
     /// Of those, the minutes counted toward the day's target (`SchedulerIntake::counted`), which decide the intake.
     pub study_counted_minutes: f64,
     pub target_minutes: f64,
-    /// Whether new cards are on offer for the scheduler's own choice: while the room left holds the first day of the cheapest new card (of any new card under `SchedulerIntakeCost::Fixed`); a new card asked for is on offer either way.
+    /// Whether new cards are on offer for the scheduler's own choice: while the room left holds the first day of the cheapest new card out of its re-show gap (of any new card under `SchedulerIntakeCost::Fixed`; with none out of its gap, a first day at `SCHEDULER_NEW_CARD_FIRST_DAY_MS`); a new card asked for is on offer either way.
     pub admitted: bool,
     /// How many new cards the room holds: the new cards out of their re-show gap in their order, each taken while its first day fits in what is left and then taken from it (one that does not fit is passed over, as what is left only shrinks).
     pub new_fit: usize,
@@ -797,9 +797,15 @@ impl SchedulerPaced {
                     .first_at(now_ms, intake.counted, |study_ms| room(study_ms) >= cost_ms)
             })
         };
-        let cheapest_ms = cards
+        let mut new_free: Vec<&SchedulerCard<S>> = cards
             .iter()
-            .filter(|card| card.memory.is_none())
+            .filter(|card| {
+                card.memory.is_none() && self.reshow_at(card).is_none_or(|at_ms| at_ms <= now_ms)
+            })
+            .collect();
+        // A card inside its gap cannot come whatever the room, so it says nothing of whether new cards are admitted.
+        let cheapest_ms = new_free
+            .iter()
             .map(|card| intake.cost.card_ms(card))
             .min()
             .unwrap_or(SCHEDULER_NEW_CARD_FIRST_DAY_MS);
@@ -809,12 +815,6 @@ impl SchedulerPaced {
         } else {
             fits_at_of(cheapest_ms)
         };
-        let mut new_free: Vec<&SchedulerCard<S>> = cards
-            .iter()
-            .filter(|card| {
-                card.memory.is_none() && self.reshow_at(card).is_none_or(|at_ms| at_ms <= now_ms)
-            })
-            .collect();
         new_free.sort_by(|a, b| (a.new_order, &a.card_id).cmp(&(b.new_order, &b.card_id)));
         let (mut new_fit, mut new_fit_ms, mut left_ms) = (0_usize, 0_i64, room_ms);
         for card in new_free {
