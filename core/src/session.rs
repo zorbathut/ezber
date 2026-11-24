@@ -705,20 +705,35 @@ impl Live {
                     card.deck_id
                 ))
             })?;
-            let deck = decks
-                .entry(card.deck_id)
-                .or_insert_with(|| IndicatorDeckIntake {
+            let deck = decks.entry(card.deck_id).or_insert_with(|| {
+                let first_day = deck_costs
+                    .get(&card.deck_id)
+                    .copied()
+                    .unwrap_or(DeckCost::PRIOR);
+                IndicatorDeckIntake {
                     deck_id: card.deck_id,
                     name: name.clone(),
                     unseen: 0,
                     introduced_recent: 0,
-                    first_day: deck_costs
-                        .get(&card.deck_id)
-                        .copied()
-                        .unwrap_or(DeckCost::PRIOR),
-                });
+                    first_day,
+                    new_free: 0,
+                    charged_ms: match self.intake_cost {
+                        SchedulerIntakeCost::Fixed => SCHEDULER_NEW_CARD_FIRST_DAY_MS,
+                        SchedulerIntakeCost::DeckFirstDay => first_day.cost_ms,
+                    },
+                }
+            });
             match memory {
-                None => deck.unseen += 1,
+                None => {
+                    deck.unseen += 1;
+                    if self
+                        .scheduler
+                        .reshow_at_of(card.inputs.last_shown_ms, None)
+                        .is_none_or(|at_ms| at_ms <= survey.now_ms)
+                    {
+                        deck.new_free += 1;
+                    }
+                }
                 Some(memory)
                     if memory.first_review_ms > recent_after_ms
                         && memory.first_review_ms <= survey.now_ms =>

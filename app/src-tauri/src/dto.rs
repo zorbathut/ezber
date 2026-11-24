@@ -719,6 +719,9 @@ pub struct OutlookIntake {
     pub new_fit: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admits_at_ms: Option<i64>,
+    /// What the cheapest first day among the new cards out of their re-show gap costs; absent with none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cheapest_minutes: Option<f64>,
 }
 
 /// The usefulness indicator's level (`ezber_core::indicator::IndicatorLevel`): the owner's five, and `below-good` while the three lowest cannot be told apart (the efficiency of work not due is not estimated). A closed set: the core computes it now.
@@ -751,7 +754,7 @@ pub struct IndicatorReasonSum {
     pub total_minutes: f64,
 }
 
-/// Why new cards do not make a good time, below one (`ezber_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the target used (new cards again at `admits_at_ms` if no more study comes; absent when the target leaves no room for one even then), or the new cards that fit (perhaps none) falling short of the minimum.
+/// Why new cards do not make a good time, below one (`ezber_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the cheapest new card's first day more than the whole target, the target used (new cards again at `admits_at_ms` if no more study comes; absent when the target leaves no room for one even then), or the new cards that fit (perhaps none) falling short of the minimum.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 #[schemars(deny_unknown_fields)]
@@ -759,6 +762,10 @@ pub struct IndicatorReasonSum {
 pub enum IndicatorReasonNew {
     NoneUnseen,
     TargetZero,
+    TooDear {
+        first_day_minutes: f64,
+        target_minutes: f64,
+    },
     TargetUsed {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         admits_at_ms: Option<i64>,
@@ -993,6 +1000,24 @@ pub struct IndicatorDeck {
     pub first_day_minutes: f64,
     pub first_day_cards: u64,
     pub first_day_rough: bool,
+    /// Why its new cards out of their re-show gap do not come by themselves, when that is their own first day's cost (`ezber_core::indicator::IndicatorDeckHeld`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<IndicatorDeckHeld>,
+}
+
+/// A deck's first day costing more than the room the target leaves now, or than the whole target.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[schemars(deny_unknown_fields)]
+pub enum IndicatorDeckHeld {
+    Room {
+        first_day_minutes: f64,
+        room_minutes: f64,
+    },
+    Target {
+        first_day_minutes: f64,
+        target_minutes: f64,
+    },
 }
 
 /// Where the expected answer seconds come from: the owner's medians, or a default with too few answers.

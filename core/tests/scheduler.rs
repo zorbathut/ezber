@@ -175,6 +175,7 @@ fn nothing_at(next_at_ms: Option<i64>) -> SchedulerNothing {
             new_fit: 0,
             new_fit_minutes: 0.0,
             admits_at_ms: None,
+            cheapest_ms: None,
             room_ms: 20 * 60_000,
             learning_cards: 0,
             learning_minutes: 0.0,

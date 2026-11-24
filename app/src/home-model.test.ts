@@ -404,8 +404,33 @@ describe("what the outlook says about learners and the day's target", () => {
     for (const text of [used, small, none]) {
       expect(text).toBeDefined();
     }
-    expect(new Set([used, small, none]).size).toBe(3);
+    // Nothing studied, and the cheapest new card's first day more than the whole target: said so, not that the target leaves no room.
+    const dear = intakeText({ ...intake, admitted: false, new_fit: 0, target_minutes: 2, study_minutes: 0, cheapest_minutes: 3.5 }, 3, now);
+    expect(dear).toBeDefined();
+    expect(new Set([used, small, none, dear]).size).toBe(4);
+    expect(dear).toContain("3.5");
     expect(intakeText({ ...intake, admitted: false, new_fit: 0, admits_at_ms: now + 1 }, 0, now), "no new card left to hold back").toBeUndefined();
+  });
+
+  it("says on a deck's line when its own first day does not fit, against the room left or the whole target", () => {
+    const deck = (held: IndicatorDeck["held"]): IndicatorDeck => ({
+      deck_id: 1,
+      name: "Summaries",
+      cards_left: 30,
+      introduced_recent: 6,
+      rate_days: 7,
+      days_left: 35,
+      first_day_minutes: 2.31,
+      first_day_cards: 6,
+      first_day_rough: true,
+      ...(held === undefined ? {} : { held }),
+    });
+    const free = deckFirstDayText(deck(undefined));
+    const room = deckFirstDayText(deck({ kind: "room", first_day_minutes: 2.31, room_minutes: 1.4 }));
+    const target = deckFirstDayText(deck({ kind: "target", first_day_minutes: 2.31, target_minutes: 2 }));
+    expect(new Set([free, room, target]).size).toBe(3);
+    expect(room).toContain("1.4");
+    expect(target).toContain("New card");
   });
 
   it("wakes Home when the next card comes, whether something is ready now or nothing is", () => {

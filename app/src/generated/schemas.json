@@ -2358,6 +2358,10 @@
             "first_day_rough": {
               "type": "boolean"
             },
+            "held": {
+              "$ref": "#/$defs/IndicatorDeckHeld",
+              "description": "Why its new cards out of their re-show gap do not come by themselves, when that is their own first day's cost (`ezber_core::indicator::IndicatorDeckHeld`)."
+            },
             "introduced_recent": {
               "format": "uint64",
               "minimum": 0,
@@ -2383,6 +2387,57 @@
             "first_day_rough"
           ],
           "type": "object"
+        },
+        "IndicatorDeckHeld": {
+          "description": "A deck's first day costing more than the room the target leaves now, or than the whole target.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "first_day_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "kind": {
+                  "const": "room",
+                  "type": "string"
+                },
+                "room_minutes": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "first_day_minutes",
+                "room_minutes"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "first_day_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "kind": {
+                  "const": "target",
+                  "type": "string"
+                },
+                "target_minutes": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "first_day_minutes",
+                "target_minutes"
+              ],
+              "type": "object"
+            }
+          ]
         },
         "IndicatorEfficiency": {
           "description": "The model's estimate of the efficiency of work not due (`ezber_core::indicator::IndicatorEfficiency`).",
@@ -2774,7 +2829,7 @@
           "type": "object"
         },
         "IndicatorReasonNew": {
-          "description": "Why new cards do not make a good time, below one (`ezber_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the target used (new cards again at `admits_at_ms` if no more study comes; absent when the target leaves no room for one even then), or the new cards that fit (perhaps none) falling short of the minimum.",
+          "description": "Why new cards do not make a good time, below one (`ezber_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the cheapest new card's first day more than the whole target, the target used (new cards again at `admits_at_ms` if no more study comes; absent when the target leaves no room for one even then), or the new cards that fit (perhaps none) falling short of the minimum.",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -2799,6 +2854,29 @@
               },
               "required": [
                 "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "first_day_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "kind": {
+                  "const": "too-dear",
+                  "type": "string"
+                },
+                "target_minutes": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "first_day_minutes",
+                "target_minutes"
               ],
               "type": "object"
             },
@@ -3041,6 +3119,11 @@
             },
             "admitted": {
               "type": "boolean"
+            },
+            "cheapest_minutes": {
+              "description": "What the cheapest first day among the new cards out of their re-show gap costs; absent with none.",
+              "format": "double",
+              "type": "number"
             },
             "learning_cards": {
               "format": "uint64",
@@ -3695,6 +3778,10 @@
             "first_day_rough": {
               "type": "boolean"
             },
+            "held": {
+              "$ref": "#/$defs/IndicatorDeckHeld",
+              "description": "Why its new cards out of their re-show gap do not come by themselves, when that is their own first day's cost (`ezber_core::indicator::IndicatorDeckHeld`)."
+            },
             "introduced_recent": {
               "format": "uint64",
               "minimum": 0,
@@ -3720,6 +3807,57 @@
             "first_day_rough"
           ],
           "type": "object"
+        },
+        "IndicatorDeckHeld": {
+          "description": "A deck's first day costing more than the room the target leaves now, or than the whole target.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "first_day_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "kind": {
+                  "const": "room",
+                  "type": "string"
+                },
+                "room_minutes": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "first_day_minutes",
+                "room_minutes"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "first_day_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "kind": {
+                  "const": "target",
+                  "type": "string"
+                },
+                "target_minutes": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "first_day_minutes",
+                "target_minutes"
+              ],
+              "type": "object"
+            }
+          ]
         },
         "IndicatorEfficiency": {
           "description": "The model's estimate of the efficiency of work not due (`ezber_core::indicator::IndicatorEfficiency`).",
@@ -4111,7 +4249,7 @@
           "type": "object"
         },
         "IndicatorReasonNew": {
-          "description": "Why new cards do not make a good time, below one (`ezber_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the target used (new cards again at `admits_at_ms` if no more study comes; absent when the target leaves no room for one even then), or the new cards that fit (perhaps none) falling short of the minimum.",
+          "description": "Why new cards do not make a good time, below one (`ezber_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the cheapest new card's first day more than the whole target, the target used (new cards again at `admits_at_ms` if no more study comes; absent when the target leaves no room for one even then), or the new cards that fit (perhaps none) falling short of the minimum.",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -4136,6 +4274,29 @@
               },
               "required": [
                 "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "first_day_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "kind": {
+                  "const": "too-dear",
+                  "type": "string"
+                },
+                "target_minutes": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "first_day_minutes",
+                "target_minutes"
               ],
               "type": "object"
             },
@@ -4378,6 +4539,11 @@
             },
             "admitted": {
               "type": "boolean"
+            },
+            "cheapest_minutes": {
+              "description": "What the cheapest first day among the new cards out of their re-show gap costs; absent with none.",
+              "format": "double",
+              "type": "number"
             },
             "learning_cards": {
               "format": "uint64",
@@ -5598,6 +5764,10 @@
             "first_day_rough": {
               "type": "boolean"
             },
+            "held": {
+              "$ref": "#/$defs/IndicatorDeckHeld",
+              "description": "Why its new cards out of their re-show gap do not come by themselves, when that is their own first day's cost (`ezber_core::indicator::IndicatorDeckHeld`)."
+            },
             "introduced_recent": {
               "format": "uint64",
               "minimum": 0,
@@ -5623,6 +5793,57 @@
             "first_day_rough"
           ],
           "type": "object"
+        },
+        "IndicatorDeckHeld": {
+          "description": "A deck's first day costing more than the room the target leaves now, or than the whole target.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "first_day_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "kind": {
+                  "const": "room",
+                  "type": "string"
+                },
+                "room_minutes": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "first_day_minutes",
+                "room_minutes"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "first_day_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "kind": {
+                  "const": "target",
+                  "type": "string"
+                },
+                "target_minutes": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "first_day_minutes",
+                "target_minutes"
+              ],
+              "type": "object"
+            }
+          ]
         },
         "IndicatorEfficiency": {
           "description": "The model's estimate of the efficiency of work not due (`ezber_core::indicator::IndicatorEfficiency`).",
@@ -6014,7 +6235,7 @@
           "type": "object"
         },
         "IndicatorReasonNew": {
-          "description": "Why new cards do not make a good time, below one (`ezber_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the target used (new cards again at `admits_at_ms` if no more study comes; absent when the target leaves no room for one even then), or the new cards that fit (perhaps none) falling short of the minimum.",
+          "description": "Why new cards do not make a good time, below one (`ezber_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the cheapest new card's first day more than the whole target, the target used (new cards again at `admits_at_ms` if no more study comes; absent when the target leaves no room for one even then), or the new cards that fit (perhaps none) falling short of the minimum.",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -6039,6 +6260,29 @@
               },
               "required": [
                 "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "first_day_minutes": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "kind": {
+                  "const": "too-dear",
+                  "type": "string"
+                },
+                "target_minutes": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "first_day_minutes",
+                "target_minutes"
               ],
               "type": "object"
             },
@@ -6665,6 +6909,11 @@
             },
             "admitted": {
               "type": "boolean"
+            },
+            "cheapest_minutes": {
+              "description": "What the cheapest first day among the new cards out of their re-show gap costs; absent with none.",
+              "format": "double",
+              "type": "number"
             },
             "learning_cards": {
               "format": "uint64",

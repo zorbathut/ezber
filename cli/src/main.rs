@@ -29,10 +29,10 @@ use ezber_core::guessable::{GUESSABLE_ANSWER_SHARE_MIN, GUESSABLE_DECK_CARDS_MIN
 use ezber_core::history::{Grade, HISTORY_LAPSE_GAP_MIN_MS, HistoryRowRole};
 use ezber_core::indicator::{
     INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_CARDS_MIN, INDICATOR_REFERENCE_COLLECTION_MIN,
-    INDICATOR_URGENT_MINUTES_MIN, Indicator, IndicatorEfficiency, IndicatorLevel, IndicatorMinimum,
-    IndicatorReason, IndicatorReasonGuessable, IndicatorReasonNew, IndicatorReasonSum,
-    IndicatorReference, IndicatorReferenceKind, IndicatorReferenceUnknown, IndicatorUnfinished,
-    indicator_urgent_cutoff,
+    INDICATOR_URGENT_MINUTES_MIN, Indicator, IndicatorDeckHeld, IndicatorEfficiency,
+    IndicatorLevel, IndicatorMinimum, IndicatorReason, IndicatorReasonGuessable,
+    IndicatorReasonNew, IndicatorReasonSum, IndicatorReference, IndicatorReferenceKind,
+    IndicatorReferenceUnknown, IndicatorUnfinished, indicator_urgent_cutoff,
 };
 use ezber_core::model::{
     MODEL_DAY_MS, MODEL_FIT_SEEDS_DEFAULT, MODEL_FIT_SEEDS_MAX, ModelCrossing, ModelSeedOutcome,
@@ -2233,6 +2233,35 @@ fn first_day_text(cost: &DeckCost) -> String {
     )
 }
 
+/// A first day's minutes as the wording gives them, about: two decimals below a minute, one above.
+fn first_day_minutes_text(minutes: f64) -> String {
+    if minutes < 1.0 {
+        format!("{minutes:.2} minutes")
+    } else {
+        format!("{minutes:.1} minutes")
+    }
+}
+
+/// Why a deck's new cards are held by their own first day's cost, as its line says.
+fn deck_held_text(held: &IndicatorDeckHeld) -> String {
+    match *held {
+        IndicatorDeckHeld::Room {
+            first_day_minutes,
+            room_minutes,
+        } => format!(
+            "new cards held: a first day costs about {}, more than the {} left of today's target",
+            first_day_minutes_text(first_day_minutes),
+            first_day_minutes_text(room_minutes)
+        ),
+        IndicatorDeckHeld::Target {
+            first_day_minutes, ..
+        } => format!(
+            "new cards held: a first day costs about {}, more than the whole daily target; use New card to take one",
+            first_day_minutes_text(first_day_minutes)
+        ),
+    }
+}
+
 /// A count of cards, singular for one.
 fn cards_text(cards: usize) -> String {
     if cards == 1 {
@@ -2351,6 +2380,14 @@ fn minimum_text(minutes: f64) -> String {
 fn intake_held_text(held: &IndicatorReasonNew) -> Option<String> {
     match *held {
         IndicatorReasonNew::TargetZero => Some("your daily target is 0".to_string()),
+        IndicatorReasonNew::TooDear {
+            first_day_minutes,
+            target_minutes,
+        } => Some(format!(
+            "a new card's first day costs about {}, more than your whole daily target of {}",
+            first_day_minutes_text(first_day_minutes),
+            minimum_text(target_minutes)
+        )),
         IndicatorReasonNew::TargetUsed {
             admits_at_ms: Some(at_ms),
         } => Some(format!("today's target is used until {}", time_text(at_ms))),
@@ -2385,7 +2422,12 @@ fn indicator_reason_new_text(
         (IndicatorReasonNew::NoneUnseen, _) => {
             "No new cards: no unseen card is on offer.".to_string()
         }
-        (IndicatorReasonNew::TargetZero | IndicatorReasonNew::TargetUsed { .. }, _) => {
+        (
+            IndicatorReasonNew::TargetZero
+            | IndicatorReasonNew::TooDear { .. }
+            | IndicatorReasonNew::TargetUsed { .. },
+            _,
+        ) => {
             unreachable!("held back by the intake, said above")
         }
     }
@@ -2958,7 +3000,7 @@ fn indicator_text(out: &mut String, indicator: &Indicator) {
     for deck in &indicator.decks {
         out_line!(
             out,
-            "  deck {}: {} left, {}; {}",
+            "  deck {}: {} left, {}; {}{}",
             deck.name,
             cards_text(deck.cards_left),
             match deck.days_left {
@@ -2968,7 +3010,9 @@ fn indicator_text(out: &mut String, indicator: &Indicator) {
                 ),
                 None => format!("none introduced in the last {INDICATOR_DECK_RATE_DAYS} days"),
             },
-            first_day_text(&deck.first_day)
+            first_day_text(&deck.first_day),
+            deck.held
+                .map_or(String::new(), |held| format!("; {}", deck_held_text(&held)))
         );
     }
     for deck in indicator
@@ -3650,6 +3694,21 @@ mod tests {
         }
         // The raw means are shown, for a reader checking the figure.
         assert!(rough.contains("3.00") && rough.contains("2.00"));
+    }
+
+    #[test]
+    fn a_deck_held_by_its_first_day_s_cost_says_against_what() {
+        let room = deck_held_text(&IndicatorDeckHeld::Room {
+            first_day_minutes: 2.31,
+            room_minutes: 1.4,
+        });
+        let target = deck_held_text(&IndicatorDeckHeld::Target {
+            first_day_minutes: 3.5,
+            target_minutes: 3.0,
+        });
+        assert!(!room.is_empty() && room != target);
+        assert!(room.contains("2.3") && room.contains("1.4"));
+        assert!(target.contains("New card"));
     }
 
     #[test]
@@ -4341,6 +4400,10 @@ mod tests {
             match new["kind"].as_str() {
                 Some("none-unseen") => IndicatorReasonNew::NoneUnseen,
                 Some("target-zero") => IndicatorReasonNew::TargetZero,
+                Some("too-dear") => IndicatorReasonNew::TooDear {
+                    first_day_minutes: number(new, "first_day_minutes"),
+                    target_minutes: number(new, "target_minutes"),
+                },
                 Some("target-used") => IndicatorReasonNew::TargetUsed {
                     admits_at_ms: new["admits_at_ms"].as_i64(),
                 },

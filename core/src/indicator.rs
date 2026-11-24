@@ -27,7 +27,7 @@ use crate::history::Grade;
 use crate::model::{MODEL_DAY_MS, Model, ModelCrossing, ModelError, ModelState};
 use crate::scheduler::{
     SchedulerIntakeState, SchedulerKind, SchedulerOffer, SchedulerReason, SchedulerSurvey,
-    SchedulerTier, SchedulerWait,
+    SchedulerTier, SchedulerWait, scheduler_minutes_ms,
 };
 
 /// **[measured]** in simulation (stage 0): the exponent of κ, fitted against simulated one-day skip costs to within 20%.
@@ -315,11 +315,16 @@ pub struct IndicatorAmounts {
     pub new_intake: IndicatorNewIntake,
 }
 
-/// Where the intake stands for new cards (`scheduler::SchedulerIntakeState`), in the order it is told: no new card unseen on offer or waiting for the intake; a target of 0; the day's target used; or new cards admitted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Where the intake stands for new cards (`scheduler::SchedulerIntakeState`), in the order it is told: no new card unseen on offer or waiting for the intake; a target of 0; the cheapest new card's first day more than the whole target; the day's target used; or new cards admitted.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum IndicatorNewIntake {
     NoneUnseen,
     TargetZero,
+    /// The cheapest new card out of its re-show gap costs `first_day_minutes` on its first day, more than the whole target of `target_minutes`: none comes by itself however long the wait.
+    TooDear {
+        first_day_minutes: f64,
+        target_minutes: f64,
+    },
     /// New cards again at `admits_at_ms` if no more study comes; None when the target leaves no room for one even then.
     TargetUsed {
         admits_at_ms: Option<i64>,
@@ -387,6 +392,11 @@ pub enum IndicatorReasonNew {
     /// No new card unseen is on offer (none is left, or each is inside its re-show gap) or waits for the intake.
     NoneUnseen,
     TargetZero,
+    /// As `IndicatorNewIntake::TooDear` says.
+    TooDear {
+        first_day_minutes: f64,
+        target_minutes: f64,
+    },
     /// The day's target is used, as `IndicatorNewIntake::TargetUsed` says.
     TargetUsed {
         admits_at_ms: Option<i64>,
@@ -605,6 +615,13 @@ fn indicator_reason_rule(
         IndicatorNewIntake::Admitted => IndicatorReasonNew::Short { minutes: 0.0 },
         IndicatorNewIntake::NoneUnseen => IndicatorReasonNew::NoneUnseen,
         IndicatorNewIntake::TargetZero => IndicatorReasonNew::TargetZero,
+        IndicatorNewIntake::TooDear {
+            first_day_minutes,
+            target_minutes,
+        } => IndicatorReasonNew::TooDear {
+            first_day_minutes,
+            target_minutes,
+        },
         IndicatorNewIntake::TargetUsed { admits_at_ms } => {
             IndicatorReasonNew::TargetUsed { admits_at_ms }
         }
@@ -669,6 +686,24 @@ pub struct IndicatorDeckIntake {
     pub introduced_recent: usize,
     /// What a new card of the deck costs on its first day (`deck_cost`).
     pub first_day: DeckCost,
+    /// Its new cards out of their re-show gap, and what the intake charges for one's first day under its rule (`scheduler::SchedulerIntakeCost`).
+    pub new_free: usize,
+    pub charged_ms: i64,
+}
+
+/// Why a deck's new cards out of their re-show gap do not come by themselves while the intake is open for some (`IndicatorDeck::held`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum IndicatorDeckHeld {
+    /// Its first day costs more than the `room_minutes` the target leaves now.
+    Room {
+        first_day_minutes: f64,
+        room_minutes: f64,
+    },
+    /// Its first day costs more than the whole target: only a new card asked for comes.
+    Target {
+        first_day_minutes: f64,
+        target_minutes: f64,
+    },
 }
 
 /// What the efficiency estimate is read from.
@@ -792,6 +827,8 @@ pub struct IndicatorDeck {
     pub days_left: Option<f64>,
     /// What a new card of the deck costs on its first day (`deck_cost`).
     pub first_day: DeckCost,
+    /// Why its new cards out of their re-show gap do not come by themselves, when that is their own first day's cost: more than the whole target, or, with some room left, more than that room. None with no such card, a target of 0, or no room left at all (the reading's reason says the target is used).
+    pub held: Option<IndicatorDeckHeld>,
 }
 
 /// A card not due whose efficiency is estimated.
@@ -1036,6 +1073,7 @@ pub fn indicator_read(input: &IndicatorInput) -> Result<Indicator, IndicatorErro
     let efficiency = indicator_efficiency(input);
     let intake = survey.intake;
     let new_fit_cards = if intake.admitted { intake.new_fit } else { 0 };
+    let target_ms = scheduler_minutes_ms(intake.target_minutes);
     let new_unseen = survey
         .offered
         .iter()
@@ -1061,6 +1099,14 @@ pub fn indicator_read(input: &IndicatorInput) -> Result<Indicator, IndicatorErro
             IndicatorNewIntake::NoneUnseen
         } else if intake.target_minutes == 0.0 {
             IndicatorNewIntake::TargetZero
+        } else if let Some(cheapest_ms) = intake
+            .cheapest_ms
+            .filter(|cheapest_ms| !intake.admitted && *cheapest_ms > target_ms)
+        {
+            IndicatorNewIntake::TooDear {
+                first_day_minutes: cheapest_ms as f64 / 60_000.0,
+                target_minutes: intake.target_minutes,
+            }
         } else if !intake.admitted {
             IndicatorNewIntake::TargetUsed {
                 admits_at_ms: intake.admits_at_ms,
@@ -1118,6 +1164,24 @@ pub fn indicator_read(input: &IndicatorInput) -> Result<Indicator, IndicatorErro
                 deck.unseen as f64 * INDICATOR_DECK_RATE_DAYS as f64 / deck.introduced_recent as f64
             }),
             first_day: deck.first_day,
+            held: (intake.target_minutes > 0.0 && deck.new_free > 0)
+                .then(|| {
+                    let first_day_minutes = deck.charged_ms as f64 / 60_000.0;
+                    if deck.charged_ms > target_ms {
+                        Some(IndicatorDeckHeld::Target {
+                            first_day_minutes,
+                            target_minutes: intake.target_minutes,
+                        })
+                    } else if deck.charged_ms > intake.room_ms && intake.room_ms > 0 {
+                        Some(IndicatorDeckHeld::Room {
+                            first_day_minutes,
+                            room_minutes: intake.room_ms as f64 / 60_000.0,
+                        })
+                    } else {
+                        None
+                    }
+                })
+                .flatten(),
         })
         .collect();
     decks_all.sort_by_key(|deck| deck.deck_id);

@@ -96,6 +96,7 @@ fn intake() -> SchedulerIntakeState {
         new_fit: 0,
         new_fit_minutes: 0.0,
         admits_at_ms: None,
+        cheapest_ms: None,
         room_ms: 20 * 60_000,
         learning_cards: 0,
         learning_minutes: 0.0,
@@ -1239,6 +1240,8 @@ fn a_deck_s_days_left_are_its_unseen_cards_at_the_last_week_s_rate_and_unknown_w
             unseen: 100,
             introduced_recent: 14,
             first_day: dear,
+            new_free: 0,
+            charged_ms: dear.cost_ms,
         },
         IndicatorDeckIntake {
             deck_id: 3,
@@ -1246,6 +1249,8 @@ fn a_deck_s_days_left_are_its_unseen_cards_at_the_last_week_s_rate_and_unknown_w
             unseen: 0,
             introduced_recent: 5,
             first_day: DeckCost::PRIOR,
+            new_free: 0,
+            charged_ms: DeckCost::PRIOR.cost_ms,
         },
         IndicatorDeckIntake {
             deck_id: 5,
@@ -1253,6 +1258,8 @@ fn a_deck_s_days_left_are_its_unseen_cards_at_the_last_week_s_rate_and_unknown_w
             unseen: 40,
             introduced_recent: 0,
             first_day: DeckCost::PRIOR,
+            new_free: 0,
+            charged_ms: DeckCost::PRIOR.cost_ms,
         },
     ];
     let indicator = indicator_read(&IndicatorInput {
@@ -1277,6 +1284,7 @@ fn a_deck_s_days_left_are_its_unseen_cards_at_the_last_week_s_rate_and_unknown_w
                 introduced_recent: 0,
                 days_left: None,
                 first_day: DeckCost::PRIOR,
+                held: None,
             },
             IndicatorDeck {
                 deck_id: 9,
@@ -1285,6 +1293,7 @@ fn a_deck_s_days_left_are_its_unseen_cards_at_the_last_week_s_rate_and_unknown_w
                 introduced_recent: 14,
                 days_left: Some(50.0),
                 first_day: dear,
+                held: None,
             },
         ]
     );
@@ -2334,4 +2343,122 @@ fn cards_left_unfinished_read_the_same_to_start_and_while_reviewing_whatever_the
         (reviewing.level, reviewing.unfinished),
         (IndicatorLevel::GoodTime, learner_unfinished)
     );
+}
+
+#[test]
+fn a_deck_whose_first_day_does_not_fit_says_so_and_one_dearer_than_the_target_says_that() {
+    use ezber_core::indicator::{IndicatorDeckHeld, IndicatorNewIntake, IndicatorReasonNew};
+    let model = model();
+    let deck = |deck_id: i64, cost_ms: i64, new_free: usize| IndicatorDeckIntake {
+        deck_id,
+        name: format!("deck {deck_id}"),
+        unseen: 5,
+        introduced_recent: 0,
+        first_day: DeckCost {
+            cost_ms,
+            ..DeckCost::PRIOR
+        },
+        new_free,
+        charged_ms: cost_ms,
+    };
+    let read = |intake: SchedulerIntakeState, decks: &[IndicatorDeckIntake]| {
+        let mut survey = survey(
+            vec![],
+            vec![wait("anki:9", SchedulerWait::Intake, None, None)],
+        );
+        survey.intake = intake;
+        indicator_read(&IndicatorInput {
+            survey: &survey,
+            model: &model,
+            memories: &[],
+            settings: settings(),
+            answer: minute_each(),
+            reference: known(1.0),
+            decks,
+            efficiency: IndicatorEfficiencyInput::NotReady(&EfficiencyNotReady::Absent),
+            minimum: IndicatorMinimum::Setting,
+        })
+        .unwrap()
+    };
+    // 1.4 minutes left of a 3-minute target: a 2.3-minute deck's cards are held for the room, a 3.5-minute deck's for the whole target, a cheap deck's fit, and a deck with no new card out of its gap says nothing.
+    let room = SchedulerIntakeState {
+        target_minutes: 3.0,
+        room_ms: 84_000,
+        cheapest_ms: Some(20_000),
+        ..intake()
+    };
+    let decks = [
+        deck(1, 138_000, 3),
+        deck(2, 210_000, 2),
+        deck(3, 20_000, 4),
+        deck(4, 138_000, 0),
+    ];
+    let indicator = read(room, &decks);
+    let held: Vec<(i64, Option<IndicatorDeckHeld>)> = indicator
+        .decks
+        .iter()
+        .map(|deck| (deck.deck_id, deck.held))
+        .collect();
+    assert_eq!(
+        held,
+        vec![
+            (
+                1,
+                Some(IndicatorDeckHeld::Room {
+                    first_day_minutes: 2.3,
+                    room_minutes: 1.4
+                })
+            ),
+            (
+                2,
+                Some(IndicatorDeckHeld::Target {
+                    first_day_minutes: 3.5,
+                    target_minutes: 3.0
+                })
+            ),
+            (3, None),
+            (4, None),
+        ]
+    );
+    // Past the target, no deck says it is held for the room: the reading says the target is used.
+    let past = SchedulerIntakeState {
+        admitted: false,
+        room_ms: -5_000,
+        admits_at_ms: Some(NOW_MS + 3_600_000),
+        ..room
+    };
+    let indicator = read(past, &decks);
+    assert_eq!(indicator.decks[0].held, None);
+    assert!(matches!(
+        indicator.decks[1].held,
+        Some(IndicatorDeckHeld::Target { .. })
+    ));
+    assert_eq!(
+        indicator.amounts.new_intake,
+        IndicatorNewIntake::TargetUsed {
+            admits_at_ms: Some(NOW_MS + 3_600_000)
+        }
+    );
+    // Nothing studied, and the cheapest new card's first day more than the whole target: said so, not that the target leaves no room.
+    let dear = SchedulerIntakeState {
+        admitted: false,
+        room_ms: 180_000,
+        cheapest_ms: Some(210_000),
+        ..room
+    };
+    let indicator = read(dear, &decks[1..2]);
+    assert_eq!(
+        indicator.amounts.new_intake,
+        IndicatorNewIntake::TooDear {
+            first_day_minutes: 3.5,
+            target_minutes: 3.0
+        }
+    );
+    assert!(matches!(
+        indicator.reason,
+        ezber_core::indicator::IndicatorReason::BelowGood {
+            new: IndicatorReasonNew::TooDear { .. },
+            ..
+        }
+    ));
 }

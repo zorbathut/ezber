@@ -30,11 +30,12 @@ use ezber_core::history::{Grade, HistoryRowRole};
 use ezber_core::indicator::{
     INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_CARDS_MIN, INDICATOR_REFERENCE_COLLECTION_MIN,
     INDICATOR_URGENT_MINUTES_MIN, Indicator as CoreIndicator, IndicatorBand as CoreBand,
-    IndicatorEfficiency, IndicatorLevel as CoreLevel, IndicatorMinimum as CoreMinimum,
-    IndicatorReason as CoreReason, IndicatorReasonGuessable as CoreReasonGuessable,
-    IndicatorReasonNew as CoreReasonNew, IndicatorReasonSum as CoreReasonSum,
-    IndicatorReference as CoreReference, IndicatorReferenceKind,
-    IndicatorReferenceUnknown as CoreReferenceUnknown, indicator_urgent_cutoff,
+    IndicatorDeckHeld as CoreDeckHeld, IndicatorEfficiency, IndicatorLevel as CoreLevel,
+    IndicatorMinimum as CoreMinimum, IndicatorReason as CoreReason,
+    IndicatorReasonGuessable as CoreReasonGuessable, IndicatorReasonNew as CoreReasonNew,
+    IndicatorReasonSum as CoreReasonSum, IndicatorReference as CoreReference,
+    IndicatorReferenceKind, IndicatorReferenceUnknown as CoreReferenceUnknown,
+    indicator_urgent_cutoff,
 };
 use ezber_core::media::MediaSkipKind as CoreSkipKind;
 use ezber_core::model::ModelCrossing;
@@ -71,12 +72,12 @@ use crate::dto::{
     DeckImportRun, DeckImportRunRequest, EfficiencyBuild, EfficiencyNotReadyWhy, ErrorKind,
     ErrorReport, EventSkipped, EventUnreadable, EventWritten, FocusLapse, GuessableCommon,
     ImportRun, ImportRunRequest, ImportSnapshot, ImportSummary, ImportSummaryDeck, Indicator,
-    IndicatorAnswerSeconds, IndicatorBand, IndicatorDeck, IndicatorEfficiency as DtoEfficiency,
-    IndicatorLevel, IndicatorMinimum, IndicatorReason, IndicatorReasonGuessable,
-    IndicatorReasonNew, IndicatorReasonRaise, IndicatorReasonSum, IndicatorReference,
-    IndicatorReturning, IndicatorUnfinished, LearningConfirm, MediaSkipKind, MediaSkipped,
-    MediaSound, ModelDue, ModelFitDue, ModelFitRun, ModelFitSince, ModelKind, ModelSource,
-    OutlookIntake, OutlookLearners, ReferenceOver, ReferenceUnknownWhy, RevealButton,
+    IndicatorAnswerSeconds, IndicatorBand, IndicatorDeck, IndicatorDeckHeld,
+    IndicatorEfficiency as DtoEfficiency, IndicatorLevel, IndicatorMinimum, IndicatorReason,
+    IndicatorReasonGuessable, IndicatorReasonNew, IndicatorReasonRaise, IndicatorReasonSum,
+    IndicatorReference, IndicatorReturning, IndicatorUnfinished, LearningConfirm, MediaSkipKind,
+    MediaSkipped, MediaSound, ModelDue, ModelFitDue, ModelFitRun, ModelFitSince, ModelKind,
+    ModelSource, OutlookIntake, OutlookLearners, ReferenceOver, ReferenceUnknownWhy, RevealButton,
     ReviewAbandonRequest, ReviewAbandoned, ReviewAnswer, ReviewCard, ReviewContinueRequest,
     ReviewCorrectRequest, ReviewGradeRequest, ReviewNext, ReviewPick, ReviewPrevious,
     ReviewPreviousCard, ReviewReason, ReviewRevealRequest, ReviewShownRequest, SchedulerAnomaly,
@@ -242,6 +243,7 @@ fn outlook_intake(intake: SchedulerIntakeState) -> OutlookIntake {
         admitted: intake.admitted,
         new_fit: intake.new_fit as u64,
         admits_at_ms: intake.admits_at_ms,
+        cheapest_minutes: intake.cheapest_ms.map(|ms| ms as f64 / 60_000.0),
     }
 }
 
@@ -283,6 +285,13 @@ fn indicator_reason(reason: &CoreReason) -> IndicatorReason {
     let new = |new: CoreReasonNew| match new {
         CoreReasonNew::NoneUnseen => IndicatorReasonNew::NoneUnseen,
         CoreReasonNew::TargetZero => IndicatorReasonNew::TargetZero,
+        CoreReasonNew::TooDear {
+            first_day_minutes,
+            target_minutes,
+        } => IndicatorReasonNew::TooDear {
+            first_day_minutes,
+            target_minutes,
+        },
         CoreReasonNew::TargetUsed { admits_at_ms } => {
             IndicatorReasonNew::TargetUsed { admits_at_ms }
         }
@@ -451,6 +460,22 @@ fn indicator_dto(indicator: &CoreIndicator) -> Result<Indicator, Error> {
                 first_day_minutes: deck.first_day.minutes(),
                 first_day_cards: deck.first_day.runs,
                 first_day_rough: deck.first_day.rough(),
+                held: deck.held.map(|held| match held {
+                    CoreDeckHeld::Room {
+                        first_day_minutes,
+                        room_minutes,
+                    } => IndicatorDeckHeld::Room {
+                        first_day_minutes,
+                        room_minutes,
+                    },
+                    CoreDeckHeld::Target {
+                        first_day_minutes,
+                        target_minutes,
+                    } => IndicatorDeckHeld::Target {
+                        first_day_minutes,
+                        target_minutes,
+                    },
+                }),
             })
             .collect(),
         answer: IndicatorAnswerSeconds {

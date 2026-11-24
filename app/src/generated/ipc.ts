@@ -415,7 +415,16 @@ export type IndicatorDeck = { deck_id: number, name: string, cards_left: number,
 /**
  * What a new card of the deck costs on its first day, in minutes (`deck_cost::DeckCost`), the cards that rests on (none: the collection's figure), and whether they are few enough that it is a rough estimate.
  */
-first_day_minutes: number, first_day_cards: number, first_day_rough: boolean, };
+first_day_minutes: number, first_day_cards: number, first_day_rough: boolean, 
+/**
+ * Why its new cards out of their re-show gap do not come by themselves, when that is their own first day's cost (`ezber_core::indicator::IndicatorDeckHeld`).
+ */
+held?: IndicatorDeckHeld, };
+
+/**
+ * A deck's first day costing more than the room the target leaves now, or than the whole target.
+ */
+export type IndicatorDeckHeld = { "kind": "room", first_day_minutes: number, room_minutes: number, } | { "kind": "target", first_day_minutes: number, target_minutes: number, };
 
 /**
  * The model's estimate of the efficiency of work not due (`ezber_core::indicator::IndicatorEfficiency`).
@@ -443,9 +452,9 @@ export type IndicatorReason = { "kind": "work-now", urgent: boolean, urgent_minu
 export type IndicatorReasonGuessable = { minutes: number, raise?: IndicatorReasonRaise, };
 
 /**
- * Why new cards do not make a good time, below one (`ezber_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the target used (new cards again at `admits_at_ms` if no more study comes; absent when the target leaves no room for one even then), or the new cards that fit (perhaps none) falling short of the minimum.
+ * Why new cards do not make a good time, below one (`ezber_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the cheapest new card's first day more than the whole target, the target used (new cards again at `admits_at_ms` if no more study comes; absent when the target leaves no room for one even then), or the new cards that fit (perhaps none) falling short of the minimum.
  */
-export type IndicatorReasonNew = { "kind": "none-unseen" } | { "kind": "target-zero" } | { "kind": "target-used", admits_at_ms?: number, } | { "kind": "short", minutes: number, };
+export type IndicatorReasonNew = { "kind": "none-unseen" } | { "kind": "target-zero" } | { "kind": "too-dear", first_day_minutes: number, target_minutes: number, } | { "kind": "target-used", admits_at_ms?: number, } | { "kind": "short", minutes: number, };
 
 /**
  * The level counting the guessable kind would give, the cut-off it would be reached at, and the guessable minutes there (`ezber_core::indicator::IndicatorReasonRaise`).
@@ -538,7 +547,11 @@ export type ModelSource = "fit" | "frozen-file" | "default" | { "other": string 
 /**
  * The day's target and what holds new cards back (`ezber_core::scheduler::SchedulerIntakeState`): study minutes in the last 24 hours (every showing, those of cards not yet due included, which the intake does not count: this is not the figure that holds new cards back), the minutes the cards in their first day still cost, whether new cards come by themselves, how many fit, and when they come again if not now.
  */
-export type OutlookIntake = { study_minutes: number, target_minutes: number, learning_cards: number, learning_minutes: number, admitted: boolean, new_fit: number, admits_at_ms?: number, };
+export type OutlookIntake = { study_minutes: number, target_minutes: number, learning_cards: number, learning_minutes: number, admitted: boolean, new_fit: number, admits_at_ms?: number, 
+/**
+ * What the cheapest first day among the new cards out of their re-show gap costs; absent with none.
+ */
+cheapest_minutes?: number, };
 
 /**
  * Learners not yet reviewed (`ezber_core::scheduler::SchedulerLearners`): re-shows, confirmations and follow-ups on offer, re-shows and confirmations waiting, and the earliest moment one is on offer.

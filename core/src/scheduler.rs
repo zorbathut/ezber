@@ -499,6 +499,8 @@ pub struct SchedulerIntakeState {
     pub new_fit_minutes: f64,
     /// When, if no more study comes, new cards are admitted again; None when they are now, or never would be.
     pub admits_at_ms: Option<i64>,
+    /// What the intake charges for the cheapest first day among the new cards out of their re-show gap; None with none.
+    pub cheapest_ms: Option<i64>,
     /// The target less the counted study and what the first days under way still cost, in whole milliseconds: what new cards' first days must fit in. Negative past the target.
     pub room_ms: i64,
     /// The cards in their first day, and the study minutes their first days still cost (`scheduler_first_day_rest_ms`), which the intake counts as already spent.
@@ -804,11 +806,8 @@ impl SchedulerPaced {
             })
             .collect();
         // A card inside its gap cannot come whatever the room, so it says nothing of whether new cards are admitted.
-        let cheapest_ms = new_free
-            .iter()
-            .map(|card| intake.cost.card_ms(card))
-            .min()
-            .unwrap_or(SCHEDULER_NEW_CARD_FIRST_DAY_MS);
+        let cheapest_free_ms = new_free.iter().map(|card| intake.cost.card_ms(card)).min();
+        let cheapest_ms = cheapest_free_ms.unwrap_or(SCHEDULER_NEW_CARD_FIRST_DAY_MS);
         let admitted = room_ms >= cheapest_ms;
         let admits_at_ms = if admitted {
             None
@@ -906,6 +905,7 @@ impl SchedulerPaced {
                     SchedulerIntakeCost::DeckFirstDay => new_fit_ms as f64 / 60_000.0,
                 },
                 admits_at_ms,
+                cheapest_ms: cheapest_free_ms,
                 room_ms,
                 learning_cards: learning_rest.len(),
                 // From the whole milliseconds, so that it does not depend on the order of the cards.

@@ -632,6 +632,26 @@
         }
       },
       "text": "No due work is left. Which of the three lower levels this is cannot be told until the efficiency estimate is ready. No new cards: no unseen card is on offer."
+    },
+    {
+      "name": "below good, every new card's first day more than the whole target",
+      "reason": {
+        "kind": "below-good",
+        "minimum": "setting",
+        "minimum_minutes": 2,
+        "short": {
+          "due_minutes": 1.5,
+          "cutoff": 0.9,
+          "early_minutes": 0,
+          "total_minutes": 1.5
+        },
+        "new": {
+          "kind": "too-dear",
+          "first_day_minutes": 3.4567,
+          "target_minutes": 3
+        }
+      },
+      "text": "Only 1.5 minutes of due work is waiting; your minimum is 2 minutes. Which of the three lower levels this is cannot be told until the efficiency estimate is ready. No new cards come by themselves: a new card's first day costs about 3.5 minutes, more than your whole daily target of 3 minutes."
     }
   ]
 }

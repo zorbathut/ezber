@@ -4,6 +4,7 @@ import type {
   Indicator,
   IndicatorBand,
   IndicatorDeck,
+  IndicatorDeckHeld,
   IndicatorEfficiency,
   IndicatorLevel,
   IndicatorMinimum,
@@ -206,10 +207,13 @@ export function intakeText(intake: OutlookIntake, newAvailable: number, nowMs: n
   if (intake.admitted || newAvailable === 0) {
     return undefined;
   }
+  const cheapest = intake.cheapest_minutes;
   const held: IndicatorReasonNew =
     intake.target_minutes === 0
       ? { kind: "target-zero" }
-      : { kind: "target-used", ...(intake.admits_at_ms === undefined ? {} : { admits_at_ms: intake.admits_at_ms }) };
+      : cheapest !== undefined && cheapest > intake.target_minutes
+        ? { kind: "too-dear", first_day_minutes: cheapest, target_minutes: intake.target_minutes }
+        : { kind: "target-used", ...(intake.admits_at_ms === undefined ? {} : { admits_at_ms: intake.admits_at_ms }) };
   return `No new cards come by themselves: ${intakeHeldText(held, nowMs)}. ${INTAKE_ASK_TEXT}`;
 }
 
@@ -276,12 +280,28 @@ function minutesText(minutes: number, limits: readonly number[] = []): string {
 
 /** What a deck's new card costs on its first day, as the intake charges it: the collection's figure while none of the deck's cards has been studied, marked as a rough estimate while it rests on few. */
 export function deckFirstDayText(deck: IndicatorDeck): string {
-  if (deck.first_day_cards === 0) {
-    return `${deck.first_day_minutes} minutes per new card on its first day until some are studied (the collection's figure)`;
+  const figure =
+    deck.first_day_cards === 0
+      ? `${deck.first_day_minutes} minutes per new card on its first day until some are studied (the collection's figure)`
+      : `about ${firstDayMinutesText(deck.first_day_minutes)} per new card on its first day${deck.first_day_rough ? ` (a rough estimate, from ${cardsText(deck.first_day_cards)})` : ""}`;
+  return deck.held === undefined ? figure : `${figure}; ${deckHeldText(deck.held)}`;
+}
+
+/** A first day's minutes as the wording gives them, about: two decimals below a minute, one above, as the command-line tool gives them. */
+function firstDayMinutesText(minutes: number): string {
+  return `${minutes < 1 ? minutes.toFixed(2) : minutes.toFixed(1)} minutes`;
+}
+
+/** Why a deck's new cards are held by their own first day's cost. */
+function deckHeldText(held: IndicatorDeckHeld): string {
+  switch (held.kind) {
+    case "room":
+      return `new cards held: a first day costs about ${firstDayMinutesText(held.first_day_minutes)}, more than the ${firstDayMinutesText(held.room_minutes)} left of today's target`;
+    case "target":
+      return `new cards held: a first day costs about ${firstDayMinutesText(held.first_day_minutes)}, more than the whole daily target; use New card to take one`;
+    default:
+      return unreachable(held);
   }
-  const minutes = deck.first_day_minutes < 1 ? deck.first_day_minutes.toFixed(2) : deck.first_day_minutes.toFixed(1);
-  const rough = deck.first_day_rough ? ` (a rough estimate, from ${cardsText(deck.first_day_cards)})` : "";
-  return `about ${minutes} minutes per new card on its first day${rough}`;
 }
 
 /** What is on offer now, the cards due, returning or new apart from those not yet due (which come after them), and when the next card not yet on offer comes: the one wording of it, so that the time is never read as that of the cards already on offer. */
@@ -362,6 +382,8 @@ function intakeHeldText(held: IndicatorReasonNew, nowMs: number): string | undef
   switch (held.kind) {
     case "target-zero":
       return "your daily target is 0";
+    case "too-dear":
+      return `a new card's first day costs about ${firstDayMinutesText(held.first_day_minutes)}, more than your whole daily target of ${held.target_minutes} ${held.target_minutes === 1 ? "minute" : "minutes"}`;
     case "target-used":
       return held.admits_at_ms === undefined
         ? "today's target leaves no room for one"
