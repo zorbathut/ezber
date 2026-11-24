@@ -21,6 +21,7 @@
 use std::collections::BTreeMap;
 
 use crate::answer_time::AnswerSeconds;
+use crate::deck_cost::DeckCost;
 use crate::efficiency::{EfficiencyNotReady, EfficiencyReference, EfficiencyReferenceNone};
 use crate::history::Grade;
 use crate::model::{MODEL_DAY_MS, Model, ModelCrossing, ModelError, ModelState};
@@ -666,6 +667,8 @@ pub struct IndicatorDeckIntake {
     pub unseen: usize,
     /// Eligible cards whose open learning run began in the last `INDICATOR_DECK_RATE_DAYS` days.
     pub introduced_recent: usize,
+    /// What a new card of the deck costs on its first day (`deck_cost`).
+    pub first_day: DeckCost,
 }
 
 /// What the efficiency estimate is read from.
@@ -787,6 +790,8 @@ pub struct IndicatorDeck {
     pub introduced_recent: usize,
     /// None when none were introduced in the last `INDICATOR_DECK_RATE_DAYS` days.
     pub days_left: Option<f64>,
+    /// What a new card of the deck costs on its first day (`deck_cost`).
+    pub first_day: DeckCost,
 }
 
 /// A card not due whose efficiency is estimated.
@@ -902,8 +907,10 @@ pub struct Indicator {
     /// The earliest moment a reviewed card not on offer now comes on offer, due or not; None if never.
     pub next_on_offer_ms: Option<i64>,
     pub intake: SchedulerIntakeState,
-    /// By deck id.
+    /// The decks with cards not yet seen, by deck id.
     pub decks: Vec<IndicatorDeck>,
+    /// Every deck with eligible cards, those with none left unseen included, by deck id.
+    pub decks_all: Vec<IndicatorDeck>,
     pub answer: AnswerSeconds,
     /// Every due card on offer, in offer order.
     pub due: Vec<IndicatorDue>,
@@ -1099,21 +1106,26 @@ pub fn indicator_read(input: &IndicatorInput) -> Result<Indicator, IndicatorErro
         .filter(|waiting| matches!(waiting.kind, SchedulerKind::Reviewed { .. }))
         .filter_map(|waiting| waiting.until_ms)
         .min();
-    let mut decks: Vec<IndicatorDeck> = input
+    let mut decks_all: Vec<IndicatorDeck> = input
         .decks
         .iter()
-        .filter(|deck| deck.unseen > 0)
         .map(|deck| IndicatorDeck {
             deck_id: deck.deck_id,
             name: deck.name.clone(),
             cards_left: deck.unseen,
             introduced_recent: deck.introduced_recent,
-            days_left: (deck.introduced_recent > 0).then(|| {
+            days_left: (deck.unseen > 0 && deck.introduced_recent > 0).then(|| {
                 deck.unseen as f64 * INDICATOR_DECK_RATE_DAYS as f64 / deck.introduced_recent as f64
             }),
+            first_day: deck.first_day,
         })
         .collect();
-    decks.sort_by_key(|deck| deck.deck_id);
+    decks_all.sort_by_key(|deck| deck.deck_id);
+    let decks: Vec<IndicatorDeck> = decks_all
+        .iter()
+        .filter(|deck| deck.cards_left > 0)
+        .cloned()
+        .collect();
     Ok(Indicator {
         now_ms,
         level,
@@ -1146,6 +1158,7 @@ pub fn indicator_read(input: &IndicatorInput) -> Result<Indicator, IndicatorErro
         next_on_offer_ms,
         intake,
         decks,
+        decks_all,
         answer: input.answer,
         due,
         caveat_long_range,

@@ -169,10 +169,25 @@ fn review_paced_json() -> Value {
         ("due_order", json!("lowest-first")),
         ("intake_study", json!("except-early")),
         ("guessable", json!("first-sight-common-answer")),
+        ("intake_cost", intake_cost_json(false)),
     ] {
         scheduler.insert(field.to_string(), value);
     }
     json["guessed"] = json!(true);
+    json
+}
+
+/// A paced record's intake costs as this version writes them, for a new-card pick (`pick_minutes` stated) or not.
+fn intake_cost_json(new_pick: bool) -> Value {
+    let mut json = json!({
+        "rule": "deck-first-day", "prior_minutes": 0.65, "shrink_cards": 3, "showing_max_seconds": 60,
+        "room_minutes": 4.25, "first_day_rest_minutes": 0.75,
+        "decks": [{"deck_id": 11, "minutes": 2.5, "runs": 6, "runs_ended": 4}, {"deck_id": 12, "minutes": 0.4, "runs": 300, "runs_ended": 300}],
+        "decks_count": 2
+    });
+    if new_pick {
+        json["pick_minutes"] = json!(2.5);
+    }
     json
 }
 
@@ -202,6 +217,7 @@ fn paced_with(
         "pick".to_string(),
         json!(if reason == "new" { "new" } else { "review" }),
     );
+    scheduler.insert("intake_cost".to_string(), intake_cost_json(reason == "new"));
     scheduler.insert("user_override".to_string(), json!(user_override));
     scheduler.insert("place".to_string(), json!(place));
     let pick = candidates
@@ -1962,6 +1978,7 @@ fn a_new_card_pick_records_the_assignment_its_first_showing_fixes() {
         ("due_order", json!("lowest-first")),
         ("intake_study", json!("except-early")),
         ("guessable", json!("first-sight-common-answer")),
+        ("intake_cost", intake_cost_json(true)),
     ] {
         scheduler.insert(field.to_string(), value);
     }
@@ -2214,6 +2231,142 @@ fn a_paced_record_names_the_rule_of_the_guessable_kind_and_a_record_without_one_
         ))
     );
     writer_refuses(EventReview::KIND, later);
+}
+
+#[test]
+fn a_paced_record_states_its_intake_costs_and_a_record_without_them_loads_as_the_fixed_charge() {
+    use ezber_core::event::EventSchedulerIntakeCostRule;
+    use ezber_core::scheduler::SchedulerIntakeCost;
+    use ezber_core::session::session_record_intake_cost;
+    assert_eq!(
+        EventSchedulerIntakeCostRule::WORDS,
+        ["fixed", "deck-first-day"]
+    );
+    let parsed = |json: &Value| {
+        let EventBody::Review(parsed) =
+            EventBody::parse(EventReview::KIND, &json.to_string()).unwrap()
+        else {
+            panic!("a review")
+        };
+        parsed.scheduler
+    };
+    let round_trips = |json: &Value| {
+        assert_eq!(
+            serde_json::from_str::<Value>(&rewrite(EventReview::KIND, &json.to_string())).unwrap(),
+            *json
+        );
+    };
+    // As this version writes it, with what a later version adds kept, in the part and in each deck.
+    let mut review = review_paced_json();
+    review["scheduler"]["intake_cost"]["later"] = json!({"a": 1});
+    review["scheduler"]["intake_cost"]["decks"][0]["later"] = json!([2]);
+    round_trips(&review);
+    let record = parsed(&review);
+    let cost = record.intake_cost.as_ref().unwrap();
+    assert_eq!(cost.rule, EventSchedulerIntakeCostRule::DeckFirstDay);
+    assert_eq!((cost.decks.len(), cost.decks[0].runs_ended), (2, 4));
+    assert_eq!(cost.room_minutes, Some(4.25));
+    assert_eq!(
+        session_record_intake_cost(&record),
+        Ok(SchedulerIntakeCost::DeckFirstDay)
+    );
+    assert!(written_ok(EventReview::KIND, &review));
+    // Absent, as in records written before it existed: it loads, as the fixed charge, and is written back absent; this version's writer states it.
+    let mut absent = review_paced_json();
+    absent["scheduler"]
+        .as_object_mut()
+        .unwrap()
+        .remove("intake_cost");
+    round_trips(&absent);
+    assert_eq!(parsed(&absent).intake_cost, None);
+    assert_eq!(
+        session_record_intake_cost(&parsed(&absent)),
+        Ok(SchedulerIntakeCost::Fixed)
+    );
+    writer_refuses(EventReview::KIND, absent);
+    // The fixed charge stated: no decks, no shrinkage.
+    let mut fixed = review_paced_json();
+    fixed["scheduler"]["intake_cost"] = json!({"rule": "fixed", "prior_minutes": 0.65, "room_minutes": 1.0, "first_day_rest_minutes": 0.0, "decks_count": 0});
+    round_trips(&fixed);
+    assert_eq!(
+        session_record_intake_cost(&parsed(&fixed)),
+        Ok(SchedulerIntakeCost::Fixed)
+    );
+    assert!(written_ok(EventReview::KIND, &fixed));
+    fixed["scheduler"]["intake_cost"]["shrink_cards"] = json!(3);
+    assert!(!written_ok(EventReview::KIND, &fixed));
+    // A rule a later version wrote: it loads and is kept as written; no decision is worked out again under it, and the writer refuses it.
+    let mut later = review_paced_json();
+    later["scheduler"]["intake_cost"]["rule"] = json!("deck-first-week");
+    round_trips(&later);
+    assert!(session_record_intake_cost(&parsed(&later)).is_err());
+    writer_refuses(EventReview::KIND, later);
+    // What the writer refuses.
+    type Change = fn(&mut Value);
+    let refused: [(&str, Change); 12] = [
+        ("no shrinkage under deck-first-day", |cost| {
+            cost.as_object_mut().unwrap().remove("shrink_cards");
+        }),
+        ("no prior", |cost| {
+            cost.as_object_mut().unwrap().remove("prior_minutes");
+        }),
+        ("a prior of 0", |cost| cost["prior_minutes"] = json!(0.0)),
+        ("no cap", |cost| cost["showing_max_seconds"] = json!(0)),
+        ("no room", |cost| {
+            cost.as_object_mut().unwrap().remove("room_minutes");
+        }),
+        ("negative rests", |cost| {
+            cost["first_day_rest_minutes"] = json!(-0.5)
+        }),
+        ("a pick's figure on a review pick", |cost| {
+            cost["pick_minutes"] = json!(1.0)
+        }),
+        (
+            "decks out of order",
+            |cost| cost["decks"] = json!([{"deck_id": 12, "minutes": 2.5, "runs": 6, "runs_ended": 4}, {"deck_id": 11, "minutes": 0.4, "runs": 3, "runs_ended": 3}]),
+        ),
+        ("a deck twice", |cost| {
+            cost["decks"][1]["deck_id"] = json!(11)
+        }),
+        ("a deck at no cost", |cost| {
+            cost["decks"][0]["minutes"] = json!(0.0)
+        }),
+        ("more ended runs than runs", |cost| {
+            cost["decks"][0]["runs_ended"] = json!(7)
+        }),
+        ("fewer decks counted than listed", |cost| {
+            cost["decks_count"] = json!(1)
+        }),
+    ];
+    for (what, change) in refused {
+        let mut json = review_paced_json();
+        change(&mut json["scheduler"]["intake_cost"]);
+        assert!(!written_ok(EventReview::KIND, &json), "{what}");
+    }
+    // More decks than the cap, though all are counted.
+    let mut json = review_paced_json();
+    let decks: Vec<Value> = (0..21)
+        .map(|id| json!({"deck_id": id, "minutes": 1.0, "runs": 1, "runs_ended": 1}))
+        .collect();
+    json["scheduler"]["intake_cost"]["decks"] = json!(decks);
+    json["scheduler"]["intake_cost"]["decks_count"] = json!(21);
+    assert!(!written_ok(EventReview::KIND, &json));
+    // A new-card pick states its figure.
+    let mut json = paced_with(
+        "anki:7",
+        "new",
+        false,
+        0,
+        json!([{"card_id": "anki:7", "reason": "new"}]),
+        json!({"new": 1}),
+    );
+    json["scheduler"]["new_available"] = json!(1);
+    assert!(written_ok(EventReview::KIND, &json));
+    json["scheduler"]["intake_cost"]
+        .as_object_mut()
+        .unwrap()
+        .remove("pick_minutes");
+    assert!(!written_ok(EventReview::KIND, &json));
 }
 
 #[test]

@@ -33,6 +33,9 @@ use crate::card_history::{
     CardInputs, CardNotice, CardProblem, CardShowing, card_showings, collection_inputs,
     fit_instances, reviews_card,
 };
+use crate::deck_cost::{
+    DECK_COST_SHRINK_CARDS, DeckCost, DeckCostCard, deck_cost_card, deck_costs,
+};
 use crate::deck_handover::{
     CardEligibility, CardLeft, Conflict, ConflictKind, DeckSummary, cards_eligibility,
     cards_left_find, deck_handover_event, decks_missing_find, decks_summary,
@@ -46,16 +49,18 @@ use crate::efficiency::{
     efficiency_reference, efficiency_table_build,
 };
 use crate::event::{
-    EVENT_CANDIDATES_TIER_MAX, EVENT_NEW_NEXT_MAX, EventAssignmentArm, EventAssignmentExperiment,
-    EventCardContent, EventEfficiencyReference, EventFocusLapse, EventImport, EventIndicatorLevel,
-    EventIndicatorMinimum, EventIndicatorReference, EventLearningConfirm, EventModelFit,
-    EventModelFitKept, EventModelSource, EventPayload, EventResponseMode, EventRevealButton,
-    EventReview, EventReviewAbandoned, EventReviewCorrection, EventSchedulerAnomaly,
-    EventSchedulerAnomalyKind, EventSchedulerAssignment, EventSchedulerCandidate,
-    EventSchedulerDueOrder, EventSchedulerEfficiency, EventSchedulerExcluded,
-    EventSchedulerGuessable, EventSchedulerIndicator, EventSchedulerIntakeStudy,
-    EventSchedulerNewCard, EventSchedulerOfferedCounts, EventSchedulerPick, EventSchedulerReason,
-    EventSchedulerRecord, card_id_anki, card_id_anki_parse,
+    EVENT_CANDIDATES_TIER_MAX, EVENT_INTAKE_DECKS_MAX, EVENT_NEW_NEXT_MAX, EventAssignmentArm,
+    EventAssignmentExperiment, EventCardContent, EventEfficiencyReference, EventFocusLapse,
+    EventImport, EventIndicatorLevel, EventIndicatorMinimum, EventIndicatorReference,
+    EventLearningConfirm, EventModelFit, EventModelFitKept, EventModelSource, EventPayload,
+    EventResponseMode, EventRevealButton, EventReview, EventReviewAbandoned, EventReviewCorrection,
+    EventSchedulerAnomaly, EventSchedulerAnomalyKind, EventSchedulerAssignment,
+    EventSchedulerCandidate, EventSchedulerDueOrder, EventSchedulerEfficiency,
+    EventSchedulerExcluded, EventSchedulerGuessable, EventSchedulerIndicator,
+    EventSchedulerIntakeCost, EventSchedulerIntakeCostRule, EventSchedulerIntakeDeck,
+    EventSchedulerIntakeStudy, EventSchedulerNewCard, EventSchedulerOfferedCounts,
+    EventSchedulerPick, EventSchedulerReason, EventSchedulerRecord, card_id_anki,
+    card_id_anki_parse,
 };
 use crate::event_ledger::{
     EventLater, EventLedger, EventNotInForce, EventOrder, LedgerEntry, LedgerUnreadable,
@@ -85,9 +90,10 @@ use crate::model_source::{
 };
 use crate::scheduler::{
     SCHEDULER_AHEAD_RECALL_MAX, SCHEDULER_CONFIRM_ARM_PROBABILITY, SCHEDULER_LAPSE_RETURN_MS,
-    SCHEDULER_LAPSE_RETURN_SHOWINGS, SCHEDULER_LEARNING_HOLD_MS, SCHEDULER_NEW_CARD_FIRST_DAY_MS,
-    SCHEDULER_PACED_NAME, SchedulerAnomaly, SchedulerAnomalyKind, SchedulerAsk, SchedulerCard,
-    SchedulerChoice, SchedulerConfirmArm, SchedulerDecision, SchedulerEfficiency, SchedulerIntake,
+    SCHEDULER_LAPSE_RETURN_SHOWINGS, SCHEDULER_LEARNING_HOLD_MS,
+    SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES, SCHEDULER_NEW_CARD_FIRST_DAY_MS, SCHEDULER_PACED_NAME,
+    SchedulerAnomaly, SchedulerAnomalyKind, SchedulerAsk, SchedulerCard, SchedulerChoice,
+    SchedulerConfirmArm, SchedulerDecision, SchedulerEfficiency, SchedulerIntake,
     SchedulerIntakeCost, SchedulerMemory, SchedulerNothing, SchedulerOffer, SchedulerPaced,
     SchedulerPhase, SchedulerPick, SchedulerReason, SchedulerRecall, SchedulerSurvey,
     SchedulerTier, scheduler_confirm_draw,
@@ -98,7 +104,7 @@ use crate::store::{
     EventsMerged, Store,
 };
 use crate::store_event::{EventRecord, EventWire};
-use crate::study::{StudyCounted, StudyLog, StudyShowing};
+use crate::study::{STUDY_SHOWING_MAX_MS, StudyCounted, StudyLog, StudyShowing};
 use crate::template::{CardSide, MediaBase, html_text_line};
 use crate::{Error, ErrorUser};
 
@@ -180,6 +186,8 @@ struct LiveCard {
     deck_id: i64,
     /// How its answer stands in its home deck in the latest import; None when it has no answer (`anki_index::AnkiIndex::card_answer_shares`).
     answer_share: Option<GuessableShare>,
+    /// Its learning runs counted toward its home deck's first-day figure (`deck_cost`), worked out with its memory.
+    first_day: DeckCostCard,
     /// What a review would be worth when it next comes due (`indicator::indicator_crossing`), for a card past its first day that comes due within the model's horizon: the reference rate is taken over these. Worked out with its memory, so that a decision never works it out. When it cannot be worked out, why: the card is still scheduled, only left out of the reference (`SessionStatus::cards_unreferenced`).
     crossing: Result<Option<IndicatorCrossing>, String>,
 }
@@ -201,6 +209,8 @@ struct Live {
     study_counted: StudyCounted,
     /// Which cards are of the guessable kind: the session's (`Session::guessable_rule_set`).
     guessable_rule: GuessableRule,
+    /// What the intake charges for a new card's first day: the session's (`Session::intake_cost_set`).
+    intake_cost: SchedulerIntakeCost,
     /// Each card's first assignment to the confirmation-delay experiment in the log, its arm and draw (`card_assignments`).
     assignments: BTreeMap<i64, (SchedulerConfirmArm, f64)>,
     /// Where the next event appended to the log will sort, so that one this session writes can be taken in place.
@@ -462,6 +472,7 @@ impl Live {
         recipe: &EfficiencyRecipe,
         study_counted: StudyCounted,
         guessable_rule: GuessableRule,
+        intake_cost: SchedulerIntakeCost,
     ) -> Result<Live, Error> {
         if store.index()?.import_latest()?.is_none() {
             return Err(ErrorUser::ImportNone.into());
@@ -504,6 +515,7 @@ impl Live {
             cards.insert(
                 card.id,
                 LiveCard {
+                    first_day: deck_cost_card(card.id, &inputs),
                     inputs,
                     memory,
                     new_order: new_order(card),
@@ -526,6 +538,7 @@ impl Live {
             study: StudyLog::from_ledger(&collected.ledger),
             study_counted,
             guessable_rule,
+            intake_cost,
             assignments: card_assignments(&collected.ledger),
             order: collected.ledger.order.clone(),
             model,
@@ -671,6 +684,7 @@ impl Live {
         let recent_after_ms = survey
             .now_ms
             .saturating_sub(INDICATOR_DECK_RATE_DAYS * MODEL_DAY_MS);
+        let deck_costs = self.deck_costs();
         let mut decks: BTreeMap<i64, IndicatorDeckIntake> = BTreeMap::new();
         for card in self.cards.values() {
             // A card whose history cannot be used is left out, and reported among the excluded cards.
@@ -690,6 +704,10 @@ impl Live {
                     name: name.clone(),
                     unseen: 0,
                     introduced_recent: 0,
+                    first_day: deck_costs
+                        .get(&card.deck_id)
+                        .copied()
+                        .unwrap_or(DeckCost::PRIOR),
                 });
             match memory {
                 None => deck.unseen += 1,
@@ -790,7 +808,17 @@ impl Live {
         }
     }
 
+    /// Each home deck's first-day figure over its eligible cards (`deck_cost`), by deck id.
+    fn deck_costs(&self) -> BTreeMap<i64, DeckCost> {
+        deck_costs(
+            self.cards
+                .values()
+                .map(|card| (card.deck_id, &card.first_day)),
+        )
+    }
+
     fn scheduler_cards(&self) -> Result<Vec<SchedulerCard<MemoryCached>>, Error> {
+        let deck_costs = self.deck_costs();
         let mut cards = Vec::new();
         for (card_id, card) in &self.cards {
             // A card whose history cannot be used is left out, and reported among the excluded cards.
@@ -830,7 +858,9 @@ impl Live {
                 memory,
                 last_shown_ms: card.inputs.last_shown_ms,
                 new_order: card.new_order,
-                first_day_ms: SCHEDULER_NEW_CARD_FIRST_DAY_MS,
+                first_day_ms: deck_costs
+                    .get(&card.deck_id)
+                    .map_or(SCHEDULER_NEW_CARD_FIRST_DAY_MS, |cost| cost.cost_ms),
             });
         }
         Ok(cards)
@@ -864,7 +894,7 @@ impl Live {
                     target_minutes: self.settings.daily_target_minutes,
                     study: &self.study,
                     counted: self.study_counted,
-                    cost: SchedulerIntakeCost::Fixed,
+                    cost: self.intake_cost,
                 },
                 efficiency
                     .as_ref()
@@ -1002,6 +1032,7 @@ impl Live {
                     EventSchedulerGuessable::FirstSightCommonAnswer
                 }
             }),
+            intake_cost: Some(self.intake_cost_record(now_ms, survey, Some(pick))?),
             new_available,
             new_next,
             anomalies: survey.anomalies.iter().map(anomaly_record).collect(),
@@ -1015,6 +1046,79 @@ impl Live {
                 .collect(),
             indicator: Some(indicator_record(indicator, pick)?),
             efficiency: self.efficiency_record(pick)?,
+            extra: Default::default(),
+        })
+    }
+
+    /// What a record of a decision at `now_ms` from `survey` keeps of the intake's charges (`event::EventSchedulerIntakeCost`), for `pick` if a card was picked.
+    fn intake_cost_record(
+        &self,
+        now_ms: i64,
+        survey: &SchedulerSurvey,
+        pick: Option<&SchedulerPick>,
+    ) -> Result<EventSchedulerIntakeCost, Error> {
+        let new_pick = pick.filter(|pick| pick.offer.reason() == SchedulerReason::New);
+        if self.intake_cost == SchedulerIntakeCost::Fixed {
+            return Ok(EventSchedulerIntakeCost {
+                rule: EventSchedulerIntakeCostRule::Fixed,
+                prior_minutes: Some(SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES),
+                shrink_cards: None,
+                showing_max_seconds: None,
+                room_minutes: Some(survey.intake.room_ms as f64 / 60_000.0),
+                first_day_rest_minutes: Some(survey.intake.learning_minutes),
+                pick_minutes: new_pick.map(|_| SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES),
+                decks: Vec::new(),
+                decks_count: Some(0),
+                extra: Default::default(),
+            });
+        }
+        let costs = self.deck_costs();
+        let deck_of = |card_id: &str| -> Result<i64, Error> {
+            let card_id = card_id_anki_parse(card_id).map_err(Error::Internal)?;
+            self.cards
+                .get(&card_id)
+                .map(|card| card.deck_id)
+                .ok_or_else(|| Error::Internal(format!("card {card_id} is not in the live state")))
+        };
+        let mut decks = std::collections::BTreeSet::new();
+        for card in self.scheduler_cards()? {
+            if card.memory.is_none()
+                && self
+                    .scheduler
+                    .reshow_at(&card)
+                    .is_none_or(|at_ms| at_ms <= now_ms)
+            {
+                decks.insert(deck_of(&card.card_id)?);
+            }
+        }
+        let cost_of = |deck_id: i64| costs.get(&deck_id).copied().unwrap_or(DeckCost::PRIOR);
+        let pick_minutes = match new_pick {
+            Some(pick) => Some(cost_of(deck_of(&pick.card_id)?).minutes()),
+            None => None,
+        };
+        Ok(EventSchedulerIntakeCost {
+            rule: EventSchedulerIntakeCostRule::DeckFirstDay,
+            prior_minutes: Some(SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES),
+            shrink_cards: Some(DECK_COST_SHRINK_CARDS as u64),
+            showing_max_seconds: Some((STUDY_SHOWING_MAX_MS / 1_000) as u64),
+            room_minutes: Some(survey.intake.room_ms as f64 / 60_000.0),
+            first_day_rest_minutes: Some(survey.intake.learning_minutes),
+            pick_minutes,
+            decks: decks
+                .iter()
+                .take(EVENT_INTAKE_DECKS_MAX)
+                .map(|&deck_id| {
+                    let cost = cost_of(deck_id);
+                    EventSchedulerIntakeDeck {
+                        deck_id,
+                        minutes: cost.minutes(),
+                        runs: cost.runs,
+                        runs_ended: cost.runs_ended,
+                        extra: Default::default(),
+                    }
+                })
+                .collect(),
+            decks_count: Some(decks.len() as u64),
             extra: Default::default(),
         })
     }
@@ -1175,6 +1279,19 @@ pub fn session_record_study_counted(record: &EventSchedulerRecord) -> Result<Stu
         Some(EventSchedulerIntakeStudy::ExceptEarly) => Ok(StudyCounted::ExceptEarly),
         Some(EventSchedulerIntakeStudy::Other(word)) => Err(format!(
             "the record's intake counted study by the rule {word:?}, which this version does not know"
+        )),
+    }
+}
+
+/// What a record's intake charged for new cards' first days (`EventSchedulerRecord::intake_cost`), so that its decision can be worked out again under the same rule: the fixed charge for `fixed` and for a record that states none, as before the field existed; why not, for a rule this version does not know.
+pub fn session_record_intake_cost(
+    record: &EventSchedulerRecord,
+) -> Result<SchedulerIntakeCost, String> {
+    match record.intake_cost.as_ref().map(|cost| &cost.rule) {
+        None | Some(EventSchedulerIntakeCostRule::Fixed) => Ok(SchedulerIntakeCost::Fixed),
+        Some(EventSchedulerIntakeCostRule::DeckFirstDay) => Ok(SchedulerIntakeCost::DeckFirstDay),
+        Some(EventSchedulerIntakeCostRule::Other(word)) => Err(format!(
+            "the record's intake charged first days by the rule {word:?}, which this version does not know"
         )),
     }
 }
@@ -1459,6 +1576,8 @@ pub struct SessionOutlook {
     pub cards_excluded: Vec<CardProblem>,
     /// What the usefulness indicator says, from the decision's own survey, read against the minimum asked for; only for the scheduler's own choice (`SchedulerAsk::Next`).
     pub indicator: Option<Indicator>,
+    /// What a record of the decision would keep of the intake's charges (`event::EventSchedulerIntakeCost`).
+    pub intake_cost: EventSchedulerIntakeCost,
 }
 
 /// What the model says about one card now.
@@ -1778,6 +1897,8 @@ pub struct Session {
     study_counted: StudyCounted,
     /// Which cards are of the guessable kind: `GuessableRule::FirstSightCommonAnswer` but where a decision is worked out again under the rule its record states.
     guessable_rule: GuessableRule,
+    /// What the intake charges for a new card's first day: `SchedulerIntakeCost::DeckFirstDay` but where a decision is worked out again under the rule its record states.
+    intake_cost: SchedulerIntakeCost,
     /// The minimum the reading a review step presents and records is read against: `IndicatorMinimum::Zero`, as while reviewing, but where records of the rule before are written (`Session::review_minimum_set`).
     review_minimum: IndicatorMinimum,
     live: Option<Live>,
@@ -1896,6 +2017,7 @@ impl Session {
             efficiency_recipe: efficiency_recipe(),
             study_counted: StudyCounted::ExceptEarly,
             guessable_rule: GuessableRule::FirstSightCommonAnswer,
+            intake_cost: SchedulerIntakeCost::DeckFirstDay,
             review_minimum: IndicatorMinimum::Zero,
             live: None,
             media_resolver: None,
@@ -1962,6 +2084,13 @@ impl Session {
         self.live = None;
     }
 
+    /// Makes the session's decisions charge new cards' first days by `cost` instead of the rule in force, so that a verifier works out a record's decision again under the rule the record states (`session_record_intake_cost`). Reviews written meanwhile record the rule they were decided by.
+    #[doc(hidden)]
+    pub fn intake_cost_set(&mut self, cost: SchedulerIntakeCost) {
+        self.intake_cost = cost;
+        self.live = None;
+    }
+
     /// Makes the readings review steps present and record from now on read against `minimum` in place of none, as under the rule before readings while reviewing had no minimum (`IndicatorMinimum::Setting`), so that records of that rule can be written and checked to be worked out again under it. Reviews written meanwhile record the minimum they were read against.
     #[doc(hidden)]
     pub fn review_minimum_set(&mut self, minimum: IndicatorMinimum) {
@@ -1981,6 +2110,7 @@ impl Session {
                 &self.efficiency_recipe,
                 self.study_counted,
                 self.guessable_rule,
+                self.intake_cost,
             )?);
         }
         self.live
@@ -1999,6 +2129,7 @@ impl Session {
             &self.efficiency_recipe,
             self.study_counted,
             self.guessable_rule,
+            self.intake_cost,
         )?;
         Ok(live_differences(live, &fresh, LiveCompared::OneStore))
     }
@@ -2340,6 +2471,11 @@ impl Session {
             SchedulerAsk::Next => Some(live.indicator(&decision.survey, minimum)?),
             SchedulerAsk::New => None,
         };
+        let pick = match &decision.choice {
+            SchedulerChoice::Card(pick) => Some(pick),
+            SchedulerChoice::Nothing(_) => None,
+        };
+        let intake_cost = live.intake_cost_record(now_ms, &decision.survey, pick)?;
         Ok(SessionOutlook {
             now_ms,
             settings: live.settings.clone(),
@@ -2348,6 +2484,7 @@ impl Session {
             decision,
             cards_excluded: live.excluded(),
             indicator,
+            intake_cost,
         })
     }
 
@@ -3224,6 +3361,7 @@ impl Session {
             }
             (card.memory, card.crossing) =
                 card_memory(&live.model.model, &live.settings, card_id, &card.inputs);
+            card.first_day = deck_cost_card(card_id, &card.inputs);
             live.answer_times.card_update(card_id, &card.inputs);
         }
         live.reference_refresh();
@@ -3655,6 +3793,7 @@ mod tests {
             study: StudyLog::default(),
             study_counted: StudyCounted::ExceptEarly,
             guessable_rule: GuessableRule::FirstSightCommonAnswer,
+            intake_cost: SchedulerIntakeCost::DeckFirstDay,
             assignments: BTreeMap::new(),
             order: EventOrder::default(),
             answer_times: AnswerTimes::default(),

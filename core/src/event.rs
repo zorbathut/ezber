@@ -954,6 +954,132 @@ event_vocabulary!(
     }
 );
 
+event_vocabulary!(
+    /// What the intake charged for a new card's first day (`scheduler::SchedulerIntakeCost`). A record without `intake_cost` charged every new card 0.65 minutes, with the rests of the cards in their first day as they are.
+    EventSchedulerIntakeCostRule {
+        /// Every new card `prior_minutes` (0.65), and the rests of the cards in their first day as they are: the charge of records written before this field existed, which leave it out. Such a record lists no decks.
+        Fixed = "fixed",
+        /// Each new card its home deck's own figure (`deck_cost`): the deck's first-day study time per learning run, from its eligible cards' histories, shrunk toward `prior_minutes` by `shrink_cards`, a card in its first day counting what it cost so far plus its phase's rest scaled by the figure of the deck's ended runs and never less than that figure, each showing capped at `showing_max_seconds`; and the rests of the cards in their first day scaled by their deck's figure over the prior. The definition of a first day and of its study time is part of the word's meaning: a change to either needs a new word.
+        DeckFirstDay = "deck-first-day",
+    }
+);
+
+/// What the intake charged for new cards' first days at a decision, by the rule it names (`EventSchedulerRecord::intake_cost`). In minutes throughout.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EventSchedulerIntakeCost {
+    pub rule: EventSchedulerIntakeCostRule,
+    /// The collection's figure each deck's is shrunk toward, and how many cards' worth it weighs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prior_minutes: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shrink_cards: Option<u64>,
+    /// The most one showing counts, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub showing_max_seconds: Option<u64>,
+    /// What the target left for new cards' first days: the target less the study counted against it and the rests; negative past it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_minutes: Option<f64>,
+    /// What the cards in their first day still cost, scaled by their decks' figures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_day_rest_minutes: Option<f64>,
+    /// The picked card's deck's figure, on a new-card pick.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pick_minutes: Option<f64>,
+    /// The figure of each deck with a new card out of its re-show gap then, by deck id, the first `EVENT_INTAKE_DECKS_MAX`; `decks_count` counts them all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "event_parts")]
+    pub decks: Vec<EventSchedulerIntakeDeck>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decks_count: Option<u64>,
+    #[serde(skip)]
+    pub extra: EventExtra,
+}
+
+/// A deck's first-day figure at a decision, and the learning runs it rests on (`deck_cost::DeckCost`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EventSchedulerIntakeDeck {
+    pub deck_id: i64,
+    pub minutes: f64,
+    /// Runs counted, and of them those whose first day had ended.
+    pub runs: u64,
+    pub runs_ended: u64,
+    #[serde(skip)]
+    pub extra: EventExtra,
+}
+
+/// At most this many decks are listed in a record's `intake_cost`, lowest id first.
+pub const EVENT_INTAKE_DECKS_MAX: usize = 20;
+
+/// A record's intake costs: a rule this version knows; the prior positive; under `deck-first-day` the shrinkage and the cap stated, the cap positive, and under `fixed` neither, nor any deck; the minutes finite, and none negative but the room; `pick_minutes` positive, stated exactly on a new-card pick; the decks strictly by id, at most `EVENT_INTAKE_DECKS_MAX`, each positive with no more ended runs than runs, and counted at least as many as listed.
+fn scheduler_intake_cost_check(
+    record: &EventSchedulerRecord,
+    cost: &EventSchedulerIntakeCost,
+) -> Result<(), String> {
+    cost.rule.known()?;
+    let (Some(prior), Some(room), Some(rest), Some(count)) = (
+        cost.prior_minutes,
+        cost.room_minutes,
+        cost.first_day_rest_minutes,
+        cost.decks_count,
+    ) else {
+        return Err(
+            "intake costs state the prior, the room, the rests and how many decks".to_string(),
+        );
+    };
+    if !(prior.is_finite() && prior > 0.0) {
+        return Err(format!(
+            "intake costs' prior of {prior} minutes is not positive"
+        ));
+    }
+    match (&cost.rule, cost.shrink_cards, cost.showing_max_seconds) {
+        (EventSchedulerIntakeCostRule::DeckFirstDay, Some(_), Some(showing_max))
+            if showing_max > 0 => {}
+        (EventSchedulerIntakeCostRule::Fixed, None, None) if count == 0 => {}
+        (rule, _, _) => {
+            return Err(format!(
+                "intake costs by the rule {:?} state a positive cap and the shrinkage under deck-first-day, and neither nor any deck under fixed",
+                rule.as_str()
+            ));
+        }
+    }
+    if !(room.is_finite() && rest.is_finite() && rest >= 0.0) {
+        return Err(format!(
+            "intake costs' room of {room} and rests of {rest} minutes are not finite, or the rests negative"
+        ));
+    }
+    let new_pick = record.pick == EventSchedulerPick::New;
+    match cost.pick_minutes {
+        Some(minutes) if !(new_pick && minutes.is_finite() && minutes > 0.0) => {
+            return Err(format!(
+                "intake costs state the pick's figure, {minutes} minutes, only on a new-card pick and only positive"
+            ));
+        }
+        None if new_pick => {
+            return Err("intake costs state a new-card pick's figure".to_string());
+        }
+        _ => {}
+    }
+    if cost.decks.len() > EVENT_INTAKE_DECKS_MAX || (cost.decks.len() as u64) > count {
+        return Err(format!(
+            "intake costs list {} decks, more than {EVENT_INTAKE_DECKS_MAX} or than the {count} they count",
+            cost.decks.len()
+        ));
+    }
+    for pair in cost.decks.windows(2) {
+        if pair[0].deck_id >= pair[1].deck_id {
+            return Err("intake costs list their decks by id, each once".to_string());
+        }
+    }
+    for deck in &cost.decks {
+        if !(deck.minutes.is_finite() && deck.minutes > 0.0) || deck.runs_ended > deck.runs {
+            return Err(format!(
+                "deck {}'s figure of {} minutes is not positive, or it has more ended runs than runs",
+                deck.deck_id, deck.minutes
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// A candidate of a decision: a card on offer, with why. A paced record lists only the first cards of each reason (see `EventSchedulerRecord`); a candidate is about 80 bytes, so listing them all would make every event of a large collection tens of kilobytes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EventSchedulerCandidate {
@@ -1453,7 +1579,7 @@ fn scheduler_indicator_check(
 
 /// What the scheduler did to put a card in front of the user.
 ///
-/// **What a paced record holds, and why that is enough.** How many cards were on offer for each reason (`offered_counts`), and the first `EVENT_CANDIDATES_TIER_MAX` in offer order of each tier (`event_paced_tier`): returning cards (lapse returns, learners, confirmations and follow-ups, which share one tier and are listed together in offer order), due cards, new cards, and the three tiers of cards not yet due; the pick is among them, listed after the first ones of its tier should it lie beyond them, and `place` says where it stood among every card on offer. The rest is not lost: the scheduler is a pure function of the log as it stood at the decision (every event before this one in the log, less any appended while the card was up: corrections, imports, handovers, settings or a model, which the session allows then and the decision did not see; the cards, their decks, suspensions and answers are those of the latest import in it, from the snapshot it names, so that no later import changes what the decision saw), of `decided_ms`, of the model and settings in use, which the record names, of the rule its intake counted study by (`intake_study`; a verifier decides again under the same rule), of the rule by which cards were of the guessable kind (`guessable`, likewise), and of the efficiency table, which lives in the index and not the log: `efficiency` names it by its key's digest, or is absent when there was none ready. A table is a pure function of its key, so a verifier builds the table of that key and must find the same decision; one whose key digest differs (another version of the table's code or of the model library) cannot check the efficiencies, and a record without `efficiency` is checked with no table (`session::session_record_efficiency`; `session` tests do so).
+/// **What a paced record holds, and why that is enough.** How many cards were on offer for each reason (`offered_counts`), and the first `EVENT_CANDIDATES_TIER_MAX` in offer order of each tier (`event_paced_tier`): returning cards (lapse returns, learners, confirmations and follow-ups, which share one tier and are listed together in offer order), due cards, new cards, and the three tiers of cards not yet due; the pick is among them, listed after the first ones of its tier should it lie beyond them, and `place` says where it stood among every card on offer. The rest is not lost: the scheduler is a pure function of the log as it stood at the decision (every event before this one in the log, less any appended while the card was up: corrections, imports, handovers, settings or a model, which the session allows then and the decision did not see; the cards, their decks, suspensions and answers are those of the latest import in it, from the snapshot it names, so that no later import changes what the decision saw), of `decided_ms`, of the model and settings in use, which the record names, of the rule its intake counted study by (`intake_study`; a verifier decides again under the same rule), of the rule by which cards were of the guessable kind (`guessable`, likewise), of the rule by which its intake charged new cards' first days (`intake_cost`, likewise; the figures it states are worked out again from the log), and of the efficiency table, which lives in the index and not the log: `efficiency` names it by its key's digest, or is absent when there was none ready. A table is a pure function of its key, so a verifier builds the table of that key and must find the same decision; one whose key digest differs (another version of the table's code or of the model library) cannot check the efficiencies, and a record without `efficiency` is checked with no table (`session::session_record_efficiency`; `session` tests do so).
 ///
 /// **Records of the `threshold` scheduler**, written before this one: `due_order` is absent and means highest recall first; the candidates are the due cards in that order and, from the version that recorded reasons, for a new-card pick the new cards on offer after them; `offered_counts` and `place` are absent.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1527,6 +1653,13 @@ pub struct EventSchedulerRecord {
     /// Which cards not yet due were of the guessable kind, as `EventSchedulerGuessable` says; required in a paced record. Absent from records written before it existed, which decided by `first-sight`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guessable: Option<EventSchedulerGuessable>,
+    /// What the intake charged for new cards' first days, by the rule it names; required in a paced record. Absent from records written before it existed, whose intake charged every new card 0.65 minutes and left the rests of the cards in their first day as they are.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "event_part_option"
+    )]
+    pub intake_cost: Option<EventSchedulerIntakeCost>,
     /// How many new cards could be shown then, and the first of them in order (at most `EVENT_NEW_NEXT_MAX`); stated for every new-card pick (the pick first), and allowed on any other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_available: Option<u64>,
@@ -1712,6 +1845,11 @@ fn scheduler_paced_check(record: &EventSchedulerRecord) -> Result<(), String> {
     if record.guessable.is_none() {
         return Err(
             "a paced record states by which rule cards were of the guessable kind".to_string(),
+        );
+    }
+    if record.intake_cost.is_none() {
+        return Err(
+            "a paced record states what its intake charged for new cards' first days".to_string(),
         );
     }
     scheduler_confirm_check(record)?;
@@ -1974,6 +2112,9 @@ fn scheduler_constants_check(record: &EventSchedulerRecord) -> Result<(), String
     }
     if let Some(guessable) = &record.guessable {
         guessable.known()?;
+    }
+    if let Some(cost) = &record.intake_cost {
+        scheduler_intake_cost_check(record, cost)?;
     }
     Ok(())
 }
@@ -2344,6 +2485,8 @@ event_fields_plain!(
     EventSchedulerOfferedCounts,
     EventSchedulerIndicator,
     EventSchedulerEfficiency,
+    EventSchedulerIntakeCost,
+    EventSchedulerIntakeDeck,
 );
 
 /// The typed view of an event's kind and payload.

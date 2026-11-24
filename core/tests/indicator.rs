@@ -3,6 +3,7 @@
 mod support;
 
 use ezber_core::answer_time::{AnswerSeconds, AnswerSecondsSource};
+use ezber_core::deck_cost::DeckCost;
 use ezber_core::efficiency::{
     EfficiencyKeyPart, EfficiencyNotReady, EfficiencyReference, EfficiencyReferenceNone,
     EfficiencyUnsupported,
@@ -1221,26 +1222,37 @@ fn the_half_cost_list_is_capped_and_equal_cards_go_by_card_id() {
 }
 
 #[test]
-fn a_deck_s_days_left_are_its_unseen_cards_at_the_last_week_s_rate_and_unknown_with_no_intake() {
+fn a_deck_s_days_left_are_its_unseen_cards_at_the_last_week_s_rate_and_unknown_with_no_intake_and_every_deck_carries_its_first_day_figure()
+ {
     let model = model();
+    let dear = DeckCost {
+        cost_ms: 150_000,
+        runs: 6,
+        runs_ended: 4,
+        ended_ms: 700_000,
+        going_ms: 400_000,
+    };
     let decks = [
         IndicatorDeckIntake {
             deck_id: 9,
             name: "Later".to_string(),
             unseen: 100,
             introduced_recent: 14,
+            first_day: dear,
         },
         IndicatorDeckIntake {
             deck_id: 3,
             name: "Done".to_string(),
             unseen: 0,
             introduced_recent: 5,
+            first_day: DeckCost::PRIOR,
         },
         IndicatorDeckIntake {
             deck_id: 5,
             name: "Stalled".to_string(),
             unseen: 40,
             introduced_recent: 0,
+            first_day: DeckCost::PRIOR,
         },
     ];
     let indicator = indicator_read(&IndicatorInput {
@@ -1263,15 +1275,38 @@ fn a_deck_s_days_left_are_its_unseen_cards_at_the_last_week_s_rate_and_unknown_w
                 name: "Stalled".to_string(),
                 cards_left: 40,
                 introduced_recent: 0,
-                days_left: None
+                days_left: None,
+                first_day: DeckCost::PRIOR,
             },
             IndicatorDeck {
                 deck_id: 9,
                 name: "Later".to_string(),
                 cards_left: 100,
                 introduced_recent: 14,
-                days_left: Some(50.0)
+                days_left: Some(50.0),
+                first_day: dear,
             },
+        ]
+    );
+    // Every deck, the one with nothing left unseen too, with its figure.
+    let all: Vec<(i64, usize, Option<f64>, DeckCost)> = indicator
+        .decks_all
+        .iter()
+        .map(|deck| {
+            (
+                deck.deck_id,
+                deck.cards_left,
+                deck.days_left,
+                deck.first_day,
+            )
+        })
+        .collect();
+    assert_eq!(
+        all,
+        vec![
+            (3, 0, None, DeckCost::PRIOR),
+            (5, 40, None, DeckCost::PRIOR),
+            (9, 100, Some(50.0), dear),
         ]
     );
 }

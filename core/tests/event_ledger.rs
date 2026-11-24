@@ -271,5 +271,5 @@ fn every_committed_fixture_folds_in_seq_order_but_where_its_clock_stepped_back()
         assert_eq!(seqs, expected, "{}", data.display());
         checked += 1;
     }
-    assert_eq!(checked, 15, "every fixture with a store");
+    assert_eq!(checked, 16, "every fixture with a store");
 }

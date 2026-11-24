@@ -15,6 +15,7 @@
 //! - `tests/fixtures/store-v1-session12/` was written by `store_fixture_v1_session12_write` below, by the version that fits as a job off the session and by itself, and records who asked for each fit (`request`), by which rule it was chosen (`chosen`) and why a refit kept the model (`kept_reason`): no model; an automatic first fit of two seeds, one trained (its recall levels off) and one standing in with the research frozen file's parameters (its recall keeps falling, at a higher loss), adopted by kind; an automatic refit whose best fit levels off and beats it, kept by the kind guard; the same fit asked for, adopted by the loss; settings refitting after two reviews; two reviews; an automatic refit kept by the margin.
 //! - `tests/fixtures/store-v1-session13/` was written by `store_fixture_v1_session13_write` below, by the version that states the cards left unfinished beside the indicator's level (`unfinished_cards`, `unfinished_minutes`) and never writes `finishing` in its place: settings with no new cards by themselves; the learned card due, reviewed at a good time with none left unfinished, and failed; a new card asked for while its lapse return waits, below a good time with none left unfinished, and failed; a second new card asked for while the first waits out its re-show gap, below a good time with one left unfinished, and passed; past the lapse return's wait, the returning cards, each passed at a good time with cards left unfinished beside it: the first new card's re-show and the second's confirmation with three (the return and both new cards in their first day), then the return with two.
 //! - `tests/fixtures/store-v1-session14/` was written by `store_fixture_v1_session14_write` below, by the version that takes a card to be of the guessable kind only when its answer is common in its home deck, and whose records name the rule (`guessable`): the wide deck of 40 learned cards, all passed on first sight in Anki, the first 20 answering alike; settings with no new cards by themselves, the efficiency table built (it lives in the index, which a fixture does not keep); every card due passed; hours later, one sitting of cards not yet due: the cards with an answer of their own, each early, the third up while a second import edits two answers (one alike card given its own, one card of its own given the common answer); then on until a card of the guessable kind is picked.
+//! - `tests/fixtures/store-v1-session15/` was written by `store_fixture_v1_session15_write` below, by the version whose intake charges each new card its home deck's own first-day figure, worked out from the log, and whose records say what it charged (`intake_cost`): the deck-cost collection's two decks handed over, the Turkish deck's cards learned in seconds and the dear deck's in minutes; settings with no new cards by themselves, every card due passed; a day later, a target of one minute; the scheduler's own pick, a Turkish new card, while the dear deck's new cards, first in order, wait; it passed; a dear new card asked for, failed after fifty seconds, so that its deck's figure rises at once; its re-show passed.
 //!
 //! A writer function is kept only as a record of how its fixture was made. The checked-in fixture is the truth: a writer run by a later version writes something different (other APIs, other fields), so it is never rerun to "update" a fixture, and it is not expected to reproduce one.
 
@@ -29,7 +30,7 @@ use ezber_core::indicator::IndicatorMinimum;
 use ezber_core::scheduler::SchedulerAsk;
 use ezber_core::session::{
     Session, SessionNext, session_record_guessable_rule, session_record_indicator_minimum,
-    session_record_study_counted,
+    session_record_intake_cost, session_record_study_counted,
 };
 use ezber_core::store::{StoreOpenMode, StorePaths};
 use ezber_core::store_event::event_export_jsonl;
@@ -1124,6 +1125,7 @@ fn store_fixture_v1_session6_loads() {
     // Under the rule the record states for the study counted against the target.
     replay.study_counted_set(session_record_study_counted(&asked.scheduler).unwrap());
     replay.guessable_rule_set(session_record_guessable_rule(&asked.scheduler).unwrap());
+    replay.intake_cost_set(session_record_intake_cost(&asked.scheduler).unwrap());
     let intake = replay
         .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
         .unwrap()
@@ -1396,6 +1398,7 @@ fn store_fixture_v1_session7_loads() {
         );
         session.study_counted_set(session_record_study_counted(record).unwrap());
         session.guessable_rule_set(session_record_guessable_rule(record).unwrap());
+        session.intake_cost_set(session_record_intake_cost(record).unwrap());
         let ask = if record.user_override {
             SchedulerAsk::New
         } else {
@@ -1648,6 +1651,7 @@ fn store_fixture_v1_session8_loads() {
     );
     session.study_counted_set(session_record_study_counted(record).unwrap());
     session.guessable_rule_set(session_record_guessable_rule(record).unwrap());
+    session.intake_cost_set(session_record_intake_cost(record).unwrap());
     session.efficiency_recipe_set(fixture8_recipe());
     session
         .efficiency_build(std::num::NonZeroUsize::new(2).unwrap())
@@ -2904,6 +2908,194 @@ fn store_fixture_v1_session14_write() {
             break;
         }
     }
+    let store = session.into_store();
+    let mut exported = Vec::new();
+    event_export_jsonl(&store.events().unwrap(), &mut exported).unwrap();
+    drop(store);
+    let paths = StorePaths::new(&scene.scene.data);
+    let data_out = out.join("data");
+    std::fs::create_dir_all(&data_out).unwrap();
+    std::fs::copy(&paths.log, data_out.join("ezber.db")).unwrap();
+    // This collection has no media folder, so the store has no media.
+    for dir in ["snapshots", "media-manifests"] {
+        copy_dir(&scene.scene.data.join(dir), &data_out.join(dir));
+    }
+    assert!(!scene.scene.data.join("media").exists());
+    std::fs::write(out.join("events.jsonl"), exported).unwrap();
+}
+
+fn fixture15_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/store-v1-session15")
+}
+
+#[test]
+fn store_fixture_v1_session15_loads() {
+    use ezber_core::event::{EventSchedulerIntakeCostRule, EventSchedulerReason, card_id_anki};
+    use ezber_core::scheduler::SchedulerIntakeCost;
+    use support::{DECK_COST_DEAR, DECK_COST_DEAR_NEW_FIRST};
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    copy_dir(&fixture15_dir().join("data"), &data);
+    let store = store_open_mode(&data, StoreOpenMode::Existing).expect("the fixture loads");
+    let events = store.events().unwrap();
+    let reviews: Vec<ezber_core::event::EventReview> = events
+        .iter()
+        .filter_map(|event| match event.body().unwrap() {
+            EventBody::Review(review) => Some(review),
+            _ => None,
+        })
+        .collect();
+    for review in &reviews {
+        let cost = review.scheduler.intake_cost.as_ref().unwrap();
+        assert!(
+            review.extra.is_empty() && review.scheduler.extra.is_empty() && cost.extra.is_empty()
+        );
+        assert_eq!(cost.rule, EventSchedulerIntakeCostRule::DeckFirstDay);
+        assert_eq!(
+            session_record_intake_cost(&review.scheduler),
+            Ok(SchedulerIntakeCost::DeckFirstDay)
+        );
+    }
+    let new_picks: Vec<&ezber_core::event::EventReview> = reviews
+        .iter()
+        .filter(|review| review.scheduler.pick_reason == Some(EventSchedulerReason::New))
+        .collect();
+    assert_eq!(new_picks.len(), 2);
+    // The scheduler's own new card, of the Turkish deck, charged its deck's figure, the dear deck's far above it and waiting.
+    let own = new_picks[0];
+    assert!(!own.scheduler.user_override);
+    assert_eq!(own.card_id, card_id_anki(REVIEW_CARD_NEW_EARLY));
+    let cost = own.scheduler.intake_cost.as_ref().unwrap();
+    let minutes = |deck_id: i64| {
+        cost.decks
+            .iter()
+            .find(|deck| deck.deck_id == deck_id)
+            .unwrap()
+            .minutes
+    };
+    assert_eq!(cost.pick_minutes, Some(minutes(FIXTURE_DECK_TURKISH)));
+    assert!(minutes(DECK_COST_DEAR) > cost.room_minutes.unwrap());
+    assert!(minutes(FIXTURE_DECK_TURKISH) <= cost.room_minutes.unwrap());
+    // The dear deck's new card asked for, charged its deck's figure.
+    let asked = new_picks[1];
+    assert!(asked.scheduler.user_override);
+    assert_eq!(asked.card_id, card_id_anki(DECK_COST_DEAR_NEW_FIRST));
+    let asked_cost = asked.scheduler.intake_cost.as_ref().unwrap();
+    assert_eq!(asked_cost.pick_minutes, Some(minutes(DECK_COST_DEAR)));
+    // After it failed, its re-show's record has the dear deck's figure risen with the card under way.
+    let last = reviews.last().unwrap();
+    assert_eq!(last.card_id, asked.card_id);
+    let after: Vec<(i64, f64, u64, u64)> = last
+        .scheduler
+        .intake_cost
+        .as_ref()
+        .unwrap()
+        .decks
+        .iter()
+        .map(|deck| (deck.deck_id, deck.minutes, deck.runs, deck.runs_ended))
+        .collect();
+    let dear_after = after.iter().find(|deck| deck.0 == DECK_COST_DEAR).unwrap();
+    assert!(dear_after.1 > minutes(DECK_COST_DEAR), "{after:?}");
+    assert_eq!(dear_after.2, dear_after.3 + 1);
+    let mut exported = Vec::new();
+    event_export_jsonl(&events, &mut exported).unwrap();
+    let expected = std::fs::read_to_string(fixture15_dir().join("events.jsonl")).unwrap();
+    assert_eq!(String::from_utf8(exported).unwrap(), expected);
+    drop(store);
+    // Every record worked out again from the log before it, under the rules it states.
+    let checked = support::records_rebuilt_check(&data, &events, None, &mut Default::default());
+    assert_eq!(checked.len(), reviews.len());
+    let mut session = Session::new(
+        store_open_mode(&data, StoreOpenMode::Existing).unwrap(),
+        MediaBase::new(SESSION_MEDIA_BASE).unwrap(),
+    );
+    let status = session.status().unwrap();
+    assert!(
+        status.events_unreadable.is_empty()
+            && status.notices.is_empty()
+            && status.settings_unusable.is_empty()
+    );
+    assert_eq!(session.live_verify().unwrap(), Vec::<String>::new());
+    session.review_next().unwrap();
+}
+
+/// Wrote the fifteenth fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p ezber-core --test store_fixture_session -- --ignored store_fixture_v1_session15_write`). Kept as a record of how it was made (see the module documentation).
+#[test]
+#[ignore]
+fn store_fixture_v1_session15_write() {
+    use ezber_core::event::{EventSchedulerReason, card_id_anki};
+    use ezber_core::settings::SettingsChange;
+    use support::{DECK_COST_DEAR, DECK_COST_DEAR_NEW_FIRST};
+    let out = PathBuf::from(
+        std::env::var("EZBER_FIXTURE_OUT").expect("set EZBER_FIXTURE_OUT to an empty directory"),
+    );
+    assert!(
+        dir_names(&out).is_empty(),
+        "EZBER_FIXTURE_OUT must be empty or absent"
+    );
+    let scene = SessionScene::with_fixture(&support::deck_cost_fixture());
+    let mut session = scene.session();
+    session.deck_handover(DECK_COST_DEAR).unwrap();
+    let target = |session: &mut Session, minutes: f64| {
+        session
+            .settings_set(&SettingsChange {
+                daily_target_minutes: Some(minutes),
+                ..Default::default()
+            })
+            .unwrap();
+    };
+    let answer = |session: &mut Session, grade: Grade, think_ms: i64| {
+        session.review_shown(1).unwrap();
+        scene.clock.advance(think_ms);
+        session
+            .review_reveal(EventRevealButton::Show, 2, vec![])
+            .unwrap();
+        session.review_grade(grade, false, 3, 4, vec![]).unwrap();
+    };
+    // No new cards by themselves while every card due is passed as easy, a day at a time, until a day on none is due and the study has left the window.
+    target(&mut session, 0.0);
+    loop {
+        let mut passed = 0;
+        while session
+            .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
+            .unwrap()
+            .decision
+            .survey
+            .offered_count(ezber_core::scheduler::SchedulerReason::Due)
+            > 0
+        {
+            let SessionNext::Presented(card) = session.review_next().unwrap() else {
+                panic!("a due card")
+            };
+            assert_eq!(card.scheduler.pick_reason, Some(EventSchedulerReason::Due));
+            answer(&mut session, Grade::Easy, 3_000);
+            passed += 1;
+        }
+        scene.clock.advance(25 * 3_600_000);
+        if passed == 0 {
+            break;
+        }
+    }
+    // A minute's target: the scheduler's own new card is the Turkish one.
+    target(&mut session, 1.0);
+    let SessionNext::Presented(card) = session.review_next().unwrap() else {
+        panic!("a new card")
+    };
+    assert_eq!(card.card_id, card_id_anki(REVIEW_CARD_NEW_EARLY));
+    answer(&mut session, Grade::Good, 4_000);
+    // The dear deck's first new card, asked for, failed after fifty seconds; its re-show a minute later, passed.
+    let SessionNext::Presented(card) = session.review_new().unwrap() else {
+        panic!("a new card asked for")
+    };
+    assert_eq!(card.card_id, card_id_anki(DECK_COST_DEAR_NEW_FIRST));
+    answer(&mut session, Grade::Again, 50_000);
+    scene.clock.advance(60_000);
+    let SessionNext::Presented(card) = session.review_next().unwrap() else {
+        panic!("the re-show")
+    };
+    assert_eq!(card.card_id, card_id_anki(DECK_COST_DEAR_NEW_FIRST));
+    answer(&mut session, Grade::Good, 20_000);
+    assert_eq!(session.live_verify().unwrap(), Vec::<String>::new());
     let store = session.into_store();
     let mut exported = Vec::new();
     event_export_jsonl(&store.events().unwrap(), &mut exported).unwrap();

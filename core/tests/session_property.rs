@@ -1,4 +1,4 @@
-//! The session's live state is a cache of what the log says: after any sequence of steps (grades marked as guesses or not, stuck presses, abandonments at every phase, corrections of the grade, the mark or both, lapses and their returns, first days with their re-shows, confirmations and holds, the confirmation delay randomised or fixed, study time against a target that holds new cards back, scripted reviews, cards not yet due in each of their tiers, clock jumps forward and back by days or minutes, imports, settings and handover refreshes, and the efficiency table built, made stale by settings and built again), it equals the state a fresh session builds from the log (and the index's efficiency table), and a fresh session can always schedule.
+//! The session's live state is a cache of what the log says: after any sequence of steps (grades marked as guesses or not, stuck presses, abandonments at every phase, corrections of the grade, the mark or both, lapses and their returns, first days with their re-shows, confirmations and holds, the confirmation delay randomised or fixed, study time against a target that holds new cards back, each deck's first-day figure as its cards' first days go, scripted reviews, cards not yet due in each of their tiers, clock jumps forward and back by days or minutes, imports, settings and handover refreshes, and the efficiency table built, made stale by settings and built again), it equals the state a fresh session builds from the log (and the index's efficiency table), and a fresh session can always schedule.
 
 mod support;
 
@@ -76,6 +76,8 @@ struct Reached {
     held: u64,
     intake_closed: u64,
     assigned: u64,
+    /// Decisions with a deck's first-day figure its own rather than the prior's.
+    deck_cost_own: u64,
     /// Decisions made with study counted against the target, and with study of cards picked as not yet due left out of it.
     studied: u64,
     early_left_out: u64,
@@ -448,6 +450,9 @@ fn run(
             reference_last = Some(reference);
             let survey = &outlook.decision.survey;
             reached.intake_closed += u64::from(!survey.intake.admitted);
+            reached.deck_cost_own += u64::from(outlook.intake_cost.decks.iter().any(|deck| {
+                deck.minutes != ezber_core::scheduler::SCHEDULER_NEW_CARD_FIRST_DAY_MINUTES
+            }));
             reached.studied += u64::from(survey.intake.study_minutes > 0.0);
             reached.early_left_out +=
                 u64::from(survey.intake.study_counted_minutes < survey.intake.study_minutes);
@@ -583,6 +588,7 @@ fn live_state_always_equals_a_fresh_build_from_the_log() {
         total.followup_offered += reached.followup_offered;
         total.held += reached.held;
         total.intake_closed += reached.intake_closed;
+        total.deck_cost_own += reached.deck_cost_own;
         total.assigned += reached.assigned;
         total.studied += reached.studied;
         total.early_left_out += reached.early_left_out;
@@ -648,6 +654,10 @@ fn live_state_always_equals_a_fresh_build_from_the_log() {
         "the steps brought follow-ups on offer"
     );
     assert!(total.intake_closed > 0, "the steps closed the intake");
+    assert!(
+        total.deck_cost_own > 0,
+        "the steps gave a deck a first-day figure of its own"
+    );
     assert!(total.studied > 0, "the steps counted study");
     assert!(
         total.early_left_out > 0,

@@ -1379,9 +1379,30 @@ fn a_new_card_can_be_asked_for_while_the_day_s_target_holds_new_cards_back() {
         },
     )
     .unwrap();
-    // The learned card is due; then nothing, the new cards held back by the target, but on offer when asked for.
+    // The learned card is due, answered over ten seconds; then nothing, the new cards held back by the target (their deck's first day, at about half a minute, does not fit in what is left), but on offer when asked for.
     card(commands::review_next(&state).unwrap());
-    grade_up(&state, 3);
+    commands::review_shown(&state, ReviewShownRequest { shown_ms: 1 }).unwrap();
+    scene.clock.advance(10_000);
+    commands::review_reveal(
+        &state,
+        ReviewRevealRequest {
+            button: RevealButton::Show,
+            reveal_ms: 2,
+            focus_lapses: Vec::new(),
+        },
+    )
+    .unwrap();
+    commands::review_grade(
+        &state,
+        ReviewGradeRequest {
+            grade: 3,
+            guessed: false,
+            answer_shown_ms: 3,
+            answered_ms: 4,
+            focus_lapses: Vec::new(),
+        },
+    )
+    .unwrap();
     match commands::review_next(&state).unwrap() {
         ReviewNext::Nothing {
             new_available,

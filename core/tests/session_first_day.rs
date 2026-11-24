@@ -926,6 +926,8 @@ fn reviews_of_cards_not_yet_due_leave_room_for_the_next_new_card_and_the_old_rul
         early_sitting_prepare(&scene, &mut session);
         let sitting_from = session.store().events().unwrap().len();
         session.study_counted_set(counted);
+        // The sitting's room is set for the fixed charge of a first day, which this test is not about.
+        session.intake_cost_set(ezber_core::scheduler::SchedulerIntakeCost::Fixed);
         let reasons = early_sitting(&scene, &mut session);
         let early = reasons
             .iter()

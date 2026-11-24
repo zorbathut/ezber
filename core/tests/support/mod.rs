@@ -1262,6 +1262,10 @@ fn record_rebuilt(
     let guessable = ezber_core::session::session_record_guessable_rule(record)
         .map_err(|why| format!("seq {seq}: {why}"))?;
     again.guessable_rule_set(guessable);
+    // And under the rule by which its intake charged new cards' first days.
+    let intake_cost = ezber_core::session::session_record_intake_cost(record)
+        .map_err(|why| format!("seq {seq}: {why}"))?;
+    again.intake_cost_set(intake_cost);
     // An earlier cut can leave the log without what the decision needed (a model, an import): a mismatch at that cut, not a failure of the check.
     let status = again
         .efficiency_status()
@@ -1310,6 +1314,10 @@ fn record_rebuilt(
     let outlook = again
         .peek(ask, ezber_core::indicator::IndicatorMinimum::Setting)
         .map_err(|error| format!("seq {seq}: {error}"))?;
+    // A record written before the charges were recorded states none, and was decided by the fixed one.
+    if let Some(intake_cost) = &record.intake_cost {
+        same!(*intake_cost, outlook.intake_cost, "the intake's charges");
+    }
     let decision = outlook.decision;
     let survey = &decision.survey;
     same!(record.decided_ms, survey.now_ms, "the moment");
@@ -2218,4 +2226,62 @@ pub fn package_member_mark_deflated(path: &Path, name: &str) {
     }
     assert_eq!(marked, 2, "the member's two headers were marked");
     std::fs::write(path, patched).expect("package rewritten");
+}
+
+/// The dear deck of `deck_cost_fixture`.
+pub const DECK_COST_DEAR: i64 = 1_700_000_000_050;
+/// Its new cards, first in the new-card order of the collection, and its learned ones.
+pub const DECK_COST_DEAR_NEW_FIRST: i64 = 1_740_000_000_000;
+pub const DECK_COST_DEAR_LEARNED_FIRST: i64 = 1_740_000_001_000;
+/// How many of each the dear deck has.
+pub const DECK_COST_DEAR_NEW: i64 = 3;
+pub const DECK_COST_DEAR_LEARNED: i64 = 10;
+
+/// Two decks of very different first-day cost: the wide Turkish deck of 40 learned cards, each learned on one Learning row of 4.3 seconds (`revlog_row`), with its two new cards; and a dear deck (`DECK_COST_DEAR`) of `DECK_COST_DEAR_LEARNED` cards each failed twice and passed on its first day under Anki, every row a full minute, and `DECK_COST_DEAR_NEW` new cards that come before the Turkish ones in the new-card order.
+pub fn deck_cost_fixture() -> AnkiFixture {
+    let mut fixture = AnkiFixture::review_deck_wide(40);
+    fixture.decks.push(AnkiDeck {
+        id: DECK_COST_DEAR,
+        name: "Dear".to_string(),
+        mtime_secs: 1_700_000_000,
+        usn: 0,
+        kind: AnkiDeckKind::Normal,
+    });
+    let dear_card = |id: i64, nid: i64, new_due: Option<i64>| AnkiCard {
+        did: DECK_COST_DEAR,
+        ..card_turkish(id, nid, new_due)
+    };
+    for index in 0..DECK_COST_DEAR_NEW {
+        let note_id = 1_740_100_000_000 + index;
+        fixture.notes.push(note_basic(
+            note_id,
+            &format!("zor {index}"),
+            &format!("hard {index}"),
+        ));
+        fixture.cards.push(dear_card(
+            DECK_COST_DEAR_NEW_FIRST + index,
+            note_id,
+            Some(index - 10),
+        ));
+    }
+    for index in 0..DECK_COST_DEAR_LEARNED {
+        let note_id = 1_740_200_000_000 + index;
+        let card_id = DECK_COST_DEAR_LEARNED_FIRST + index;
+        fixture.notes.push(note_basic(
+            note_id,
+            &format!("çok zor {index}"),
+            &format!("very hard {index}"),
+        ));
+        fixture.cards.push(dear_card(card_id, note_id, None));
+        let first_ms = 1_720_200_000_000 + index * 3_600_000;
+        for (step, ease, ivl) in [(0, 1, -60), (1, 1, -60), (2, 3, 1)] {
+            fixture.revlog.push(AnkiRevlog {
+                ivl,
+                time: 60_000,
+                ..revlog_kind(first_ms + step * 60_000, card_id, ease, 0)
+            });
+        }
+    }
+    fixture.revlog.sort_by_key(|row| row.id);
+    fixture
 }
