@@ -916,10 +916,21 @@ impl SchedulerPaced {
         })
     }
 
-    /// The moment the card may be shown again: the re-show gap after the later of its last showing and its last review. None if it has never been either.
-    pub fn reshow_at<S>(&self, card: &SchedulerCard<S>) -> Option<i64> {
-        let reviewed_ms = card.memory.as_ref().map(|memory| memory.last_review_ms);
-        let seen_ms = card.last_shown_ms.max(reviewed_ms)?;
+    /// The moment the card may be shown again (`reshow_at_of`).
+    fn reshow_at<S>(&self, card: &SchedulerCard<S>) -> Option<i64> {
+        self.reshow_at_of(
+            card.last_shown_ms,
+            card.memory.as_ref().map(|memory| memory.last_review_ms),
+        )
+    }
+
+    /// The moment a card last shown at `last_shown_ms` and last reviewed at `last_review_ms` may be shown again: the re-show gap after the later of the two. None if it has never been either.
+    pub fn reshow_at_of(
+        &self,
+        last_shown_ms: Option<i64>,
+        last_review_ms: Option<i64>,
+    ) -> Option<i64> {
+        let seen_ms = last_shown_ms.max(last_review_ms)?;
         Some(seen_ms.saturating_add(self.reshow_gap_ms))
     }
 

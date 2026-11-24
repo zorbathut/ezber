@@ -221,6 +221,8 @@ struct Live {
     reference: IndicatorReference,
     /// The names of the eligible cards' home decks, by id.
     deck_names: BTreeMap<i64, String>,
+    /// Each home deck's first-day figure over its eligible cards (`deck_cost`), by deck id: worked out again with the reference rate after each change to a card (`Live::reference_refresh`), never at a decision.
+    deck_costs: BTreeMap<i64, DeckCost>,
     /// The efficiency table for the model and settings in use, read from the index when the live state is built, with the reference minute (`LiveEfficiency`).
     efficiency: LiveEfficiency,
 }
@@ -553,6 +555,7 @@ impl Live {
                 why: IndicatorReferenceUnknown::TooFew,
             },
             deck_names,
+            deck_costs: BTreeMap::new(),
             efficiency,
         };
         live.showings_keep(card_showings(&collected.ledger));
@@ -560,9 +563,14 @@ impl Live {
         Ok(live)
     }
 
-    /// The expected answer seconds, the reference rate and the reference minute of efficiency, from the answer times and the cards as they now stand.
+    /// The expected answer seconds, the decks' first-day figures, the reference rate and the reference minute of efficiency, from the answer times and the cards as they now stand.
     fn reference_refresh(&mut self) {
         self.answer = self.answer_times.seconds();
+        self.deck_costs = deck_costs(
+            self.cards
+                .values()
+                .map(|card| (card.deck_id, &card.first_day)),
+        );
         let collection: Vec<&IndicatorCrossing> = self
             .cards
             .values()
@@ -684,7 +692,7 @@ impl Live {
         let recent_after_ms = survey
             .now_ms
             .saturating_sub(INDICATOR_DECK_RATE_DAYS * MODEL_DAY_MS);
-        let deck_costs = self.deck_costs();
+        let deck_costs = &self.deck_costs;
         let mut decks: BTreeMap<i64, IndicatorDeckIntake> = BTreeMap::new();
         for card in self.cards.values() {
             // A card whose history cannot be used is left out, and reported among the excluded cards.
@@ -808,17 +816,8 @@ impl Live {
         }
     }
 
-    /// Each home deck's first-day figure over its eligible cards (`deck_cost`), by deck id.
-    fn deck_costs(&self) -> BTreeMap<i64, DeckCost> {
-        deck_costs(
-            self.cards
-                .values()
-                .map(|card| (card.deck_id, &card.first_day)),
-        )
-    }
-
     fn scheduler_cards(&self) -> Result<Vec<SchedulerCard<MemoryCached>>, Error> {
-        let deck_costs = self.deck_costs();
+        let deck_costs = &self.deck_costs;
         let mut cards = Vec::new();
         for (card_id, card) in &self.cards {
             // A card whose history cannot be used is left out, and reported among the excluded cards.
@@ -1072,7 +1071,7 @@ impl Live {
                 extra: Default::default(),
             });
         }
-        let costs = self.deck_costs();
+        let costs = &self.deck_costs;
         let deck_of = |card_id: &str| -> Result<i64, Error> {
             let card_id = card_id_anki_parse(card_id).map_err(Error::Internal)?;
             self.cards
@@ -1080,17 +1079,18 @@ impl Live {
                 .map(|card| card.deck_id)
                 .ok_or_else(|| Error::Internal(format!("card {card_id} is not in the live state")))
         };
-        let mut decks = std::collections::BTreeSet::new();
-        for card in self.scheduler_cards()? {
-            if card.memory.is_none()
-                && self
-                    .scheduler
-                    .reshow_at(&card)
+        // The decks of the new cards out of their re-show gap, as the scheduler takes them: a card whose history cannot be used is left out of decisions.
+        let decks: std::collections::BTreeSet<i64> = self
+            .cards
+            .values()
+            .filter(|card| matches!(card.memory, Ok(None)))
+            .filter(|card| {
+                self.scheduler
+                    .reshow_at_of(card.inputs.last_shown_ms, None)
                     .is_none_or(|at_ms| at_ms <= now_ms)
-            {
-                decks.insert(deck_of(&card.card_id)?);
-            }
-        }
+            })
+            .map(|card| card.deck_id)
+            .collect();
         let cost_of = |deck_id: i64| costs.get(&deck_id).copied().unwrap_or(DeckCost::PRIOR);
         let pick_minutes = match new_pick {
             Some(pick) => Some(cost_of(deck_of(&pick.card_id)?).minutes()),
@@ -3626,6 +3626,12 @@ fn live_differences(live: &Live, fresh: &Live, compared: LiveCompared) -> Vec<St
     if live.deck_names != fresh.deck_names {
         differences.push("deck names".to_string());
     }
+    if live.deck_costs != fresh.deck_costs {
+        differences.push(format!(
+            "deck costs: live {:?}, from the log {:?}",
+            live.deck_costs, fresh.deck_costs
+        ));
+    }
     match (&live.efficiency, &fresh.efficiency) {
         (
             LiveEfficiency::Ready {
@@ -3804,6 +3810,7 @@ mod tests {
                 why: IndicatorReferenceUnknown::TooFew,
             },
             deck_names: BTreeMap::new(),
+            deck_costs: BTreeMap::new(),
             efficiency: LiveEfficiency::NotReady(EfficiencyNotReady::Absent),
         };
         live.confirm_of(card_id_anki_parse(card_id).unwrap())
