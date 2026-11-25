@@ -231,6 +231,7 @@ describe("what the review screen draws", () => {
     sounds: [],
     answerShownMs,
     guessed: false,
+    last: false,
     onScreen,
   });
 
@@ -313,11 +314,12 @@ describe("review actions", () => {
       sounds: [],
       answerShownMs: undefined,
       guessed: false,
+      last: false,
       onScreen: false,
     };
     expect(allowed(answer, false).map(reviewActionId)).toEqual(["back"]);
     const answerUp: ReviewState = { ...answer, answerShownMs: 5, onScreen: true };
-    expect(allowed(answerUp, true).map(reviewActionId)).toEqual(["grade-1", "grade-2", "grade-3", "grade-4", "guess", "undo", "back"]);
+    expect(allowed(answerUp, true).map(reviewActionId)).toEqual(["grade-1", "grade-2", "grade-3", "grade-4", "guess", "last", "undo", "back"]);
     expect(reviewKeyEventAction(allowed(answerUp, false), key("g", 0))).toEqual({ kind: "guess" });
     expect(reviewKeyEventAction(allowed(answerUp, false), key(" ", 0)), "space does not grade").toBeUndefined();
     expect(allowed({ ...answerUp, onScreen: false }, true).map(reviewActionId), "an answer shown before but not on screen now: back from undo").toEqual([
@@ -325,7 +327,7 @@ describe("review actions", () => {
     ]);
     expect(allowed({ ...question, onScreen: false }, true).map(reviewActionId), "likewise a question").toEqual(["back"]);
     const stuck: ReviewState = { ...answer, button: "stuck", answerShownMs: 5, onScreen: true, sounds: [sound("a.mp3")] };
-    expect(allowed(stuck, false).map(reviewActionId), "a stuck press cannot be a guess").toEqual(["continue", "replay", "back"]);
+    expect(allowed(stuck, false).map(reviewActionId), "a stuck press cannot be a guess").toEqual(["continue", "last", "replay", "back"]);
     expect(reviewKeyEventAction(allowed(stuck, false), key("Enter", 0))).toEqual({ kind: "continue" });
     expect(
       allowed(
@@ -369,6 +371,7 @@ describe("guesses and new cards", () => {
     sounds: [],
     answerShownMs: 5,
     guessed: false,
+    last: false,
     onScreen: true,
   };
 
@@ -967,6 +970,78 @@ describe("the review controller", () => {
     await s.controller.key(key("g", 2_200));
     const at = state(s.controller);
     expect(at.kind === "answer" && at.guessed).toBe(false);
+  });
+
+  it("l marks the answer as the last card: the grade is written and the screen goes back to Home without asking for another", async () => {
+    const s = scene();
+    await questionShown(s, 1_000);
+    s.core.queue("review_reveal", ANSWER);
+    await s.controller.key(key(" ", 2_000));
+    await s.controller.key(key("l", 2_050));
+    const loading = state(s.controller);
+    expect(loading.kind === "answer" && loading.last, "nothing before the answer has loaded").toBe(false);
+    await loaded(s, 2_100);
+    await s.controller.key(key("l", 2_200));
+    const marked = state(s.controller);
+    expect(marked.kind === "answer" && marked.last).toBe(true);
+    expect(reviewActionLabel({ kind: "last" }, marked)).toBe("Last card: Home next");
+    await s.controller.key(key("l", 2_300));
+    const unmarked = state(s.controller);
+    expect(unmarked.kind === "answer" && unmarked.last, "it toggles").toBe(false);
+    expect(reviewActionLabel({ kind: "last" }, unmarked)).toBe("This is my last card");
+    await s.controller.act({ kind: "last" }, 2_400);
+    expect(
+      s.core.calls.map((call) => call.name),
+      "the toggle sends nothing",
+    ).toEqual(["review_next", "review_shown", "review_reveal"]);
+    await s.controller.key(key("3", 3_000));
+    expect(s.core.named("review_grade")).toEqual([{ grade: 3, guessed: false, answer_shown_ms: 2_100, answered_ms: 3_000, focus_lapses: [] }]);
+    expect(
+      s.core.calls.map((call) => call.name),
+      "no next card is asked for",
+    ).toEqual(["review_next", "review_shown", "review_reveal", "review_grade"]);
+    expect(s.left()).toBe(true);
+  });
+
+  it("the last-card mark works after a stuck press too, and a refused grade keeps it and stays", async () => {
+    const s = scene();
+    await questionShown(s, 1_000);
+    s.core.queue("review_reveal", ANSWER);
+    await s.controller.key(key("s", 2_000));
+    await loaded(s, 2_100);
+    await s.controller.key(key("l", 2_200));
+    await s.controller.key(key(" ", 3_000));
+    expect(s.core.named("review_continue")).toEqual([{ answer_shown_ms: 2_100, continued_ms: 3_000, focus_lapses: [] }]);
+    expect(s.core.named("review_next")).toHaveLength(1);
+    expect(s.left()).toBe(true);
+    const t = scene();
+    await questionShown(t, 1_000);
+    t.core.queue("review_reveal", ANSWER);
+    await t.controller.key(key(" ", 2_000));
+    await loaded(t, 2_100);
+    await t.controller.key(key("l", 2_200));
+    t.core.queue("review_grade", refused("user"));
+    await t.controller.key(key("3", 3_000));
+    const kept = state(t.controller);
+    expect(kept.kind === "answer" && kept.last, "the same press can be tried again, still the last").toBe(true);
+    expect(t.left()).toBe(false);
+  });
+
+  it("the next card starts without the last-card mark, and one not marked goes on to the next card", async () => {
+    const s = scene();
+    await questionShown(s, 1_000);
+    s.core.queue("review_reveal", ANSWER);
+    await s.controller.key(key(" ", 2_000));
+    await loaded(s, 2_100);
+    s.core.queue("review_next", presented(2));
+    await s.controller.key(key("3", 3_000));
+    expect(s.left()).toBe(false);
+    await loaded(s, 3_100);
+    s.core.queue("review_reveal", ANSWER);
+    await s.controller.key(key(" ", 3_500));
+    await loaded(s, 3_600);
+    const next = state(s.controller);
+    expect(next.kind === "answer" && next.last).toBe(false);
   });
 
   it("undo shows the mark, can change it alone, and leaving it writes nothing", async () => {

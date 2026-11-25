@@ -8,6 +8,7 @@
 // - On a new card's first showing (the scheduler picked a new card) the stuck button reads "New to me": the same stuck press, worded for a card never seen.
 // - A step the core refuses because it is in another state (a `transition` error: the front end out of step) goes to the failed state, whose Retry and Back take down whatever is up first; any other refusal leaves the screen as it was, so the same press can be tried again.
 // - Every time sent is the moment of the DOM event (a key or click's `timeStamp`; for a card side, the animation frame at which its loaded document went on screen, as `card-frame-swap.ts` describes), not when the handler ran.
+// - "This is my last card": on any answer that can be graded or continued, `l` (or its button) toggles it; with it on, the grade (or Continue) is written and the screen goes back to Home instead of asking for another card. Nothing is sent for the toggle itself. It belongs to the answer up, so it is off on every new card.
 // - After each review the scheduler's own pick is asked for, and whatever the core puts up comes up, due or not yet due, whatever the level: the screen never stops to ask. The level shows compactly in the header and changes there quietly as the reading does. A card not yet due shows its efficiency in the header when the model has estimated one, marked as the estimate.
 
 import { focusLapsesCreate } from "./focus-lapses";
@@ -53,6 +54,8 @@ export type ReviewStateAnswer = {
   readonly answerShownMs: number | undefined;
   /** Whether the grade to come is marked as a guess. */
   readonly guessed: boolean;
+  /** Whether this is the last card: after its grade (or Continue) the screen goes back to Home instead of asking for another card. */
+  readonly last: boolean;
   /** Whether the frame has reported this state's document on screen; see `reviewStateLive`. */
   readonly onScreen: boolean;
 };
@@ -91,6 +94,8 @@ export type ReviewAction =
   | { readonly kind: "grade"; readonly grade: Grade }
   /** Toggles the guess mark of the answer up, or of the review in the undo view. */
   | { readonly kind: "guess" }
+  /** Toggles whether the answer up is the last card of the sitting. */
+  | { readonly kind: "last" }
   | { readonly kind: "continue" }
   | { readonly kind: "new" }
   | { readonly kind: "undo" }
@@ -218,6 +223,7 @@ export function reviewActions(state: ReviewState, undoAvailable: boolean): reado
         ...(state.button === "show"
           ? [...GRADES.map((grade) => ({ kind: "grade", grade }) as const), { kind: "guess" } as const]
           : [{ kind: "continue" } as const]),
+        { kind: "last" },
         ...undo,
         ...replay,
         back,
@@ -281,6 +287,8 @@ export function reviewActionKeys(action: ReviewAction): readonly string[] {
       return [String(action.grade)];
     case "guess":
       return ["g"];
+    case "last":
+      return ["l"];
     case "correct-mark":
       return ["Enter"];
     case "continue":
@@ -321,6 +329,7 @@ export function reviewActionId(action: ReviewAction): string {
     case "correct":
       return `${action.kind}-${action.grade}`;
     case "guess":
+    case "last":
     case "correct-mark":
     case "continue":
     case "new":
@@ -355,6 +364,8 @@ export function reviewActionLabel(action: ReviewAction, state: ReviewState): str
       return GRADE_LABELS[action.grade];
     case "guess":
       return stateGuessed(state) ? "Marked as a guess" : "That was a guess";
+    case "last":
+      return state.kind === "answer" && state.last ? "Last card: Home next" : "This is my last card";
     case "correct-mark":
       return "Change only the mark";
     case "continue":
@@ -683,6 +694,7 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
             sounds: answer.answer_sounds,
             answerShownMs: undefined,
             guessed: false,
+            last: false,
             onScreen: false,
           });
         });
@@ -711,11 +723,18 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
           undoAvailable = true;
           warningsReport(written);
         });
-        if (done) {
+        if (done && at.last) {
+          leave();
+        } else if (done) {
           await next_("next");
         }
         return;
       }
+      case "last":
+        if (at.kind === "answer" && at.answerShownMs !== undefined) {
+          stateSet({ ...at, last: !at.last });
+        }
+        return;
       case "guess":
         if ((at.kind === "answer" && at.answerShownMs !== undefined) || at.kind === "undo") {
           stateSet({ ...at, guessed: !at.guessed });

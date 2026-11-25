@@ -100,8 +100,13 @@ function frameLoaded(generation: number, timeMs: number): void {
         <button
           type="button"
           class:primary={action.kind === "reveal" && action.button === "show"}
-          class:pressed={action.kind === "guess" && "guessed" in drawnState && drawnState.guessed}
-          aria-pressed={action.kind === "guess" ? "guessed" in drawnState && drawnState.guessed : undefined}
+          class:pressed={(action.kind === "guess" && "guessed" in drawnState && drawnState.guessed) ||
+            (action.kind === "last" && "last" in drawnState && drawnState.last)}
+          aria-pressed={action.kind === "guess"
+            ? "guessed" in drawnState && drawnState.guessed
+            : action.kind === "last"
+              ? "last" in drawnState && drawnState.last
+              : undefined}
           data-action={reviewActionId(action)}
           disabled={!drawn.enabled}
           onclick={(event) => act(action, event)}
