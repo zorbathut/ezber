@@ -24,11 +24,15 @@ import {
   durationText,
   figureBeside,
   HOME_BUILD_POLL_MS,
+  HOME_PAGE_TITLES,
+  HOME_PAGES,
   homeBuildWakeAtMs,
   homeFitWakeAtMs,
   homeIntakeText,
   homeNewCardOffered,
   homeNotices,
+  homePageEscapeLeaves,
+  homePointers,
   homeWakeAtMs,
   INDICATOR_ESTIMATE_MARK,
   INDICATOR_NOTE,
@@ -122,22 +126,22 @@ describe("the settings form", () => {
     expect([...choices].sort()).toEqual(["10m", "1m", "randomised"]);
     expect(field?.kind === "choice" && new Set(field.choices.map((choice) => choice.label)).size).toBe(choices.length);
     expect(texts.learning_confirm).toBe("randomised");
-    expect(changed("learning_confirm", "10m")).toEqual({ ok: true, request: { learning_confirm: "10m" } });
+    expect(changed("learning_confirm", "10m")).toEqual({ kind: "changed", request: { learning_confirm: "10m" } });
     const refused = changed("learning_confirm", "5m");
-    expect(refused.ok).toBe(false);
+    expect(refused.kind).toBe("invalid");
   });
 
   it("sends only what changed, each in the unit the core keeps it in", () => {
-    expect(changed("recall_threshold", "0.9")).toEqual({ ok: true, request: { recall_threshold: 0.9 } });
-    expect(changed("reshow_gap_ms", "90.5")).toEqual({ ok: true, request: { reshow_gap_ms: 90_500 } });
-    expect(changed("daily_target_minutes", " 25 ")).toEqual({ ok: true, request: { daily_target_minutes: 25 } });
+    expect(changed("recall_threshold", "0.9")).toEqual({ kind: "changed", request: { recall_threshold: 0.9 } });
+    expect(changed("reshow_gap_ms", "90.5")).toEqual({ kind: "changed", request: { reshow_gap_ms: 90_500 } });
+    expect(changed("daily_target_minutes", " 25 ")).toEqual({ kind: "changed", request: { daily_target_minutes: 25 } });
     expect(settingsParse({ ...texts, recall_threshold: " .8 ", reshow_gap_ms: "0", efficiency_low: "0.3" }, SETTINGS)).toEqual({
-      ok: true,
+      kind: "changed",
       request: { recall_threshold: 0.8, reshow_gap_ms: 0, efficiency_low: 0.3 },
     });
   });
 
-  it("refuses what is not a number of the field's kind, and a form that changes nothing", () => {
+  it("refuses what is not a number of the field's kind, and tells a form that changes nothing apart from both", () => {
     for (const [key, text] of [
       ["recall_threshold", "1"],
       ["recall_threshold", "0"],
@@ -154,11 +158,125 @@ describe("the settings form", () => {
       ["efficiency_fair", "x"],
     ] as const) {
       const parsed = changed(key, text);
-      expect(parsed.ok, `${key} = ${text}`).toBe(false);
-      expect(!parsed.ok && parsed.message.length > 0).toBe(true);
+      expect(parsed.kind, `${key} = ${text}`).toBe("invalid");
+      expect(parsed.kind === "invalid" && parsed.message.length > 0).toBe(true);
     }
-    const unchanged = settingsParse(texts, SETTINGS);
-    expect(unchanged.ok).toBe(false);
+    expect(settingsParse(texts, SETTINGS)).toEqual({ kind: "unchanged" });
+    // The same values written otherwise change nothing either.
+    expect(changed("recall_threshold", " 0.850 ")).toEqual({ kind: "unchanged" });
+    expect(changed("reshow_gap_ms", "60.0")).toEqual({ kind: "unchanged" });
+  });
+});
+
+describe("Home's pages", () => {
+  it("leave on Escape except while a form field has the focus", () => {
+    for (const tag of ["INPUT", "SELECT", "TEXTAREA"]) {
+      expect(homePageEscapeLeaves(tag), tag).toBe(false);
+    }
+    for (const tag of ["BUTTON", "BODY", "SUMMARY", undefined]) {
+      expect(homePageEscapeLeaves(tag), String(tag)).toBe(true);
+    }
+  });
+
+  it("are each offered once, with a title of their own", () => {
+    expect([...HOME_PAGES].sort()).toEqual(["collection", "settings", "sync"]);
+    const titles = HOME_PAGES.map((page) => HOME_PAGE_TITLES[page]);
+    expect(new Set(titles).size).toBe(HOME_PAGES.length);
+  });
+});
+
+describe("main's pointers to Home's pages", () => {
+  const imported = statusFixture({ import_latest: importSummaryFixture({ event_id: "e-deck" }) });
+  const quiet: Parameters<typeof homePointers>[0] = {
+    status: imported,
+    info: undefined,
+    sync: syncStateFixture(),
+    importing: false,
+    ankiRefusal: undefined,
+    ankiImportPath: undefined,
+    android: false,
+  };
+  /** The pointers' kinds and the page each names. */
+  const pages = (input: Parameters<typeof homePointers>[0]) => homePointers(input).map((pointer) => [pointer.kind, pointer.page]);
+  const refusal = { path: "/home/u/collection.anki2", message: "m", importEventId: "e-deck", cardsDropped: 3 };
+  const failed = { kind: "failed", time_ms: 0, message: "test-failure" } as const;
+
+  it("say nothing when nothing needs a page", () => {
+    expect(homePointers(quiet)).toEqual([]);
+    // Nothing read yet: nothing to say.
+    expect(homePointers({ ...quiet, status: undefined, sync: undefined })).toEqual([]);
+  });
+
+  it("point to Sync when it is off, not set up, cannot be used or needs the password, the most pressing alone", () => {
+    expect(pages({ ...quiet, sync: syncStateFixture({ off: "development-build" }) })).toEqual([["sync-off", "sync"]]);
+    expect(pages({ ...quiet, sync: syncStateFixture({ off: "development-build", config: { kind: "none" } }) })).toEqual([["sync-off", "sync"]]);
+    expect(pages({ ...quiet, sync: syncStateNone() })).toEqual([["sync-none", "sync"]]);
+    expect(pages({ ...quiet, sync: syncStateFixture({ config: { kind: "unusable", message: "m" } }) })).toEqual([["sync-unusable", "sync"]]);
+    expect(pages({ ...quiet, sync: syncStateFixture({ password_needed: true, last: failed }) })).toEqual([["sync-password", "sync"]]);
+  });
+
+  it("point to Sync when the last round failed, a sending failed, or it has warnings", () => {
+    expect(pages({ ...quiet, sync: syncStateFixture({ last: failed, push_failed: { time_ms: 0, message: "m" } }) })).toEqual([["sync-failed", "sync"]]);
+    expect(pages({ ...quiet, sync: syncStateFixture({ push_failed: { time_ms: 0, message: "m" } }) })).toEqual([["sync-send-failed", "sync"]]);
+    expect(pages({ ...quiet, sync: syncStateFixture({ warnings: [{ kind: "records-unreadable", count: 2 }] }) })).toEqual([["sync-warnings", "sync"]]);
+    expect(pages({ ...quiet, sync: syncStateFixture({ media: { here: 2, wanted: 3 } }) })).toEqual([["sync-warnings", "sync"]]);
+    // A round that ended well, or one running, says nothing.
+    expect(pages({ ...quiet, sync: syncStateFixture({ round: "exchanging", pushing: true }) })).toEqual([]);
+  });
+
+  it("point to Collection when nothing is imported, an import runs, or the Anki import's question shows there", () => {
+    expect(pages({ ...quiet, status: statusFixture() })).toEqual([["import-none", "collection"]]);
+    // The first import running: that it runs, not that nothing is imported.
+    expect(pages({ ...quiet, status: statusFixture(), importing: true })).toEqual([["importing", "collection"]]);
+    expect(pages({ ...quiet, importing: true })).toEqual([["importing", "collection"]]);
+    expect(pages({ ...quiet, ankiRefusal: refusal, ankiImportPath: refusal.path })).toEqual([["anki-question", "collection"]]);
+    // Only while Collection shows it: the field names the collection refused, and the import in force is the one it was worked out against.
+    expect(pages({ ...quiet, ankiRefusal: refusal, ankiImportPath: "/home/u/other.anki2" })).toEqual([]);
+    expect(pages({ ...quiet, ankiRefusal: refusal, ankiImportPath: undefined, status: { ...imported, anki_import_path_here: refusal.path } })).toEqual([
+      ["anki-question", "collection"],
+    ]);
+    expect(pages({ ...quiet, ankiRefusal: { ...refusal, importEventId: "e-other" }, ankiImportPath: refusal.path })).toEqual([]);
+  });
+
+  it("do not point to Collection on Android for nothing imported, as a phone gets its cards by sync", () => {
+    expect(pages({ ...quiet, status: statusFixture(), android: true })).toEqual([]);
+    expect(pages({ ...quiet, status: statusFixture(), android: true, importing: true })).toEqual([["importing", "collection"]]);
+  });
+
+  it("point to Settings when no model is in use and the history is too little to fit one", () => {
+    const tooLittle = modelFitFixture({ due: { kind: "too-little", detail: "d" } });
+    expect(pages({ ...quiet, status: { ...imported, model_fit: tooLittle } })).toEqual([["model-too-little", "settings"]]);
+    expect(pages({ ...quiet, status: { ...imported, model_fit: modelFitFixture({ due: { kind: "first" } }) } })).toEqual([]);
+  });
+
+  it("say each state in a line of its own, distinct from every other", () => {
+    const tooLittle = modelFitFixture({ due: { kind: "too-little", detail: "d" } });
+    const all = [
+      ...homePointers({ ...quiet, status: { ...statusFixture(), model_fit: tooLittle }, sync: syncStateFixture({ off: "development-build" }) }),
+      ...homePointers({ ...quiet, sync: syncStateFixture({ password_needed: true }), importing: true }),
+      ...homePointers({ ...quiet, sync: syncStateNone(), ankiRefusal: refusal, ankiImportPath: refusal.path }),
+      ...homePointers({ ...quiet, sync: syncStateFixture({ config: { kind: "unusable", message: "m" } }) }),
+      ...homePointers({ ...quiet, sync: syncStateFixture({ last: failed }) }),
+      ...homePointers({ ...quiet, sync: syncStateFixture({ push_failed: { time_ms: 0, message: "m" } }) }),
+      ...homePointers({ ...quiet, sync: syncStateFixture({ events_unknown: 1 }) }),
+    ];
+    expect(all.map((pointer) => pointer.kind).sort()).toEqual(
+      [
+        "anki-question",
+        "import-none",
+        "importing",
+        "model-too-little",
+        "sync-failed",
+        "sync-none",
+        "sync-off",
+        "sync-password",
+        "sync-send-failed",
+        "sync-unusable",
+        "sync-warnings",
+      ].sort(),
+    );
+    expect(all.every((pointer) => pointer.text.length > 0)).toBe(true);
+    expect(new Set(all.map((pointer) => pointer.text)).size).toBe(all.length);
   });
 });
 
@@ -451,7 +569,7 @@ describe("what the outlook says about learners and the day's target", () => {
   });
 
   it("lets the target daily work be 0, which the core takes as no new cards by themselves", () => {
-    expect(changedTarget("0")).toEqual({ ok: true, request: { daily_target_minutes: 0 } });
+    expect(changedTarget("0")).toEqual({ kind: "changed", request: { daily_target_minutes: 0 } });
   });
 });
 
@@ -847,9 +965,9 @@ describe("the refit setting", () => {
   it("takes the refit setting as a whole number of reviews", () => {
     const texts = settingsTexts(SETTINGS);
     expect(texts.refit_after_reviews).toBe("500");
-    expect(settingsParse({ ...texts, refit_after_reviews: "0" }, SETTINGS)).toEqual({ ok: true, request: { refit_after_reviews: 0 } });
-    expect(settingsParse({ ...texts, refit_after_reviews: "250" }, SETTINGS)).toEqual({ ok: true, request: { refit_after_reviews: 250 } });
-    expect(settingsParse({ ...texts, refit_after_reviews: "2.5" }, SETTINGS).ok).toBe(false);
+    expect(settingsParse({ ...texts, refit_after_reviews: "0" }, SETTINGS)).toEqual({ kind: "changed", request: { refit_after_reviews: 0 } });
+    expect(settingsParse({ ...texts, refit_after_reviews: "250" }, SETTINGS)).toEqual({ kind: "changed", request: { refit_after_reviews: 250 } });
+    expect(settingsParse({ ...texts, refit_after_reviews: "2.5" }, SETTINGS).kind).toBe("invalid");
   });
 });
 
@@ -1030,6 +1148,19 @@ describe("Home's Sync block", () => {
     expect(new Set(texts).size).toBe(texts.length);
     expect(syncLastText(syncStateFixture(), NOW)).toBeUndefined();
     expect(texts[5]).toContain("test-failure");
+  });
+
+  it("says a sending under way after a round too, beside how the round ended", () => {
+    for (const last of [
+      { kind: "finished", time_ms: NOW, counts },
+      { kind: "failed", time_ms: NOW, message: "test-failure" },
+    ] as const) {
+      const without = syncLastText(syncStateFixture({ last }), NOW) ?? "";
+      const sending = syncLastText(syncStateFixture({ last, pushing: true }), NOW) ?? "";
+      expect(sending.startsWith(without)).toBe(true);
+      expect(sending.length).toBeGreaterThan(without.length);
+      expect(sending.endsWith(syncLastText(syncStateFixture({ pushing: true }), NOW) ?? "(none)")).toBe(true);
+    }
   });
 
   it("follows a round or a sending only while one runs", () => {

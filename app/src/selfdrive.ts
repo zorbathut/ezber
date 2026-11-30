@@ -1,32 +1,33 @@
 // The self-drive mode of development builds (see `app/src-tauri/src/selfdrive.rs`): runs a script through the app's real handlers, pressing keys by dispatching keyboard events to the window and buttons by clicking them, snapshotting the webview at each step and logging to the console (which the development build sends to stdout). Compiled into development builds only (`__EZBER_SELFDRIVE__`).
 //
-// Script `stage4[:threshold=<t>][:handover=<deck id>][:hold=yes][:learn=yes][:import=<absolute path>]`: home; with `import=`, import the collection at that path (only then: the self-drive never imports from a path it was not given, and the app suggests none while self-driving); start; show answer; mark it a guess (`g`); Good, then (standing for the window being away, which the script cannot really do) the next card comes up while away and the window comes back after a while; I'm stuck; continue; undo, leave it; undo, correct the stuck press to Good; undo again to see the correction; leave it; show answer, mark a guess, Good; undo to see the mark, toggle it, leave it; if a new card is offered, ask for one to see its "New to me" button; (with `learn=yes`, see below); back; the settings form. With `hold=yes`, the first card stays up for two minutes first, for a signal to interrupt. With `learn=yes`, before going back, fail every card put up until nothing at all is on offer (cards not yet due included), to see the nothing-due screen with learners waiting, then wait (in real time: a minute or more) for a learner or a confirmation to come back on its own, failing any other card that comes first. Then, if given, set the recall threshold and hand over the deck through the home screen, start again, show the answer, and close the window with the card up.
+// Script `stage4[:threshold=<t>][:handover=<deck id>][:hold=yes][:learn=yes][:import=<absolute path>]`: home; with `import=`, import the collection at that path on the Collection page (only then: the self-drive never imports from a path it was not given, and the app suggests none while self-driving); start; show answer; mark it a guess (`g`); Good, then (standing for the window being away, which the script cannot really do) the next card comes up while away and the window comes back after a while; I'm stuck; continue; undo, leave it; undo, correct the stuck press to Good; undo again to see the correction; leave it; show answer, mark a guess, Good; undo to see the mark, toggle it, leave it; if a new card is offered, ask for one to see its "New to me" button; (with `learn=yes`, see below); back; the Settings page. With `hold=yes`, the first card stays up for two minutes first, for a signal to interrupt. With `learn=yes`, before going back, fail every card put up until nothing at all is on offer (cards not yet due included), to see the nothing-due screen with learners waiting, then wait (in real time: a minute or more) for a learner or a confirmation to come back on its own, failing any other card that comes first. Then, if given, set the recall threshold on the Settings page and hand over the deck on the Collection page, start again from Home, show the answer, and close the window with the card up.
 //
-// Script `efficiency`: the levels below a good time and the efficiency estimate, on a scratch copy of a store with a model and at least 2.5 minutes of memory-saving work, such as `stage9/fresh` (any copy of the owner's store with cards due). Home estimating while the app builds the table, or, if the table for the model and settings is already in the index, Home with it at once; Home with the estimate; the urgent cut-off raised out of reach, so that no card is urgent however long it has waited; the maximum set under the memory-saving work, Home at work now; back to 30, a good time; the minimum set past the work above each of the three lowest levels, Home at take it or leave it, time to burn and stop; the minimum just under the memory-saving work and the early work at the good cut-off, start, Good, and the next card, the header at a good time (read while reviewing, against no minimum) though Home's would now be below it. Each settings change is written to the store, so run it on a scratch copy. It is the one script under which the app builds the table by itself (`efficiency_builds_on` in `app/src-tauri/src/lib.rs`), and it waits for the build; under the others what is offered does not depend on when a build lands.
+// Script `efficiency`: the levels below a good time and the efficiency estimate, on a scratch copy of a store with a model and at least 2.5 minutes of memory-saving work, such as `stage9/fresh` (any copy of the owner's store with cards due). Home estimating while the app builds the table, or, if the table for the model and settings is already in the index, Home with it at once; Home with the estimate; the urgent cut-off raised out of reach, so that no card is urgent however long it has waited; the maximum set under the memory-saving work, Home at work now; back to 30, a good time; the minimum set past the work above each of the three lowest levels, Home at take it or leave it, time to burn and stop; the minimum just under the memory-saving work and the early work at the good cut-off, start, Good, and the next card, the header at a good time (read while reviewing, against no minimum) though Home's would now be below it. Each settings change is made on the Settings page and read back on Home, and is written to the store, so run it on a scratch copy. It is the one script under which the app builds the table by itself (`efficiency_builds_on` in `app/src-tauri/src/lib.rs`), and it waits for the build; under the others what is offered does not depend on when a build lands.
 //
-// Script `indicator`: the usefulness indicator's states read from the memory-saving work alone, on a scratch copy of a store with a model and cards due: the scene `selfdrive_scene_indicator_write` writes (many cards long overdue), or a copy of the owner's store such as `stage9/fresh`. What it reads is set through the settings form, not found in the data: the efficiency cut-offs out of reach of any card, so that no card not yet due counts whether or not a table is in the index (below a good time, Home then reads stop with a table and below good without one, and the script takes either); the urgent cut-off far under every due card's rate, Home at work now; far over it, Home at a good time. Then a minimum or maximum just past the memory-saving work, Home with the figure kept to its side of it; the minimum just under the work, Home at a good time; start, show the answer, Good, and the next card, the header at a good time (read while reviewing, against no minimum); back, Home below a good time (read to start, against the minimum); then, if a new card can be asked for (the scene has some; the owner's store may have none, and the script says so and ends), ask for one, fail it, and the next card, the header at a good time while due cards are on offer, the failed card left unfinished beside it; back, Home at its level with the failed card left unfinished on the line under it. Each settings change is written to the store, so run it on a scratch copy.
+// Script `indicator`: the usefulness indicator's states read from the memory-saving work alone, on a scratch copy of a store with a model and cards due: the scene `selfdrive_scene_indicator_write` writes (many cards long overdue), or a copy of the owner's store such as `stage9/fresh`. What it reads is set through the Settings page, each change read back on Home, not found in the data: the efficiency cut-offs out of reach of any card, so that no card not yet due counts whether or not a table is in the index (below a good time, Home then reads stop with a table and below good without one, and the script takes either); the urgent cut-off far under every due card's rate, Home at work now; far over it, Home at a good time. Then a minimum or maximum just past the memory-saving work, Home with the figure kept to its side of it; the minimum just under the work, Home at a good time; start, show the answer, Good, and the next card, the header at a good time (read while reviewing, against no minimum); back, Home below a good time (read to start, against the minimum); then, if a new card can be asked for (the scene has some; the owner's store may have none, and the script says so and ends), ask for one, fail it, and the next card, the header at a good time while due cards are on offer, the failed card left unfinished beside it; back, Home at its level with the failed card left unfinished on the line under it. Each settings change is written to the store, so run it on a scratch copy.
 //
 // Script `frame[:cards=<n>]`: whether the card frame ever goes blank or moves, on a scratch copy of a store with cards due, such as `stage9/fresh` (whose cards include large pictures; the log says which documents had images). Start; for each of up to `n` cards (default 10): an unhandled key, show the answer, mark it a guess and unmark it, Good; after the first card, undo, toggle the mark there, and leave it. Every animation frame from the first card's question on is sampled: whether the frame on show (the topmost at the box's centre, as the browser's hit testing finds it) has loaded its document, whether a frame kept out of reach is painted over it, and the sizes of the frame's box, the header and the footer. Each step logs how many frames were put in, the most at once, the samples without a loaded frame on show, and the sizes seen; it fails the script if any sample had no loaded frame on show, if the sizes changed while the same frame stayed on show (they may change when the next document goes on show, its header with it), or if frames were put in where the document did not change (more than one where it did, or more than two at once). Each review is written to the store, so run it on a scratch copy.
 //
-// Script `fit`: the button that fits the model, on a scratch copy of a store with the library's defaults in use and a history enough to fit, such as the scene `selfdrive_scene_fit_write` writes (imported, its Turkish deck handed over and `ezber-cli model-default` run). Home; press "Fit the model"; Home fitting, with the seeds done; Home when it has ended, which must be with a new fit adopted (one trained on the history beats the defaults by far); then the model's lines. The fit is written to the store, so run it on a scratch copy. The app does not fit by itself under it.
+// Script `fit`: the button that fits the model, on a scratch copy of a store with the library's defaults in use and a history enough to fit, such as the scene `selfdrive_scene_fit_write` writes (imported, its Turkish deck handed over and `ezber-cli model-default` run). Home; the Settings page, where the model is; press "Fit the model"; fitting, with the seeds done; when it has ended, which must be with a new fit adopted (one trained on the history beats the defaults by far); then the model's lines. The fit is written to the store, so run it on a scratch copy. The app does not fit by itself under it.
 //
-// Script `autofit`: the app's first fit by itself, on a scratch copy of a store with that history imported and no model (the same scene, imported and handed over, no model loaded). Home saying the model is being fitted for the first time (on the scene's small history the fit may land before Home's first reading, and the script says so); Home once it has landed, with a model and the outcome; a failed first fit fails the script at once, as the app does not try it again by itself. That an automatic fit lands only at Home's reading, never in a sitting, is not shown here: only a reading of the status can tell, and that reading is what stores it; `app/src-tauri/tests/model_fit.rs` checks it. It is the one script under which the app fits by itself (`fits_automatic_on` in `app/src-tauri/src/lib.rs`).
+// Script `autofit`: the app's first fit by itself, on a scratch copy of a store with that history imported and no model (the same scene, imported and handed over, no model loaded). Home, then the Settings page saying the model is being fitted for the first time (on the scene's small history the fit may land before Home's first reading, and the script says so); the page once it has landed, with a model and the outcome; a failed first fit fails the script at once, as the app does not try it again by itself. That an automatic fit lands only at Home's reading, never in a sitting, is not shown here: only a reading of the status can tell, and that reading is what stores it; `app/src-tauri/tests/model_fit.rs` checks it. It is the one script under which the app fits by itself (`fits_automatic_on` in `app/src-tauri/src/lib.rs`).
 //
-// Script `sync:port=<p>:code=<setup code>`: Home's Sync block in each state, against a server on 127.0.0.1:<p>, run by `scripts/selfdrive-sync.sh`, which starts that server with a user of its own whose setup code it passes (never logged: the script is logged with it hidden), and changes the server as the script goes on, on a fresh store: not set up; set up through the form with the code (no password or code typed is logged) and synced; after the shell script has put a record no device could have written on the server, the warning that records could not be read; after the shell script has changed the password from a device of its own, the request to enter it again; signed in again with the new password and synced; the password changed through Home's form; after the shell script has stopped the server, a failed round. Each state that needs a round is reached by pressing Sync now until it shows.
+// Script `sync:port=<p>:code=<setup code>`: the Sync page in each state, against a server on 127.0.0.1:<p>, run by `scripts/selfdrive-sync.sh`, which starts that server with a user of its own whose setup code it passes (never logged: the script is logged with it hidden), and changes the server as the script goes on, on a fresh store: not set up; set up through the form with the code (no password or code typed is logged) and synced; after the shell script has put a record no device could have written on the server, the warning that records could not be read; after the shell script has changed the password from a device of its own, the request to enter it again; signed in again with the new password and synced; the password changed through the page's form; after the shell script has stopped the server, a failed round. Each state that needs a round is reached by pressing Sync now until it shows.
 //
-// Script `deck:package=<absolute path>:import=<absolute path>`: Home's deck import, on a scratch store with the collection `import=` names imported and its Turkish deck handed over, run by `scripts/selfdrive-deck.sh` on the scene `selfdrive_scene_deck_write` writes: the package's path typed in (the script never opens the file dialog); Preview, the plan with the cards the file lacks and the box to remove them; the box ticked, the plan previewed again with them removed; Import, the result; then an Anki import of the collection, which the core refuses over the deck import, the refusal with the button that replaces everything; that button, the Anki import in force again. Each import is written to the store, so run it on a scratch store.
+// Script `deck:package=<absolute path>:import=<absolute path>`: the deck import on the Collection page, on a scratch store with the collection `import=` names imported and its Turkish deck handed over, run by `scripts/selfdrive-deck.sh` on the scene `selfdrive_scene_deck_write` writes: the package's path typed in (the script never opens the file dialog); Preview, the plan with the cards the file lacks and the box to remove them; the box ticked, the plan previewed again with them removed; Import, the result; then an Anki import of the collection, which the core refuses over the deck import, the refusal with the button that replaces everything; that button, the Anki import in force again. Each import is written to the store, so run it on a scratch store.
 //
 // Script `browse`: the Browse screen, run by `scripts/selfdrive-browse.sh` on the scene `selfdrive_scene_browse_write` writes (the stage4 scene, its learned card with a picture on its back and the only card due, and 30 more cards in the Default deck, not handed over), imported, its Turkish deck handed over and the library's defaults in use. Start, which must put up the learned card, and answer it Good, so that it has Ezber's history beside Anki's; back to Home; Browse cards, every card listed; a search typed; the learned card chosen, in full with its picture and history; Escape back to the listing, Escape in the search box clearing it, Escape back to Home; the window made phone-width, Browse cards again, the listing, the learned card in its place, and back. The review is written to the store, so run it on a scratch store.
 
-// Script `home`: Home as the store has it, and nothing else: the script waits for Home, snapshots it, logs its level, why it is that level, and the cards left unfinished, and closes the window. Opening the app may still write to the store (a backup at close, say), so run it on a scratch copy all the same.
+// Script `home`: Home as the store has it, and nothing else: the script waits for Home, snapshots it, logs its level, why it is that level, the cards left unfinished and the lines pointing to its pages, snapshots each of its pages; then, on Settings, edits a setting and presses Back, the warning of unsaved changes, Keep editing, Back again, Discard, and checks that the settings in force are as they were; then Escape on Collection with the focus outside any field, back on main; and closes the window. Opening the app may still write to the store (a backup at close, say), so run it on a scratch copy all the same.
 //
 // The scene: the collection `selfdrive_scene_write` writes (`app/src-tauri/tests/selfdrive_scene.rs`), its Turkish deck handed over and a model loaded. Where the script needs the next question at once, after a guessed card, a card never shown must be on offer, since a failed card comes back only after its re-show gap and a lapse later still; the script checks that before it relies on it.
 
 import type { AppModel } from "./app-model.svelte";
-import type { Status, SyncState } from "./generated/ipc";
-import { syncAccountBusy } from "./home-model";
+import type { Status, StatusSettings, SyncState } from "./generated/ipc";
+import { HOME_PAGES, type HomePage, type HomePageOther, SETTINGS_FIELDS, syncAccountBusy } from "./home-model";
 import type { CommandRun } from "./ipc";
 import { type ReviewState, reviewStateLive } from "./review-screen";
+import { settingsFormUnsaved } from "./settings-form";
 
 export type SelfdriveDeps = {
   app: AppModel;
@@ -340,7 +341,7 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     }
     const at = review();
     if (app.model.screen === "home" || at === undefined) {
-      return `home; outlook ${app.model.status?.outlook.kind ?? "none"}; notices ${app.model.notices.length}`;
+      return `home ${app.model.homePage}; outlook ${app.model.status?.outlook.kind ?? "none"}; notices ${app.model.notices.length}`;
     }
     const card = at.kind === "question" || at.kind === "answer" ? ` ${at.card.card_id}` : at.kind === "undo" ? ` previous ${at.previous.card_id}` : "";
     return `review ${at.kind}${card}; actions ${app.model.review?.actions.map((action) => action.kind).join(",")}`;
@@ -409,6 +410,86 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     return idle() && at?.kind === "undo" && reviewStateLive(at);
   };
   const homeReady = () => app.model.screen === "home" && app.model.status !== undefined && !app.model.statusLoading && !app.model.homeBusy;
+
+  /** Whether Home's page `page` is on screen. */
+  const pageShown = (page: HomePage) => document.querySelector(`[data-home-page="${page}"]`) !== null;
+
+  /** From Home's main page, opens one of its pages. */
+  async function pageOpen(page: HomePageOther): Promise<void> {
+    await click(`page:${page}`);
+    await waitFor(`the ${page} page`, () => pageShown(page));
+  }
+
+  /** Back from one of Home's pages to main; fails on the warning of unsaved settings rather than waiting it out. */
+  async function pageBack(): Promise<void> {
+    await click("page-back");
+    await waitFor("Home's main page", () => {
+      if (app.model.settingsForm.leaveAsked) {
+        throw new Error("Back from Settings warned of unsaved changes");
+      }
+      return pageShown("main");
+    });
+  }
+
+  /** On Settings: Save, and wait until the status after it is read and the form says it saved; fails on what the form says and on a notice. A form with nothing unsaved (a value already in force, a script run again on its own scratch copy) is not saved, and is no failure. */
+  async function settingsSaveClick(): Promise<void> {
+    const status = app.model.status;
+    if (status === undefined || !settingsFormUnsaved(app.model.settingsForm, status.settings)) {
+      log("nothing unsaved: the setting was in force already");
+      return;
+    }
+    const notices = app.model.notices.length;
+    await click("settings-save");
+    await waitFor("the settings saved", () => {
+      const message = app.model.settingsForm.message;
+      if (message !== undefined) {
+        throw new Error(`the settings form says: ${message}`);
+      }
+      if (app.model.notices.length > notices) {
+        throw new Error(`a notice came while saving: ${app.model.notices.at(-1)?.text}`);
+      }
+      return homeReady() && app.model.settingsForm.saved;
+    });
+  }
+
+  /** The settings in force, every one and the events they come from, compared by name. */
+  const settingsSame = (before: StatusSettings, after: StatusSettings) =>
+    SETTINGS_FIELDS.every((field) => before[field.key] === after[field.key]) &&
+    before.scheduler_event_id === after.scheduler_event_id &&
+    before.indicator_event_id === after.indicator_event_id;
+
+  /** The `home` script's checks of leaving a page: the warning on Settings, then Escape. */
+  async function homeLeaveRun(): Promise<void> {
+    const before = app.model.status?.settings;
+    if (before === undefined) {
+      throw new Error("Home has no status");
+    }
+    await pageOpen("settings");
+    fill("amount-min-minutes", String(before.amount_min_minutes + 1));
+    const warned = () => app.model.settingsForm.leaveAsked && document.querySelector("[data-settings-leave]") !== null;
+    await click("page-back");
+    await waitFor("the warning of unsaved changes", warned);
+    await snap("settings-unsaved");
+    await click("settings-keep");
+    await waitFor("the warning gone, the page kept", () => !warned() && pageShown("settings"));
+    await click("page-back");
+    await waitFor("the warning again", warned);
+    await click("settings-discard");
+    await waitFor("Home's main page", () => pageShown("main"));
+    await app.statusLoad();
+    const after = app.model.status?.settings;
+    if (after === undefined || !settingsSame(before, after)) {
+      throw new Error(`discarding changed the settings in force: ${JSON.stringify(before)} then ${JSON.stringify(after)}`);
+    }
+    log("discarded: the settings in force are as they were");
+    await pageOpen("collection");
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    log('key "Escape" on the page, no field focused');
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await waitFor("Home's main page after Escape", () => pageShown("main"));
+  }
   const cardId = () => {
     const at = review();
     return at?.kind === "question" || at?.kind === "answer" ? at.card.card_id : undefined;
@@ -449,12 +530,14 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
   const belowGood = { what: "below a good time", is: (shown: string) => BELOW_GOOD.includes(shown) };
   const exactly = (expected: string) => ({ what: expected, is: (shown: string) => shown === expected });
 
-  /** Saves one setting through the form and waits for Home to show a level `expected` takes (a level's name, or a test on it). */
+  /** From Home's main page, saves one setting on the Settings page, goes back, and waits for Home to show a level `expected` takes (a level's name, or a test on it). */
   async function settingSave(field: string, value: string, expected: string | { what: string; is: (shown: string) => boolean }): Promise<void> {
     const want = typeof expected === "string" ? exactly(expected) : expected;
+    await pageOpen("settings");
     element(`[data-field="${field}"]`).scrollIntoView();
     fill(field, value);
-    await click("settings-save");
+    await settingsSaveClick();
+    await pageBack();
     await waitFor(`Home at ${want.what}`, () => homeReady() && want.is(level()));
     element("[data-indicator-level]").scrollIntoView();
   }
@@ -575,7 +658,8 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
   }
 
   async function syncScriptRun(port: number, code: string): Promise<void> {
-    await waitFor("the Sync block", () => homeReady() && app.model.sync !== undefined);
+    await pageOpen("sync");
+    await waitFor("the Sync page", () => homeReady() && app.model.sync !== undefined);
     element("[data-sync]").scrollIntoView();
     log(`sync: ${syncText()}`);
     if (app.model.sync?.config.kind !== "none") {
@@ -788,6 +872,7 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
       throw new Error("the fit script needs a store with a model in use; see the scene at the top of this file");
     }
     const before = model.event_id;
+    await pageOpen("settings");
     log(`model ${before}; ${modelLines()}`);
     element('[data-action="model-fit"]').scrollIntoView();
     await click("model-fit");
@@ -823,6 +908,7 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
 
   async function autofitRun(): Promise<void> {
     await waitFor("the home screen", homeReady);
+    await pageOpen("settings");
     if (app.model.status?.model === undefined) {
       log(`no model: ${document.querySelector('[data-model="none"]')?.textContent?.trim() ?? "(no line)"}; ${fitText()}`);
       element('[data-model="none"]').scrollIntoView();
@@ -862,6 +948,7 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
       document.querySelector(`[data-deck-plan][data-deck-plan="changes"]`) !== null &&
       section().fields.removeMissing === removing;
     const planText = () => document.querySelector("[data-deck-plan]")?.textContent?.replace(/\s+/g, " ").trim() ?? "(no plan)";
+    await pageOpen("collection");
     element('[data-field="deck-package-path"]').scrollIntoView();
     fill("deck-package-path", packagePath);
     await click("deck-preview");
@@ -1015,6 +1102,13 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     await snap("home");
     if (script.name === "home") {
       log(`home: ${level()}; why (${reason()}): ${reasonText()}; left unfinished: ${unfinished() === "none" ? "none" : unfinishedText()}`);
+      log(`pointers: ${[...document.querySelectorAll("[data-pointer]")].map((line) => line.getAttribute("data-pointer")).join(", ") || "none"}`);
+      for (const page of HOME_PAGES) {
+        await pageOpen(page);
+        await snap(`home-${page}`);
+        await pageBack();
+      }
+      await homeLeaveRun();
       log(`done; closing the window with ${describe()}`);
       await deps.run("selfdrive_close", { failed: false });
       return;
@@ -1063,11 +1157,13 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     }
 
     if (script.import !== undefined) {
+      await pageOpen("collection");
       fill("collection-path", script.import);
       await click("import");
       await waitFor("the import to start", () => app.model.importing);
       await waitFor("the import to finish", homeReady);
       await snap("imported");
+      await pageBack();
     }
 
     await click("start");
@@ -1187,16 +1283,18 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     await click("back");
     await waitFor("the home screen again", homeReady);
     await snap("home-after");
-    element('[data-action="settings-save"]').scrollIntoView();
+    await pageOpen("settings");
     await snap("settings-form");
 
     if (script.threshold !== undefined) {
       fill("recall-threshold", script.threshold);
-      await click("settings-save");
+      await settingsSaveClick();
       await waitFor("the settings to be saved", () => homeReady() && String(app.model.status?.settings.recall_threshold) === script.threshold);
       await snap("settings");
     }
+    await pageBack();
     if (script.handover !== undefined) {
+      await pageOpen("collection");
       await click(`handover:${script.handover}`);
       await waitFor("the confirmation", () => document.querySelector("[data-confirm]") !== null);
       await snap("handover-confirm");
@@ -1206,6 +1304,7 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
         () => homeReady() && app.model.status?.decks.some((deck) => String(deck.deck_id) === script.handover && deck.handed_over_ms !== undefined) === true,
       );
       await snap("handed-over");
+      await pageBack();
     }
     if (script.threshold !== undefined || script.handover !== undefined) {
       await click("start");

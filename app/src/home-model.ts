@@ -36,7 +36,11 @@ import type {
   SyncWarning,
 } from "./generated/ipc";
 
-export type SettingsParsed = { readonly ok: true; readonly request: SettingsSetRequest } | { readonly ok: false; readonly message: string };
+/** The settings form read against the settings in force: what to send, nothing to send, or why it cannot be sent. */
+export type SettingsParsed =
+  | { readonly kind: "changed"; readonly request: SettingsSetRequest }
+  | { readonly kind: "unchanged" }
+  | { readonly kind: "invalid"; readonly message: string };
 
 /** A setting the form edits: every value in `StatusSettings`. */
 export type SettingsKey = Exclude<keyof StatusSettings, "scheduler_event_id" | "indicator_event_id">;
@@ -156,39 +160,60 @@ export function settingsTexts(current: StatusSettings): SettingsTexts {
   return texts as SettingsTexts;
 }
 
+type SettingsFieldParsed<T> = { readonly kind: "value"; readonly value: T } | { readonly kind: "invalid"; readonly message: string };
+
+function settingsChoiceParse(field: Extract<SettingsField, { kind: "choice" }>, text: string): SettingsFieldParsed<LearningConfirm> {
+  const choice = field.choices.find((candidate) => candidate.value === text);
+  return choice === undefined ? { kind: "invalid", message: `${field.label}: choose one of the choices offered.` } : { kind: "value", value: choice.value };
+}
+
+function settingsNumberParse(field: Extract<SettingsField, { kind: "number" }>, text: string, current: StatusSettings): SettingsFieldParsed<number> {
+  if (!NUMBER.test(text)) {
+    return { kind: "invalid", message: `${field.label}: give a number, such as ${current[field.key] / field.formDivisor}.` };
+  }
+  const shown = Number(text);
+  const refused = field.refuse(shown);
+  if (refused !== undefined) {
+    return { kind: "invalid", message: refused };
+  }
+  // A divided field is kept in whole units of the core's.
+  return { kind: "value", value: field.formDivisor === 1 ? shown : Math.round(shown * field.formDivisor) };
+}
+
 /** The settings form's text as a request carrying only what changed. The form checks each value's shape; the core checks the ranges and the rules across settings (and its refusal is shown). */
 export function settingsParse(texts: SettingsTexts, current: StatusSettings): SettingsParsed {
   const request: { -readonly [K in SettingsKeyNumber]?: number } & { learning_confirm?: LearningConfirm } = {};
   for (const field of SETTINGS_FIELDS) {
     const text = texts[field.key];
     if (field.kind === "choice") {
-      const choice = field.choices.find((candidate) => candidate.value === text);
-      if (choice === undefined) {
-        return { ok: false, message: `${field.label}: choose one of the choices offered.` };
+      const parsed = settingsChoiceParse(field, text);
+      if (parsed.kind === "invalid") {
+        return parsed;
       }
-      if (choice.value !== current[field.key]) {
-        request[field.key] = choice.value;
+      if (parsed.value !== current[field.key]) {
+        request[field.key] = parsed.value;
       }
       continue;
     }
-    if (!NUMBER.test(text)) {
-      return { ok: false, message: `${field.label}: give a number, such as ${current[field.key] / field.formDivisor}.` };
+    const parsed = settingsNumberParse(field, text, current);
+    if (parsed.kind === "invalid") {
+      return parsed;
     }
-    const shown = Number(text);
-    const refused = field.refuse(shown);
-    if (refused !== undefined) {
-      return { ok: false, message: refused };
-    }
-    // A divided field is kept in whole units of the core's.
-    const value = field.formDivisor === 1 ? shown : Math.round(shown * field.formDivisor);
-    if (value !== current[field.key]) {
-      request[field.key] = value;
+    if (parsed.value !== current[field.key]) {
+      request[field.key] = parsed.value;
     }
   }
-  if (Object.keys(request).length === 0) {
-    return { ok: false, message: "Nothing changed." };
+  return Object.keys(request).length === 0 ? { kind: "unchanged" } : { kind: "changed", request };
+}
+
+/** One field's text as the value the core keeps, in the core's unit; undefined when it is none of the field's. */
+export function settingsFieldValue(key: SettingsKey, text: string, current: StatusSettings): number | LearningConfirm | undefined {
+  const field = SETTINGS_FIELDS.find((candidate) => candidate.key === key);
+  if (field === undefined) {
+    throw new Error(`no settings field for ${key}`);
   }
-  return { ok: true, request };
+  const parsed = field.kind === "choice" ? settingsChoiceParse(field, text) : settingsNumberParse(field, text, current);
+  return parsed.kind === "value" ? parsed.value : undefined;
 }
 
 /** How many cards in their first day wait and when the first comes back; nothing when none waits. */
@@ -854,6 +879,11 @@ export function importPathInitial(status: Status | undefined, info: AppInfo | un
   return status?.anki_import_path_here ?? info?.collection_path_default ?? "";
 }
 
+/** What the Anki import's field shows: what the user typed, or while they have typed nothing, `importPathInitial`, which follows the store. */
+export function importPathShown(typed: string | undefined, status: Status | undefined, info: AppInfo | undefined): string {
+  return typed ?? importPathInitial(status, info);
+}
+
 /** An Anki import the core answered `over-deck-import`: the collection at `path` would drop `cardsDropped` cards that the deck import `importEventId`, in force then, brought. */
 export type AnkiImportRefusal = { readonly path: string; readonly message: string; readonly importEventId: string; readonly cardsDropped: number };
 
@@ -1279,13 +1309,21 @@ export function syncSetUpText(state: SyncState): string | undefined {
 
 /** What is under way, or how the last round ended, in a line; undefined before any round. */
 export function syncLastText(state: SyncState, nowMs: number): string | undefined {
+  const last = syncRoundText(state, nowMs);
+  if (!state.pushing || state.round === "exchanging") {
+    return last;
+  }
+  return last === undefined ? "Sending…" : `${last} Sending…`;
+}
+
+function syncRoundText(state: SyncState, nowMs: number): string | undefined {
   if (state.round === "exchanging") {
     return `Syncing… (since ${timeLocalText(state.round_since_ms ?? nowMs, nowMs)})`;
   }
   const last = state.last;
   const media = state.round === "media" ? " Fetching media files…" : "";
   if (last === undefined) {
-    return state.pushing ? "Sending…" : undefined;
+    return undefined;
   }
   switch (last.kind) {
     case "finished":
@@ -1357,4 +1395,99 @@ export function syncWarningLines(state: SyncState, nowMs: number): string[] {
     lines.push(`${state.media.here} of ${state.media.wanted} media files here.`);
   }
   return lines;
+}
+
+/** The pages Home's main page opens, in the order its header offers them. */
+export const HOME_PAGES = ["collection", "settings", "sync"] as const;
+
+export type HomePageOther = (typeof HOME_PAGES)[number];
+
+/** Home's own pages: main, what to do now, and the pages it opens. */
+export type HomePage = "main" | HomePageOther;
+
+/** Each page's title, which is also the name of the button that opens it. */
+export const HOME_PAGE_TITLES: Readonly<Record<HomePageOther, string>> = { collection: "Collection", settings: "Settings", sync: "Sync" };
+
+/** Whether Escape leaves a page, given the tag of the element the key went to: not while a form field has the focus, where Escape is the field's own. */
+export function homePageEscapeLeaves(tagName: string | undefined): boolean {
+  return tagName !== "INPUT" && tagName !== "SELECT" && tagName !== "TEXTAREA";
+}
+
+export type HomePointerKind =
+  | "import-none"
+  | "importing"
+  | "anki-question"
+  | "model-too-little"
+  | "sync-off"
+  | "sync-none"
+  | "sync-unusable"
+  | "sync-password"
+  | "sync-failed"
+  | "sync-send-failed"
+  | "sync-warnings";
+
+/** A line on main saying that something on another page wants the user. */
+export type HomePointer = { readonly kind: HomePointerKind; readonly page: HomePageOther; readonly text: string };
+
+/** What main points to on the other pages, from what the app model holds: at most a line for each page, Collection, Settings, then Sync. On Android, where cards come by sync, nothing imported is no matter for Collection. */
+export function homePointers(input: {
+  readonly status: Status | undefined;
+  readonly info: AppInfo | undefined;
+  readonly sync: SyncState | undefined;
+  readonly importing: boolean;
+  readonly ankiRefusal: AnkiImportRefusal | undefined;
+  /** What the user typed into the Anki import's field, if anything. */
+  readonly ankiImportPath: string | undefined;
+  readonly android: boolean;
+}): HomePointer[] {
+  const { status, sync } = input;
+  const pointers: HomePointer[] = [];
+  const ankiQuestion = ankiReplaceOffered(input.ankiRefusal, importPathShown(input.ankiImportPath, status, input.info), status) !== undefined;
+  if (input.importing) {
+    pointers.push({ kind: "importing", page: "collection", text: "An import is running." });
+  } else if (ankiQuestion) {
+    pointers.push({ kind: "anki-question", page: "collection", text: "The Anki import waits for your answer." });
+  } else if (status !== undefined && status.import_latest === undefined && !input.android) {
+    pointers.push({ kind: "import-none", page: "collection", text: "Nothing is imported yet." });
+  }
+  if (status !== undefined && status.model === undefined && status.model_fit.due.kind === "too-little") {
+    pointers.push({ kind: "model-too-little", page: "settings", text: "No model is in use, and the history is too little to fit one." });
+  }
+  const syncPointer = sync === undefined ? undefined : homeSyncPointer(sync);
+  if (syncPointer !== undefined) {
+    pointers.push(syncPointer);
+  }
+  return pointers;
+}
+
+/** The most pressing of what the Sync page has to say, if anything wants the user there. */
+function homeSyncPointer(sync: SyncState): HomePointer | undefined {
+  const pointer = (kind: HomePointerKind, text: string): HomePointer => ({ kind, page: "sync", text });
+  if (sync.off !== undefined) {
+    return pointer("sync-off", "Sync is off.");
+  }
+  switch (sync.config.kind) {
+    case "none":
+      return pointer("sync-none", "Sync is not set up.");
+    case "unusable":
+      return pointer("sync-unusable", "The sync settings cannot be used.");
+    case "set-up":
+      break;
+    default:
+      return unreachable(sync.config);
+  }
+  if (sync.password_needed) {
+    return pointer("sync-password", "Sync stopped: enter the password again.");
+  }
+  if (sync.last?.kind === "failed") {
+    return pointer("sync-failed", "The last sync failed.");
+  }
+  if (sync.push_failed !== undefined) {
+    return pointer("sync-send-failed", "Sending to the server failed; it is tried again at the next sync.");
+  }
+  // The lines' number does not depend on the time they are worded against.
+  if (syncWarningLines(sync, 0).length > 0) {
+    return pointer("sync-warnings", "Sync has warnings.");
+  }
+  return undefined;
 }

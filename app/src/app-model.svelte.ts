@@ -7,7 +7,6 @@ import type {
   DeckHandoverRequest,
   ImportReplaceShown,
   ImportRun,
-  SettingsSetRequest,
   Status,
   SyncPasswordChangeRequest,
   SyncSetupRequest,
@@ -17,14 +16,28 @@ import {
   type AnkiImportRefusal,
   ankiRefusalCurrent,
   HOME_SYNC_POLL_MS,
+  type HomePage,
+  type HomePageOther,
   homeBuildWakeAtMs,
   homeFitWakeAtMs,
   homeWakeAtMs,
   latestOnly,
+  type SettingsKey,
+  settingsParse,
   syncRunning,
 } from "./home-model";
 import { type CommandRun, ErrorCommand, errorText } from "./ipc";
 import { type ReviewController, type ReviewView, reviewControllerCreate, reviewDrawn, timerDue } from "./review-screen";
+import {
+  SETTINGS_FORM_INITIAL,
+  SETTINGS_UNCHANGED_TEXT,
+  type SettingsForm,
+  settingsFormEdit,
+  settingsFormInForce,
+  settingsFormSaved,
+  settingsFormTexts,
+  settingsFormUnsaved,
+} from "./settings-form";
 import type { SoundPlayer } from "./sound-player";
 
 export type Notice = { readonly id: number; readonly level: "error" | "warning"; readonly text: string };
@@ -48,6 +61,10 @@ type AppModelState = {
   /** Why the app cannot go on (it could not start, or a bug left its state untrustworthy); nothing else is shown then. */
   fatal?: string;
   screen: "home" | "review" | "browse";
+  /** Which of Home's pages is up while `screen` is Home. The pages share Home's status, its refreshing and its following of sync; the app always starts on main. */
+  homePage: HomePage;
+  /** The Settings page's form: the user's edits and where saving them stands. */
+  settingsForm: SettingsForm;
   status?: Status;
   statusLoading: boolean;
   /** Where syncing stands: read apart from the status, which can fail while sync works. */
@@ -58,6 +75,8 @@ type AppModelState = {
   importLast?: ImportRun;
   /** The last Anki import, refused because the import in force is a deck import; Home then offers to replace everything. */
   ankiRefusal?: AnkiImportRefusal;
+  /** What the user typed into the Anki import's field; undefined while they have typed nothing, when the field follows the store (`importPathShown`). Kept in the model, as the deck import's path is, so that it outlasts Collection's page and main can tell whether the question of replacing everything shows there. */
+  ankiImportPath?: string;
   /** The "Import a deck file" section: its fields and where it stands. */
   deckImport: DeckImportSection;
   notices: Notice[];
@@ -72,11 +91,16 @@ const MINUTE_MS = 60_000;
 /** While Home is showing it reads the status again at least this often, so the indicator and what is on offer never go stale by more. */
 const HOME_REFRESH_MS = 2 * MINUTE_MS;
 
+/** How a reading of the status ended: in the model, failed (and shown), or overtaken by a later reading, whose answer is used instead. */
+type StatusRead = "landed" | "failed" | "superseded";
+
 export type AppModel = ReturnType<typeof appModelCreate>;
 
 export function appModelCreate(deps: AppDeps) {
   const model = $state<AppModelState>({
     screen: "home",
+    homePage: "main",
+    settingsForm: SETTINGS_FORM_INITIAL,
     statusLoading: false,
     importing: false,
     homeBusy: false,
@@ -95,6 +119,8 @@ export function appModelCreate(deps: AppDeps) {
   /** Stops listening to the back key, while the review screen listens to it. */
   let backKeyStop: (() => void) | undefined;
   const statusLatest = latestOnly();
+  /** The latest reading of the status, for a caller whose own was overtaken to wait for. */
+  let statusLatestRead: Promise<StatusRead> = Promise.resolve("landed");
   const deckPreviewLatest = latestOnly();
   /** Set by the self-drive to stand for a window it cannot really unfocus; undefined otherwise. */
   let awaySimulated: boolean | undefined;
@@ -136,16 +162,26 @@ export function appModelCreate(deps: AppDeps) {
   }
 
   /** Refreshes the home screen's status and, while Home is showing, reads it again in `HOME_REFRESH_MS` or when the next card comes, whichever is sooner. Only the latest request's answer is used. */
-  async function statusLoad(): Promise<void> {
+  function statusLoad(): Promise<StatusRead> {
+    const read = statusRead();
+    statusLatestRead = read;
+    return read;
+  }
+
+  async function statusRead(): Promise<StatusRead> {
     const ticket = statusLatest.begin();
     outlookTimerClear();
     model.statusLoading = true;
     try {
       const status = await deps.run("status", null);
       if (!statusLatest.isLatest(ticket)) {
-        return;
+        return "superseded";
       }
+      const previous = model.status;
       model.status = status;
+      if (previous !== undefined) {
+        model.settingsForm = settingsFormInForce(model.settingsForm, previous.settings, status.settings);
+      }
       // A refusal worked out against another import in force than now's (a deck import run, an import a sync brought) says what replacing would no longer do.
       if (model.ankiRefusal !== undefined && !ankiRefusalCurrent(model.ankiRefusal, status)) {
         model.ankiRefusal = undefined;
@@ -165,13 +201,35 @@ export function appModelCreate(deps: AppDeps) {
           }
         });
       }
+      return "landed";
     } catch (error) {
       errorShow(error);
+      return statusLatest.isLatest(ticket) ? "failed" : "superseded";
     } finally {
       if (statusLatest.isLatest(ticket)) {
         model.statusLoading = false;
       }
     }
+  }
+
+  /** Reads the status and waits for a reading begun since to end: one overtaken is followed by the later reading, which is as fresh. Whether a reading landed. */
+  async function statusLoadAfter(): Promise<boolean> {
+    let read = await statusLoad();
+    while (read === "superseded") {
+      read = await statusLatestRead;
+    }
+    return read === "landed";
+  }
+
+  /** After a Home write, where syncing stands, so that the sending the write asked the app for, and its failure, show. */
+  function syncReadAfterWrite(): Promise<void> {
+    return syncRun("sync_state").catch(errorShow);
+  }
+
+  /** After a Home write: the status, then where syncing stands. */
+  async function homeWritten(): Promise<void> {
+    await statusLoad();
+    await syncReadAfterWrite();
   }
 
   function syncTimerClear(): void {
@@ -210,9 +268,9 @@ export function appModelCreate(deps: AppDeps) {
     }
   }
 
-  /** The back key on the review and Browse screens does what their Back button does; Home leaves the key to the platform. Called wherever the screen changes. */
+  /** The back key on the review and Browse screens and on Home's pages does what their Back button does; Home's main page leaves the key to the platform. Called wherever the screen or Home's page changes. */
   function backKeyFollowScreen(): void {
-    const listening = model.screen === "review" || model.screen === "browse";
+    const listening = model.screen === "review" || model.screen === "browse" || (model.screen === "home" && model.homePage !== "main");
     if (listening && backKeyStop === undefined) {
       backKeyStop = deps.backButtonListen?.(backKeyPressed);
     } else if (!listening && backKeyStop !== undefined) {
@@ -222,6 +280,10 @@ export function appModelCreate(deps: AppDeps) {
   }
 
   function backKeyPressed(): void {
+    if (model.screen === "home") {
+      homePageBack();
+      return;
+    }
     if (model.screen === "browse") {
       browseController?.back();
       return;
@@ -231,6 +293,77 @@ export function appModelCreate(deps: AppDeps) {
       return;
     }
     controller?.act({ kind: "back" }, deps.now()).catch(errorShow);
+  }
+
+  function settingsUnsavedNow(): boolean {
+    return model.status !== undefined && settingsFormUnsaved(model.settingsForm, model.status.settings);
+  }
+
+  /** Whether Settings is up with a command of its running (a save and the status read after it, or a fit's start): leaving is held back meanwhile, as a double click is dropped. */
+  function settingsBusy(): boolean {
+    return model.screen === "home" && model.homePage === "settings" && model.homeBusy;
+  }
+
+  /** Back to main from any page, leaving nothing of the settings form behind. */
+  function homePageLeave(): void {
+    model.homePage = "main";
+    model.settingsForm = SETTINGS_FORM_INITIAL;
+    backKeyFollowScreen();
+  }
+
+  /** Back from a page (its Back button, Escape, the back key): to main, unless Settings has unsaved changes, where the page stays and warns. */
+  function homePageBack(): void {
+    // An expected race: a second press landing after the page went. While Settings saves, a press is dropped as a double click is: the warning would offer to discard what is being saved.
+    if (model.screen !== "home" || model.homePage === "main" || settingsBusy()) {
+      return;
+    }
+    if (model.homePage === "settings" && settingsUnsavedNow()) {
+      model.settingsForm = { ...model.settingsForm, leaveAsked: true };
+      return;
+    }
+    homePageLeave();
+  }
+
+  /** Saves the settings form's edits, and drops them once the status read after the save has them in force. Whether nothing is left unsaved. */
+  async function settingsSaveRun(): Promise<boolean> {
+    const status = model.status;
+    if (status === undefined) {
+      console.error("[ezber] the settings were saved with no status, which the form is never shown without");
+      return false;
+    }
+    const parsed = settingsParse(settingsFormTexts(model.settingsForm, status.settings), status.settings);
+    switch (parsed.kind) {
+      case "invalid":
+        model.settingsForm = { ...model.settingsForm, message: parsed.message, saved: false };
+        return false;
+      case "unchanged":
+        model.settingsForm = { ...model.settingsForm, message: SETTINGS_UNCHANGED_TEXT, saved: false };
+        return true;
+      case "changed":
+        break;
+      default: {
+        const unknown: never = parsed;
+        throw new Error(`unknown settings parse ${JSON.stringify(unknown)}`);
+      }
+    }
+    model.settingsForm = { ...model.settingsForm, message: undefined, saved: false };
+    try {
+      warningsShow((await deps.run("settings_set", parsed.request)).warnings);
+    } catch (error) {
+      // A refusal of the user's settings is said in the form, where the edits it refused still are.
+      if (error instanceof ErrorCommand && error.report.kind === "user") {
+        model.settingsForm = { ...model.settingsForm, message: errorText(error) };
+      } else {
+        errorShow(error);
+      }
+      return false;
+    }
+    // The edits go only once the settings they made are on screen: dropped on the save's answer, the fields would show the old values until the status came, or for good if it failed.
+    if ((await statusLoadAfter()) && model.status !== undefined) {
+      model.settingsForm = settingsFormSaved(model.settingsForm, model.status.settings);
+    }
+    await syncReadAfterWrite();
+    return model.settingsForm.saved;
   }
 
   /** Runs a home-screen command with the home buttons disabled; a second press meanwhile is an expected double click and is dropped. */
@@ -289,7 +422,7 @@ export function appModelCreate(deps: AppDeps) {
     } finally {
       model.importing = false;
     }
-    await statusLoad();
+    await homeWritten();
   }
 
   /** Asks for a preview of the fields as they are; only the latest preview's answer is used. */
@@ -316,7 +449,7 @@ export function appModelCreate(deps: AppDeps) {
       errorShow(error);
       return;
     }
-    await statusLoad();
+    await homeWritten();
   }
 
   return {
@@ -362,6 +495,11 @@ export function appModelCreate(deps: AppDeps) {
 
     deckImportPathSet,
 
+    /** The user typed `path` into the Anki import's field. */
+    ankiImportPathSet(path: string): void {
+      model.ankiImportPath = path;
+    },
+
     /** Ticks or unticks the box that removes the cards the file lacks, and previews again with it. */
     deckImportRemoveSet(removeMissing: boolean): Promise<void> {
       deckImportFieldsSet({ ...model.deckImport.fields, removeMissing });
@@ -406,7 +544,7 @@ export function appModelCreate(deps: AppDeps) {
           deckImportRefused(error);
           return;
         }
-        await statusLoad();
+        await homeWritten();
       });
     },
 
@@ -414,22 +552,79 @@ export function appModelCreate(deps: AppDeps) {
       return homeRun(() => writeThenRefresh(async () => (await deps.run("deck_handover", request)).warnings));
     },
 
-    /** Starts fitting the model on the app's worker; Home follows it by reading the status. */
+    /** Starts fitting the model on the app's worker; Home follows it by reading the status. Nothing is written until the fit is stored, so there is no sending to read of. */
     modelFitStart(): Promise<void> {
-      return homeRun(() =>
-        writeThenRefresh(async () => {
+      return homeRun(async () => {
+        try {
           await deps.run("model_fit_start", null);
-          return [];
-        }),
-      );
+        } catch (error) {
+          errorShow(error);
+          return;
+        }
+        await statusLoad();
+      });
     },
 
-    settingsSave(request: SettingsSetRequest): Promise<void> {
-      return homeRun(() => writeThenRefresh(async () => (await deps.run("settings_set", request)).warnings));
+    /** Opens one of Home's pages, from main only; opening Sync reads where syncing stands. */
+    homePageOpen(page: HomePageOther): void {
+      if (model.screen !== "home" || model.homePage !== "main") {
+        // An expected race: a press landing after another page or screen came up.
+        return;
+      }
+      model.homePage = page;
+      backKeyFollowScreen();
+      if (page === "sync") {
+        syncRun("sync_state").catch(errorShow);
+      }
     },
 
-    /** Opens the review screen; with `newCard`, on a new card rather than the scheduler's pick. */
+    homePageBack,
+
+    /** The user typed `text` into the settings form's `key` field. */
+    settingsEdit(key: SettingsKey, text: string): void {
+      if (model.status === undefined) {
+        console.error("[ezber] a setting was edited with no status, which the form is never shown without");
+        return;
+      }
+      model.settingsForm = settingsFormEdit(model.settingsForm, key, text, model.status.settings);
+    },
+
+    /** Saves what the settings form changes, staying on the page. */
+    settingsSave(): Promise<void> {
+      return homeRun(async () => {
+        await settingsSaveRun();
+      });
+    },
+
+    /** Saves what the settings form changes and goes back to main once it is saved and in force on screen; a refusal stays, in the form. */
+    settingsSaveLeave(): Promise<void> {
+      return homeRun(async () => {
+        // The page cannot have been left meanwhile: leaving is held back while it saves (`settingsBusy`).
+        if (await settingsSaveRun()) {
+          homePageLeave();
+        }
+      });
+    },
+
+    /** Goes back to main from Settings, dropping the edits unsaved. */
+    settingsDiscard(): void {
+      // While it saves, a press is dropped, as Back is.
+      if (model.screen === "home" && model.homePage === "settings" && !settingsBusy()) {
+        homePageLeave();
+      }
+    },
+
+    /** Stays on Settings with the edits, the warning gone. */
+    settingsLeaveCancel(): void {
+      model.settingsForm = { ...model.settingsForm, leaveAsked: false };
+    },
+
+    /** Opens the review screen, from Home's main page only; with `newCard`, on a new card rather than the scheduler's pick. */
     reviewStart(newCard: boolean): Promise<void> {
+      if (model.screen !== "home" || model.homePage !== "main") {
+        // An expected race: a press landing after a page or screen came up.
+        return Promise.resolve();
+      }
       return homeRun(async () => {
         outlookTimerClear();
         syncTimerClear();
@@ -462,9 +657,9 @@ export function appModelCreate(deps: AppDeps) {
       });
     },
 
-    /** Opens the Browse screen, from Home only, and lists every card; a press while a home command runs is an expected double click and is dropped. */
+    /** Opens the Browse screen, from Home's main page only, and lists every card; a press while a home command runs is an expected double click and is dropped. */
     browseOpen(): Promise<void> {
-      if (model.screen !== "home" || model.homeBusy) {
+      if (model.screen !== "home" || model.homePage !== "main" || model.homeBusy) {
         return Promise.resolve();
       }
       outlookTimerClear();

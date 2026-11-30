@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 import { type AppDeps, appModelCreate } from "./app-model.svelte";
 import { deckImportPhase, deckImportPreviewShown, deckImportRunRequest } from "./deck-import";
 import type { CommandName, Commands, DeckImportPreview, ReviewNext, Status, SyncState } from "./generated/ipc";
+import { importPathShown } from "./home-model";
 import { ErrorCommand } from "./ipc";
 import { reviewStateIndicator } from "./review-screen";
+import { settingsFormTexts, settingsFormUnsaved } from "./settings-form";
 import { browseCardFixture, browseFoundFixture, browseRowFixture } from "./test-support/browse";
 import { deckImportPlanFixture, importSummaryFixture } from "./test-support/deck-import";
 import { indicatorReviewingFixture } from "./test-support/indicator";
-import { statusFixture } from "./test-support/status";
+import { settingsFixture, statusFixture } from "./test-support/status";
 import { syncStateFixture, syncStateNone } from "./test-support/sync";
 
 const MINUTE_MS = 60_000;
@@ -610,5 +612,424 @@ describe("Home's Anki import over a deck import", () => {
     await s.app.importRun("/nowhere.anki2");
     expect(s.app.model.ankiRefusal).toBeUndefined();
     expect(s.app.model.notices.map((notice) => notice.text)).toEqual(["no collection there"]);
+  });
+});
+
+describe("Home's pages", () => {
+  const PAGES = ["settings", "sync", "collection"] as const;
+
+  it("each open from main, and Back returns to main", async () => {
+    const s = scene(statusReady());
+    await s.app.start();
+    expect(s.app.model.homePage).toBe("main");
+    for (const page of PAGES) {
+      s.app.homePageOpen(page);
+      expect(s.app.model.homePage).toBe(page);
+      // Only from main: another page does not open over this one.
+      s.app.homePageOpen(page === "sync" ? "settings" : "sync");
+      expect(s.app.model.homePage).toBe(page);
+      s.app.homePageBack();
+      expect(s.app.model.homePage).toBe("main");
+    }
+  });
+
+  it("do not open over the review screen", async () => {
+    const s = scene(statusReady());
+    await s.app.start();
+    await s.app.reviewStart(false);
+    s.app.homePageOpen("settings");
+    expect(s.app.model.homePage).toBe("main");
+  });
+
+  it("listen to the back key, which returns to main, where the key is the platform's again", async () => {
+    const s = scene(statusReady(), true);
+    await s.app.start();
+    expect(s.backListener()).toBeUndefined();
+    for (const page of PAGES) {
+      s.app.homePageOpen(page);
+      expect(s.backListener()).toBeDefined();
+      s.backListener()?.();
+      expect(s.app.model.homePage).toBe("main");
+      expect(s.backListener()).toBeUndefined();
+    }
+  });
+
+  it("keep Home's status read again and its sync followed while one is up", async () => {
+    const s = scene(statusReady());
+    s.syncSet(syncStateFixture({ round: "exchanging", generation: 1 }));
+    await s.app.start();
+    s.app.homePageOpen("settings");
+    const syncReads = s.count("sync_state");
+    await s.advance(2_000);
+    expect(s.count("sync_state")).toBe(syncReads + 1);
+    s.syncSet(syncStateFixture({ generation: 2 }));
+    await s.advance(2_000);
+    const statuses = s.statuses();
+    expect(statuses).toBeGreaterThan(1);
+    await s.advance(2 * MINUTE_MS + 1_000);
+    expect(s.statuses()).toBe(statuses + 1);
+    s.app.focusChanged(false, s.nowMs());
+    await s.settle();
+    expect(s.statuses()).toBe(statuses + 2);
+    s.app.visibilityChanged(false);
+    await s.settle();
+    expect(s.count("sync_now")).toBe(1);
+  });
+
+  it("return to main without asking for a round: that is not Home shown again", async () => {
+    const s = scene(statusReady());
+    await s.app.start();
+    for (const page of PAGES) {
+      s.app.homePageOpen(page);
+      s.app.homePageBack();
+    }
+    await s.settle();
+    expect(s.count("sync_now")).toBe(0);
+  });
+
+  it("read where syncing stands on opening Sync, so that a sending under way shows", async () => {
+    const s = scene(statusReady());
+    await s.app.start();
+    const reads = s.count("sync_state");
+    s.app.homePageOpen("settings");
+    s.app.homePageBack();
+    s.app.homePageOpen("collection");
+    s.app.homePageBack();
+    await s.settle();
+    expect(s.count("sync_state")).toBe(reads);
+    s.app.homePageOpen("sync");
+    await s.settle();
+    expect(s.count("sync_state")).toBe(reads + 1);
+  });
+
+  it("hold Start, New card and Browse back while one other than main is up", async () => {
+    const s = scene(statusReady());
+    s.answer("browse_search", () => browseFoundFixture([]));
+    await s.app.start();
+    s.app.homePageOpen("collection");
+    await s.app.reviewStart(false);
+    await s.app.reviewStart(true);
+    await s.app.browseOpen();
+    expect(s.app.model.screen).toBe("home");
+    expect(s.count("review_next") + s.count("review_new") + s.count("browse_search")).toBe(0);
+  });
+});
+
+describe("a Home write", () => {
+  it("reads where syncing stands once the status after it is read, so that the sending it starts shows", async () => {
+    const s = scene(statusFixture({ decks: [] }));
+    await s.app.start();
+    const written = { event_id: "e-w", kind: "k", time_ms: START_MS, warnings: [] };
+    s.answer("deck_handover", () => written);
+    s.answer("settings_set", () => written);
+    s.answer("import_run", () => ({ kind: "imported", run: { summary: importSummaryFixture(), snapshot: "new", warnings: [] } }));
+    s.answer("deck_import_preview", () => previewOf(PACKAGE, false));
+    s.answer("deck_import_run", () => ({ kind: "imported", summary: importSummaryFixture(), plan: previewOf(PACKAGE, false).plan, warnings: [] }));
+    const writes: [CommandName, () => Promise<void>][] = [
+      ["deck_handover", () => s.app.deckHandover({ deck_id: 1 })],
+      [
+        "settings_set",
+        async () => {
+          s.app.homePageOpen("settings");
+          s.app.settingsEdit("amount_min_minutes", "3");
+          await s.app.settingsSave();
+          s.app.settingsDiscard();
+        },
+      ],
+      ["import_run", () => s.app.importRun("/home/u/collection.anki2")],
+      [
+        "deck_import_run",
+        async () => {
+          s.app.deckImportPathSet(PACKAGE);
+          await s.app.deckImportPreview();
+          await s.app.deckImportRun();
+        },
+      ],
+    ];
+    for (const [name, write] of writes) {
+      const reads = s.count("sync_state");
+      await write();
+      await s.settle();
+      expect(s.count(name), name).toBe(1);
+      expect(s.count("sync_state"), name).toBe(reads + 1);
+      // After the status read the write made: the sync state read is the last call.
+      expect(s.calls.at(-1)?.name, name).toBe("sync_state");
+    }
+  });
+
+  it("is not starting a fit, which writes nothing until the fit is stored: the status alone is read", async () => {
+    const s = scene();
+    await s.app.start();
+    s.answer("model_fit_start", () => ({ kind: "idle" }));
+    const reads = s.count("sync_state");
+    const statuses = s.statuses();
+    await s.app.modelFitStart();
+    expect(s.statuses()).toBe(statuses + 1);
+    expect(s.count("sync_state")).toBe(reads);
+  });
+
+  it("refused reads nothing more", async () => {
+    const s = scene();
+    await s.app.start();
+    s.answer("deck_handover", () => {
+      throw new ErrorCommand("deck_handover", { kind: "user", code: "deck-unknown", message: "no such deck" });
+    });
+    const reads = s.count("sync_state");
+    await s.app.deckHandover({ deck_id: 1 });
+    expect(s.count("sync_state")).toBe(reads);
+  });
+});
+
+describe("the Settings page", () => {
+  const written = { event_id: "e-settings", kind: "settings", time_ms: START_MS, warnings: [] };
+  /** The fixture's settings with the minimum amount at `minutes`. */
+  const withMinimum = (minutes: number) => statusFixture({ settings: { ...settingsFixture(), amount_min_minutes: minutes } });
+
+  async function editing() {
+    const s = scene(withMinimum(2), true);
+    await s.app.start();
+    s.app.homePageOpen("settings");
+    s.app.settingsEdit("amount_min_minutes", "3");
+    return s;
+  }
+
+  it("keeps the user's edits apart from the settings in force, which an untouched field follows", async () => {
+    const s = await editing();
+    expect(s.app.model.settingsForm.edits).toEqual({ amount_min_minutes: "3" });
+    s.statusSet(statusFixture({ settings: { ...settingsFixture(), recall_threshold: 0.9 } }));
+    await s.app.statusLoad();
+    expect(s.app.model.settingsForm.edits).toEqual({ amount_min_minutes: "3" });
+    // Typed back to the text in force, the edit goes.
+    s.app.settingsEdit("amount_min_minutes", "2");
+    expect(s.app.model.settingsForm.edits).toEqual({});
+  });
+
+  it("stays on Back with unsaved changes and warns, and a second Back keeps the warning", async () => {
+    const s = await editing();
+    s.app.homePageBack();
+    expect(s.app.model.homePage).toBe("settings");
+    expect(s.app.model.settingsForm.leaveAsked).toBe(true);
+    s.backListener()?.();
+    expect(s.app.model.homePage).toBe("settings");
+    expect(s.app.model.settingsForm.leaveAsked).toBe(true);
+    expect(s.app.model.settingsForm.edits).toEqual({ amount_min_minutes: "3" });
+    // Keep editing: the warning goes, the edits stay.
+    s.app.settingsLeaveCancel();
+    expect(s.app.model.settingsForm.leaveAsked).toBe(false);
+    expect(s.app.model.settingsForm.edits).toEqual({ amount_min_minutes: "3" });
+  });
+
+  it("drops the warning on an edit, so that it shows again only on another Back", async () => {
+    const s = await editing();
+    s.app.homePageBack();
+    s.app.settingsEdit("amount_min_minutes", "2");
+    s.app.settingsEdit("amount_min_minutes", "4");
+    expect(s.app.model.settingsForm.leaveAsked).toBe(false);
+    s.app.homePageBack();
+    expect(s.app.model.settingsForm.leaveAsked).toBe(true);
+  });
+
+  it("warns on Back for text that does not parse too, and leaves at once with nothing unsaved", async () => {
+    const s = await editing();
+    s.app.settingsEdit("amount_min_minutes", "two");
+    s.app.homePageBack();
+    expect(s.app.model.homePage).toBe("settings");
+    s.app.settingsEdit("amount_min_minutes", "2");
+    s.app.homePageBack();
+    expect(s.app.model.homePage).toBe("main");
+    expect(s.app.model.settingsForm.leaveAsked).toBe(false);
+  });
+
+  it("leaves and drops the edits on Discard, writing nothing", async () => {
+    const s = await editing();
+    s.app.homePageBack();
+    s.app.settingsDiscard();
+    expect(s.app.model.homePage).toBe("main");
+    expect(s.app.model.settingsForm.edits).toEqual({});
+    expect(s.app.model.settingsForm.leaveAsked).toBe(false);
+    expect(s.count("settings_set")).toBe(0);
+  });
+
+  it("on Save and go back saves what changed, reads the status, and only then leaves and drops the edits", async () => {
+    const s = await editing();
+    s.app.homePageBack();
+    const read = deferred<Status>();
+    s.answer("settings_set", () => written);
+    s.answer("status", () => read.promise);
+    const saving = s.app.settingsSaveLeave();
+    await s.settle();
+    expect(s.calls.filter((call) => call.name === "settings_set").map((call) => call.request)).toEqual([{ amount_min_minutes: 3 }]);
+    // Saved, the status not read yet: still on the page, the edits shown.
+    expect(s.app.model.homePage).toBe("settings");
+    expect(s.app.model.settingsForm.edits).toEqual({ amount_min_minutes: "3" });
+    read.resolve(withMinimum(3));
+    await saving;
+    expect(s.app.model.homePage).toBe("main");
+    expect(s.app.model.settingsForm.edits).toEqual({});
+    expect(s.app.model.settingsForm.leaveAsked).toBe(false);
+  });
+
+  it("on Save and go back stays, with the edits, when the status cannot be read after the save", async () => {
+    const s = await editing();
+    s.app.homePageBack();
+    s.answer("settings_set", () => written);
+    s.answer("status", () => {
+      throw new Error("test status failure");
+    });
+    await s.app.settingsSaveLeave();
+    expect(s.app.model.homePage).toBe("settings");
+    expect(s.app.model.settingsForm.edits).toEqual({ amount_min_minutes: "3" });
+    expect(s.app.model.notices).toHaveLength(1);
+  });
+
+  it("on Save and go back waits for a later status read when another overtakes the one after the save", async () => {
+    const s = await editing();
+    s.app.homePageBack();
+    const first = deferred<Status>();
+    const second = deferred<Status>();
+    const reads = [first, second];
+    s.answer("settings_set", () => written);
+    s.answer("status", () => reads.shift()?.promise);
+    const saving = s.app.settingsSaveLeave();
+    await s.settle();
+    // A read of its own (a timer, the window back) overtakes the one after the save.
+    const other = s.app.statusLoad();
+    first.resolve(withMinimum(2));
+    await s.settle();
+    expect(s.app.model.homePage).toBe("settings");
+    second.resolve(withMinimum(3));
+    await Promise.all([saving, other]);
+    expect(s.app.model.homePage).toBe("main");
+    expect(s.app.model.settingsForm.edits).toEqual({});
+  });
+
+  it("on Save drops the edits once the status after it is read, and stays", async () => {
+    const s = await editing();
+    s.answer("settings_set", () => written);
+    s.statusSet(withMinimum(3));
+    await s.app.settingsSave();
+    expect(s.app.model.homePage).toBe("settings");
+    expect(s.app.model.settingsForm.edits).toEqual({});
+    expect(s.app.model.settingsForm.message).toBeUndefined();
+  });
+
+  it("shows a refusal of the user's settings in the form, keeping the edits, and anything else as a notice", async () => {
+    const s = await editing();
+    s.app.homePageBack();
+    s.answer("settings_set", () => {
+      throw new ErrorCommand("settings_set", { kind: "user", code: "settings-invalid", message: "the minimum is over the maximum" });
+    });
+    await s.app.settingsSaveLeave();
+    expect(s.app.model.homePage).toBe("settings");
+    expect(s.app.model.settingsForm.message).toBe("the minimum is over the maximum");
+    expect(s.app.model.settingsForm.edits).toEqual({ amount_min_minutes: "3" });
+    expect(s.app.model.notices).toEqual([]);
+    s.answer("settings_set", () => {
+      throw new ErrorCommand("settings_set", { kind: "internal", code: "store-io", message: "the disk is full" });
+    });
+    await s.app.settingsSave();
+    expect(s.app.model.notices).toHaveLength(1);
+    expect(s.app.model.settingsForm.message).toBeUndefined();
+    expect(s.app.model.settingsForm.edits).toEqual({ amount_min_minutes: "3" });
+  });
+
+  it("drops Back, the back key and Discard while a save is in flight, and on Save and go back leaves once it lands", async () => {
+    const s = await editing();
+    s.app.homePageBack();
+    const answer = deferred<unknown>();
+    s.answer("settings_set", () => answer.promise);
+    s.statusSet(withMinimum(3));
+    const saving = s.app.settingsSaveLeave();
+    await s.settle();
+    s.app.homePageBack();
+    s.backListener()?.();
+    s.app.settingsDiscard();
+    expect(s.app.model.homePage).toBe("settings");
+    expect(s.app.model.settingsForm.edits).toEqual({ amount_min_minutes: "3" });
+    answer.resolve(written);
+    await saving;
+    expect(s.app.model.homePage).toBe("main");
+  });
+
+  it("drops Back while a plain Save is in flight, without warning, and leaves on Back once it has landed", async () => {
+    const s = await editing();
+    const answer = deferred<unknown>();
+    s.answer("settings_set", () => answer.promise);
+    s.statusSet(withMinimum(3));
+    const saving = s.app.settingsSave();
+    await s.settle();
+    s.app.homePageBack();
+    expect(s.app.model.homePage).toBe("settings");
+    expect(s.app.model.settingsForm.leaveAsked).toBe(false);
+    answer.resolve(written);
+    await saving;
+    expect(s.app.model.homePage).toBe("settings");
+    expect(s.app.model.settingsForm.saved).toBe(true);
+    s.app.homePageBack();
+    expect(s.app.model.homePage).toBe("main");
+    expect(s.app.model.settingsForm.saved).toBe(false);
+  });
+
+  it("says it saved until the next edit, which also drops what the form said", async () => {
+    const s = await editing();
+    s.answer("settings_set", () => written);
+    s.statusSet(withMinimum(3));
+    await s.app.settingsSave();
+    expect(s.app.model.settingsForm.saved).toBe(true);
+    s.app.settingsEdit("amount_min_minutes", "two");
+    expect(s.app.model.settingsForm.saved).toBe(false);
+    await s.app.settingsSave();
+    expect(s.app.model.settingsForm.message).toBeTruthy();
+    s.app.settingsEdit("amount_min_minutes", "4");
+    expect(s.app.model.settingsForm.message).toBeUndefined();
+  });
+
+  it("lets a field whose edit was the value in force follow a change in force, and a refresh with the same settings keep it", async () => {
+    const s = scene(statusFixture(), true);
+    await s.app.start();
+    s.app.homePageOpen("settings");
+    s.app.settingsEdit("recall_threshold", "0.850");
+    await s.app.statusLoad();
+    expect(s.app.model.settingsForm.edits).toEqual({ recall_threshold: "0.850" });
+    // A sync brings 0.9.
+    const synced = statusFixture({ settings: { ...settingsFixture(), recall_threshold: 0.9 } });
+    s.statusSet(synced);
+    await s.app.statusLoad();
+    expect(s.app.model.settingsForm.edits).toEqual({});
+    expect(settingsFormTexts(s.app.model.settingsForm, synced.settings).recall_threshold).toBe("0.9");
+    expect(settingsFormUnsaved(s.app.model.settingsForm, synced.settings)).toBe(false);
+  });
+
+  it("shows the form's own refusal, and a Save that changes nothing, in the form, writing nothing", async () => {
+    const s = await editing();
+    s.app.settingsEdit("amount_min_minutes", "two");
+    await s.app.settingsSave();
+    const invalid = s.app.model.settingsForm.message;
+    expect(invalid).toBeTruthy();
+    s.app.settingsEdit("amount_min_minutes", "2");
+    await s.app.settingsSave();
+    expect(s.app.model.settingsForm.message).toBeTruthy();
+    expect(s.app.model.settingsForm.message).not.toBe(invalid);
+    expect(s.count("settings_set")).toBe(0);
+    expect(s.app.model.notices).toEqual([]);
+  });
+});
+
+describe("the Anki import's field", () => {
+  it("follows the store until the user types in it, and keeps what they typed across Collection's openings", async () => {
+    const s = scene(statusFixture({ anki_import_path_here: "/home/u/first.anki2" }));
+    await s.app.start();
+    const shown = () => importPathShown(s.app.model.ankiImportPath, s.app.model.status, s.app.model.info);
+    expect(shown()).toBe("/home/u/first.anki2");
+    s.statusSet(statusFixture({ anki_import_path_here: "/home/u/second.anki2" }));
+    await s.app.statusLoad();
+    expect(shown()).toBe("/home/u/second.anki2");
+    s.app.homePageOpen("collection");
+    s.app.ankiImportPathSet("/home/u/typed.anki2");
+    s.app.homePageBack();
+    s.app.homePageOpen("collection");
+    s.statusSet(statusFixture({ anki_import_path_here: "/home/u/third.anki2" }));
+    await s.app.statusLoad();
+    expect(shown()).toBe("/home/u/typed.anki2");
   });
 });
