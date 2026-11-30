@@ -1,6 +1,6 @@
 // The self-drive mode of development builds (see `app/src-tauri/src/selfdrive.rs`): runs a script through the app's real handlers, pressing keys by dispatching keyboard events to the window and buttons by clicking them, snapshotting the webview at each step and logging to the console (which the development build sends to stdout). Compiled into development builds only (`__EZBER_SELFDRIVE__`).
 //
-// Script `stage4[:threshold=<t>][:handover=<deck id>][:hold=yes][:learn=yes][:import=<absolute path>]`: home; with `import=`, import the collection at that path on the Collection page (only then: the self-drive never imports from a path it was not given, and the app suggests none while self-driving); start; show answer; mark it a guess (`g`); Good, then (standing for the window being away, which the script cannot really do) the next card comes up while away and the window comes back after a while; I'm stuck; continue; undo, leave it; undo, correct the stuck press to Good; undo again to see the correction; leave it; show answer, mark a guess, Good; undo to see the mark, toggle it, leave it; if a new card is offered, ask for one to see its "New to me" button; (with `learn=yes`, see below); back; the Settings page. With `hold=yes`, the first card stays up for two minutes first, for a signal to interrupt. With `learn=yes`, before going back, fail every card put up until nothing at all is on offer (cards not yet due included), to see the nothing-due screen with learners waiting, then wait (in real time: a minute or more) for a learner or a confirmation to come back on its own, failing any other card that comes first. Then, if given, set the recall threshold on the Settings page and hand over the deck on the Collection page, start again from Home, show the answer, and close the window with the card up.
+// Script `stage4[:threshold=<t>][:handover=<deck id>][:hold=yes][:learn=yes][:import=<absolute path>]`: home; with `import=`, import the collection at that path on the Collection page (only then: the self-drive never imports from a path it was not given, and the app suggests none while self-driving); start; show answer; mark it a guess (`g`); Good, then (standing for the window being away, which the script cannot really do) the next card comes up while away and the window comes back after a while; I'm stuck; continue; undo, leave it; undo, correct the stuck press to Good; undo again to see the correction; leave it; show answer, mark a guess, Good; undo to see the mark, toggle it, leave it; if another new card is offered, toggle New card next, show answer and Good, and the card after it, which must be a new card, to see its "New to me" button, unless none was still on offer after the grade (the nothing-due screen then says so: one on offer there fails the script); (with `learn=yes`, see below); back; the Settings page. With `hold=yes`, the first card stays up for two minutes first, for a signal to interrupt. With `learn=yes`, before going back, fail every card put up until nothing at all is on offer (cards not yet due included), to see the nothing-due screen with learners waiting, then wait (in real time: a minute or more) for a learner or a confirmation to come back on its own, failing any other card that comes first. Then, if given, set the recall threshold on the Settings page and hand over the deck on the Collection page, start again from Home, show the answer, and close the window with the card up.
 //
 // Script `efficiency`: the levels below a good time and the efficiency estimate, on a scratch copy of a store with a model and at least 2.5 minutes of memory-saving work, such as `stage9/fresh` (any copy of the owner's store with cards due). Home estimating while the app builds the table, or, if the table for the model and settings is already in the index, Home with it at once; Home with the estimate; the urgent cut-off raised out of reach, so that no card is urgent however long it has waited; the maximum set under the memory-saving work, Home at work now; back to 30, a good time; the minimum set past the work above each of the three lowest levels, Home at take it or leave it, time to burn and stop; the minimum just under the memory-saving work and the early work at the good cut-off, start, Good, and the next card, the header at a good time (read while reviewing, against no minimum) though Home's would now be below it. Each settings change is made on the Settings page and read back on Home, and is written to the store, so run it on a scratch copy. It is the one script under which the app builds the table by itself (`efficiency_builds_on` in `app/src-tauri/src/lib.rs`), and it waits for the build; under the others what is offered does not depend on when a build lands.
 //
@@ -1237,16 +1237,34 @@ export async function selfdriveRun(scriptText: string, deps: SelfdriveDeps): Pro
     await snap("undo-guess-toggled");
     await click("undo-leave");
     await waitFor("the card up again", questionShown);
-    if (app.model.review?.actions.some((action) => action.kind === "new") === true) {
+    if (app.model.review?.actions.some((action) => action.kind === "new-next") === true) {
       key("n");
-      await waitFor("a new card's question", () => {
+      await waitFor("New card next on", () => {
         const at = review();
-        return questionShown() && at?.kind === "question" && at.card.pick === "new";
+        return idle() && at?.kind === "question" && at.after === "new";
       });
-      log(`new card: buttons ${buttonTexts()}`);
-      await snap("new-card");
+      log(`new card next: buttons ${buttonTexts()}`);
+      await snap("new-card-next");
+      const toggled = frameGeneration();
+      key(" ");
+      await waitFor("the answer on screen", answerLoaded("show"));
+      key("3");
+      // The answer's frame comes after the question's, and the next question's after that: a card up already new is not taken for the one asked for.
+      await waitFor("the screen after the grade", () => (questionShown() && frameGeneration() > toggled + 1) || (idle() && review()?.kind === "nothing"));
+      const at = review();
+      if (at?.kind === "nothing") {
+        if (at.newAvailable > 0) {
+          throw new Error(`a new card was asked for after the grade and ${at.newAvailable} are on offer, but none came`);
+        }
+        log("no new card was on offer after the grade, so the New to me button is not shown");
+      } else if (at?.kind !== "question" || at.card.pick !== "new") {
+        throw new Error(`New card next was on, but after the grade came ${describe()}`);
+      } else {
+        log(`new card: buttons ${buttonTexts()}`);
+        await snap("new-card");
+      }
     } else {
-      log("no new card is offered here, so the New to me button is not shown");
+      log("no other new card is offered here, so the New to me button is not shown");
     }
     if (script.learn) {
       const nothing = () => idle() && review()?.kind === "nothing";

@@ -4,13 +4,17 @@ import CardFrame from "./card-frame.svelte";
 import { cardsText, indicatorCompactText, intakeText, learnersText, timeLocalText } from "./home-model";
 import {
   type ReviewAction,
+  type ReviewActionRole,
+  type ReviewButton,
   type ReviewView,
   reviewActionId,
   reviewActionKeys,
   reviewActionLabel,
+  reviewActionPressed,
+  reviewActionRole,
   reviewCardEfficiencyText,
   reviewDrawn,
-  reviewKeyEventAction,
+  reviewKeyTaken,
   reviewPreviousText,
   reviewReasonText,
   reviewStateIndicator,
@@ -20,8 +24,11 @@ let { app, view }: { app: AppModel; view: ReviewView } = $props();
 
 const drawn = $derived(reviewDrawn(view));
 const drawnState = $derived(drawn.state);
-const back = $derived(drawn.actions.find((action) => action.kind === "back"));
-const actions = $derived(drawn.actions.filter((action) => action.kind !== "back"));
+const back = $derived(drawn.buttons.find((button) => button.action.kind === "back"));
+const roled = (role: ReviewActionRole) => drawn.buttons.filter((button) => reviewActionRole(button.action) === role);
+const toggles = $derived(roled("toggle"));
+const requests = $derived(roled("request"));
+const responses = $derived(roled("response"));
 const indicator = $derived(reviewStateIndicator(drawnState));
 
 function report(error: unknown): void {
@@ -33,7 +40,7 @@ function act(action: ReviewAction, event: Event): void {
 }
 
 function keyDown(event: KeyboardEvent): void {
-  if (reviewKeyEventAction(view.actions, event) !== undefined) {
+  if (reviewKeyTaken(view.actions, event)) {
     event.preventDefault();
   }
   app.reviewController()?.key(event).catch(report);
@@ -54,7 +61,7 @@ function frameLoaded(generation: number, timeMs: number): void {
 <main class="review" data-review-state={view.state.kind}>
   <header>
     {#if back !== undefined}
-      <button type="button" data-action="back" disabled={!drawn.backEnabled} onclick={(event) => act(back, event)}>← Back</button>
+      <button type="button" data-action="back" disabled={!back.enabled} onclick={(event) => act(back.action, event)}>← Back</button>
     {/if}
     <span class="muted">
       {#if drawnState.kind === "question" || drawnState.kind === "answer"}
@@ -94,26 +101,34 @@ function frameLoaded(generation: number, timeMs: number): void {
     <div class="message"><p class="muted">Loading…</p></div>
   {/if}
 
+  <!-- A footer button never takes the focus from a click (its mousedown is not let through; the click still comes), so that a key the screen does not bind is never taken by the browser as a press of it. -->
+  {#snippet actionButton(button: ReviewButton)}
+    {@const action = button.action}
+    {@const pressed = reviewActionPressed(action, drawnState)}
+    <button
+      type="button"
+      class:primary={action.kind === "reveal" && action.button === "show"}
+      class:pressed={pressed === true}
+      aria-pressed={pressed}
+      data-action={reviewActionId(action)}
+      disabled={!button.enabled}
+      onmousedown={(event) => event.preventDefault()}
+      onclick={(event) => act(action, event)}
+    >
+      {reviewActionLabel(action, drawnState)}{#if keyHint(action) !== ""}<kbd>{keyHint(action)}</kbd>{/if}
+    </button>
+  {/snippet}
+
   <footer>
-    <div class="row">
-      {#each actions as action (reviewActionId(action))}
-        <button
-          type="button"
-          class:primary={action.kind === "reveal" && action.button === "show"}
-          class:pressed={(action.kind === "guess" && "guessed" in drawnState && drawnState.guessed) ||
-            (action.kind === "last" && "last" in drawnState && drawnState.last)}
-          aria-pressed={action.kind === "guess"
-            ? "guessed" in drawnState && drawnState.guessed
-            : action.kind === "last"
-              ? "last" in drawnState && drawnState.last
-              : undefined}
-          data-action={reviewActionId(action)}
-          disabled={!drawn.enabled}
-          onclick={(event) => act(action, event)}
-        >
-          {reviewActionLabel(action, drawnState)}{#if keyHint(action) !== ""}<kbd>{keyHint(action)}</kbd>{/if}
-        </button>
+    <div class="row upper">
+      {#each [toggles, requests].filter((group) => group.length > 0) as group}
+        <div class="group">
+          {#each group as button (reviewActionId(button.action))}{@render actionButton(button)}{/each}
+        </div>
       {/each}
+    </div>
+    <div class="row">
+      {#each responses as button (reviewActionId(button.action))}{@render actionButton(button)}{/each}
     </div>
   </footer>
 </main>
@@ -159,18 +174,33 @@ function frameLoaded(generation: number, timeMs: number): void {
     margin-left: auto;
     text-align: right;
   }
+  /* Two rows of one line each, the responses on the bottom one and the toggles and requests above, each row as tall as a button whatever it holds. */
   footer {
-    height: calc(3.4em + 1px);
+    height: calc(2 * 2.3em + 0.4em + 1em + 1px);
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 0.4em;
     border-top: 1px solid var(--border);
     overflow-x: auto;
     overflow-y: hidden;
   }
   /* Centred while it fits, scrolled from its start when it does not. */
-  .row {
+  .row,
+  .group {
     display: flex;
     gap: 0.6em;
+    align-items: center;
+  }
+  .row {
+    flex-shrink: 0;
+    height: 2.3em;
     width: max-content;
     margin-inline: auto;
+  }
+  /* The toggles apart from the requests. */
+  .upper {
+    gap: 2em;
   }
   .row button {
     white-space: nowrap;
@@ -179,9 +209,10 @@ function frameLoaded(generation: number, timeMs: number): void {
   button:disabled {
     transition: opacity 0s linear 150ms;
   }
+  /* A toggle that is on; drawn inside the border, so that the button keeps its size. */
   .pressed {
-    outline: 2px solid var(--border);
-    font-weight: bold;
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent);
   }
   /* A thin moving line along the header's foot, shown only once the wait has lasted a moment; placed over the header, so it moves nothing. */
   .waiting {
@@ -210,7 +241,7 @@ function frameLoaded(generation: number, timeMs: number): void {
       background-position: 140% 0;
     }
   }
-  /* Touch screens: the header's text is smaller, the card's line beside Back and the indicator's on two lines of its own below, the header keeping the height of four lines; the buttons fill the width as large targets, in up to two rows from the bottom, the footer keeping the height of two whatever it holds. */
+  /* Touch screens: the header's text is smaller, the card's line beside Back and the indicator's on two lines of its own below, the header keeping the height of four lines; each row of buttons fills the width as large targets, the upper row's (up to five) in smaller text that wraps inside each button, up to three lines, and the footer keeps the height of both rows whatever they hold. */
   @media (pointer: coarse) {
     header {
       height: calc(4 * 1.3em + 0.3em + 1em + 1px);
@@ -230,20 +261,34 @@ function frameLoaded(generation: number, timeMs: number): void {
       text-align: left;
     }
     footer {
-      height: calc(2 * 3rem + 0.5rem + 1em + 1px);
+      height: calc(3.5rem + 0.4rem + 3rem + 1em + 1px);
       padding: 0.5em;
+      gap: 0.4rem;
       overflow: hidden;
-      align-items: flex-end;
     }
     .row {
+      height: 3rem;
       width: 100%;
-      flex-wrap: wrap;
-      gap: 0.5rem;
+      gap: 0.4rem;
+    }
+    .upper {
+      height: 3.5rem;
+    }
+    .upper .group {
+      display: contents;
     }
     .row button {
-      flex: 1 1 4.5rem;
-      min-height: 3rem;
+      flex: 1 1 0;
+      min-width: 0;
+      min-height: 0;
+      height: 100%;
       white-space: normal;
+      overflow-wrap: break-word;
+    }
+    .upper button {
+      padding: 0.2em 0.25em;
+      font-size: 0.8em;
+      line-height: 1.15;
     }
   }
   .message {

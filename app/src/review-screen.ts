@@ -1,15 +1,15 @@
-// The review screen's logic, without a DOM: the states, which actions each allows (the buttons shown and the keys that work are both derived from that one list), and the controller that turns actions into commands with the times and focus lapses the core records. The Svelte view only renders `ReviewView` and forwards DOM events here.
+// The review screen's logic, without a DOM: the states, the buttons each draws and which of them apply (the actions a key or a click can take are derived from those), and the controller that turns actions into commands with the times and focus lapses the core records. The Svelte view only renders `ReviewView` and forwards DOM events here.
 //
 // Decisions this encodes:
-// - "New card" is offered on a question that is up (and on the nothing-due screen) when another new card exists; on a question it first abandons the card up, which the log records as a `review-abandoned` with its shown time.
+// - The footer has two rows: the responses (Show answer, I'm stuck; the grades or Continue; in the undo view the corrections; Retry; New card on the nothing-due screen) on the bottom one, and above them the toggles and then the requests (Undo, Replay; in the undo view Change only the mark and Leave it as it is), by `reviewActionRole`; Back is in the header. On a question and its answer the row above is always the same five buttons in the same places (New card next, Last card, Guess, Undo, Replay), each disabled where it does not apply, so that it does not change from side to side or from card to card; likewise the undo view's (Guess, Change only the mark, Replay, Leave it as it is). A disabled button's key does nothing either, and Space and Enter are always taken from the browser, so that neither presses a button that kept the focus.
+// - What comes after the card up is one choice, `after`: the scheduler's pick, a new card ("New card next", offered when another new card exists) or back to Home ("Last card"), two toggles over the one field, so that turning one on turns the other off. It is carried from the question to its answer, acts only once the card's response (its grade or Continue) is written, and is the pick again on every new card. Nothing is sent for a toggle, and the card up is never abandoned for one; "New card" on the nothing-due screen, a separate action, asks for a new card at once. A new card asked for that no longer exists (gone since it was offered, say by a sync) gives way to the scheduler's pick.
 // - "Undo" is offered after a review this screen wrote, while the next card is up (its question shown or its answer loaded) or nothing is due, until the next review is written. It leaves the card up as it is, shows the previous card's answer with what was recorded for it, and writes a chosen grade as a `review-correction` (a stuck press can be graded; the grade then replaces it for scheduling). Correcting or leaving it returns to the same card in the same phase, keeping the times its side was first shown, since the user had seen it then. While the undo view covers a card (from the undo view's going on screen until the card's going on screen again) that time is a focus lapse of the card, so its think time stays honest.
 // - A side counts as up for the user only once its frame has reported it on screen (`frameLoaded`): until then the state offers only Back, and in the undo view leaving it, so no key or button acts on a side the user cannot see, such as a card returned to from the undo view while the undo view is still what is on screen. A key pressed meanwhile is dropped, not kept for later.
-// - A guess mark: on the answer of "Show answer", `g` (or its button) toggles "that was a guess", which the grade then carries; nothing is sent until the grade. A stuck press is never a guess, so it is not offered there. The undo view of a review with a grade in force toggles the mark the same way: a grade chosen then carries the mark if it was changed, "Change only the mark" writes a correction of the mark alone, and "Leave it as it is" writes nothing, whatever was toggled.
+// - A guess mark: on the question and on the answer of "Show answer", `g` (or its button) toggles "that was a guess", carried from the question to the answer, which the grade then carries; nothing is sent until the grade, and nothing in it says whether the mark was set before the answer was seen. A stuck press is never a guess: it drops a mark set on the question, and the toggle is disabled on its answer. The undo view of a review with a grade in force toggles the mark the same way: a grade chosen then carries the mark if it was changed, "Change only the mark" writes a correction of the mark alone, and "Leave it as it is" writes nothing, whatever was toggled.
 // - On a new card's first showing (the scheduler picked a new card) the stuck button reads "New to me": the same stuck press, worded for a card never seen.
 // - A step the core refuses because it is in another state (a `transition` error: the front end out of step) goes to the failed state, whose Retry and Back take down whatever is up first; any other refusal leaves the screen as it was, so the same press can be tried again.
 // - Every time sent is the moment of the DOM event (a key or click's `timeStamp`; for a card side, the animation frame at which its loaded document went on screen, as `card-frame-swap.ts` describes), not when the handler ran.
-// - "This is my last card": on any answer that can be graded or continued, `l` (or its button) toggles it; with it on, the grade (or Continue) is written and the screen goes back to Home instead of asking for another card. Nothing is sent for the toggle itself. It belongs to the answer up, so it is off on every new card.
-// - After each review the scheduler's own pick is asked for, and whatever the core puts up comes up, due or not yet due, whatever the level: the screen never stops to ask. The level shows compactly in the header and changes there quietly as the reading does. A card not yet due shows its efficiency in the header when the model has estimated one, marked as the estimate.
+// - After each review (unless New card next or Last card is on) the scheduler's own pick is asked for, and whatever the core puts up comes up, due or not yet due, whatever the level: the screen never stops to ask. The level shows compactly in the header and changes there quietly as the reading does. A card not yet due shows its efficiency in the header when the model has estimated one, marked as the estimate.
 
 import { focusLapsesCreate } from "./focus-lapses";
 import type {
@@ -42,7 +42,16 @@ export type ReviewStateQuestion = {
   readonly shown: boolean;
   /** Whether the frame has reported this state's document on screen; see `reviewStateLive`. */
   readonly onScreen: boolean;
+  /** Whether the grade to come is marked as a guess. */
+  readonly guessed: boolean;
+  readonly after: ReviewAfter;
 };
+
+/** What the screen asks the core for: the scheduler's own pick, or a new card. */
+export type ReviewAsk = "next" | "new";
+
+/** What comes once the card up has its response written: a card asked for, or back to Home. */
+export type ReviewAfter = ReviewAsk | "home";
 
 export type ReviewStateAnswer = {
   readonly kind: "answer";
@@ -52,10 +61,9 @@ export type ReviewStateAnswer = {
   readonly sounds: readonly MediaSound[];
   /** When the answer frame loaded; until then nothing can be graded, since the grade records it. */
   readonly answerShownMs: number | undefined;
-  /** Whether the grade to come is marked as a guess. */
+  /** Whether the grade to come is marked as a guess; never after a stuck press. */
   readonly guessed: boolean;
-  /** Whether this is the last card: after its grade (or Continue) the screen goes back to Home instead of asking for another card. */
-  readonly last: boolean;
+  readonly after: ReviewAfter;
   /** Whether the frame has reported this state's document on screen; see `reviewStateLive`. */
   readonly onScreen: boolean;
 };
@@ -92,11 +100,14 @@ export type ReviewState =
 export type ReviewAction =
   | { readonly kind: "reveal"; readonly button: RevealButton }
   | { readonly kind: "grade"; readonly grade: Grade }
-  /** Toggles the guess mark of the answer up, or of the review in the undo view. */
+  /** Toggles the guess mark of the card up, or of the review in the undo view. */
   | { readonly kind: "guess" }
-  /** Toggles whether the answer up is the last card of the sitting. */
+  /** Toggles Home as what comes after the card up. */
   | { readonly kind: "last" }
+  /** Toggles a new card as what comes after the card up. */
+  | { readonly kind: "new-next" }
   | { readonly kind: "continue" }
+  /** Asks for a new card at once, from the nothing-due screen. */
   | { readonly kind: "new" }
   | { readonly kind: "undo" }
   | { readonly kind: "correct"; readonly grade: Grade }
@@ -107,16 +118,21 @@ export type ReviewAction =
   | { readonly kind: "retry" }
   | { readonly kind: "back" };
 
-/** A live state and the actions it offered then. */
-export type ReviewLive = { readonly state: ReviewState; readonly actions: readonly ReviewAction[] };
+/** A button a state draws, and whether its action applies there; one that does not is drawn disabled, and its key does nothing. */
+export type ReviewButton = { readonly action: ReviewAction; readonly enabled: boolean };
+
+/** A live state and the buttons it drew then. */
+export type ReviewLive = { readonly state: ReviewState; readonly buttons: readonly ReviewButton[] };
 
 export type ReviewView = {
   readonly state: ReviewState;
   /** A step is running; actions arriving meanwhile are dropped. */
   readonly busy: boolean;
   readonly undoAvailable: boolean;
+  readonly buttons: readonly ReviewButton[];
+  /** The actions of the enabled buttons: what a key or a click can do. */
   readonly actions: readonly ReviewAction[];
-  /** The last state that was live (see `reviewStateLive`), with the actions it offered then: the state up if it is live; nothing before any state was. The screen goes on drawing it until the state up is live. */
+  /** The last state that was live (see `reviewStateLive`), with the buttons it drew then: the state up if it is live; nothing before any state was. The screen goes on drawing it until the state up is live. */
   readonly live: ReviewLive | undefined;
 };
 
@@ -191,55 +207,55 @@ export function reviewStateLive(state: ReviewState): boolean {
   }
 }
 
-/** The actions `state` allows, in the order the buttons show them. */
-export function reviewActions(state: ReviewState, undoAvailable: boolean): readonly ReviewAction[] {
-  const replay: readonly ReviewAction[] = reviewSounds(state).length > 0 ? [{ kind: "replay" }] : [];
-  const undo: readonly ReviewAction[] = undoAvailable ? [{ kind: "undo" }] : [];
-  const back: ReviewAction = { kind: "back" };
+/** The buttons `state` draws, Back among them, in the order each row shows them; see `reviewActionRole` for the rows. */
+export function reviewButtons(state: ReviewState, undoAvailable: boolean): readonly ReviewButton[] {
+  const on = (action: ReviewAction): ReviewButton => ({ action, enabled: true });
+  const replay = reviewSounds(state).length > 0;
+  const back = on({ kind: "back" });
   switch (state.kind) {
     case "loading":
       return [];
     case "failed":
-      return [{ kind: "retry" }, back];
+      return [on({ kind: "retry" }), back];
     case "nothing":
-      return [...(state.newAvailable > 0 ? [{ kind: "new" } as const] : []), ...undo, back];
+      return [...(state.newAvailable > 0 ? [on({ kind: "new" })] : []), ...(undoAvailable ? [on({ kind: "undo" })] : []), back];
     case "question":
+    case "answer": {
       if (!reviewStateLive(state)) {
         return [back];
       }
+      const responses: readonly ReviewAction[] =
+        state.kind === "question"
+          ? [
+              { kind: "reveal", button: "show" },
+              { kind: "reveal", button: "stuck" },
+            ]
+          : state.button === "show"
+            ? GRADES.map((grade) => ({ kind: "grade", grade }) as const)
+            : [{ kind: "continue" }];
       return [
-        { kind: "reveal", button: "show" },
-        { kind: "reveal", button: "stuck" },
-        ...(state.card.new_available_other > 0 ? [{ kind: "new" } as const] : []),
-        ...undo,
-        ...replay,
+        ...responses.map(on),
+        { action: { kind: "new-next" }, enabled: state.card.new_available_other > 0 },
+        on({ kind: "last" }),
+        // A stuck press is never a guess.
+        { action: { kind: "guess" }, enabled: state.kind === "question" || state.button === "show" },
+        { action: { kind: "undo" }, enabled: undoAvailable },
+        { action: { kind: "replay" }, enabled: replay },
         back,
       ];
-    case "answer":
-      if (!reviewStateLive(state)) {
-        return [back];
-      }
-      return [
-        ...(state.button === "show"
-          ? [...GRADES.map((grade) => ({ kind: "grade", grade }) as const), { kind: "guess" } as const]
-          : [{ kind: "continue" } as const]),
-        { kind: "last" },
-        ...undo,
-        ...replay,
-        back,
-      ];
+    }
     case "undo": {
       if (!reviewStateLive(state)) {
-        return [{ kind: "undo-leave" }, back];
+        return [on({ kind: "undo-leave" }), back];
       }
       // A stuck press no correction has graded cannot be a guess.
       const markable = state.previous.grade !== undefined;
       return [
-        ...GRADES.map((grade) => ({ kind: "correct", grade }) as const),
-        ...(markable ? [{ kind: "guess" } as const] : []),
-        ...(markable && state.guessed !== state.previous.guessed ? [{ kind: "correct-mark" } as const] : []),
-        ...replay,
-        { kind: "undo-leave" },
+        ...GRADES.map((grade) => on({ kind: "correct", grade })),
+        { action: { kind: "guess" }, enabled: markable },
+        { action: { kind: "correct-mark" }, enabled: markable && state.guessed !== state.previous.guessed },
+        { action: { kind: "replay" }, enabled: replay },
+        on({ kind: "undo-leave" }),
         back,
       ];
     }
@@ -248,13 +264,48 @@ export function reviewActions(state: ReviewState, undoAvailable: boolean): reado
   }
 }
 
+/** The actions `state` allows: those of its enabled buttons, in their order. */
+export function reviewActions(state: ReviewState, undoAvailable: boolean): readonly ReviewAction[] {
+  return reviewButtonsEnabled(reviewButtons(state, undoAvailable));
+}
+
+function reviewButtonsEnabled(buttons: readonly ReviewButton[]): readonly ReviewAction[] {
+  return buttons.filter((button) => button.enabled).map((button) => button.action);
+}
+
+/** Where an action's button goes, by what kind of action it is: a response to the side up on the bottom row; a toggle, then a request, on the row above it; Back in the header. */
+export type ReviewActionRole = "response" | "toggle" | "request" | "back";
+
+export function reviewActionRole(action: ReviewAction): ReviewActionRole {
+  switch (action.kind) {
+    case "reveal":
+    case "grade":
+    case "continue":
+    case "correct":
+    case "retry":
+    case "new":
+      return "response";
+    case "guess":
+    case "last":
+    case "new-next":
+      return "toggle";
+    case "undo":
+    case "replay":
+    case "correct-mark":
+    case "undo-leave":
+      return "request";
+    case "back":
+      return "back";
+    default:
+      return unreachable(action);
+  }
+}
+
 export type ReviewDrawn = {
   /** The state whose header, and without a frame whose message, is drawn. */
   readonly state: ReviewState;
-  /** The buttons drawn, Back among them. */
-  readonly actions: readonly ReviewAction[];
-  /** Whether those buttons work: they are the state's up, and no step is running. */
-  readonly enabled: boolean;
+  /** The buttons drawn, Back among them, each enabled if it works now: Back as `backEnabled` says, any other if it applies, is the state up's, and no step is running. */
+  readonly buttons: readonly ReviewButton[];
   /** Whether Back works: the state up offers it and no step is running. */
   readonly backEnabled: boolean;
   /** The document the card frame is given: the side up, or between cards the one on screen. */
@@ -266,12 +317,15 @@ export type ReviewDrawn = {
 /** What the screen draws for `view`: the state up once it is live, and until then the last live one, its buttons idle (Back aside, which works whenever the state up offers it), so that the header, the buttons and the card change together when the next side goes on screen, and no button goes and comes back while a document loads. The frame is given the next document at once, to load it beneath the one on screen. */
 export function reviewDrawn(view: ReviewView): ReviewDrawn {
   const live = reviewStateLive(view.state);
-  const drawn = live ? { state: view.state, actions: view.actions } : (view.live ?? { state: view.state, actions: view.actions });
+  const drawn = live ? { state: view.state, buttons: view.buttons } : (view.live ?? { state: view.state, buttons: view.buttons });
+  const backEnabled = !view.busy && view.actions.some((action) => action.kind === "back");
   return {
     state: drawn.state,
-    actions: drawn.actions,
-    enabled: live && !view.busy,
-    backEnabled: !view.busy && view.actions.some((action) => action.kind === "back"),
+    buttons: drawn.buttons.map((button) => ({
+      action: button.action,
+      enabled: button.action.kind === "back" ? backEnabled : button.enabled && live && !view.busy,
+    })),
+    backEnabled,
     frame: "frame" in view.state ? view.state.frame : "frame" in drawn.state ? drawn.state.frame : undefined,
     waiting: view.busy || !live,
   };
@@ -294,6 +348,7 @@ export function reviewActionKeys(action: ReviewAction): readonly string[] {
     case "continue":
       return [" ", "Enter"];
     case "new":
+    case "new-next":
       return ["n"];
     case "undo":
       return ["u"];
@@ -308,7 +363,7 @@ export function reviewActionKeys(action: ReviewAction): readonly string[] {
   }
 }
 
-/** The action a key press triggers among those allowed, if any. A held key's repeats trigger nothing, and neither does a key pressed with Ctrl, Alt or Meta, except Ctrl+Z (Cmd+Z), which is undo where undo is offered. */
+/** The action a key press triggers among those allowed (the enabled buttons' actions), if any. A held key's repeats trigger nothing, and neither does a key pressed with Ctrl, Alt or Meta, except Ctrl+Z (Cmd+Z), which is undo where undo is offered. */
 export function reviewKeyEventAction(actions: readonly ReviewAction[], event: ReviewKeyEvent): ReviewAction | undefined {
   if (event.repeat || event.altKey) {
     return undefined;
@@ -318,6 +373,11 @@ export function reviewKeyEventAction(actions: readonly ReviewAction[], event: Re
     return undoChord ? actions.find((action) => action.kind === "undo") : undefined;
   }
   return actions.find((action) => reviewActionKeys(action).includes(event.key));
+}
+
+/** Whether the screen takes a key press from the browser: one that triggers an action, and Space and Enter always, which would otherwise press the button that has the focus (a toggle clicked earlier, still the same button on the next side and the next card). */
+export function reviewKeyTaken(actions: readonly ReviewAction[], event: ReviewKeyEvent): boolean {
+  return event.key === " " || event.key === "Enter" || reviewKeyEventAction(actions, event) !== undefined;
 }
 
 /** A stable name for an action, for the DOM (`data-action`) and for comparing actions. */
@@ -330,6 +390,7 @@ export function reviewActionId(action: ReviewAction): string {
       return `${action.kind}-${action.grade}`;
     case "guess":
     case "last":
+    case "new-next":
     case "correct-mark":
     case "continue":
     case "new":
@@ -346,12 +407,24 @@ export function reviewActionId(action: ReviewAction): string {
 
 export const GRADE_LABELS: Readonly<Record<Grade, string>> = { 1: "Again", 2: "Hard", 3: "Good", 4: "Easy" };
 
-/** Whether the grade to give is marked as a guess in `state`. */
-function stateGuessed(state: ReviewState): boolean {
-  return (state.kind === "answer" || state.kind === "undo") && state.guessed;
+/** Whether a toggle's button is drawn pressed in `state`: the toggle is on; nothing for an action that is not a toggle. */
+export function reviewActionPressed(action: ReviewAction, state: ReviewState): boolean | undefined {
+  if (reviewActionRole(action) !== "toggle") {
+    return undefined;
+  }
+  switch (action.kind) {
+    case "guess":
+      return (state.kind === "question" || state.kind === "answer" || state.kind === "undo") && state.guessed;
+    case "last":
+      return (state.kind === "question" || state.kind === "answer") && state.after === "home";
+    case "new-next":
+      return (state.kind === "question" || state.kind === "answer") && state.after === "new";
+    default:
+      throw new Error(`the toggle ${action.kind} has no pressed state`);
+  }
 }
 
-/** An action's label in `state`, which words the stuck button for a new card and shows the guess mark on its toggle alone, so that no other button changes width with it. */
+/** An action's label in `state`, which words the stuck button for a new card. A toggle's label is the same on or off, its pressed look (`reviewActionPressed`) telling which, so that no button changes width with it. */
 export function reviewActionLabel(action: ReviewAction, state: ReviewState): string {
   switch (action.kind) {
     case "reveal":
@@ -363,9 +436,11 @@ export function reviewActionLabel(action: ReviewAction, state: ReviewState): str
     case "correct":
       return GRADE_LABELS[action.grade];
     case "guess":
-      return stateGuessed(state) ? "Marked as a guess" : "That was a guess";
+      return "Guess";
     case "last":
-      return state.kind === "answer" && state.last ? "Last card: Home next" : "This is my last card";
+      return "Last card";
+    case "new-next":
+      return "New card next";
     case "correct-mark":
       return "Change only the mark";
     case "continue":
@@ -515,14 +590,14 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
   const lapses = focusLapsesCreate(deps.away());
 
   function view(): ReviewView {
-    const actions = reviewActions(state, undoAvailable);
-    return { state, busy, undoAvailable, actions, live: reviewStateLive(state) ? { state, actions } : live };
+    const buttons = reviewButtons(state, undoAvailable);
+    return { state, busy, undoAvailable, buttons, actions: reviewButtonsEnabled(buttons), live: reviewStateLive(state) ? { state, buttons } : live };
   }
 
   /** Reports the view after every change; the only place `live` moves on. */
   function notify(): void {
     if (reviewStateLive(state)) {
-      live = { state, actions: reviewActions(state, undoAvailable) };
+      live = { state, buttons: reviewButtons(state, undoAvailable) };
     }
     deps.onChange(view());
   }
@@ -591,24 +666,25 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
       });
       return;
     }
-    stateSet({ kind: "question", card: next.card, frame: frame(next.card.question_document), shown: false, onScreen: false });
+    stateSet({ kind: "question", card: next.card, frame: frame(next.card.question_document), shown: false, onScreen: false, guessed: false, after: "next" });
   }
 
-  type Ask = "next" | "new";
-
   /** The step for `ask`: the scheduler's own pick, or a new card. */
-  function askRun(ask: Ask): Promise<ReviewNext> {
+  async function askRun(ask: ReviewAsk): Promise<ReviewNext> {
     switch (ask) {
       case "next":
         return deps.run("review_next", null);
-      case "new":
-        return deps.run("review_new", null);
+      case "new": {
+        const found = await deps.run("review_new", null);
+        // The new cards offered can be gone by now (a sync merging reviews of them, say): then the scheduler's own pick, so that due cards still come and the nothing-due screen waits for the time it gives.
+        return found.kind === "nothing" ? deps.run("review_next", null) : found;
+      }
       default:
         throw new Error(`unhandled ask ${JSON.stringify(ask satisfies never)}`);
     }
   }
 
-  async function next_(ask: Ask): Promise<void> {
+  async function next_(ask: ReviewAsk): Promise<void> {
     stateSet({ kind: "loading" });
     try {
       present(await askRun(ask));
@@ -693,8 +769,9 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
             frame: frame(answer.answer_document),
             sounds: answer.answer_sounds,
             answerShownMs: undefined,
-            guessed: false,
-            last: false,
+            // A stuck press is never a guess, whatever was marked on the question.
+            guessed: action.button === "show" && at.guessed,
+            after: at.after,
             onScreen: false,
           });
         });
@@ -723,30 +800,35 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
           undoAvailable = true;
           warningsReport(written);
         });
-        if (done && at.last) {
+        if (!done) {
+          return;
+        }
+        if (at.after === "home") {
           leave();
-        } else if (done) {
-          await next_("next");
+        } else {
+          await next_(at.after);
         }
         return;
       }
       case "last":
-        if (at.kind === "answer" && at.answerShownMs !== undefined) {
-          stateSet({ ...at, last: !at.last });
+      case "new-next": {
+        if (at.kind !== "question" && at.kind !== "answer") {
+          return;
         }
+        const toggled: ReviewAfter = action.kind === "last" ? "home" : "new";
+        stateSet({ ...at, after: at.after === toggled ? "next" : toggled });
         return;
+      }
       case "guess":
-        if ((at.kind === "answer" && at.answerShownMs !== undefined) || at.kind === "undo") {
+        if (at.kind === "question" || at.kind === "answer" || at.kind === "undo") {
           stateSet({ ...at, guessed: !at.guessed });
         }
         return;
-      case "new": {
-        if (at.kind === "question" && !(await attempt(at, () => abandon(undefined)))) {
-          return;
+      case "new":
+        if (at.kind === "nothing") {
+          await next_("new");
         }
-        await next_("new");
         return;
-      }
       case "undo": {
         if (at.kind !== "question" && at.kind !== "answer" && at.kind !== "nothing") {
           return;
@@ -827,7 +909,7 @@ export function reviewControllerCreate(deps: ReviewDeps): ReviewController {
 
   function act(action: ReviewAction, timeMs: number): Promise<void> {
     const id = reviewActionId(action);
-    // A press of a button the state no longer offers (it changed under the pointer) is an expected race and is dropped.
+    // A press of a button the state no longer offers, or offers disabled (it changed under the pointer), is an expected race and is dropped.
     if (!reviewActions(state, undoAvailable).some((allowed) => reviewActionId(allowed) === id)) {
       return Promise.resolve();
     }
