@@ -8655,7 +8655,7 @@
           "description": "The last sending on its own, if it failed and no round or sending has finished since."
         },
         "pushing": {
-          "description": "Whether this store's events are being sent on their own (after answers, or as the app went to the background).",
+          "description": "Whether this store's events are being sent on their own (after an answer or another write, or as the app went to the background), not as part of a round.",
           "type": "boolean"
         },
         "round": {
@@ -9379,7 +9379,7 @@
           "description": "The last sending on its own, if it failed and no round or sending has finished since."
         },
         "pushing": {
-          "description": "Whether this store's events are being sent on their own (after answers, or as the app went to the background).",
+          "description": "Whether this store's events are being sent on their own (after an answer or another write, or as the app went to the background), not as part of a round.",
           "type": "boolean"
         },
         "round": {
@@ -10103,7 +10103,7 @@
           "description": "The last sending on its own, if it failed and no round or sending has finished since."
         },
         "pushing": {
-          "description": "Whether this store's events are being sent on their own (after answers, or as the app went to the background).",
+          "description": "Whether this store's events are being sent on their own (after an answer or another write, or as the app went to the background), not as part of a round.",
           "type": "boolean"
         },
         "round": {
@@ -10827,7 +10827,7 @@
           "description": "The last sending on its own, if it failed and no round or sending has finished since."
         },
         "pushing": {
-          "description": "Whether this store's events are being sent on their own (after answers, or as the app went to the background).",
+          "description": "Whether this store's events are being sent on their own (after an answer or another write, or as the app went to the background), not as part of a round.",
           "type": "boolean"
         },
         "round": {
@@ -11551,7 +11551,7 @@
           "description": "The last sending on its own, if it failed and no round or sending has finished since."
         },
         "pushing": {
-          "description": "Whether this store's events are being sent on their own (after answers, or as the app went to the background).",
+          "description": "Whether this store's events are being sent on their own (after an answer or another write, or as the app went to the background), not as part of a round.",
           "type": "boolean"
         },
         "round": {
@@ -12275,7 +12275,7 @@
           "description": "The last sending on its own, if it failed and no round or sending has finished since."
         },
         "pushing": {
-          "description": "Whether this store's events are being sent on their own (after answers, or as the app went to the background).",
+          "description": "Whether this store's events are being sent on their own (after an answer or another write, or as the app went to the background), not as part of a round.",
           "type": "boolean"
         },
         "round": {

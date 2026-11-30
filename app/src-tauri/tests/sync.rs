@@ -1,5 +1,6 @@
-//! The app's syncing (`ezber_app::sync_run`) against a real server on a loopback port: rounds and sendings on threads of their own, never holding the session while they wait on the server; one round at a time; sending after answers held to its pace; an interrupted round taken as normal; the refit that waits for a round; the media of an import received served at once; two app states ending alike; joining the account and changing its password off the command's thread; nothing running while the password must be entered again; records no device could have written counted; nothing secret in what the app shows or logs.
+//! The app's syncing (`ezber_app::sync_run`) against a real server on a loopback port: rounds and sendings on threads of their own, never holding the session while they wait on the server; one round at a time; sending after answers held to its pace, and after every other write on Home at once; an interrupted round taken as normal; the refit that waits for a round; the media of an import received served at once; two app states ending alike; joining the account and changing its password off the command's thread; nothing running while the password must be entered again; records no device could have written counted; nothing secret in what the app shows or logs.
 
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
@@ -9,8 +10,10 @@ use std::time::Duration;
 use ezber_app::app_state::{AppState, BACKUP_EVERY_WRITES};
 use ezber_app::commands;
 use ezber_app::dto::{
-    DeckHandoverRequest, ErrorKind, ErrorReport, ImportRunRequest, ModelFitRun, RevealButton,
-    ReviewGradeRequest, ReviewNext, ReviewRevealRequest, ReviewShownRequest, SyncAccount,
+    DeckHandoverRequest, DeckImportPreview, DeckImportPreviewRequest, DeckImportRun,
+    DeckImportRunRequest, ErrorKind, ErrorReport, ImportRunRequest, ModelFitOutcome, ModelFitRun,
+    RevealButton, ReviewAbandonRequest, ReviewAbandoned, ReviewCorrectRequest, ReviewGradeRequest,
+    ReviewNext, ReviewRevealRequest, ReviewShownRequest, SettingsSetRequest, SyncAccount,
     SyncConfigState, SyncJoined, SyncLast, SyncOff, SyncPasswordChangeRequest, SyncRoundPhase,
     SyncSetupRequest, SyncState, SyncWarning,
 };
@@ -18,10 +21,14 @@ use ezber_app::media_scheme::{MEDIA_BASE_URL, media_respond};
 use ezber_app::model_fit_run::ModelFitRunner;
 use ezber_app::sync_run::{SYNC_PUSH_AFTER_ANSWER_MIN_MS, SyncAllowance, SyncRemoteOpen};
 use ezber_core::event_ledger::events_fold_order;
+use ezber_core::model::{ModelError, ModelFit, ModelItems, model_fit};
 use ezber_core::store_event::EventWire;
 use ezber_core::store_file::FileKind;
 use ezber_core::template::MediaBase;
-use ezber_core::test_support::{AnkiFixture, FIXTURE_DECK_TURKISH, RandomFake, SessionScene};
+use ezber_core::test_support::{
+    AnkiFixture, FIXTURE_DECK_TURKISH, PackageFixture, RandomFake, SessionScene, card_turkish,
+    note_basic, turkish_export,
+};
 use ezber_server::{ServerPaths, serve, user_add, user_reset};
 use ezber_sync::account::{account_join, account_password_change};
 use ezber_sync::config::{SyncConfig, sync_config_path, sync_config_read};
@@ -547,7 +554,29 @@ fn sending_as_the_app_goes_to_the_background_reaches_the_server() {
     // Within the pace after the first answer: this one is sent only as the app goes to the background.
     review_one(&state);
     state.sync().join();
-    let last_review = state
+    let last_review = event_last_id(&state);
+    let mut server = remote_of(&base);
+    assert!(!server_holds(&mut server, &last_review));
+    let pushing = commands::sync_push(&state).unwrap();
+    assert!(pushing.pushing && pushing.round.is_none());
+    state.sync().join();
+    assert!(server_holds(&mut server, &last_review));
+    assert_eq!(commands::sync_state(&state).unwrap().push_failed, None);
+}
+
+/// Whether the server holds the event `event_id`.
+fn server_holds(server: &mut EncryptedRemote<HttpTransport>, event_id: &str) -> bool {
+    server
+        .events_after(0, 1000)
+        .unwrap()
+        .events
+        .into_iter()
+        .any(|(_, event)| event.event_id == event_id)
+}
+
+/// The id of the event the store appended last.
+fn event_last_id(state: &AppState) -> String {
+    state
         .lock_recovered()
         .session
         .store()
@@ -556,22 +585,484 @@ fn sending_as_the_app_goes_to_the_background_reaches_the_server() {
         .last()
         .unwrap()
         .event_id
-        .clone();
-    let mut server = remote_of(&base);
-    let held = |server: &mut EncryptedRemote<HttpTransport>| {
-        server
-            .events_after(0, 1000)
-            .unwrap()
-            .events
-            .into_iter()
-            .any(|(_, event)| event.event_id == last_review)
-    };
-    assert!(!held(&mut server));
-    let pushing = commands::sync_push(&state).unwrap();
-    assert!(pushing.pushing && pushing.round.is_none());
+        .clone()
+}
+
+/// Runs `write`, which appends to the store with sync set up and nothing running, and checks that what it wrote is on the server once the sending it asked for has ended, with no round asked for: one remote opened (`opened`), the last round as it was.
+fn sent_alone(
+    state: &AppState,
+    server: &mut EncryptedRemote<HttpTransport>,
+    opened: &AtomicUsize,
+    what: &str,
+    write: impl FnOnce(),
+) {
     state.sync().join();
-    assert!(held(&mut server));
-    assert_eq!(commands::sync_state(&state).unwrap().push_failed, None);
+    let opened_before = opened.load(Ordering::SeqCst);
+    let last_before = commands::sync_state(state).unwrap().last;
+    write();
+    let written = event_last_id(state);
+    state.sync().join();
+    assert_eq!(
+        opened.load(Ordering::SeqCst),
+        opened_before + 1,
+        "{what}: one sending"
+    );
+    let ended = commands::sync_state(state).unwrap();
+    assert_eq!(ended.last, last_before, "{what}: no round");
+    assert_eq!(ended.push_failed, None, "{what}");
+    assert!(server_holds(server, &written), "{what}: on the server");
+}
+
+/// The review deck's Turkish deck exported to a package in the scene, with a new note and card added: a deck import that changes something.
+fn package_one_in(scene: &SessionScene) -> String {
+    let mut export = turkish_export(&AnkiFixture::review_deck());
+    export
+        .notes
+        .push(note_basic(1_740_000_000_001, "kalem", "pen"));
+    export
+        .cards
+        .push(card_turkish(1_741_000_000_001, 1_740_000_000_001, Some(9)));
+    let path = scene.scene.root.path().join("deck.apkg");
+    PackageFixture::new(export).write(&path);
+    path.to_str().unwrap().to_string()
+}
+
+#[test]
+fn each_write_on_home_is_sent_at_once_with_no_round_asked_for() {
+    let scene = SessionScene::new();
+    let base = server_start(&scene.scene.root.path().join("server"));
+    let opened = Arc::new(AtomicUsize::new(0));
+    let state = state_open_in(
+        &scene.scene.data,
+        &scene,
+        11,
+        fit_runner_unused(),
+        false,
+        remote_open_hooked(hook_none(), Arc::clone(&opened)),
+    );
+    setup(&state, &base);
+    state.sync().join();
+    assert!(finished(&state));
+    let mut server = remote_of(&base);
+    sent_alone(&state, &mut server, &opened, "an Anki import", || {
+        commands::import_run(
+            &state,
+            ImportRunRequest {
+                collection_path: scene.scene.collection.to_str().unwrap().to_string(),
+                replace: None,
+            },
+        )
+        .unwrap();
+    });
+    sent_alone(&state, &mut server, &opened, "a deck handover", || {
+        commands::deck_handover(
+            &state,
+            DeckHandoverRequest {
+                deck_id: FIXTURE_DECK_TURKISH,
+            },
+        )
+        .unwrap();
+    });
+    sent_alone(&state, &mut server, &opened, "a settings change", || {
+        commands::settings_set(
+            &state,
+            SettingsSetRequest {
+                recall_threshold: Some(0.8),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    });
+    let package = package_one_in(&scene);
+    sent_alone(&state, &mut server, &opened, "a deck import", || {
+        let DeckImportPreview::Changes { plan } = commands::deck_import_preview(
+            &state,
+            DeckImportPreviewRequest {
+                package_path: package.clone(),
+                remove_missing: false,
+            },
+        )
+        .unwrap() else {
+            panic!("a deck import that changes something")
+        };
+        let run = commands::deck_import_run(
+            &state,
+            DeckImportRunRequest {
+                package_path: plan.package_path.clone(),
+                remove_missing: plan.remove_missing,
+                package_sha256: plan.package_sha256.clone(),
+                base_import_event_id: plan.base_import_event_id.clone(),
+            },
+        )
+        .unwrap();
+        assert!(matches!(run, DeckImportRun::Imported { .. }), "{run:?}");
+    });
+    // A preview, and a run with nothing to import, write nothing and ask for nothing.
+    let opened_before = opened.load(Ordering::SeqCst);
+    let DeckImportPreview::Nothing { plan } = commands::deck_import_preview(
+        &state,
+        DeckImportPreviewRequest {
+            package_path: package.clone(),
+            remove_missing: false,
+        },
+    )
+    .unwrap() else {
+        panic!("imported already")
+    };
+    let run = commands::deck_import_run(
+        &state,
+        DeckImportRunRequest {
+            package_path: plan.package_path.clone(),
+            remove_missing: plan.remove_missing,
+            package_sha256: plan.package_sha256.clone(),
+            base_import_event_id: plan.base_import_event_id.clone(),
+        },
+    )
+    .unwrap();
+    assert!(matches!(run, DeckImportRun::Nothing { .. }), "{run:?}");
+    state.sync().join();
+    assert_eq!(opened.load(Ordering::SeqCst), opened_before);
+}
+
+/// Every seed's fit is one real fit with seed 1, trained once: a fit that beats the defaults without training 40 times.
+fn fit_runner_trained() -> ModelFitRunner {
+    let trained: Arc<OnceLock<Result<ModelFit, ModelError>>> = Arc::new(OnceLock::new());
+    Arc::new(move |job| {
+        let trained = Arc::clone(&trained);
+        Ok(job.run_with(
+            NonZeroUsize::new(2).unwrap(),
+            move |items: &ModelItems, _: u64| trained.get_or_init(|| model_fit(items, 1)).clone(),
+        )?)
+    })
+}
+
+#[test]
+fn a_fit_asked_for_is_sent_at_once_once_stored() {
+    let scene = SessionScene::with_fixture(&AnkiFixture::trainable());
+    let base = server_start(&scene.scene.root.path().join("server"));
+    let opened = Arc::new(AtomicUsize::new(0));
+    let state = state_open_in(
+        &scene.scene.data,
+        &scene,
+        11,
+        fit_runner_trained(),
+        false,
+        remote_open_hooked(hook_none(), Arc::clone(&opened)),
+    );
+    setup(&state, &base);
+    state.sync().join();
+    fit_due(&state, &scene);
+    let mut server = remote_of(&base);
+    sent_alone(&state, &mut server, &opened, "a fit asked for", || {
+        commands::model_fit_start(&state).unwrap();
+        state.model_fit_join();
+    });
+    assert!(matches!(
+        commands::status(&state).unwrap().model_fit.run,
+        ModelFitRun::Done {
+            outcome: ModelFitOutcome::Adopted,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn an_automatic_fit_is_sent_at_once_when_home_s_reading_stores_it() {
+    let scene = SessionScene::with_fixture(&AnkiFixture::trainable());
+    let base = server_start(&scene.scene.root.path().join("server"));
+    let opened = Arc::new(AtomicUsize::new(0));
+    let state = state_open_in(
+        &scene.scene.data,
+        &scene,
+        11,
+        fit_runner_trained(),
+        true,
+        remote_open_hooked(hook_none(), Arc::clone(&opened)),
+    );
+    setup(&state, &base);
+    state.sync().join();
+    assert!(finished(&state));
+    // The import starts the fit, now that a round has settled; it ends, and waits for Home's reading.
+    fit_due(&state, &scene);
+    state.model_fit_join();
+    let mut server = remote_of(&base);
+    sent_alone(&state, &mut server, &opened, "an automatic fit", || {
+        let status = commands::status(&state).unwrap();
+        assert!(
+            matches!(
+                status.model_fit.run,
+                ModelFitRun::Done {
+                    outcome: ModelFitOutcome::Adopted,
+                    ..
+                }
+            ),
+            "{:?}",
+            status.model_fit.run
+        );
+    });
+}
+
+#[test]
+fn a_save_within_the_answers_pace_is_sent_and_leaves_that_pace_as_it_was() {
+    let scene = SessionScene::with_fixture(&AnkiFixture::review_deck_wide(20));
+    let base = server_start(&scene.scene.root.path().join("server"));
+    let opened = Arc::new(AtomicUsize::new(0));
+    let state = state_open_in(
+        &scene.scene.data,
+        &scene,
+        11,
+        fit_runner_unused(),
+        false,
+        remote_open_hooked(hook_none(), Arc::clone(&opened)),
+    );
+    ready(&state, &scene);
+    setup(&state, &base);
+    state.sync().join();
+    let opened_now = || opened.load(Ordering::SeqCst);
+    assert_eq!(opened_now(), 1, "the round setting up starts");
+    let first = review_one(&state);
+    state.sync().join();
+    assert_eq!(opened_now(), 2, "the first answer sends");
+    // Halfway through the pace, a save is sent all the same.
+    scene.clock.advance(SYNC_PUSH_AFTER_ANSWER_MIN_MS / 2);
+    let mut server = remote_of(&base);
+    let mut saved_ms = 0;
+    sent_alone(
+        &state,
+        &mut server,
+        &opened,
+        "a save after an answer",
+        || {
+            saved_ms = commands::settings_set(
+                &state,
+                SettingsSetRequest {
+                    recall_threshold: Some(0.8),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .time_ms;
+        },
+    );
+    assert!(saved_ms - first < SYNC_PUSH_AFTER_ANSWER_MIN_MS);
+    // An answer still within the pace of the first sends nothing; one past it sends, though it is within the pace of the save.
+    let second = review_one(&state);
+    assert!(second - first < SYNC_PUSH_AFTER_ANSWER_MIN_MS);
+    state.sync().join();
+    assert_eq!(opened_now(), 3);
+    scene.clock.advance(SYNC_PUSH_AFTER_ANSWER_MIN_MS / 2);
+    let third = review_one(&state);
+    assert!(third - first >= SYNC_PUSH_AFTER_ANSWER_MIN_MS);
+    assert!(third - saved_ms < SYNC_PUSH_AFTER_ANSWER_MIN_MS);
+    state.sync().join();
+    assert_eq!(opened_now(), 4);
+}
+
+#[test]
+fn a_stuck_press_s_review_written_as_its_card_is_taken_down_is_paced_as_an_answer() {
+    let scene = SessionScene::with_fixture(&AnkiFixture::review_deck_wide(20));
+    let base = server_start(&scene.scene.root.path().join("server"));
+    let opened = Arc::new(AtomicUsize::new(0));
+    let state = state_open_in(
+        &scene.scene.data,
+        &scene,
+        11,
+        fit_runner_unused(),
+        false,
+        remote_open_hooked(hook_none(), Arc::clone(&opened)),
+    );
+    ready(&state, &scene);
+    setup(&state, &base);
+    state.sync().join();
+    let opened_now = || opened.load(Ordering::SeqCst);
+    let stuck_abandoned = |state: &AppState| {
+        let ReviewNext::Presented { .. } = commands::review_next(state).unwrap() else {
+            panic!("a card to review")
+        };
+        commands::review_shown(state, ReviewShownRequest { shown_ms: 1 }).unwrap();
+        commands::review_reveal(
+            state,
+            ReviewRevealRequest {
+                button: RevealButton::Stuck,
+                reveal_ms: 2,
+                focus_lapses: vec![],
+            },
+        )
+        .unwrap();
+        let ReviewAbandoned::Written { written } = commands::review_abandon(
+            state,
+            ReviewAbandonRequest {
+                answer_shown_ms: Some(3),
+                focus_lapses: vec![],
+            },
+        )
+        .unwrap() else {
+            panic!("the stuck press's review written")
+        };
+        assert_eq!(written.kind, "review");
+        written
+    };
+    let first = review_one(&state);
+    state.sync().join();
+    assert_eq!(opened_now(), 2, "the first answer sends");
+    // Within the pace of the first answer it sends nothing; past it, it sends.
+    let within = stuck_abandoned(&state);
+    assert!(within.time_ms - first < SYNC_PUSH_AFTER_ANSWER_MIN_MS);
+    state.sync().join();
+    assert_eq!(opened_now(), 2);
+    scene.clock.advance(SYNC_PUSH_AFTER_ANSWER_MIN_MS);
+    let past = stuck_abandoned(&state);
+    state.sync().join();
+    assert_eq!(opened_now(), 3);
+    assert!(server_holds(&mut remote_of(&base), &past.event_id));
+}
+
+#[test]
+fn a_write_on_home_while_a_round_takes_events_in_is_sent_once_the_round_lets_it() {
+    let scene = SessionScene::new();
+    let base = server_start(&scene.scene.root.path().join("server"));
+    let opened = Arc::new(AtomicUsize::new(0));
+    let pages = Arc::new(AtomicUsize::new(0));
+    let gate = Gate::default();
+    let state = state_open_in(
+        &scene.scene.data,
+        &scene,
+        11,
+        fit_runner_unused(),
+        false,
+        remote_open_hooked(
+            hook_holding("events_after", 0, Arc::clone(&pages), gate.clone()),
+            Arc::clone(&opened),
+        ),
+    );
+    ready(&state, &scene);
+    // The round setting up starts has sent what was written, and waits taking the server's events in.
+    setup(&state, &base);
+    wait_until("the round to take events in", || {
+        pages.load(Ordering::SeqCst) > 0
+    });
+    let saved = commands::settings_set(
+        &state,
+        SettingsSetRequest {
+            recall_threshold: Some(0.8),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let waiting = commands::sync_state(&state).unwrap();
+    assert_eq!(
+        (waiting.round, waiting.pushing),
+        (Some(SyncRoundPhase::Exchanging), false)
+    );
+    gate.open();
+    state.sync().join();
+    assert_eq!(
+        opened.load(Ordering::SeqCst),
+        2,
+        "the round, then the sending"
+    );
+    assert!(finished(&state));
+    assert!(server_holds(&mut remote_of(&base), &saved.event_id));
+}
+
+#[test]
+fn events_a_round_merges_in_and_its_marker_start_no_sending() {
+    let scene = scene_media();
+    let base = server_start(&scene.scene.root.path().join("server"));
+    let desktop = state_open_in(
+        &scene.scene.data,
+        &scene,
+        11,
+        fit_runner_unused(),
+        false,
+        remote_open_hooked(hook_none(), Arc::new(AtomicUsize::new(0))),
+    );
+    ready(&desktop, &scene);
+    setup(&desktop, &base);
+    desktop.sync().join();
+    let opened = Arc::new(AtomicUsize::new(0));
+    let phone = state_open_in(
+        &scene.scene.root.path().join("phone"),
+        &scene,
+        12,
+        fit_runner_unused(),
+        false,
+        remote_open_hooked(hook_none(), Arc::clone(&opened)),
+    );
+    let merged_count = |state: &AppState| {
+        state
+            .lock_recovered()
+            .session
+            .store()
+            .events()
+            .unwrap()
+            .iter()
+            .filter(|event| event.kind == "sync-merged")
+            .count()
+    };
+    setup(&phone, &base);
+    phone.sync().join();
+    assert!(finished(&phone));
+    assert_eq!(merged_count(&phone), 1, "the merge marked");
+    assert_eq!(opened.load(Ordering::SeqCst), 1, "the round alone");
+    // Another merge, of a review the desktop sent.
+    review_one(&desktop);
+    desktop.sync().join();
+    commands::sync_now(&phone).unwrap();
+    phone.sync().join();
+    assert_eq!(merged_count(&phone), 2);
+    assert_eq!(opened.load(Ordering::SeqCst), 2, "the second round alone");
+}
+
+#[test]
+fn a_correction_or_a_card_taken_down_asks_for_no_sending_by_itself() {
+    let scene = SessionScene::with_fixture(&AnkiFixture::review_deck_wide(20));
+    let base = server_start(&scene.scene.root.path().join("server"));
+    let opened = Arc::new(AtomicUsize::new(0));
+    let state = state_open_in(
+        &scene.scene.data,
+        &scene,
+        11,
+        fit_runner_unused(),
+        false,
+        remote_open_hooked(hook_none(), Arc::clone(&opened)),
+    );
+    ready(&state, &scene);
+    setup(&state, &base);
+    state.sync().join();
+    review_one(&state);
+    state.sync().join();
+    let opened_before = opened.load(Ordering::SeqCst);
+    let corrected = commands::review_correct(
+        &state,
+        ReviewCorrectRequest {
+            review_event_id: event_last_id(&state),
+            grade: Some(4),
+            guessed: None,
+        },
+    )
+    .unwrap();
+    let ReviewNext::Presented { .. } = commands::review_next(&state).unwrap() else {
+        panic!("a card to review")
+    };
+    let ReviewAbandoned::Written { .. } = commands::review_abandon(
+        &state,
+        ReviewAbandonRequest {
+            answer_shown_ms: None,
+            focus_lapses: vec![],
+        },
+    )
+    .unwrap() else {
+        panic!("the card taken down")
+    };
+    state.sync().join();
+    assert_eq!(opened.load(Ordering::SeqCst), opened_before);
+    // They go with the next sending.
+    commands::sync_push(&state).unwrap();
+    state.sync().join();
+    let mut server = remote_of(&base);
+    assert!(server_holds(&mut server, &corrected.event_id));
+    assert!(server_holds(&mut server, &event_last_id(&state)));
 }
 
 #[test]

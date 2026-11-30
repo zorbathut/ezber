@@ -1594,7 +1594,7 @@ pub struct SyncState {
     /// When the round under way started, so that one stuck on a connection that went quiet shows as such.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round_since_ms: Option<i64>,
-    /// Whether this store's events are being sent on their own (after answers, or as the app went to the background).
+    /// Whether this store's events are being sent on their own (after an answer or another write, or as the app went to the background), not as part of a round.
     pub pushing: bool,
     /// The last round since the app started.
     #[serde(default, skip_serializing_if = "Option::is_none")]

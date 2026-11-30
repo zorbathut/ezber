@@ -1018,7 +1018,7 @@ round?: SyncRoundPhase,
  */
 round_since_ms?: number, 
 /**
- * Whether this store's events are being sent on their own (after answers, or as the app went to the background).
+ * Whether this store's events are being sent on their own (after an answer or another write, or as the app went to the background), not as part of a round.
  */
 pushing: boolean, 
 /**

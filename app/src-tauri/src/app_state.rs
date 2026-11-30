@@ -14,7 +14,7 @@ use ezber_core::template::MediaBase;
 
 use ezber_core::model::{MODEL_FIT_SEEDS_DEFAULT, model_fit_seeds};
 use ezber_core::model_source::ModelFitRequest;
-use ezber_core::session::SessionModelRefit;
+use ezber_core::session::{SessionFitRun, SessionFitStored, SessionModelRefit};
 
 use crate::dto::{AppInfo, EfficiencyBuild, ErrorKind, ErrorReport, ModelFitRun};
 use crate::efficiency_build::{
@@ -23,8 +23,9 @@ use crate::efficiency_build::{
 };
 use crate::media_scheme::MEDIA_BASE_URL;
 use crate::model_fit_run::{
-    ModelFitControl, ModelFitRule, ModelFitRunner, ModelFitRunning, ModelFitWorked, model_fit_loop,
-    model_fit_run_caught, model_fit_stored_summary,
+    ModelFitControl, ModelFitRule, ModelFitRunner, ModelFitRunning, ModelFitStoreOutcome,
+    ModelFitStoredSummary, ModelFitWorked, model_fit_loop, model_fit_run_caught,
+    model_fit_stored_summary,
 };
 use crate::sync_run::{SyncAllowance, SyncStarter};
 
@@ -43,25 +44,64 @@ pub fn app_client() -> EventClient {
 
 pub struct AppSession {
     pub session: Session,
-    /// Events appended since the last backup this process attempted.
+    /// Writes since the last backup this process attempted (`written_after`).
     writes_since_backup: u32,
     backup_every_writes: u32,
 }
 
-impl AppSession {
-    /// Counts one appended event and, every `backup_every_writes` of them, backs the log up; returns the warning if that failed.
-    pub fn written_count(&mut self) -> Option<String> {
-        self.writes_since_backup += 1;
-        if self.writes_since_backup < self.backup_every_writes {
-            return None;
-        }
-        self.writes_since_backup = 0;
-        self.session
+/// When a write asks for this store's events to be sent (`written_after`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteSend {
+    /// An answer, recorded at this time, a stuck press's review written as its card is taken down among them: paced by the answers' times (`SyncStarter::push_after_answer`).
+    Answer(i64),
+    /// Another event of the sitting (a correction, a card taken down without a review): it asks for nothing, and goes with the next sending or round.
+    Sitting,
+    /// Any other write (a settings change, a handover, an import, a fit stored): sent at once, whatever the answers' pace.
+    Now,
+}
+
+/// What every write a command or a fit makes goes through once it is in the log: counts it toward the next backup (every `backup_every_writes` writes, the log is backed up if it grew), lets go of the session, and asks for a sending as `send` says. Returns the warning if the backup failed. Two writes do not come here, and neither count nor ask: the card taken down at close (`commands::close`), as the backup at close follows at once and the app is going; and the `sync-merged` marker the core appends under this device's id as a round merges events in (`Session::events_merge`), which, like the events merged, goes with the next sending or round.
+///
+/// The session's lock is let go first because asking may start a round wanted meanwhile, which reads the clock under that lock. The fit's lock may still be held (`AppState::model_fit_finished_store`): no thread that syncs takes it.
+fn written_after(
+    mut locked: MutexGuard<'_, AppSession>,
+    sync: &SyncStarter,
+    send: WriteSend,
+) -> Option<String> {
+    locked.writes_since_backup += 1;
+    let warning = if locked.writes_since_backup < locked.backup_every_writes {
+        None
+    } else {
+        locked.writes_since_backup = 0;
+        locked
+            .session
             .store()
             .backup_if_grown()
             .err()
             .map(|error| format!("backing up the event log failed: {error}"))
+    };
+    drop(locked);
+    match send {
+        WriteSend::Answer(time_ms) => sync.push_after_answer(time_ms),
+        WriteSend::Sitting => {}
+        WriteSend::Now => sync.push_start(),
     }
+    warning
+}
+
+/// Stores a fit's run (`Session::model_fit_store`); when that wrote (the new model, or the model in use kept), the write goes through `written_after` as one sent at once. A run out of date writes nothing. A failed backup is logged, as a fit has no reply to carry it.
+fn model_fit_store_written(
+    mut locked: MutexGuard<'_, AppSession>,
+    sync: &SyncStarter,
+    run: SessionFitRun,
+) -> Result<ModelFitStoreOutcome<ModelFitStoredSummary>, ErrorReport> {
+    let stored = locked.session.model_fit_store(run);
+    if matches!(stored, Ok(SessionFitStored::Written(_)))
+        && let Some(warning) = written_after(locked, sync, WriteSend::Now)
+    {
+        eprintln!("ezber: {warning}");
+    }
+    model_fit_stored_summary(stored)
 }
 
 pub struct AppState {
@@ -270,6 +310,11 @@ impl AppState {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// `written_after`, with this app's syncing.
+    pub fn written(&self, locked: MutexGuard<'_, AppSession>, send: WriteSend) -> Option<String> {
+        written_after(locked, &self.sync, send)
+    }
+
     /// Runs `f` on the session under its lock.
     pub fn with_session<T>(&self, f: impl FnOnce(&mut Session) -> T) -> Result<T, ErrorReport> {
         Ok(f(&mut self.lock()?.session))
@@ -363,7 +408,7 @@ impl AppState {
         };
         let outcome = self
             .lock()
-            .and_then(|mut locked| model_fit_stored_summary(locked.session.model_fit_store(*run)));
+            .and_then(|locked| model_fit_store_written(locked, &self.sync, *run));
         let adopted = control.finished_stored(outcome);
         drop(control);
         if adopted {
@@ -383,6 +428,7 @@ impl AppState {
         let fit = Arc::clone(&self.fit);
         let runner = Arc::clone(&self.fit_runner);
         let efficiency = self.efficiency.clone();
+        let sync = self.sync.clone();
         let spawned = std::thread::Builder::new()
             .name("model-fit".to_string())
             .spawn(move || {
@@ -408,7 +454,7 @@ impl AppState {
                         ModelFitRequest::Asked => model_fit_loop(
                             take,
                             |job| runner(job),
-                            |run| model_fit_stored_summary(lock()?.session.model_fit_store(run)),
+                            |run| model_fit_store_written(lock()?, &sync, run),
                         )
                         .map(ModelFitWorked::Stored),
                         ModelFitRequest::Automatic => {

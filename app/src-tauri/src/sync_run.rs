@@ -1,6 +1,6 @@
 //! The app syncs with the server set up in `sync.json` (`ezber_sync`) on threads of its own, the session's lock taken for each short local step of a round and never while it waits on the server (`RunSides`), so that reviewing goes on meanwhile.
 //!
-//! **When.** A whole round at start-up, each time Home is shown and when asked for (`sync_round_start`); this store's events sent on their own (`ezber_sync::sync_push`) after an answer is recorded, at most every `SYNC_PUSH_AFTER_ANSWER_MIN_MS`, and when the app goes to the background, so that reviews made on the phone leave it even if Home is never shown again (`sync_push_start`). Nothing runs on a timer.
+//! **When.** A whole round at start-up, each time Home is shown and when asked for (`sync_round_start`). This store's events are sent on their own (`ezber_sync::sync_push`) as each write the app makes asks (`app_state::written_after`): an answer (a stuck press's review written as its card is taken down among them) at most every `SYNC_PUSH_AFTER_ANSWER_MIN_MS`, by the answers' own times; a correction or a card taken down without a review never, as it goes with the next sending or round; any other write (a settings change, a handover, an import, a fit stored, asked for or automatic) at once, whatever the answers' pace, so that it reaches the other devices without waiting for a round. They are also sent when the app goes to the background, so that reviews made on the phone leave it even if Home is never shown again (`sync_push_start`). Events a round merges in, and the marker it appends for them, ask for nothing. Nothing runs on a timer.
 //!
 //! **At most one round and one sending at once** (`SyncStarter::dispatch`). One asked for while it cannot start is started once it can, one for however many were asked for meanwhile. A sending never runs while a round takes events in, and a round waits for a sending to end; a sending may run beside a round's media, as both pass the server only what it lacks. When the settings are set up anew or forgotten, a run under way gives up at its next step, touching neither the store nor the server again and recording nothing, and a run under the new settings may start at once beside it (`RunSides`). What a round noticed before it failed is kept for Home.
 //!
@@ -527,7 +527,7 @@ impl SyncStarter {
         self.dispatch(|control| control.push_wanted = true);
     }
 
-    /// `push_start` after an answer recorded at `answer_ms`, unless one was asked for after an answer less than `SYNC_PUSH_AFTER_ANSWER_MIN_MS` before it: the answers meanwhile go with the next sending or round.
+    /// `push_start` after an answer recorded at `answer_ms`, unless one was asked for after an answer less than `SYNC_PUSH_AFTER_ANSWER_MIN_MS` before it: the answers meanwhile go with the next sending or round. Only answers keep this pace: a sending asked for after any other write neither waits for it nor moves it.
     pub fn push_after_answer(&self, answer_ms: i64) {
         if !self.active() {
             return;

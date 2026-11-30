@@ -55,12 +55,23 @@ fn state_open(
     automatic: bool,
     efficiency: Option<EfficiencyRunner>,
 ) -> AppState {
+    state_open_backing_up(scene, fit, automatic, efficiency, BACKUP_EVERY_WRITES)
+}
+
+/// `state_open`, backing the log up every `backup_every_writes` writes.
+fn state_open_backing_up(
+    scene: &SessionScene,
+    fit: ModelFitRunner,
+    automatic: bool,
+    efficiency: Option<EfficiencyRunner>,
+    backup_every_writes: u32,
+) -> AppState {
     AppState::open(
         &scene.scene.data,
         Box::new(scene.clock.clone()),
         Box::new(RandomFake::new(11)),
         false,
-        BACKUP_EVERY_WRITES,
+        backup_every_writes,
         None,
         efficiency,
         fit,
@@ -694,4 +705,39 @@ fn model_event_id(state: &AppState) -> String {
     .unwrap()
     .entry
     .event_id
+}
+
+/// How many backups of the log the scene's store holds.
+fn backups_count(scene: &SessionScene) -> usize {
+    std::fs::read_dir(scene.scene.data.join("backups"))
+        .map(|entries| entries.count())
+        .unwrap_or(0)
+}
+
+#[test]
+fn a_fit_stored_asked_for_or_automatic_counts_toward_the_next_backup() {
+    // Asked for: the worker stores it.
+    let scene = SessionScene::with_fixture(&AnkiFixture::trainable());
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let state = state_open_backing_up(&scene, runner_trained(Arc::clone(&log)), false, None, 1);
+    ready(&state, &scene);
+    let before = backups_count(&scene);
+    commands::model_fit_start(&state).unwrap();
+    state.model_fit_join();
+    assert_eq!(backups_count(&scene), before + 1);
+    // Automatic: Home's reading stores it.
+    let scene = SessionScene::with_fixture(&AnkiFixture::trainable());
+    let state = state_open_backing_up(&scene, runner_trained(Arc::clone(&log)), true, None, 1);
+    import(&state, &scene);
+    state.model_fit_join();
+    let before = backups_count(&scene);
+    assert!(matches!(
+        commands::status(&state).unwrap().model_fit.run,
+        ModelFitRun::Done {
+            outcome: ModelFitOutcome::Adopted,
+            ..
+        }
+    ));
+    assert_eq!(backups_count(&scene), before + 1);
+    assert_eq!(*log.lock().unwrap(), ["fit", "fit"]);
 }

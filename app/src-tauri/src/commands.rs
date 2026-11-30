@@ -3,6 +3,7 @@
 use ezber_core::store::AnkiImportReplace;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::MutexGuard;
 
 use ezber_core::anki_package::PackageLimits;
 use ezber_core::anki_read::AnkiDeckKind;
@@ -22,8 +23,8 @@ use ezber_core::efficiency::{
 };
 use ezber_core::event::{
     EventFocusLapse, EventImport, EventLearningConfirm, EventModelFitChosen,
-    EventModelFitKeptReason, EventModelFitRequest, EventModelKind, EventModelSource,
-    EventRevealButton, EventSchedulerReason, card_id_anki, card_id_anki_parse,
+    EventModelFitKeptReason, EventModelFitRequest, EventModelKind, EventModelSource, EventPayload,
+    EventRevealButton, EventReview, EventSchedulerReason, card_id_anki, card_id_anki_parse,
 };
 use ezber_core::guessable::{GUESSABLE_ANSWER_SHARE_MIN, GUESSABLE_DECK_CARDS_MIN};
 use ezber_core::history::{Grade, HistoryRowRole};
@@ -61,7 +62,7 @@ use ezber_sync::account::account_password_check;
 use ezber_sync::config::{sync_config_read, sync_server_url_check, sync_user_check};
 use zeroize::Zeroizing;
 
-use crate::app_state::{AppSession, AppState};
+use crate::app_state::{AppSession, AppState, WriteSend};
 use crate::dto::ImportRunOutcome;
 use crate::dto::{
     AnswerSecondsSource, AppInfo, BROWSE_LIMIT_MAX, BROWSE_QUERY_CHARS_MAX, BrowseAnkiRole,
@@ -121,11 +122,16 @@ fn grade(rating: u8) -> Result<Grade, ErrorReport> {
         .ok_or_else(|| ErrorReport::internal(format!("grade {rating} is not 1 to 4")))
 }
 
-/// An appended event as the front end sees it, after counting it towards the next backup.
-fn written(locked: &mut AppSession, written: SessionWritten) -> EventWritten {
+/// An appended event as the front end sees it, once it has gone through `AppState::written` with `send`, which lets go of the session.
+fn written(
+    state: &AppState,
+    locked: MutexGuard<'_, AppSession>,
+    written: SessionWritten,
+    send: WriteSend,
+) -> EventWritten {
     let mut warnings: Vec<String> = written.refresh_problem.into_iter().collect();
     warnings.extend(written.not_in_force.iter().map(|part| part.to_string()));
-    warnings.extend(locked.written_count());
+    warnings.extend(state.written(locked, send));
     EventWritten {
         event_id: written.event.event_id,
         kind: written.event.kind,
@@ -1061,12 +1067,11 @@ pub fn import_run(
         .iter()
         .map(|later| later.to_string())
         .collect();
-    warnings.extend(locked.written_count());
     match locked.session.media_resolver() {
         Ok(resolver) => state.media_resolver_set(resolver),
         Err(error) => warnings.push(format!("the import was recorded, but its media cannot be served until the app restarts: {error}")),
     }
-    drop(locked);
+    warnings.extend(state.written(locked, WriteSend::Now));
     // An import can make a fit due (a first one, or Anki's history changed enough); it lands at Home's next reading.
     state.model_fit_kick_automatic();
     Ok(ImportRunOutcome::Imported {
@@ -1204,12 +1209,11 @@ pub fn deck_import_run(
         .iter()
         .map(|later| later.to_string())
         .collect();
-    warnings.extend(locked.written_count());
     match locked.session.media_resolver() {
         Ok(resolver) => state.media_resolver_set(resolver),
         Err(error) => warnings.push(format!("the import was recorded, but its media cannot be served until the app restarts: {error}")),
     }
-    drop(locked);
+    warnings.extend(state.written(locked, WriteSend::Now));
     // As after an Anki import: a fit may be due now.
     state.model_fit_kick_automatic();
     Ok(DeckImportRun::Imported {
@@ -1231,7 +1235,7 @@ pub fn deck_handover(
 ) -> Result<EventWritten, ErrorReport> {
     let mut locked = state.lock()?;
     let outcome = locked.session.deck_handover(request.deck_id)?;
-    Ok(written(&mut locked, outcome))
+    Ok(written(state, locked, outcome, WriteSend::Now))
 }
 
 pub fn settings_set(
@@ -1252,7 +1256,7 @@ pub fn settings_set(
         efficiency_low: request.efficiency_low,
         refit_after_reviews: request.refit_after_reviews,
     })?;
-    Ok(written(&mut locked, outcome))
+    Ok(written(state, locked, outcome, WriteSend::Now))
 }
 
 /// The setting in force, for the front end. Settings in force hold only words this version knows (`ezber_core::settings::Settings::scheduler_check`), so another is a bug.
@@ -1404,10 +1408,8 @@ pub fn review_grade(
         request.answered_ms,
         lapses(request.focus_lapses),
     )?;
-    let written = written(&mut locked, outcome);
-    drop(locked);
-    state.sync().push_after_answer(written.time_ms);
-    Ok(written)
+    let send = WriteSend::Answer(outcome.event.time_ms);
+    Ok(written(state, locked, outcome, send))
 }
 
 pub fn review_continue(
@@ -1420,10 +1422,8 @@ pub fn review_continue(
         request.continued_ms,
         lapses(request.focus_lapses),
     )?;
-    let written = written(&mut locked, outcome);
-    drop(locked);
-    state.sync().push_after_answer(written.time_ms);
-    Ok(written)
+    let send = WriteSend::Answer(outcome.event.time_ms);
+    Ok(written(state, locked, outcome, send))
 }
 
 pub fn review_abandon(
@@ -1431,17 +1431,23 @@ pub fn review_abandon(
     request: ReviewAbandonRequest,
 ) -> Result<ReviewAbandoned, ErrorReport> {
     let mut locked = state.lock()?;
-    Ok(
-        match locked
-            .session
-            .review_abandon(request.answer_shown_ms, lapses(request.focus_lapses))?
-        {
-            Some(outcome) => ReviewAbandoned::Written {
-                written: written(&mut locked, outcome),
-            },
-            None => ReviewAbandoned::Nothing,
-        },
-    )
+    let abandoned = locked
+        .session
+        .review_abandon(request.answer_shown_ms, lapses(request.focus_lapses))?;
+    Ok(match abandoned {
+        Some(outcome) => {
+            // After a stuck press the abandon writes that press's review, an answer like any other.
+            let send = if outcome.event.kind == EventReview::KIND {
+                WriteSend::Answer(outcome.event.time_ms)
+            } else {
+                WriteSend::Sitting
+            };
+            ReviewAbandoned::Written {
+                written: written(state, locked, outcome, send),
+            }
+        }
+        None => ReviewAbandoned::Nothing,
+    })
 }
 
 pub fn review_previous(state: &AppState) -> Result<ReviewPrevious, ErrorReport> {
@@ -1482,7 +1488,7 @@ pub fn review_correct(
         locked
             .session
             .review_correct(&request.review_event_id, grade, request.guessed)?;
-    Ok(written(&mut locked, outcome))
+    Ok(written(state, locked, outcome, WriteSend::Sitting))
 }
 
 fn browse_state(state: CardBrowseState) -> BrowseState {
@@ -1747,7 +1753,7 @@ pub fn sync_now(state: &AppState) -> Result<SyncState, ErrorReport> {
     Ok(state.sync().state())
 }
 
-/// Asks for this store's events to be sent when sync is set up: the page asks for it as it goes to the background.
+/// Asks for this store's events to be sent when sync is set up: the page asks for it as it goes to the background. The app asks for one itself after each write it makes (`app_state::written_after`).
 pub fn sync_push(state: &AppState) -> Result<SyncState, ErrorReport> {
     state.sync().push_start();
     Ok(state.sync().state())
