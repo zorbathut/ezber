@@ -9,7 +9,7 @@
 //!
 //! **The thresholds supported** are `EFFICIENCY_RECALL_THRESHOLD_RANGE`: a table is refused for any other (`EfficiencyKey::unsupported`).
 //!
-//! **Determinism.** Every draw is a hash of fixed seeds and indices (`efficiency_draw`), every order is by index, and each grid state's row is computed by itself, so the table is the same whatever the number of threads.
+//! **Determinism.** Every draw is a hash of fixed seeds and indices (`efficiency_draw`), every order is by index, and each grid state's row is computed by itself, so the table is the same whatever the number of threads. It is the same on another machine only under the same floating-point maths: fsrs-rs works the model out in `f32` with `exp`, `ln` and `powf`, and the table's own `ln` (the place, the stability bin) is `f64`, all going to the platform's maths library, so on another platform (glibc against the MSVC runtime, say) the model's recalls may differ in their last bits, and with them the table's figures, by more should a draw or a bin boundary fall that close.
 //!
 //! **Where it lives.** In the index (`anki_index::AnkiIndex::efficiency_table_read`), a cache keyed by everything it depends on (`EfficiencyKey`); a table for another key is stale, and a missing, stale or unreadable one leaves efficiency unknown ("estimating"), never a stand-in value (`EfficiencyNotReady`).
 

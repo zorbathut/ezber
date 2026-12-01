@@ -1470,6 +1470,13 @@ fn store_fixture_v1_session7_loads() {
                 read.new_fit_minutes,
                 again.new_fit_minutes,
             ),
+        ] {
+            assert!(
+                close(read_value, again_value),
+                "seq {seq}: {what} {read_value:?} against {again_value:?}"
+            );
+        }
+        for (what, read_value, again_value) in [
             ("reference rate", read.u_ref, again.u_ref),
             ("card's rate", read.u, again.u),
             (
@@ -1478,8 +1485,10 @@ fn store_fixture_v1_session7_loads() {
                 again.cost_day_card_days,
             ),
         ] {
+            // The build that wrote them may differ in the last bits (`close`), and another platform's maths by more (`replay_figure_agrees`).
             assert!(
-                close(read_value, again_value),
+                close(read_value, again_value)
+                    || support::replay_figure_agrees(read_value, again_value),
                 "seq {seq}: {what} {read_value:?} against {again_value:?}"
             );
         }

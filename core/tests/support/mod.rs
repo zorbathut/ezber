@@ -1150,7 +1150,24 @@ pub fn store_copy_before(data: &std::path::Path, seq: i64, to: &std::path::Path)
     connection.execute_batch(&trigger).unwrap();
 }
 
-/// Efficiency tables `records_rebuilt_check` built, by their key's digest: a table is a pure function of its key, so one built for an earlier record serves every later one of the same key.
+/// Whether a replay works a recorded figure out again exactly. The frozen stores were recorded on glibc Linux, where every figure a decision records is worked out again bit for bit. Elsewhere the f64 figures derived from the model (the indicator's rates `u` and `u_ref`, its cost of waiting, efficiencies and the reference minute) differ at the scale of an `f32`'s rounding: fsrs-rs works the model out in `f32` with `exp`, `ln` and `powf`, and the core uses `f64` `ln` and `powf` of its own, all of which go to the platform's maths library (glibc against the MSVC runtime, say), and the indicator's integral and the efficiency table carry those differences into the figures. A difference beyond the tolerance is not rounding to be tolerated by widening it: it is a discrete outcome that went the other way on that platform (a draw or a bin boundary within rounding of a recall), which these replays are right to report. Everything discrete (the pick, the order, the counts, the level) and the model's own `f32` recalls are compared exactly on every platform.
+pub const REPLAY_FIGURES_EXACT: bool = cfg!(all(target_os = "linux", target_env = "gnu"));
+
+/// Off `REPLAY_FIGURES_EXACT`, how far a derived figure worked out again may stray from the record, relative to the larger of the two, or absolute (in the figure's own units: card-days, card-days per minute, or the efficiency's ratio) below 1, as a rate whose terms cancel sits near 0 while its error stays the terms'. Eight `f32` epsilons: the model's recalls are `f32`, each a few rounding errors off between maths libraries, and the largest difference measured, replaying the frozen stores under maths that rounds as the MSVC runtime does, was 9.2e-8 relative, under one epsilon.
+pub const REPLAY_FIGURE_TOLERANCE: f64 = 8.0 * f32::EPSILON as f64;
+
+/// Whether `again`, a figure derived from the model worked out again, agrees with `recorded`, the record's: equal under `REPLAY_FIGURES_EXACT`, else within `REPLAY_FIGURE_TOLERANCE`. One stated and the other not never agree.
+pub fn replay_figure_agrees(recorded: Option<f64>, again: Option<f64>) -> bool {
+    match (recorded, again) {
+        (Some(recorded), Some(again)) if !REPLAY_FIGURES_EXACT => {
+            (recorded - again).abs()
+                <= REPLAY_FIGURE_TOLERANCE * recorded.abs().max(again.abs()).max(1.0)
+        }
+        (recorded, again) => recorded == again,
+    }
+}
+
+/// Efficiency tables `records_rebuilt_check` built, by their key's digest: a table is a pure function of its key on one platform's floating-point maths, so one built for an earlier record serves every later one of the same key.
 pub type RecordTables = BTreeMap<String, ezber_core::efficiency::EfficiencyTable>;
 
 /// What `records_rebuilt_check` checked of one review's record.
@@ -1168,7 +1185,7 @@ pub struct RecordRebuilt {
 
 /// Works every review's decision in `events` (the log of the store at `data`) that this store made (not one received from another) out again from the log before it, as it had arrived here, under the rules its record states for the study counted against the day's target and for the guessable kind, its indicator read against the minimum the record states, and checks that the record says what that gives: the pick, its place and recall, the counts, the first cards of each reason with their efficiencies, the confirmation delay and assignment, the indicator, and the efficiency estimate. The table, which lives in the index, is built again (with `recipe`, the one the session looked for) when the record names one, or taken from `tables` when one of its key was built before (and kept there when built here); a record that names none is worked out with no table. A record naming a table of another key than the one built here cannot have its efficiencies checked, and the check fails, since here the same code wrote it.
 ///
-/// The log before a review is everything before it less what was appended while its card was up (`session` allows imports, handovers, settings and models then, and corrections), which the decision did not see. The log does not say when a card was put up, so each cut through the run of such events just before the review is tried, the latest first; the record must be worked out exactly at one of them.
+/// The log before a review is everything before it less what was appended while its card was up (`session` allows imports, handovers, settings and models then, and corrections), which the decision did not see. The log does not say when a card was put up, so each cut through the run of such events just before the review is tried, the latest first; the record must be worked out exactly at one of them, its figures derived from the model as `replay_figure_agrees` takes them.
 pub fn records_rebuilt_check(
     data: &Path,
     events: &[ezber_core::store_event::EventRecord],
@@ -1391,19 +1408,24 @@ fn record_rebuilt(
             review.card_id.as_str(),
             record.place.unwrap(),
             record.predicted_recall,
-            record
-                .efficiency
-                .as_ref()
-                .and_then(|efficiency| efficiency.card),
         ),
         (
             pick.card_id.as_str(),
             pick.place as u64,
             pick.offer.predicted_recall(),
-            pick.offer.efficiency(),
         ),
         "the pick"
     );
+    let card_efficiency = record
+        .efficiency
+        .as_ref()
+        .and_then(|efficiency| efficiency.card);
+    if !replay_figure_agrees(card_efficiency, pick.offer.efficiency()) {
+        return Err(format!(
+            "seq {seq}: the pick's efficiency: recorded {card_efficiency:?}, worked out {:?}",
+            pick.offer.efficiency()
+        ));
+    }
     // What the indicator said, for the scheduler's own choice at that moment whatever was asked, read against the minimum the record states.
     let minimum = ezber_core::session::session_record_indicator_minimum(record)
         .map_err(|why| format!("seq {seq}: {why}"))?;
@@ -1413,7 +1435,21 @@ fn record_rebuilt(
         .map_err(|error| format!("seq {seq}: {error}"))?
         .indicator
         .ok_or_else(|| format!("seq {seq}: no indicator"))?;
-    let rebuilt = ezber_core::session::indicator_record_again(record, &indicator, pick).unwrap();
+    let mut rebuilt =
+        ezber_core::session::indicator_record_again(record, &indicator, pick).unwrap();
+    // The figures derived from the model as `replay_figure_agrees` takes them: one that agrees is taken as recorded, and the record compared whole.
+    if let Some(recorded) = &record.indicator {
+        for (recorded, again) in [
+            (recorded.u, &mut rebuilt.u),
+            (recorded.u_ref, &mut rebuilt.u_ref),
+            (recorded.cost_day_card_days, &mut rebuilt.cost_day_card_days),
+            (recorded.efficiency, &mut rebuilt.efficiency),
+        ] {
+            if replay_figure_agrees(recorded, *again) {
+                *again = recorded;
+            }
+        }
+    }
     same!(record.indicator, Some(rebuilt), "the indicator");
     match record
         .efficiency
@@ -1424,14 +1460,16 @@ fn record_rebuilt(
             let Some(efficient) = indicator.efficient() else {
                 return Err(format!("seq {seq}: estimated there, not here"));
             };
-            same!(
-                (efficiency.reference, efficiency.reference_states),
-                (
-                    Some(efficient.reference.card_days_per_minute),
-                    Some(efficient.reference.states as u64),
-                ),
-                "the reference minute"
-            );
+            let reference = Some(efficient.reference.card_days_per_minute);
+            if !replay_figure_agrees(efficiency.reference, reference)
+                || efficiency.reference_states != Some(efficient.reference.states as u64)
+            {
+                return Err(format!(
+                    "seq {seq}: the reference minute: recorded {:?}, worked out {:?}",
+                    (efficiency.reference, efficiency.reference_states),
+                    (reference, efficient.reference.states),
+                ));
+            }
         }
         None => {
             if indicator.efficient().is_some() {
@@ -1471,10 +1509,12 @@ fn record_rebuilt(
             .collect();
         // Listed in offer order: the first of each tier, and the pick appended should it lie beyond them.
         let mut on_offer = offered.iter();
-        if !listed
-            .iter()
-            .all(|listed| on_offer.any(|offered| offered == listed))
-        {
+        if !listed.iter().all(|listed| {
+            on_offer.any(|offered| {
+                (offered.0, offered.1) == (listed.0, listed.1)
+                    && replay_figure_agrees(listed.2, offered.2)
+            })
+        }) {
             return Err(format!(
                 "seq {seq}: the record lists {listed:?} for {:?}, not in the order of {offered:?}",
                 reason.as_str()

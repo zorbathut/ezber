@@ -1,4 +1,4 @@
-//! Stores exchanging events through a mailbox: a merge stores what a store does not hold, verbatim, and the fold puts every store's events in one order, so that stores holding the same events fold them alike, whatever their clocks said and whatever order the events arrived in.
+//! Stores exchanging events through a mailbox: a merge stores what a store does not hold, verbatim, and the fold puts every store's events in one order, so that stores holding the same events fold them alike, whatever their clocks said and whatever order the events arrived in. Alike on one platform's floating-point maths, as every store here is: on another the figures worked out from the model may differ (`ezber_core::efficiency` module documentation, "Determinism").
 
 mod support;
 
