@@ -49,14 +49,28 @@ jobs:
   windows:
     name: Rust workspace (Windows)
     runs-on: windows-latest
-    timeout-minutes: 90
+    # The tests write many small stores; even on a Dev Drive they run several times slower than on Linux.
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v5
+      # Build output and the tests' temporary stores on a Dev Drive (ReFS, no real-time antivirus scan), which the C: drive's scanning otherwise slows many times over.
+      - uses: samypr100/setup-dev-drive@v4
+        with:
+          drive-size: 30GB
+          env-mapping: |
+            CARGO_TARGET_DIR,{{ DEV_DRIVE }}/target
+            TMP,{{ DEV_DRIVE }}/tmp
+            TEMP,{{ DEV_DRIVE }}/tmp
+      - run: New-Item -ItemType Directory -Force -Path "$env:TMP"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.96.1
           components: clippy
+      # Saved even when a run fails: without it a failing job rebuilds everything each time.
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> ${{ env.CARGO_TARGET_DIR }}"
+          cache-on-failure: true
       - uses: actions/setup-node@v5
         with:
           node-version: 24
