@@ -764,7 +764,7 @@ pub fn dir_state(dir: &Path) -> BTreeMap<String, FileState> {
     state
 }
 
-/// Every path under `dir` (relative, sorted) with its content hash, or `dir/` for a directory: to show a tree was left exactly as it was.
+/// Every path under `dir` (relative, `/`-separated, sorted) with its content hash, or `dir/` for a directory: to show a tree was left exactly as it was. A store's `lock` held by an open store reads as `held` on Windows, which refuses to read a locked file; it holds nothing.
 pub fn tree_state(dir: &Path) -> Vec<(String, String)> {
     fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
         for entry in std::fs::read_dir(dir).expect("dir readable") {
@@ -773,15 +773,24 @@ pub fn tree_state(dir: &Path) -> Vec<(String, String)> {
                 .strip_prefix(root)
                 .unwrap()
                 .to_string_lossy()
-                .into_owned();
+                .replace('\\', "/");
             if path.is_dir() {
                 out.push((format!("{relative}/"), String::new()));
                 walk(root, &path, out);
             } else {
-                out.push((
-                    relative,
-                    sha256_hex(&std::fs::read(&path).expect("file readable")),
-                ));
+                let hash = match std::fs::read(&path) {
+                    Ok(bytes) => sha256_hex(&bytes),
+                    // ERROR_LOCK_VIOLATION
+                    Err(error)
+                        if cfg!(windows)
+                            && relative == "lock"
+                            && error.raw_os_error() == Some(33) =>
+                    {
+                        "held".to_string()
+                    }
+                    Err(error) => panic!("{} unreadable: {error}", path.display()),
+                };
+                out.push((relative, hash));
             }
         }
     }
@@ -1286,7 +1295,7 @@ fn record_rebuilt(
                         let table = again
                             .efficiency_job()
                             .unwrap()
-                            .run(std::num::NonZeroUsize::new(2).unwrap())
+                            .run(std::num::NonZeroUsize::new(2).unwrap(), &|| {})
                             .unwrap();
                         tables.insert(digest, table.clone());
                         table

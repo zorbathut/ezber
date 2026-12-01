@@ -419,7 +419,7 @@ pub(crate) fn model_frozen_event(path: &Path) -> Result<EventModelFit, Error> {
         &Model::new(&condition.parameters).map_err(|error| invalid(error.to_string()))?,
     )
     .map_err(|error| invalid(error.to_string()))?;
-    let canonical = std::fs::canonicalize(path).map_err(io_error(path))?;
+    let canonical = dunce::canonicalize(path).map_err(io_error(path))?;
     let event = EventModelFit {
         source: EventModelSource::FrozenFile,
         model: Some(EventModelName::Fsrs7),
@@ -508,22 +508,25 @@ pub(crate) fn model_fit_items(
     (runs, items)
 }
 
-/// Fits `items` (built from `runs`) with every seed (`model::model_fit_best`, with `fit`) and decides against `incumbent`, the model in use if there is one, by `model_fit_choose` under the rule for `request`. A seed that fails is left out like one that fell back; the fit is refused only if none trained: as `ErrorUser::FitFallback` when every seed fell back to the library's defaults (recording them would replace a model fitted to more data; adopting them is `model_default_event`, on purpose), and as an internal error naming each seed's failure otherwise.
+/// Fits `items` (built from `runs`) with every seed (`model::model_fit_best`, with `worker_start` and `fit`) and decides against `incumbent`, the model in use if there is one, by `model_fit_choose` under the rule for `request`. A seed that fails is left out like one that fell back; the fit is refused only if none trained: as `ErrorUser::FitFallback` when every seed fell back to the library's defaults (recording them would replace a model fitted to more data; adopting them is `model_default_event`, on purpose), and as an internal error naming each seed's failure otherwise.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn model_fit_decide(
     runs: &[HistoryInstance],
     items: &ModelItems,
     seeds: &[u64],
     threads: NonZeroUsize,
+    worker_start: &(dyn Fn() + Sync),
     incumbent: Option<ModelFitIncumbent>,
     request: ModelFitRequest,
     fit: impl Fn(&ModelItems, u64) -> Result<ModelFit, ModelError> + Sync,
 ) -> Result<ModelFitDecided, Error> {
     let internal = |error: ModelError| Error::Internal(format!("fitting the model: {error}"));
-    let best = model_fit_best(items, seeds, threads, fit).map_err(|error| match error {
-        ModelError::FitNothing => ErrorUser::FitNothing.into(),
-        ModelError::FitSeeds { detail } => ErrorUser::FitSeeds { detail }.into(),
-        other => internal(other),
-    })?;
+    let best =
+        model_fit_best(items, seeds, threads, worker_start, fit).map_err(|error| match error {
+            ModelError::FitNothing => ErrorUser::FitNothing.into(),
+            ModelError::FitSeeds { detail } => ErrorUser::FitSeeds { detail }.into(),
+            other => internal(other),
+        })?;
     let Some(best_overall) = best.chosen() else {
         let failures: Vec<String> = best
             .tried()
@@ -859,6 +862,7 @@ mod tests {
             &items,
             &[1, 2],
             NonZeroUsize::new(2).unwrap(),
+            &|| {},
             incumbent,
             ModelFitRequest::Asked,
             defaults,

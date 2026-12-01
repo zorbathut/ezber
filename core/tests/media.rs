@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use ezber_core::ErrorUser;
 use ezber_core::event::EventBody;
 use ezber_core::media::{
-    MEDIA_MANIFEST_FORMAT_VERSION, MediaManifest, MediaManifestEntry, MediaSkipKind, MediaSkipped,
-    media_manifest_path, media_manifest_read,
+    MEDIA_MANIFEST_FORMAT_VERSION, MediaManifest, MediaManifestEntry, media_manifest_path,
+    media_manifest_read,
 };
 use ezber_core::store::{StoreOpenMode, StorePaths};
 use support::{
@@ -42,7 +42,7 @@ fn media_import_stores_every_file_and_records_the_referenced_and_missing() {
     assert_eq!(summary.media_dir_present, Some(true));
     assert_eq!(
         summary.media_dir.as_deref(),
-        scene.media_dir().canonicalize().unwrap().to_str()
+        dunce::canonicalize(scene.media_dir()).unwrap().to_str()
     );
     // The cloze card is the only one Ezber cannot render.
     assert_eq!(summary.cards_unsupported, Some(1));
@@ -205,8 +205,11 @@ fn media_lookup_by_name() {
     );
 }
 
+// Unix only: Windows lets only an administrator or a machine in developer mode make a symbolic link.
+#[cfg(unix)]
 #[test]
 fn media_symbolic_links_and_other_entries_are_skipped_reported_and_never_followed() {
+    use ezber_core::media::{MediaSkipKind, MediaSkipped};
     let scene = Scene::with_media();
     let outside = scene.root.path().join("outside.jpg");
     std::fs::write(&outside, b"private file outside the media folder").unwrap();
@@ -250,6 +253,8 @@ fn media_symbolic_links_and_other_entries_are_skipped_reported_and_never_followe
     assert_eq!(media.skipped.len(), 3);
 }
 
+// Unix only: Windows lets only an administrator or a machine in developer mode make a symbolic link.
+#[cfg(unix)]
 #[test]
 fn media_folder_that_is_a_symbolic_link_is_not_followed() {
     let scene = Scene::with_media();

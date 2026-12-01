@@ -12,6 +12,8 @@ test-support = []
 
 [dependencies]
 chrono = { version = "0.4.45", default-features = false, features = ["alloc"] }
+# Canonical paths as `std::fs::canonicalize` gives them, but on Windows without the `\\?\` prefix wherever the plain form names the same file: the core records them in events and shows them (a collection's and its media folder's, a deck package's, a frozen model file's), and opens the collection by a `file:` URI built from one. A path too long or with a reserved name keeps the prefix.
+dunce = "1.0.5"
 # Pinned to the commit the research driver used, so the model the backtest validated and the frozen parameters were fitted with is the one that runs here.
 fsrs = { git = "https://github.com/open-spaced-repetition/fsrs-rs", rev = "47b8a16fd7c670ba25c5a06dfd46609d8d212046" }
 hex = "0.4.3"

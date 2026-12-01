@@ -1,7 +1,6 @@
 mod support;
 
 use ezber_core::store::AnkiImportReplace;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use ezber_core::ErrorUser;
@@ -413,8 +412,11 @@ fn store_refused_import_into_an_existing_store_keeps_it() {
     );
 }
 
+// Unix only: it makes places unwritable by their mode.
+#[cfg(unix)]
 #[test]
 fn store_unwritable_places_are_user_errors() {
+    use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().unwrap();
     let locked = root.path().join("read-only parent");
     std::fs::create_dir(&locked).unwrap();

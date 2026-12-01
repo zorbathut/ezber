@@ -10,7 +10,7 @@ use ezber_sync::crypt::{MasterKey, blob_id};
 use ezber_sync::protocol::{protocol_secret_hash, protocol_setup_code_canonical};
 use serde_json::{Value, json};
 use support::{
-    BINARY, Server, base64_decode, base64_encode, basic, bytes_contain, command, files_all,
+    BINARY, Server, base64_decode, base64_encode, basic, bytes_contain, command, files_at_rest,
     secret_of, tree,
 };
 
@@ -280,7 +280,7 @@ fn a_setup_code_sets_its_account_up_once_with_what_the_device_sent() {
         bytes_contain(&db, protocol_secret_hash("test-secret").as_bytes()),
         "the hash is there to be found"
     );
-    for path in files_all(&server.data()) {
+    for path in files_at_rest(&server.data()) {
         let bytes = std::fs::read(&path).unwrap();
         for secret in [
             code.as_str(),
@@ -356,7 +356,7 @@ fn a_new_password_s_auth_is_taken_at_once_and_the_old_key_wrapping_is_overwritte
         "the same key check: the same key, wrapped anew"
     );
     // Deleted securely: the key wrapped under the old password is in no file of the server's.
-    for path in files_all(&server.data()) {
+    for path in files_at_rest(&server.data()) {
         assert!(
             !bytes_contain(&std::fs::read(&path).unwrap(), old_wrapped),
             "{}",

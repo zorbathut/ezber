@@ -66,7 +66,7 @@ fn a_job_run_and_stored_writes_what_the_one_call_writes() {
     let job = by_parts
         .model_fit_job(&seeds, ModelFitRequest::Asked)
         .unwrap();
-    let run = job.run(threads()).unwrap();
+    let run = job.run(threads(), &|| {}).unwrap();
     assert_eq!(
         job.seeds_done().load(std::sync::atomic::Ordering::Relaxed),
         2
@@ -196,7 +196,7 @@ fn a_fit_that_lands_while_a_card_is_up_leaves_the_card_to_be_finished_under_the_
     // Trained for real: far better than the defaults in use.
     let stored = written(
         session
-            .model_fit_store(job.run(threads()).unwrap())
+            .model_fit_store(job.run(threads(), &|| {}).unwrap())
             .unwrap(),
     );
     assert!(stored.adopted);

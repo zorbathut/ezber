@@ -1707,9 +1707,13 @@ pub struct SessionEfficiencyJob {
 }
 
 impl SessionEfficiencyJob {
-    /// Builds the table on `threads` threads: seconds of work for the program's recipe.
-    pub fn run(&self, threads: NonZeroUsize) -> Result<EfficiencyTable, Error> {
-        efficiency_table_build(&self.model, self.key.clone(), threads).map_err(
+    /// Builds the table on `threads` threads, each calling `worker_start` first (`efficiency::efficiency_table_build`): seconds of work for the program's recipe.
+    pub fn run(
+        &self,
+        threads: NonZeroUsize,
+        worker_start: &(dyn Fn() + Sync),
+    ) -> Result<EfficiencyTable, Error> {
+        efficiency_table_build(&self.model, self.key.clone(), threads, worker_start).map_err(
             |error| match error {
                 EfficiencyError::Unsupported(reason) => {
                     ErrorUser::EfficiencyUnsupported { reason }.into()
@@ -1756,9 +1760,13 @@ impl SessionFitJob {
         Arc::clone(&self.seeds_done)
     }
 
-    /// Fits every seed on up to `threads` threads and decides: 40 seeds on the owner's history took 1.4 seconds on 8 threads in a release build (2026-11-14).
-    pub fn run(&self, threads: NonZeroUsize) -> Result<SessionFitRun, Error> {
-        self.run_with(threads, model_fit)
+    /// Fits every seed on up to `threads` threads, each calling `worker_start` first (`model::model_fit_best`), and decides: 40 seeds on the owner's history took 1.4 seconds on 8 threads in a release build (2026-11-14).
+    pub fn run(
+        &self,
+        threads: NonZeroUsize,
+        worker_start: &(dyn Fn() + Sync),
+    ) -> Result<SessionFitRun, Error> {
+        self.run_fitting(threads, worker_start, model_fit)
     }
 
     /// `run` with `fit` in place of the library's training, as a test seam: a real fit takes seconds even on a small history.
@@ -1766,6 +1774,15 @@ impl SessionFitJob {
     pub fn run_with(
         &self,
         threads: NonZeroUsize,
+        fit: impl Fn(&ModelItems, u64) -> Result<ModelFit, ModelError> + Sync,
+    ) -> Result<SessionFitRun, Error> {
+        self.run_fitting(threads, &|| {}, fit)
+    }
+
+    fn run_fitting(
+        &self,
+        threads: NonZeroUsize,
+        worker_start: &(dyn Fn() + Sync),
         fit: impl Fn(&ModelItems, u64) -> Result<ModelFit, ModelError> + Sync,
     ) -> Result<SessionFitRun, Error> {
         let incumbent = self
@@ -1782,6 +1799,7 @@ impl SessionFitJob {
             &self.items,
             &self.seeds,
             threads,
+            worker_start,
             incumbent,
             self.request,
             counted,
@@ -2306,7 +2324,7 @@ impl Session {
         threads: NonZeroUsize,
     ) -> Result<SessionFitted, Error> {
         let job = self.model_fit_job(seeds, ModelFitRequest::Asked)?;
-        let run = job.run(threads)?;
+        let run = job.run(threads, &|| {})?;
         match self.model_fit_store(run)? {
             SessionFitStored::Written(fitted) => Ok(*fitted),
             SessionFitStored::OutOfDate(why) => Err(Error::Internal(format!(
@@ -2463,7 +2481,7 @@ impl Session {
     /// Builds the efficiency table for the model and settings in use on `threads` threads and keeps it: `efficiency_job`, `SessionEfficiencyJob::run` and `efficiency_store` in one call. Returns where the table now stands.
     pub fn efficiency_build(&mut self, threads: NonZeroUsize) -> Result<SessionEfficiency, Error> {
         let job = self.efficiency_job()?;
-        let table = job.run(threads)?;
+        let table = job.run(threads, &|| {})?;
         match self.efficiency_store(&table)? {
             SessionEfficiencyStored::Kept => self.efficiency_status(),
             SessionEfficiencyStored::OutOfDate => Err(Error::Internal(

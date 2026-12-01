@@ -7,7 +7,7 @@ use ezber_core::store::AnkiImportReplace;
 use ezber_core::store::StorePaths;
 use support::{
     AnkiFixture, FIXTURE_DECK_FILTERED, FIXTURE_NOTETYPE_CLOZE, Scene, dir_state, error_user,
-    path_with_suffix, store_open,
+    store_open,
 };
 
 fn content_of_import(fixture: &AnkiFixture) -> AnkiContent {
@@ -147,8 +147,11 @@ fn anki_read_opens_a_closed_collection_in_place_without_touching_it() {
     assert_eq!(dir_state(profile), before);
 }
 
+// Unix only: Windows lets only an administrator or a machine in developer mode make a symbolic link.
+#[cfg(unix)]
 #[test]
 fn anki_read_open_refuses_a_collection_with_a_journal_even_through_a_link() {
+    use support::path_with_suffix;
     let scene = Scene::new();
     let link = scene.root.path().join("link.anki2");
     std::os::unix::fs::symlink(&scene.collection, &link).unwrap();

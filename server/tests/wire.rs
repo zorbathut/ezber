@@ -20,7 +20,7 @@ use ezber_core::test_support::{
 };
 use ezber_sync::account::account_join;
 use ezber_sync::sync_round;
-use support::{PASSWORD, Server, base64_encode, bytes_contain, files_all};
+use support::{PASSWORD, Server, base64_encode, bytes_contain, files_at_rest};
 
 /// A forwarder on a loopback port to the server at `target` (which may change, as the server starts again on another port), recording every byte a client sends; slowed, when asked, to a pace an upload can be caught at.
 struct Forwarder {
@@ -168,7 +168,7 @@ fn assert_none_in(label: &str, haystack: &[u8], needles: &[(String, Vec<u8>)]) {
 /// Every file of the server's data directory, read raw.
 fn assert_none_at_rest(server: &Server, needles: &[(String, Vec<u8>)]) -> Vec<u8> {
     let mut all = Vec::new();
-    for path in files_all(&server.data()) {
+    for path in files_at_rest(&server.data()) {
         let bytes = std::fs::read(&path).unwrap();
         assert_none_in(&path.display().to_string(), &bytes, needles);
         all.extend(bytes);

@@ -123,7 +123,7 @@ fn table_build(session: &mut Session, tables: &mut support::RecordTables, label:
     let digest = session.efficiency_status().unwrap().key.digest().unwrap();
     let table = tables
         .entry(digest)
-        .or_insert_with(|| job.run(NonZeroUsize::new(2).unwrap()).unwrap())
+        .or_insert_with(|| job.run(NonZeroUsize::new(2).unwrap(), &|| {}).unwrap())
         .clone();
     assert_eq!(
         session.efficiency_store(&table).unwrap(),

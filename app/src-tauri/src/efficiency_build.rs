@@ -8,7 +8,7 @@ use ezber_core::efficiency::{EfficiencyNotReady, EfficiencyStatus, EfficiencyTab
 use ezber_core::session::{SessionEfficiency, SessionEfficiencyJob, SessionEfficiencyStored};
 use ezber_core::{Error, ErrorUser};
 
-use crate::background::background_compute;
+use crate::background::{background_compute, priority_lower};
 use crate::commands::panic_text;
 use crate::dto::{EfficiencyBuild, ErrorReport};
 
@@ -33,7 +33,9 @@ pub fn efficiency_runner_default() -> EfficiencyRunner {
         let available = std::thread::available_parallelism()
             .map_err(|error| ErrorReport::internal(format!("counting processors: {error}")))?;
         let threads = efficiency_threads_app(available, EFFICIENCY_PROCESSORS_SPARED);
-        background_compute("efficiency-compute", || Ok(job.run(threads)?))
+        background_compute("efficiency-compute", || {
+            Ok(job.run(threads, &priority_lower)?)
+        })
     })
 }
 

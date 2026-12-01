@@ -400,13 +400,14 @@ fn model_seed_fit(
     }
 }
 
-/// Fits `items` once per seed with `fit` (`model_fit`, or a stand-in in tests), on up to `threads` threads, and scores each fit that trained with `model_loss` and `model_fingerprint::model_fit_kind`. A seed that fails is reported in its place and the others still count. The result depends only on the seeds and the fits, not on which thread finished first.
+/// Fits `items` once per seed with `fit` (`model_fit`, or a stand-in in tests), on up to `threads` threads, and scores each fit that trained with `model_loss` and `model_fingerprint::model_fit_kind`. A seed that fails is reported in its place and the others still count. The result depends only on the seeds and the fits, not on which thread finished first. Every thread it spawns calls `worker_start` before any work: the caller's per-thread setup, such as a priority the platform does not pass on to new threads.
 ///
 /// Refused before any fit: no seed, a seed given twice, more than `MODEL_FIT_SEEDS_MAX`, or items with no target. Once started it runs to the end: there is no way to stop it early.
 pub fn model_fit_best(
     items: &ModelItems,
     seeds: &[u64],
     threads: NonZeroUsize,
+    worker_start: &(dyn Fn() + Sync),
     fit: impl Fn(&ModelItems, u64) -> Result<ModelFit, ModelError> + Sync,
 ) -> Result<ModelFitBest, ModelError> {
     if seeds.is_empty() || seeds.len() as u64 > MODEL_FIT_SEEDS_MAX {
@@ -433,6 +434,7 @@ pub fn model_fit_best(
         let workers: Vec<_> = (0..threads.get().min(seeds.len()))
             .map(|_| {
                 scope.spawn(|| {
+                    worker_start();
                     let mut mine = Vec::new();
                     loop {
                         let index = next.fetch_add(1, Ordering::Relaxed);

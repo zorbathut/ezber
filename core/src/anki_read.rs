@@ -279,7 +279,7 @@ fn path_utf8(path: &Path) -> Result<&str, Error> {
 
 /// Resolves the collection path the user gave to the file actually read, refusing one that does not exist or is not a file. Every later check and the copy use this path, so a symbolic link cannot hide a journal beside the real file.
 pub(crate) fn anki_source_canonical(path: &Path) -> Result<PathBuf, Error> {
-    let canonical = match std::fs::canonicalize(path) {
+    let canonical = match dunce::canonicalize(path) {
         Ok(canonical) => canonical,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Err(ErrorUser::AnkiMissing {
@@ -379,25 +379,25 @@ impl Cells<'_> {
         }
     }
 
-    fn refuse(&self, column: &str, found: ValueRef, expected: &str) -> Error {
+    fn refuse(&self, column: &'static str, found: ValueRef, expected: &str) -> Error {
         ErrorUser::AnkiCell {
             path: self.path.to_path_buf(),
-            table: self.table.to_string(),
+            table: self.table,
             key: self.key(),
-            column: column.to_string(),
+            column,
             problem: format!("holds {} where Anki writes {expected}", value_kind(found)),
         }
         .into()
     }
 
-    fn int(&self, index: usize, column: &str) -> Result<i64, Error> {
+    fn int(&self, index: usize, column: &'static str) -> Result<i64, Error> {
         match self.row.get_ref(index)? {
             ValueRef::Integer(value) => Ok(value),
             other => Err(self.refuse(column, other, "an integer")),
         }
     }
 
-    fn text(&self, index: usize, column: &str) -> Result<String, Error> {
+    fn text(&self, index: usize, column: &'static str) -> Result<String, Error> {
         match self.row.get_ref(index)? {
             ValueRef::Text(bytes) => match std::str::from_utf8(bytes) {
                 Ok(text) => Ok(text.to_string()),
@@ -407,7 +407,7 @@ impl Cells<'_> {
         }
     }
 
-    fn blob(&self, index: usize, column: &str) -> Result<Vec<u8>, Error> {
+    fn blob(&self, index: usize, column: &'static str) -> Result<Vec<u8>, Error> {
         match self.row.get_ref(index)? {
             ValueRef::Blob(bytes) => Ok(bytes.to_vec()),
             other => Err(self.refuse(column, other, "a blob")),

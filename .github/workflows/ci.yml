@@ -45,9 +45,37 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 
+  # The Rust workspace on Windows: clippy and the tests as on Linux (formatting is checked there once).
+  windows:
+    name: Rust workspace (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.96.1
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      # The app's crate embeds the built front end, so it must exist before cargo compiles it.
+      - name: Build the front end
+        working-directory: app
+        run: npm ci && npm run build
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
   frontend:
-    name: Front end
-    runs-on: ubuntu-24.04
+    name: Front end (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
       run:

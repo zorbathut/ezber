@@ -424,7 +424,7 @@ fn a_table_built_for_settings_no_longer_in_use_is_not_kept() {
     let built = session.efficiency_build(threads()).unwrap();
     assert!(matches!(built.status, EfficiencyStatus::Ready { .. }));
     // The job taken at 0.85 finishes after the threshold changed: its table is out of date and is not kept.
-    let table = old.run(threads()).unwrap();
+    let table = old.run(threads(), &|| {}).unwrap();
     assert_eq!(
         session.efficiency_store(&table).unwrap(),
         SessionEfficiencyStored::OutOfDate
@@ -432,7 +432,7 @@ fn a_table_built_for_settings_no_longer_in_use_is_not_kept() {
     assert_eq!(session.efficiency_status().unwrap(), built);
     // A job taken now is kept.
     let job = session.efficiency_job().unwrap();
-    let table = job.run(threads()).unwrap();
+    let table = job.run(threads(), &|| {}).unwrap();
     assert_eq!(
         session.efficiency_store(&table).unwrap(),
         SessionEfficiencyStored::Kept

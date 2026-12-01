@@ -1,4 +1,6 @@
-//! The heavy computations the app runs by itself, fitting the model and building the efficiency table, run on a thread of their own at the lowest priority, which the threads they start inherit, so that the window and a review sitting stay responsive. Only the computation: the worker that calls `background_compute` takes the session's lock before and after, and a lock taken at low priority would keep the window waiting on a busy machine.
+//! The heavy computations the app runs by itself, fitting the model and building the efficiency table, run on a thread of their own at the lowest priority, so that the window and a review sitting stay responsive. Only the computation: the worker that calls `background_compute` takes the session's lock before and after, and a lock taken at low priority would keep the window waiting on a busy machine.
+//!
+//! **Which threads.** The computation passes `priority_lower` to the core as its per-thread hook (`worker_start`), which every thread the core spawns calls first. On Linux and Android that changes nothing more: nice is per thread and inherited, so lowering the computing thread already lowered everything it starts. On Windows threads inherit no priority, and the hook is what lowers the core's threads. It cannot reach the helper thread fsrs-rs starts beside each fit (`training_windowed.rs`), which shares every batch's gradient with the fit's thread (both claim 8-card groups): an accepted limitation, under which about half of a fit's computing runs at normal priority on Windows.
 
 use crate::dto::ErrorReport;
 
@@ -11,7 +13,7 @@ pub fn background_compute<T: Send>(
         let computing = std::thread::Builder::new()
             .name(name.to_string())
             .spawn_scoped(scope, || {
-                priority_lower(name);
+                priority_lower();
                 work()
             })
             .map_err(|error| {
@@ -24,20 +26,24 @@ pub fn background_compute<T: Send>(
     })
 }
 
-/// Gives the calling thread the lowest priority (nice 19), which the threads it starts inherit, on Linux and Android, where nice is per thread; elsewhere nothing, as the platform offers no equally simple way. A failure is logged and the work goes on at normal priority.
-fn priority_lower(name: &str) {
+/// Gives the calling thread the lowest priority: nice 19 on Linux and Android, where nice is per thread; elsewhere nothing, as the platform offers no equally simple way, but on Windows `THREAD_PRIORITY_LOWEST`. That is below every thread at normal priority, the window's among them, as nice 19 is. Not `THREAD_PRIORITY_IDLE`, below even other programs' background work, which a busy machine could keep from ever finishing; nor `THREAD_MODE_BACKGROUND_BEGIN`, which lowers the thread's disk and memory priority too, so that the fit's training set would be the first memory paged out. A failure is logged and the work goes on at normal priority.
+pub fn priority_lower() {
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        // SAFETY: plain system calls on the calling thread's own id, with no memory passed.
-        let result =
-            unsafe { libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, 19) };
-        if result != 0 {
-            eprintln!(
-                "ezber: {name} could not lower its priority, and runs at normal priority: {}",
-                std::io::Error::last_os_error()
-            );
-        }
+    // SAFETY: plain system calls on the calling thread's own id, with no memory passed.
+    let result =
+        match unsafe { libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, 19) } {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        };
+    #[cfg(windows)]
+    let result = crate::win32::thread_priority_lowest();
+    #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+    let result: std::io::Result<()> = Ok(());
+    if let Err(error) = result {
+        let thread = std::thread::current();
+        eprintln!(
+            "ezber: the {} thread could not lower its priority, and runs at normal priority: {error}",
+            thread.name().unwrap_or("unnamed")
+        );
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    let _ = name;
 }

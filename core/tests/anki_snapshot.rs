@@ -167,6 +167,8 @@ fn snapshot_refused_when_rollback_journal_present() {
     });
 }
 
+// Unix only: Windows lets only an administrator or a machine in developer mode make a symbolic link.
+#[cfg(unix)]
 #[test]
 fn snapshot_symlinked_source_is_checked_at_its_target() {
     let scene = Scene::new();
@@ -188,7 +190,7 @@ fn snapshot_symlinked_source_is_checked_at_its_target() {
     assert_eq!(summary.source_path, link.to_str().unwrap());
     assert_eq!(
         summary.source_path_canonical,
-        std::fs::canonicalize(&scene.collection)
+        dunce::canonicalize(&scene.collection)
             .unwrap()
             .to_str()
             .unwrap()
@@ -268,10 +270,7 @@ fn snapshot_refused_when_an_integer_column_holds_a_real() {
                 key,
                 ..
             } => {
-                assert_eq!(
-                    (found_table.as_str(), found_column.as_str()),
-                    (table, column)
-                );
+                assert_eq!((found_table, found_column), (table, column));
                 assert!(sql.ends_with(&key), "the row is named: {key}");
             }
             other => panic!("expected AnkiCell, got {other:?}"),
@@ -304,7 +303,13 @@ fn snapshot_leaves_source_directory_untouched() {
 #[test]
 fn snapshot_handles_awkward_characters_in_paths() {
     let root = tempfile::tempdir().unwrap();
-    let profile = root.path().join("User 1 #2 %20 ?x=y&immutable=0");
+    // A `?` would end the path in the `file:` URI SQLite opens; Windows allows none in a name.
+    let name = if cfg!(windows) {
+        "User 1 #2 %20 x=y&immutable=0"
+    } else {
+        "User 1 #2 %20 ?x=y&immutable=0"
+    };
+    let profile = root.path().join(name);
     std::fs::create_dir(&profile).unwrap();
     let collection = profile.join("my collection.anki2");
     AnkiFixture::standard().write(&collection);

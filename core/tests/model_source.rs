@@ -81,7 +81,7 @@ fn loading_the_research_frozen_file_records_its_c4_parameters() {
     );
     assert_eq!(
         fit.frozen_path.as_deref(),
-        path.canonicalize().unwrap().to_str()
+        dunce::canonicalize(&path).unwrap().to_str()
     );
     assert_eq!(fit.frozen_condition.as_deref(), Some("C4"));
     assert_eq!(fit.fsrs_revision, MODEL_FSRS_REVISION);

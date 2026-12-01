@@ -329,7 +329,7 @@ fn a_slope_needs_a_fraction_of_a_review_s_minutes_between_its_ends() {
 
 #[test]
 fn the_stored_table_reads_back_exactly_and_a_damaged_one_is_refused() {
-    let table = efficiency_table_build(&model_frozen(), key_small(), threads(4)).unwrap();
+    let table = efficiency_table_build(&model_frozen(), key_small(), threads(4), &|| {}).unwrap();
     let stored = table.stored().unwrap();
     assert_eq!(
         EfficiencyTable::from_stored(&stored, &key_small()).unwrap(),
@@ -544,7 +544,7 @@ fn a_table_is_built_only_for_a_threshold_within_the_recall_grid_s_range() {
         let reason = EfficiencyUnsupported::RecallThreshold { threshold };
         assert_eq!(at(threshold).unsupported(), Some(reason), "{threshold}");
         assert_eq!(
-            efficiency_table_build(&model, at(threshold), threads(2)),
+            efficiency_table_build(&model, at(threshold), threads(2), &|| {}),
             Err(EfficiencyError::Unsupported(reason))
         );
         // Whatever the index holds, there is no table at that threshold.
@@ -567,11 +567,11 @@ fn a_table_is_built_only_for_a_threshold_within_the_recall_grid_s_range() {
 #[test]
 fn the_table_is_the_same_built_twice_and_on_any_number_of_threads() {
     let model = model_frozen();
-    let one = efficiency_table_build(&model, key_small(), threads(1)).unwrap();
+    let one = efficiency_table_build(&model, key_small(), threads(1), &|| {}).unwrap();
     assert!(one.entries().len() > 4, "{}", one.entries().len());
     for count in [1, 3, 8] {
         assert_eq!(
-            efficiency_table_build(&model, key_small(), threads(count)).unwrap(),
+            efficiency_table_build(&model, key_small(), threads(count), &|| {}).unwrap(),
             one,
             "{count} threads"
         );
@@ -589,9 +589,24 @@ fn the_table_is_the_same_built_twice_and_on_any_number_of_threads() {
     let mut reseeded = key_small();
     reseeded.recipe.replicate_seed = 12;
     assert_ne!(
-        efficiency_table_build(&model, reseeded, threads(2)).unwrap(),
+        efficiency_table_build(&model, reseeded, threads(2), &|| {}).unwrap(),
         one
     );
+}
+
+#[test]
+fn each_thread_of_a_build_calls_worker_start_once_on_itself() {
+    let model = model_frozen();
+    let started = std::sync::Mutex::new(Vec::new());
+    let worker_start = || {
+        started.lock().unwrap().push(std::thread::current().id());
+    };
+    efficiency_table_build(&model, key_small(), threads(3), &worker_start).unwrap();
+    let started = started.into_inner().unwrap();
+    assert_eq!(started.len(), 3);
+    let distinct: std::collections::HashSet<_> = started.iter().collect();
+    assert_eq!(distinct.len(), 3, "each on a thread of its own");
+    assert!(!distinct.contains(&std::thread::current().id()));
 }
 
 #[test]
@@ -683,7 +698,7 @@ fn the_table_for_the_frozen_parameters_matches_the_one_stage_0_measured() {
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let available = std::thread::available_parallelism().unwrap();
     let key = EfficiencyKey::new("frozen-seed-1", 0.85, 60_000, efficiency_recipe());
-    let table = efficiency_table_build(&model_frozen(), key, available).unwrap();
+    let table = efficiency_table_build(&model_frozen(), key, available, &|| {}).unwrap();
     let states = table.entries().len();
     let grid_ratio = states as f64 / reference.grid_states as f64;
     assert!(

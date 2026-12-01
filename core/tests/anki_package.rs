@@ -468,7 +468,7 @@ fn a_collection_of_another_shape_is_refused_naming_the_package() {
     let ErrorUser::PackageInvalid { path, detail } = error else {
         panic!("{error:?}")
     };
-    assert_eq!(path, std::fs::canonicalize(place.package()).unwrap());
+    assert_eq!(path, dunce::canonicalize(place.package()).unwrap());
     assert!(detail.contains("sfld"), "{detail}");
     write_with_sql(&place, "CREATE VIRTUAL TABLE words USING fts5(text);");
     let detail = invalid_detail(place.refused(&PackageLimits::DEFAULT));
@@ -482,7 +482,7 @@ fn a_collection_of_another_shape_is_refused_naming_the_package() {
     let ErrorUser::PackageInvalid { path, detail } = error else {
         panic!("{error:?}")
     };
-    assert_eq!(path, std::fs::canonicalize(place.package()).unwrap());
+    assert_eq!(path, dunce::canonicalize(place.package()).unwrap());
     assert!(
         detail.contains("notes") && detail.contains("mod"),
         "{detail}"

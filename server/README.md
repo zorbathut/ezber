@@ -6,6 +6,8 @@ It speaks plain HTTP. Put an HTTPS proxy in front of it, as for any small web se
 
 ## Running it
 
+The server is supported on Unix only (Linux, say): elsewhere it runs, for tests, but does not make its data directory and files private, and says so when it starts.
+
 ```sh
 ezber-server serve --data-dir /srv/ezber
 ```

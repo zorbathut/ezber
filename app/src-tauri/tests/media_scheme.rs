@@ -1,7 +1,7 @@
 //! The media scheme handler against a real import: a URL naming a name's stored content maps to that file, everything else is refused, and every response carries the CORS header the page's sound fetches need.
 
 use ezber_app::media_scheme::{
-    MEDIA_BASE_ANDROID, MEDIA_BASE_URL, MEDIA_BASE_WEBKIT, media_request_url, media_respond,
+    MEDIA_BASE_HTTP, MEDIA_BASE_URL, MEDIA_BASE_WEBKIT, media_request_url, media_respond,
 };
 use ezber_core::media::MediaResolver;
 use ezber_core::template::MediaBase;
@@ -13,14 +13,20 @@ fn resolver(scene: &SessionScene) -> MediaResolver {
     session.media_resolver().unwrap()
 }
 
+/// The response to a request for `url`, a URL in the page's form, handed over as wry hands it to the handler.
 fn get(resolver: &MediaResolver, method: Method, url: &str) -> Response<Vec<u8>> {
     let base = MediaBase::new(MEDIA_BASE_URL).unwrap();
     let request = Request::builder()
         .method(method)
-        .uri(url)
+        .uri(handed_over(url))
         .body(Vec::new())
         .unwrap();
     media_respond(resolver, &base, &request)
+}
+
+/// `url` as wry hands it to the handler: on Android and Windows it turns the page's `http://ezbermedia.localhost/` back into the scheme's form.
+fn handed_over(url: &str) -> String {
+    url.replacen(MEDIA_BASE_URL, MEDIA_BASE_WEBKIT, 1)
 }
 
 /// The URL rendering gives `name` with `resolver`'s content.
@@ -168,7 +174,7 @@ fn only_get_is_answered() {
 
 #[test]
 fn a_request_is_read_in_the_form_of_either_base_as_wry_hands_it_over() {
-    for base in [MEDIA_BASE_WEBKIT, MEDIA_BASE_ANDROID] {
+    for base in [MEDIA_BASE_WEBKIT, MEDIA_BASE_HTTP] {
         assert_eq!(
             media_request_url("ezbermedia://localhost/0a1b/house.jpg", base).as_deref(),
             Some(format!("{base}0a1b/house.jpg").as_str()),
@@ -186,13 +192,13 @@ fn a_request_is_read_in_the_form_of_either_base_as_wry_hands_it_over() {
 }
 
 #[test]
-fn under_the_android_base_a_request_as_wry_hands_it_over_is_served() {
+fn under_the_http_base_a_request_as_wry_hands_it_over_is_served() {
     let scene = scene_with_media();
     let resolver = resolver(&scene);
-    let base = MediaBase::new(MEDIA_BASE_ANDROID).unwrap();
+    let base = MediaBase::new(MEDIA_BASE_HTTP).unwrap();
     let page_url = base.with_versions(resolver.versions()).url("house.jpg");
-    assert!(page_url.starts_with(MEDIA_BASE_ANDROID), "{page_url}");
-    let handed_over = page_url.replacen(MEDIA_BASE_ANDROID, MEDIA_BASE_WEBKIT, 1);
+    assert!(page_url.starts_with(MEDIA_BASE_HTTP), "{page_url}");
+    let handed_over = page_url.replacen(MEDIA_BASE_HTTP, MEDIA_BASE_WEBKIT, 1);
     let respond = |uri: &str| {
         let request = Request::builder().uri(uri).body(Vec::new()).unwrap();
         media_respond(&resolver, &base, &request)
@@ -203,30 +209,37 @@ fn under_the_android_base_a_request_as_wry_hands_it_over_is_served() {
     assert_eq!(respond(&page_url).status(), StatusCode::NOT_FOUND);
 }
 
+fn config(name: &str) -> serde_json::Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
+    serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap()
+}
+
 /// The card frame is a `srcdoc` frame, under the page's CSP as well as its own: the page's must allow images and fonts from wherever the frame's does, and the page's sound fetches from there too.
 #[test]
 fn each_page_csp_allows_the_media_its_platform_s_card_frame_loads() {
-    let config = |name: &str| -> serde_json::Value {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
-        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap()
-    };
     let desktop = config("tauri.conf.json");
     let android = config("tauri.android.conf.json");
+    let windows = config("tauri.windows.conf.json");
     for (csp, base) in [
         (&desktop["app"]["security"]["csp"], MEDIA_BASE_WEBKIT),
         (&desktop["app"]["security"]["devCsp"], MEDIA_BASE_WEBKIT),
-        (&android["app"]["security"]["csp"], MEDIA_BASE_ANDROID),
+        (&android["app"]["security"]["csp"], MEDIA_BASE_HTTP),
+        (&android["app"]["security"]["devCsp"], MEDIA_BASE_HTTP),
+        (&windows["app"]["security"]["csp"], MEDIA_BASE_HTTP),
+        (&windows["app"]["security"]["devCsp"], MEDIA_BASE_HTTP),
     ] {
         let csp = csp.as_str().unwrap();
         let source = MediaBase::new(base).unwrap().csp_source();
-        for directive in ["img-src", "font-src", "connect-src"] {
-            let sources: Vec<&str> = csp
-                .split(';')
+        let sources = |directive: &str| -> Vec<&str> {
+            csp.split(';')
                 .map(str::trim)
                 .find_map(|part| part.strip_prefix(directive))
                 .unwrap_or_else(|| panic!("{directive} missing from {csp}"))
                 .split_whitespace()
-                .collect();
+                .collect()
+        };
+        for directive in ["img-src", "font-src", "connect-src"] {
+            let sources = sources(directive);
             assert!(
                 sources.contains(&source.as_str()),
                 "{directive} lacks {source} in {csp}"
@@ -234,6 +247,32 @@ fn each_page_csp_allows_the_media_its_platform_s_card_frame_loads() {
             assert!(
                 !sources.contains(&"http:"),
                 "{directive} allows all of http: in {csp}"
+            );
+        }
+        // Where the page cannot use the `ipc:` scheme (Android, Windows), Tauri's IPC goes to this origin instead.
+        assert!(
+            sources("connect-src").contains(&"http://ipc.localhost"),
+            "connect-src lacks the IPC origin in {csp}"
+        );
+    }
+}
+
+/// Android's and Windows' CSPs (release and development) are the desktop's with the media origin their webview serves the scheme under, and differ in nothing else, so that a change to one reaches all three.
+#[test]
+fn each_platform_s_csp_is_the_desktop_s_with_its_media_origin() {
+    let desktop = config("tauri.conf.json");
+    let webkit = MediaBase::new(MEDIA_BASE_WEBKIT).unwrap().csp_source();
+    let http = MediaBase::new(MEDIA_BASE_HTTP).unwrap().csp_source();
+    for name in ["tauri.android.conf.json", "tauri.windows.conf.json"] {
+        let platform = config(name);
+        for key in ["csp", "devCsp"] {
+            let csp = |config: &serde_json::Value| {
+                config["app"]["security"][key].as_str().unwrap().to_string()
+            };
+            assert_eq!(
+                csp(&platform),
+                csp(&desktop).replace(&webkit, &http),
+                "{name} {key}"
             );
         }
     }

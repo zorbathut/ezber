@@ -2425,7 +2425,7 @@ fn store_fixture_v1_session12_write() {
     };
     let fit = |session: &mut Session, request| {
         let job = session.model_fit_job(&seeds, request).unwrap();
-        stored(session, job.run(threads).unwrap())
+        stored(session, job.run(threads, &|| {}).unwrap())
     };
     // The first fit: seed 1 trained, seed 2 standing in with the research frozen file's parameters, whose recall keeps falling.
     let frozen: serde_json::Value = serde_json::from_slice(

@@ -19,7 +19,7 @@ use ezber_core::model::{MODEL_FIT_THREADS_PER_FIT, model_fit_threads};
 use ezber_core::model_source::{ModelFitKeptReason, ModelFitRequest};
 use ezber_core::session::{SessionFitJob, SessionFitRun, SessionFitStored, SessionModelRefit};
 
-use crate::background::background_compute;
+use crate::background::{background_compute, priority_lower};
 use crate::commands::panic_text;
 use crate::dto::{
     ErrorReport, ModelFitInUseInstead, ModelFitOutcome, ModelFitRun, ModelFitRunRequest,
@@ -51,7 +51,7 @@ pub fn model_fit_runner_default() -> ModelFitRunner {
             .map_err(|error| ErrorReport::internal(format!("counting processors: {error}")))?;
         let fits = model_fit_threads_app(available);
         // A panic is raised again on the worker, whose catch reports it as the fit's failure.
-        background_compute("model-fit-compute", || Ok(job.run(fits)?))
+        background_compute("model-fit-compute", || Ok(job.run(fits, &priority_lower)?))
     })
 }
 

@@ -361,7 +361,7 @@ impl Drop for Server {
     }
 }
 
-/// Every file under `dir`, relative, sorted; SQLite's passing `-shm` and `-wal` left out.
+/// Every file under `dir`, relative and `/`-separated, sorted; SQLite's passing `-shm` and `-wal` left out.
 pub fn tree(dir: &Path) -> Vec<String> {
     let mut found: Vec<String> = files_all(dir)
         .into_iter()
@@ -369,7 +369,7 @@ pub fn tree(dir: &Path) -> Vec<String> {
             path.strip_prefix(dir)
                 .unwrap()
                 .to_string_lossy()
-                .into_owned()
+                .replace('\\', "/")
         })
         .filter(|path| !path.ends_with("-shm") && !path.ends_with("-wal"))
         .collect();
@@ -394,6 +394,15 @@ pub fn files_all(dir: &Path) -> Vec<PathBuf> {
     }
     found.sort();
     found
+}
+
+/// Every file of a running server's data directory `dir`, to read; on Windows but its `lock`, which the server holds and Windows refuses to read (it holds nothing).
+pub fn files_at_rest(dir: &Path) -> Vec<PathBuf> {
+    let lock = dir.join("lock");
+    files_all(dir)
+        .into_iter()
+        .filter(|path| !cfg!(windows) || *path != lock)
+        .collect()
 }
 
 /// Whether `needle` appears anywhere in `haystack`.

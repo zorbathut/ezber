@@ -13,7 +13,7 @@ use ezber_app::dto::{
     StatusOutlook,
 };
 use ezber_app::efficiency_build::{EfficiencyRunner, efficiency_runner_default};
-use ezber_app::media_scheme::{MEDIA_BASE_URL, media_respond};
+use ezber_app::media_scheme::{MEDIA_BASE_URL, MEDIA_BASE_WEBKIT, media_respond};
 use ezber_core::event::{EventBody, EventReview, card_id_anki};
 use ezber_core::store_event::EventRecord;
 use ezber_core::test_support::{
@@ -114,6 +114,11 @@ fn lapse(lost_ms: i64, regained_ms: Option<i64>) -> FocusLapse {
         lost_ms,
         regained_ms,
     }
+}
+
+/// `url`, a media URL in the page's form, as wry hands it to the scheme's handler: on Android and Windows it turns the page's `http://ezbermedia.localhost/` back into the scheme's form.
+fn handed_over(url: &str) -> String {
+    url.replacen(MEDIA_BASE_URL, MEDIA_BASE_WEBKIT, 1)
 }
 
 fn error_of<T: std::fmt::Debug>(result: Result<T, ErrorReport>) -> ErrorReport {
@@ -720,7 +725,9 @@ fn import_runs_again_after_a_failed_one_and_refreshes_the_media_the_scheme_serve
         let resolver = state.media_resolver();
         let request = Request::builder()
             .method(Method::GET)
-            .uri(base.with_versions(resolver.versions()).url("house.jpg"))
+            .uri(handed_over(
+                &base.with_versions(resolver.versions()).url("house.jpg"),
+            ))
             .body(Vec::new())
             .unwrap();
         media_respond(&resolver, &base, &request)
@@ -788,7 +795,7 @@ fn sounds_come_with_the_urls_the_media_scheme_serves() {
     );
     let request = Request::builder()
         .method(Method::GET)
-        .uri(url.as_str())
+        .uri(handed_over(url))
         .body(Vec::new())
         .unwrap();
     let base = ezber_core::template::MediaBase::new(MEDIA_BASE_URL).unwrap();
@@ -2316,7 +2323,9 @@ fn a_deck_import_serves_the_media_of_the_cards_it_adds_at_once() {
         let resolver = state.media_resolver();
         let request = Request::builder()
             .method(Method::GET)
-            .uri(base.with_versions(resolver.versions()).url("kalem.png"))
+            .uri(handed_over(
+                &base.with_versions(resolver.versions()).url("kalem.png"),
+            ))
             .body(Vec::new())
             .unwrap();
         media_respond(&resolver, &base, &request)

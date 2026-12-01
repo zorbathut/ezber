@@ -9,6 +9,8 @@ pub mod dto;
 pub mod efficiency_build;
 pub mod generate;
 pub mod ipc;
+#[cfg(any(windows, test))]
+mod log_file;
 #[cfg(any(target_os = "android", test))]
 mod logcat;
 pub mod media_scheme;
@@ -16,6 +18,8 @@ pub mod model_fit_run;
 #[cfg(selfdrive)]
 pub mod selfdrive;
 pub mod sync_run;
+#[cfg(windows)]
+mod win32;
 
 use std::path::Path;
 
@@ -59,22 +63,26 @@ impl Random for RandomSystem {
     }
 }
 
-/// Where Anki keeps its collection in the Flatpak install's first profile, which the import field suggests until something has been imported. None while self-driving: a script imports only a collection it names, never the real one by default.
+/// Where Anki keeps its collection in its first profile, which the import field suggests until something has been imported: on Windows under the roaming AppData, where Anki's installer keeps it; elsewhere in the Flatpak install's data. None while self-driving: a script imports only a collection it names, never the real one by default.
 #[cfg(not(target_os = "android"))]
 fn collection_path_default(env: &DataDirEnv, selfdriving: bool) -> Option<String> {
     if selfdriving {
         return None;
     }
-    let home = env
-        .home
+    #[cfg(windows)]
+    let collection = env
+        .roaming_app_data
         .as_ref()
-        .filter(|home| Path::new(home).is_absolute())?;
-    Some(
-        Path::new(home)
-            .join(".var/app/net.ankiweb.Anki/data/Anki2/User 1/collection.anki2")
-            .to_string_lossy()
-            .into_owned(),
+        .filter(|roaming| roaming.is_absolute())?
+        .join(r"Anki2\User 1\collection.anki2");
+    #[cfg(not(windows))]
+    let collection = Path::new(
+        env.home
+            .as_ref()
+            .filter(|home| Path::new(home).is_absolute())?,
     )
+    .join(".var/app/net.ankiweb.Anki/data/Anki2/User 1/collection.anki2");
+    Some(collection.to_string_lossy().into_owned())
 }
 
 /// Whether the app builds the efficiency table by itself: always, but while self-driving a script other than `efficiency` (`app/src/selfdrive.ts` names the scripts), so that what such a script is offered never depends on when a build lands.
@@ -190,7 +198,7 @@ fn media_handler(
 }
 
 /// On SIGTERM, SIGHUP or SIGINT (a logout, a terminal closing, Ctrl-C), does what closing the window does on the Rust side, the card up taken down (without the focus lapses only the page knows) and the log backed up, then exits; the exit runs `commands::close` again, which then has nothing left to do. A panic on the main thread ends the process without either: what was recorded before it is safe, a card up at that moment is not recorded at all.
-#[cfg(not(target_os = "android"))]
+#[cfg(all(unix, not(target_os = "android")))]
 fn signals_watch(app: tauri::AppHandle) {
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
     let mut signals = match signal_hook::iterator::Signals::new([SIGTERM, SIGHUP, SIGINT]) {
@@ -230,6 +238,11 @@ fn startup_kick(startup: &AppStartup) {
 
 #[cfg(not(target_os = "android"))]
 pub fn run() {
+    // A development build has a console.
+    #[cfg(windows)]
+    if !cfg!(debug_assertions) {
+        log_file::log_file_redirect();
+    }
     #[cfg(selfdrive)]
     let selfdrive = selfdrive::selfdrive_from_env();
     #[cfg(selfdrive)]
@@ -257,6 +270,8 @@ pub fn run() {
     let app = builder
         .build(tauri::generate_context!())
         .expect("the window system or the webview failed to start");
+    // Windows has no such signals; a card up at logoff or shutdown stays unrecorded, as after a crash.
+    #[cfg(unix)]
     signals_watch(app.handle().clone());
     app.run(|app, event| {
         if let RunEvent::Exit = event {
@@ -347,9 +362,9 @@ mod tests {
     #[test]
     fn a_self_driving_app_suggests_no_collection_to_import() {
         let env = DataDirEnv {
-            ezber_data_dir: None,
-            xdg_data_home: None,
             home: Some("/home/someone".into()),
+            roaming_app_data: Some(r"C:\Users\someone\AppData\Roaming".into()),
+            ..DataDirEnv::default()
         };
         assert!(collection_path_default(&env, false).is_some());
         assert_eq!(collection_path_default(&env, true), None);

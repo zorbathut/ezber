@@ -974,11 +974,12 @@ fn efficiency_policy_run(
     Ok((knowledge_sum / replicates, minutes_sum / replicates))
 }
 
-/// Builds the table for `key` from `model` on `threads` threads (see the module documentation): the same table whatever the number of threads.
+/// Builds the table for `key` from `model` on `threads` threads (see the module documentation): the same table whatever the number of threads. Every thread it spawns calls `worker_start` before any work: the caller's per-thread setup, such as a priority the platform does not pass on to new threads.
 pub fn efficiency_table_build(
     model: &Model,
     key: EfficiencyKey,
     threads: NonZeroUsize,
+    worker_start: &(dyn Fn() + Sync),
 ) -> Result<EfficiencyTable, EfficiencyError> {
     if key.recipe.replicates == 0 {
         return Err(EfficiencyError::Empty);
@@ -992,6 +993,7 @@ pub fn efficiency_table_build(
     std::thread::scope(|scope| {
         for _ in 0..threads.get().min(grid.len().max(1)) {
             scope.spawn(|| {
+                worker_start();
                 loop {
                     let item = next.fetch_add(1, Ordering::Relaxed);
                     let Some(state) = grid.get(item) else { break };

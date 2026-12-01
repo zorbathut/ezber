@@ -76,11 +76,12 @@ pub enum ErrorUser {
     #[error(
         "{path}: table {table}, row {key}: column {column} {problem}; Anki's Tools > Check Database may repair this"
     )]
+    // The table and column are the reader's own names, never text from the file; held as `&'static str`, they keep `Error` under clippy's `result_large_err` limit on Windows, where a `PathBuf` is larger than on Unix.
     AnkiCell {
         path: PathBuf,
-        table: String,
+        table: &'static str,
         key: String,
-        column: String,
+        column: &'static str,
         /// What is wrong with the value, e.g. "holds a real number where Anki writes an integer".
         problem: String,
     },

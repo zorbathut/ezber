@@ -26,10 +26,24 @@ tauri = { version = "2.12.5", features = [] }
 ts-rs = "12.0.1"
 zeroize = "1.9.1"
 
-# Watches for the signals that end a desktop session (on Android the system ends a process with SIGKILL), and opens the system's file dialog for a deck package (Home offers no deck import on Android).
+# Opens the system's file dialog for a deck package (Home offers no deck import on Android).
 [target.'cfg(not(target_os = "android"))'.dependencies]
-signal-hook = "0.3.18"
 tauri-plugin-dialog = "2.8.4"
+
+# Watches for the signals that end a desktop session on Unix (on Android the system ends a process with SIGKILL; Windows has no such signals).
+[target.'cfg(all(unix, not(target_os = "android")))'.dependencies]
+signal-hook = "0.3.18"
+
+# The known folders the store, the log and Anki's collection are in, the priority of the threads that fit the model, and the release build's log file (`win32`).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+] }
 
 # libc lowers the priority of the threads that fit the model, and on Android sends stdout and stderr to logcat.
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]

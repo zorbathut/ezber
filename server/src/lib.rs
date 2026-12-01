@@ -1265,6 +1265,11 @@ pub fn serve(
     bound: impl FnOnce(SocketAddr),
 ) -> Result<(), ServerError> {
     files_private();
+    // `dir_private` and `files_private` do nothing off Unix, the only platform the server is supported on.
+    #[cfg(not(unix))]
+    eprintln!(
+        "ezber-server: warning: this platform is not supported for serving; the data directory and the files in it are not made private to the server's user"
+    );
     let connection = server_open(&paths)?;
     // Held until the server ends.
     let _lock = dir_lock(&paths)?;

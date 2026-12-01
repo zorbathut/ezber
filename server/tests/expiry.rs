@@ -30,7 +30,10 @@ fn modified(path: &Path) -> SystemTime {
 }
 
 fn modified_set(path: &Path, time: SystemTime) {
-    std::fs::File::open(path)
+    // Opened for writing, as Windows asks to set a file's times.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
         .unwrap()
         .set_modified(time)
         .unwrap();
@@ -121,7 +124,8 @@ fn a_start_deletes_the_blobs_unused_for_long_before_the_newest_use_and_nothing_w
         server
             .printed()
             .lines()
-            .filter(|line| !line.contains("listening"))
+            // What every start says: where it listens, and off Unix that the data is not made private.
+            .filter(|line| !line.contains("listening") && !line.contains("warning: this platform"))
             .map(str::to_string)
             .collect()
     };

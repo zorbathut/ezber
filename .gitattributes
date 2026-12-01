@@ -1,0 +1,6 @@
+# Every text file is checked out with LF on every platform: tests compare files byte for byte, and shell scripts must run as checked out.
+* text=auto eol=lf
+# Frozen stores are compared byte for byte, and their manifests and snapshots are named by their bytes' hash: never converted, whatever they look like.
+core/tests/fixtures/** -text
+# cmd.exe misreads a batch file with LF endings (labels and `goto` among them).
+*.bat text eol=crlf

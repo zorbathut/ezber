@@ -591,13 +591,19 @@ fn loss_of(best: &ModelFitBest, seed: u64) -> Option<f64> {
 fn the_best_of_several_seeds_is_the_lowest_loss_and_each_seed_is_reported() {
     let variants = FitVariants::new();
     assert!(variants.loss(&variants.fitted) < variants.loss(&variants.defaults));
-    let best = model_fit_best(&variants.items, &[1, 2, 3], threads(2), |_, seed| {
-        trained(if seed == 2 {
-            &variants.fitted
-        } else {
-            &variants.defaults
-        })
-    })
+    let best = model_fit_best(
+        &variants.items,
+        &[1, 2, 3],
+        threads(2),
+        &|| {},
+        |_, seed| {
+            trained(if seed == 2 {
+                &variants.fitted
+            } else {
+                &variants.defaults
+            })
+        },
+    )
     .unwrap();
     let chosen = best.chosen().unwrap();
     assert_eq!(chosen.seed, 2);
@@ -617,13 +623,19 @@ fn the_best_of_several_seeds_is_the_lowest_loss_and_each_seed_is_reported() {
 #[test]
 fn a_tie_goes_to_the_lowest_seed_whatever_order_the_seeds_are_given_in() {
     let variants = FitVariants::new();
-    let best = model_fit_best(&variants.items, &[9, 4, 6, 5], threads(3), |_, seed| {
-        trained(if seed == 9 {
-            &variants.defaults
-        } else {
-            &variants.fitted
-        })
-    })
+    let best = model_fit_best(
+        &variants.items,
+        &[9, 4, 6, 5],
+        threads(3),
+        &|| {},
+        |_, seed| {
+            trained(if seed == 9 {
+                &variants.defaults
+            } else {
+                &variants.fitted
+            })
+        },
+    )
     .unwrap();
     assert_eq!(best.chosen().unwrap().seed, 4);
     let order: Vec<u64> = best.tried().iter().map(|seed| seed.seed).collect();
@@ -636,13 +648,19 @@ fn the_best_of_one_kind_is_found_among_all_kinds() {
     let variants = FitVariants::new();
     // The frozen parameters are of the kind whose long-range recall keeps falling, the library's defaults of the other.
     let frozen = frozen_c4();
-    let best = model_fit_best(&variants.items, &[3, 1, 2], threads(2), |_, seed| {
-        trained(if seed == 2 {
-            &variants.defaults
-        } else {
-            &frozen
-        })
-    })
+    let best = model_fit_best(
+        &variants.items,
+        &[3, 1, 2],
+        threads(2),
+        &|| {},
+        |_, seed| {
+            trained(if seed == 2 {
+                &variants.defaults
+            } else {
+                &frozen
+            })
+        },
+    )
     .unwrap();
     let kind_of = |seed| {
         best.tried()
@@ -671,7 +689,7 @@ fn the_best_of_one_kind_is_found_among_all_kinds() {
 fn a_fit_that_fell_back_is_never_chosen_and_all_falling_back_chooses_nothing() {
     let variants = FitVariants::new();
     // The fallback carries the best parameters, so only its exclusion keeps it from being chosen.
-    let best = model_fit_best(&variants.items, &[1, 2], threads(2), |_, seed| {
+    let best = model_fit_best(&variants.items, &[1, 2], threads(2), &|| {}, |_, seed| {
         Ok(ModelFit {
             parameters: if seed == 1 {
                 variants.fitted.clone()
@@ -688,7 +706,7 @@ fn a_fit_that_fell_back_is_never_chosen_and_all_falling_back_chooses_nothing() {
     .unwrap();
     assert_eq!(best.chosen().unwrap().seed, 2);
     assert_eq!(best.tried()[0].outcome, ModelSeedOutcome::FellBack);
-    let none = model_fit_best(&variants.items, &[1, 2, 3], threads(2), |_, _| {
+    let none = model_fit_best(&variants.items, &[1, 2, 3], threads(2), &|| {}, |_, _| {
         Ok(ModelFit {
             parameters: variants.defaults.clone(),
             fallback: ModelFallback::Default,
@@ -712,10 +730,32 @@ fn the_best_of_several_seeds_does_not_depend_on_which_fit_finishes_first() {
         })
     };
     let seeds = model_fit_seeds(7).unwrap();
-    let one = model_fit_best(&variants.items, &seeds, threads(1), fit).unwrap();
-    let many = model_fit_best(&variants.items, &seeds, threads(7), fit).unwrap();
+    let one = model_fit_best(&variants.items, &seeds, threads(1), &|| {}, fit).unwrap();
+    let many = model_fit_best(&variants.items, &seeds, threads(7), &|| {}, fit).unwrap();
     assert_eq!(one, many);
     assert_eq!(many.chosen().unwrap().seed, 3);
+}
+
+#[test]
+fn each_thread_of_a_fit_calls_worker_start_once_on_itself() {
+    let variants = FitVariants::new();
+    let started = std::sync::Mutex::new(Vec::new());
+    let worker_start = || {
+        started.lock().unwrap().push(std::thread::current().id());
+    };
+    model_fit_best(
+        &variants.items,
+        &[1, 2, 3, 4],
+        threads(3),
+        &worker_start,
+        |_, _| trained(&variants.defaults),
+    )
+    .unwrap();
+    let started = started.into_inner().unwrap();
+    assert_eq!(started.len(), 3);
+    let distinct: std::collections::HashSet<_> = started.iter().collect();
+    assert_eq!(distinct.len(), 3, "each on a thread of its own");
+    assert!(!distinct.contains(&std::thread::current().id()));
 }
 
 #[test]
@@ -727,6 +767,7 @@ fn a_seed_that_fails_is_reported_with_its_reason_and_the_others_still_count() {
         &variants.items,
         &[1, 2, 3],
         threads(3),
+        &|| {},
         |_, seed| match seed {
             1 => Err(ModelError::FitFailed {
                 detail: "test-failure".to_string(),
@@ -745,7 +786,7 @@ fn a_seed_that_fails_is_reported_with_its_reason_and_the_others_still_count() {
         matches!(best.tried()[1].outcome, ModelSeedOutcome::Failed { .. }),
         "parameters the model refuses are a failure"
     );
-    let all = model_fit_best(&variants.items, &[1, 2], threads(2), |_, _| {
+    let all = model_fit_best(&variants.items, &[1, 2], threads(2), &|| {}, |_, _| {
         Err(ModelError::FitFailed {
             detail: "test-failure".to_string(),
         })
@@ -766,13 +807,13 @@ fn bad_seed_lists_and_items_with_no_target_are_refused_before_fitting() {
         (1..=MODEL_FIT_SEEDS_MAX + 1).collect::<Vec<u64>>(),
     ] {
         assert!(matches!(
-            model_fit_best(&variants.items, &seeds, threads(1), never),
+            model_fit_best(&variants.items, &seeds, threads(1), &|| {}, never),
             Err(ModelError::FitSeeds { .. })
         ));
     }
     let nothing = ModelItems::from_instances(&[instance(&[(0, Grade::Good)])]);
     assert_eq!(
-        model_fit_best(&nothing, &[1], threads(1), never),
+        model_fit_best(&nothing, &[1], threads(1), &|| {}, never),
         Err(ModelError::FitNothing)
     );
 }
@@ -780,7 +821,7 @@ fn bad_seed_lists_and_items_with_no_target_are_refused_before_fitting() {
 #[test]
 fn the_best_of_real_fits_is_one_of_them() {
     let variants = FitVariants::new();
-    let best = model_fit_best(&variants.items, &[7, 8], threads(2), model_fit).unwrap();
+    let best = model_fit_best(&variants.items, &[7, 8], threads(2), &|| {}, model_fit).unwrap();
     let chosen = best.chosen().unwrap();
     assert_eq!(
         chosen.trained().unwrap().parameters,

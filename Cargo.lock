@@ -1162,6 +1162,7 @@ dependencies = [
  "tempfile",
  "ts-rs",
  "webkit2gtk",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
@@ -1185,6 +1186,7 @@ name = "ezber-core"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "dunce",
  "fsrs",
  "hex",
  "html5gum",
