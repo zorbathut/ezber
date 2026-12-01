@@ -39,7 +39,11 @@ pub(crate) fn today_start() -> SystemTime {
 
 /// Marks the blob at `path` used today: its time is set to today's midnight unless it is of today already. One of a later day (a clock that ran ahead, or a time set by hand) is set back too, so that it stops holding up the others' expiry (`blobs_expire`).
 pub(crate) fn blob_used(path: &Path) -> Result<(), ServerError> {
-    let file = std::fs::File::open(path).map_err(io_error(path))?;
+    // Opened for writing: Windows sets a file's times (`SetFileTime`) only through a handle that may write its attributes.
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(io_error(path))?;
     let today = day_of(SystemTime::now());
     let modified = file
         .metadata()

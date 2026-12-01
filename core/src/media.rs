@@ -292,7 +292,10 @@ pub(crate) fn media_blob_persist(
     sha256: &str,
 ) -> Result<(), Error> {
     std::fs::create_dir_all(&paths.media).map_err(io_error(&paths.media))?;
-    File::open(&temp)
+    // Opened for writing: Windows syncs a file (`FlushFileBuffers`) only through a handle that may write it.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&temp)
         .and_then(|file| file.sync_all())
         .map_err(io_error(&temp))?;
     file_persist_unsynced(temp, &media_blob_path(paths, sha256), true)
