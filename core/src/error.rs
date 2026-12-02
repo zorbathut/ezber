@@ -215,6 +215,10 @@ pub enum ErrorUser {
         "the deck import's {what} would be {size} bytes, more than the {max} a store sends and a server takes, so other devices could never fetch it; nothing was recorded"
     )]
     DeckImportTooLarge { what: String, size: u64, max: u64 },
+    #[error(
+        "the environment variable {name} is set, which this program read under its name before the rename from Ezber; it reads {replacement} now: set that instead, and unset {name}"
+    )]
+    EnvRetired { name: String, replacement: String },
 }
 
 impl ErrorUser {
@@ -222,6 +226,7 @@ impl ErrorUser {
     pub fn code(&self) -> &'static str {
         match self {
             ErrorUser::StoreMissing { .. } => "store-missing",
+            ErrorUser::EnvRetired { .. } => "env-retired",
             ErrorUser::StoreDirNotEmpty { .. } => "store-dir-not-empty",
             ErrorUser::StoreLocked { .. } => "store-locked",
             ErrorUser::StoreFormatNewer { .. } => "store-format-newer",

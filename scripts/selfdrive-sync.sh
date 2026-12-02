@@ -53,7 +53,7 @@ done
 curl -s -o /dev/null "$base/v1/info" || fail "the server did not come up"
 
 # A development build syncs only when allowed for the run; the store is fresh, as the script refuses one already set up to sync.
-EZBER_SYNC_ALLOW=1 EZBER_DATA_DIR="$work/store" EZBER_SELFDRIVE="sync:port=$port:code=$code" EZBER_SELFDRIVE_SHOTS="$shots" WEBKIT_DISABLE_COMPOSITING_MODE=1 \
+SHUHARI_SYNC_ALLOW=1 SHUHARI_DATA_DIR="$work/store" SHUHARI_SELFDRIVE="sync:port=$port:code=$code" SHUHARI_SELFDRIVE_SHOTS="$shots" WEBKIT_DISABLE_COMPOSITING_MODE=1 \
     xvfb-run -a -n 120 "$app" >"$shots/app.log" 2>&1 &
 app_pid=$!
 

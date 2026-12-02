@@ -1,4 +1,4 @@
-//! The front end's copy of the IPC contract, generated from the DTOs and the command list in `ipc` into `app/src/generated/`: `ipc.ts` (every type, and the command table mapping each command to its request and response types) and `schemas.json` (the JSON Schema of each command's response and of `ErrorReport`, which the front end checks every response against). The files are checked in; `generated_files_are_current` fails when they are stale, and rewrites them when `EZBER_GENERATE` is set.
+//! The front end's copy of the IPC contract, generated from the DTOs and the command list in `ipc` into `app/src/generated/`: `ipc.ts` (every type, and the command table mapping each command to its request and response types) and `schemas.json` (the JSON Schema of each command's response and of `ErrorReport`, which the front end checks every response against). The files are checked in; `generated_files_are_current` fails when they are stale, and rewrites them when `SHUHARI_GENERATE` is set.
 
 use std::collections::BTreeMap;
 
@@ -148,7 +148,7 @@ fn schema_optional_not_null(schema: &mut Value) {
     }
 }
 
-const GENERATED_HEADER: &str = "// Generated from the Rust DTOs in app/src-tauri (src/generate.rs); do not edit. Regenerate with `EZBER_GENERATE=1 cargo test -p shuhari-app generated`.\n";
+const GENERATED_HEADER: &str = "// Generated from the Rust DTOs in app/src-tauri (src/generate.rs); do not edit. Regenerate with `SHUHARI_GENERATE=1 cargo test -p shuhari-app generated`.\n";
 
 /// The generated files, by name within `app/src/generated/`, for `specs`.
 pub fn generated(specs: &[CommandSpec]) -> Vec<(&'static str, String)> {
@@ -203,7 +203,7 @@ mod tests {
 
     #[test]
     fn generated_files_are_current() {
-        let write = std::env::var_os("EZBER_GENERATE").is_some();
+        let write = std::env::var_os("SHUHARI_GENERATE").is_some();
         for (name, contents) in generated(&crate::ipc::command_specs()) {
             let path = generated_dir().join(name);
             if write {
@@ -214,7 +214,7 @@ mod tests {
             let found = std::fs::read_to_string(&path).unwrap_or_default();
             assert!(
                 found == contents,
-                "{} is stale: regenerate it with `EZBER_GENERATE=1 cargo test -p shuhari-app generated`",
+                "{} is stale: regenerate it with `SHUHARI_GENERATE=1 cargo test -p shuhari-app generated`",
                 path.display()
             );
         }

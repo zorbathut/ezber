@@ -1,8 +1,8 @@
-# Sets up a shell for building and testing the Android app: the SDK, NDK, JDK, Gradle and emulator homes under one directory, `$EZBER_ANDROID_ROOT` (default `~/Android`), and the NDK's linkers for cargo's Android targets. Source it (`source scripts/android-env.sh`); it changes nothing outside the shell it is sourced in.
+# Sets up a shell for building and testing the Android app: the SDK, NDK, JDK, Gradle and emulator homes under one directory, `$SHUHARI_ANDROID_ROOT` (default `~/Android`), and the NDK's linkers for cargo's Android targets. Source it (`source scripts/android-env.sh`); it changes nothing outside the shell it is sourced in.
 #
 # It sets nothing a desktop build reads: the optimised profile and the build id the Android app is built with are set only around that build, by `scripts/android-build.sh`, so that `cargo test` in the same shell builds as it always does.
 
-android_root=${EZBER_ANDROID_ROOT:-$HOME/Android}
+android_root=${SHUHARI_ANDROID_ROOT:-$HOME/Android}
 export ANDROID_HOME="$android_root/Sdk"
 export ANDROID_SDK_ROOT="$ANDROID_HOME"
 export JAVA_HOME="$android_root/jdk-17"

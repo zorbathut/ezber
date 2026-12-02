@@ -312,12 +312,12 @@ fn marks_another_writer_put_on_a_stuck_press_and_an_empty_correction_are_reporte
     assert_eq!(notices[0].event_id, "e2");
 }
 
-/// Prints, for a store (`EZBER_LAPSES_DATA_DIR`, opened read only), the history's lapse count against the `lapses` column Anki keeps for each card of the latest import. Anki's column counts only Anki's reviews, so cards with Shuhari reviews are shown apart. A check by eye, for real data: `EZBER_LAPSES_DATA_DIR=<data dir> cargo test -p shuhari-core --test card_history -- --ignored --nocapture report_lapses_against_anki`.
+/// Prints, for a store (`SHUHARI_LAPSES_DATA_DIR`, opened read only), the history's lapse count against the `lapses` column Anki keeps for each card of the latest import. Anki's column counts only Anki's reviews, so cards with Shuhari reviews are shown apart. A check by eye, for real data: `SHUHARI_LAPSES_DATA_DIR=<data dir> cargo test -p shuhari-core --test card_history -- --ignored --nocapture report_lapses_against_anki`.
 #[test]
 #[ignore]
 fn report_lapses_against_anki() {
-    let dir = std::env::var("EZBER_LAPSES_DATA_DIR")
-        .expect("set EZBER_LAPSES_DATA_DIR to a data directory");
+    let dir = std::env::var("SHUHARI_LAPSES_DATA_DIR")
+        .expect("set SHUHARI_LAPSES_DATA_DIR to a data directory");
     let mut store = support::store_open_mode(
         std::path::Path::new(&dir),
         shuhari_core::store::StoreOpenMode::ReadOnly,

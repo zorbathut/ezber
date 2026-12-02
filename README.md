@@ -68,16 +68,16 @@ cargo run -p shuhari-cli -- fit --data-dir ~/shuhari-store     # or model-defaul
 cargo run -p shuhari-cli -- --help
 ```
 
-**The desktop app.** A development build will not start without `EZBER_DATA_DIR`, so it never touches real data. Point it at a scratch store:
+**The desktop app.** A development build will not start without `SHUHARI_DATA_DIR`, so it never touches real data. Point it at a scratch store:
 
 ```bash
 cd app
-EZBER_DATA_DIR=/path/to/scratch-store npx tauri dev
+SHUHARI_DATA_DIR=/path/to/scratch-store npx tauri dev
 ```
 
-A release build uses `EZBER_DATA_DIR` if it is set and otherwise `$XDG_DATA_HOME/shuhari` (by default `~/.local/share/shuhari`).
+A release build uses `SHUHARI_DATA_DIR` if it is set and otherwise `$XDG_DATA_HOME/shuhari` (by default `~/.local/share/shuhari`).
 
-**Copies of a store that syncs.** A store set up to sync holds its credentials and the account's key in `sync.json`, and a copy of it syncs as the original. Remove `sync.json` from any scratch copy before using it. Development builds of the app sync only when `EZBER_SYNC_ALLOW=1` is set.
+**Copies of a store that syncs.** A store set up to sync holds its credentials and the account's key in `sync.json`, and a copy of it syncs as the original. Remove `sync.json` from any scratch copy before using it. Development builds of the app sync only when `SHUHARI_SYNC_ALLOW=1` is set.
 
 **Sync and Android.** `server/README.md` explains how to run the server and add users. `CLAUDE.md` covers setting up devices, the Android build, and the precautions for each.
 

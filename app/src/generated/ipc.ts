@@ -1,4 +1,4 @@
-// Generated from the Rust DTOs in app/src-tauri (src/generate.rs); do not edit. Regenerate with `EZBER_GENERATE=1 cargo test -p shuhari-app generated`.
+// Generated from the Rust DTOs in app/src-tauri (src/generate.rs); do not edit. Regenerate with `SHUHARI_GENERATE=1 cargo test -p shuhari-app generated`.
 
 /**
  * Where the expected answer seconds come from: the owner's medians, or a default with too few answers.
@@ -978,7 +978,7 @@ import_stopped?: SyncImportStopped, };
 export type SyncMediaHere = { here: number, wanted: number, };
 
 /**
- * Why an app does not sync. `development-build`: a development build syncs only when `EZBER_SYNC_ALLOW=1` allows it for the run, as its data directory is often a copy of a store set up to sync, with that store's settings and device id; `selfdrive-script`: a self-drive script other than `sync`; `selfdrive-store-set-up`: the `sync` script on a store already set up to sync, where it sets sync up itself.
+ * Why an app does not sync. `development-build`: a development build syncs only when `SHUHARI_SYNC_ALLOW=1` allows it for the run, as its data directory is often a copy of a store set up to sync, with that store's settings and device id; `selfdrive-script`: a self-drive script other than `sync`; `selfdrive-store-set-up`: the `sync` script on a store already set up to sync, where it sets sync up itself.
  */
 export type SyncOff = "development-build" | "selfdrive-script" | "selfdrive-store-set-up";
 

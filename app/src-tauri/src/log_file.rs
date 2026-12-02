@@ -2,7 +2,7 @@
 //!
 //! **One file, appended to.** Every run appends, each starting with a line that names it, and the file is opened shared, so a second launch's lines (a second launch stops at the store's lock) follow the first's rather than displacing them. Once the file is over `LOG_FILE_ROTATE_BYTES` at a start, it becomes `app.previous.log`, replacing the one before: a rename of a live file happens only then, and an instance still writing to it goes on writing to the renamed file.
 //!
-//! **Where.** The folder is beside the store's real folder (`data_dir`), not in it: the store refuses to be created in a folder that is not empty, and a log is not the store's data. It stays there whatever `EZBER_DATA_DIR` names, so a release build pointed at another store logs to the same file.
+//! **Where.** The folder is beside the store's real folder (`data_dir`), not in it: the store refuses to be created in a folder that is not empty, and a log is not the store's data. It stays there whatever `SHUHARI_DATA_DIR` names, so a release build pointed at another store logs to the same file.
 
 use std::fs::File;
 use std::path::Path;
@@ -63,7 +63,7 @@ pub fn log_file_redirect() {
         "shuhari: starting, process {}, version {}, build {}",
         std::process::id(),
         env!("CARGO_PKG_VERSION"),
-        option_env!("EZBER_BUILD_ID").unwrap_or("unnamed"),
+        option_env!("SHUHARI_BUILD_ID").unwrap_or("unnamed"),
     );
     if let Some(error) = rotated {
         eprintln!(

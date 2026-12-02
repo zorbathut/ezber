@@ -1283,7 +1283,7 @@ export function syncOffText(state: SyncState): string | undefined {
     case undefined:
       return undefined;
     case "development-build":
-      return "Sync is off in this development build: its data is often a copy of a store set up to sync, which would sync as the original. Start it with EZBER_SYNC_ALLOW=1 to sync.";
+      return "Sync is off in this development build: its data is often a copy of a store set up to sync, which would sync as the original. Start it with SHUHARI_SYNC_ALLOW=1 to sync.";
     case "selfdrive-script":
       return "Sync is off while self-driving a script other than sync.";
     case "selfdrive-store-set-up":

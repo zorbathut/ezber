@@ -106,3 +106,26 @@ fn browse_card_shows_one_cards_detail_and_writes_nothing() {
         .is_err()
     );
 }
+
+/// With a variable of the name it read before the rename from Ezber set, the tool refuses to start, naming the variable that replaces it, and touches nothing.
+#[test]
+fn a_variable_of_the_name_before_the_rename_refuses_start() {
+    let scene = scene();
+    let data = scene.scene.data.to_str().unwrap();
+    let before = tree_state(&scene.scene.data);
+    let output = Command::new(CLI)
+        .args(["browse", "--data-dir", data])
+        .env("EZBER_DATA_DIR", data)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(
+        stderr.contains("EZBER_DATA_DIR") && stderr.contains("SHUHARI_DATA_DIR"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    assert_eq!(tree_state(&scene.scene.data), before);
+    assert!(cli(&["browse", "--data-dir", data]).is_ok());
+}

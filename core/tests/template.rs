@@ -1777,18 +1777,18 @@ fn generated_cards_render_only_allowed_markup_and_keep_their_text() {
 
 // Real data
 
-/// Renders every card of a real collection and reports refusals by reason, the media found, and the elements and attributes used. `EZBER_TEMPLATE_COLLECTION` names the `.anki2` file; `EZBER_TEMPLATE_MEDIA` optionally names its `collection.media` directory (only read), and then every image URL must name a file there; `EZBER_TEMPLATE_EXPECT=collection-2026-11-10` asserts that snapshot's known counts.
+/// Renders every card of a real collection and reports refusals by reason, the media found, and the elements and attributes used. `SHUHARI_TEMPLATE_COLLECTION` names the `.anki2` file; `SHUHARI_TEMPLATE_MEDIA` optionally names its `collection.media` directory (only read), and then every image URL must name a file there; `SHUHARI_TEMPLATE_EXPECT=collection-2026-11-10` asserts that snapshot's known counts.
 #[test]
 #[ignore]
 fn template_renders_every_card_of_a_real_collection() {
     let path = PathBuf::from(
-        std::env::var("EZBER_TEMPLATE_COLLECTION")
-            .expect("set EZBER_TEMPLATE_COLLECTION to an Anki collection file"),
+        std::env::var("SHUHARI_TEMPLATE_COLLECTION")
+            .expect("set SHUHARI_TEMPLATE_COLLECTION to an Anki collection file"),
     );
-    let media_dir = std::env::var("EZBER_TEMPLATE_MEDIA")
+    let media_dir = std::env::var("SHUHARI_TEMPLATE_MEDIA")
         .ok()
         .map(PathBuf::from);
-    let expect = std::env::var("EZBER_TEMPLATE_EXPECT").ok();
+    let expect = std::env::var("SHUHARI_TEMPLATE_EXPECT").ok();
     let content = AnkiCollection::open(&path).unwrap().content().unwrap();
     let notes: HashMap<i64, _> = content.notes.iter().map(|n| (n.id, n)).collect();
     let notetypes: HashMap<i64, _> = content.notetypes.iter().map(|t| (t.id, t)).collect();

@@ -1,4 +1,4 @@
-//! Where the app keeps its data. A development build never touches the real data directory: it refuses to start unless `EZBER_DATA_DIR` names one, and refuses one that is the real directory under another name. A release build uses `EZBER_DATA_DIR` if it is set and otherwise the real directory, where the store creates itself by its own rules on first start:
+//! Where the app keeps its data. A development build never touches the real data directory: it refuses to start unless `SHUHARI_DATA_DIR` names one, and refuses one that is the real directory under another name. A release build uses `SHUHARI_DATA_DIR` if it is set and otherwise the real directory, where the store creates itself by its own rules on first start:
 //!
 //! - On Linux (and any Unix but Android) the XDG data directory, `$XDG_DATA_HOME/shuhari` (by default `~/.local/share/shuhari`).
 //! - On Windows `<Local AppData>\shuhari-store`, the folder found by asking the system for the user's Local AppData (`win32::known_folder`), not by `%LOCALAPPDATA%`. Not `%LOCALAPPDATA%\Shuhari`, which is where the per-user installer puts the app itself (and where its updates and uninstaller work), nor Tauri's app data folder named by the identifier, which the uninstaller offers to delete; and not under the roaming `%APPDATA%`, which a domain may copy to other machines, where the copy would carry this device's id and sync credentials and sync as this device. Windows compares names without regard to case, and so does the development build's check.
@@ -14,7 +14,7 @@ use shuhari_core::store::StorePaths;
 
 use crate::dto::{ErrorKind, ErrorReport};
 
-pub const DATA_DIR_ENV: &str = "EZBER_DATA_DIR";
+pub const DATA_DIR_ENV: &str = "SHUHARI_DATA_DIR";
 
 /// The names of the real data directory's folder (`data_dir_default`).
 struct DataDirNames {
@@ -78,7 +78,7 @@ impl DataDirEnv {
     }
 }
 
-/// An absolute path from a variable; None when unset or empty. A relative value is refused for `EZBER_DATA_DIR` by the caller; XDG says to ignore one.
+/// An absolute path from a variable; None when unset or empty. A relative value is refused for `SHUHARI_DATA_DIR` by the caller; XDG says to ignore one.
 #[cfg(not(windows))]
 fn path_absolute(value: &Option<OsString>) -> Option<PathBuf> {
     value
@@ -125,7 +125,7 @@ pub fn data_dir_resolve(env: &DataDirEnv, debug: bool) -> Result<PathBuf, ErrorR
     }
 }
 
-/// The directory a release build uses when `EZBER_DATA_DIR` is not set.
+/// The directory a release build uses when `SHUHARI_DATA_DIR` is not set.
 fn data_dir_real(env: &DataDirEnv) -> Result<PathBuf, ErrorReport> {
     data_dir_default(env, &DATA_DIR_NAMES)
 }
@@ -175,7 +175,7 @@ fn dir_holds_store(dir: &Path) -> Result<bool, ErrorReport> {
     }
 }
 
-/// The directory a release build uses when `EZBER_DATA_DIR` is not set, under the folder names `names`.
+/// The directory a release build uses when `SHUHARI_DATA_DIR` is not set, under the folder names `names`.
 #[cfg(windows)]
 fn data_dir_default(env: &DataDirEnv, names: &DataDirNames) -> Result<PathBuf, ErrorReport> {
     env.local_app_data
@@ -191,7 +191,7 @@ fn data_dir_default(env: &DataDirEnv, names: &DataDirNames) -> Result<PathBuf, E
         })
 }
 
-/// The directory a release build uses when `EZBER_DATA_DIR` is not set, under the folder names `names`.
+/// The directory a release build uses when `SHUHARI_DATA_DIR` is not set, under the folder names `names`.
 #[cfg(not(windows))]
 fn data_dir_default(env: &DataDirEnv, names: &DataDirNames) -> Result<PathBuf, ErrorReport> {
     if let Some(xdg) = path_absolute(&env.xdg_data_home) {

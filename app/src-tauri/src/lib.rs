@@ -23,6 +23,8 @@ mod win32;
 
 use std::path::Path;
 
+#[cfg(not(target_os = "android"))]
+use shuhari_core::env::env_retired_check;
 use shuhari_core::env::{Clock, Moment, Random};
 use tauri::{Manager, RunEvent};
 
@@ -96,9 +98,9 @@ fn fits_automatic_on(selfdrive: Option<&str>) -> bool {
 }
 
 /// The variable that lets a development build sync for one run.
-pub const SYNC_ALLOW_ENV: &str = "EZBER_SYNC_ALLOW";
+pub const SYNC_ALLOW_ENV: &str = "SHUHARI_SYNC_ALLOW";
 
-/// Why a desktop app does not sync, if it does not. A copy of a store set up to sync carries its settings and its device id, and would sync as the original, sending whatever the copy holds into the real log; a development build's data directory is often such a copy, so it syncs only when `allow` (`EZBER_SYNC_ALLOW`) is `1`. Self-driving, only the `sync` script syncs, and only on a store not set up to sync when the app opened (`set_up_at_open`), as it sets sync up itself. A release build always syncs.
+/// Why a desktop app does not sync, if it does not. A copy of a store set up to sync carries its settings and its device id, and would sync as the original, sending whatever the copy holds into the real log; a development build's data directory is often such a copy, so it syncs only when `allow` (`SHUHARI_SYNC_ALLOW`) is `1`. Self-driving, only the `sync` script syncs, and only on a store not set up to sync when the app opened (`set_up_at_open`), as it sets sync up itself. A release build always syncs.
 #[cfg(any(not(target_os = "android"), test))]
 fn sync_withheld(
     debug: bool,
@@ -243,8 +245,11 @@ pub fn run() {
     if !cfg!(debug_assertions) {
         log_file::log_file_redirect();
     }
+    // Before any variable is read: one under its name from before the rename, ignored, would open the real store.
+    let env_checked =
+        env_retired_check(std::env::vars_os().map(|(name, _)| name)).map_err(ErrorReport::from);
     #[cfg(selfdrive)]
-    let selfdrive = selfdrive::selfdrive_from_env();
+    let selfdrive = env_checked.and_then(|()| selfdrive::selfdrive_from_env());
     #[cfg(selfdrive)]
     let startup = AppStartup::new(selfdrive.clone().and_then(|selfdrive| {
         app_open(
@@ -254,7 +259,7 @@ pub fn run() {
         )
     }));
     #[cfg(not(selfdrive))]
-    let startup = AppStartup::new(app_open(None));
+    let startup = AppStartup::new(env_checked.and_then(|()| app_open(None)));
     startup_kick(&startup);
     let builder = tauri::Builder::default()
         .manage(startup)
@@ -292,7 +297,7 @@ pub fn run() {
     });
 }
 
-/// The Android app: the store lives in the app's private data directory, which Tauri knows only once the app is built, so it is opened in `setup`. A debug build is an app of its own there (the `.debug` application id), with a store of its own, which stands in for the desktop's `EZBER_DATA_DIR` guard. There is no import suggestion, no signal watch and no self-drive.
+/// The Android app: the store lives in the app's private data directory, which Tauri knows only once the app is built, so it is opened in `setup`. A debug build is an app of its own there (the `.debug` application id), with a store of its own, which stands in for the desktop's `SHUHARI_DATA_DIR` guard. There is no import suggestion, no signal watch and no self-drive.
 ///
 /// Android starts this once per process, however often the activity is recreated.
 #[cfg(target_os = "android")]
@@ -303,7 +308,7 @@ pub fn run_android() {
     eprintln!(
         "shuhari: starting, version {}, build {}, the clock's UTC offset {} minutes",
         env!("CARGO_PKG_VERSION"),
-        option_env!("EZBER_BUILD_ID").unwrap_or("unnamed"),
+        option_env!("SHUHARI_BUILD_ID").unwrap_or("unnamed"),
         ClockSystem.now().utc_offset_minutes
     );
     let app = tauri::Builder::default()

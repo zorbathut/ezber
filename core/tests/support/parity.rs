@@ -1,4 +1,4 @@
-//! The parity export: the owner's revlog and what the research package made of it, written by a throwaway exporter outside the repository into the directory named by `EZBER_PARITY_DIR`. The data is private and never enters the repository.
+//! The parity export: the owner's revlog and what the research package made of it, written by a throwaway exporter outside the repository into the directory named by `SHUHARI_PARITY_DIR`. The data is private and never enters the repository.
 //!
 //! `parity.json` holds `last_review_ms`, `c4_parameters` (the frozen C4 fit), `cards` (every card with revlog rows or still in the collection: `card_id`, `live`, `rows` as `[id, type, ease, factor]`), `instances` (the research `instances_from_logs` order: `card_id`, `times_ms`, `ratings`) and `targets` (the research targets table in target-id order, as `[instance, position, time_ms, exact_days, p]`, `p` being the research driver's prediction with the frozen C4 parameters).
 
@@ -61,8 +61,8 @@ impl ParityExport {
 }
 
 pub fn load() -> ParityExport {
-    let dir = std::env::var_os("EZBER_PARITY_DIR")
-        .expect("set EZBER_PARITY_DIR to the parity export directory");
+    let dir = std::env::var_os("SHUHARI_PARITY_DIR")
+        .expect("set SHUHARI_PARITY_DIR to the parity export directory");
     let path = PathBuf::from(dir).join("parity.json");
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));

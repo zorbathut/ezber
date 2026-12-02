@@ -1667,9 +1667,9 @@ fn every_card_stands_in_one_place_whatever_is_asked() {
     }
 }
 
-/// A report, not a check: the scheduler on the owner's snapshot with the frozen parameters, at the last review plus an hour. Run with `EZBER_PARITY_DIR=<export dir> cargo test -p shuhari-core --test scheduler -- --ignored --nocapture`.
+/// A report, not a check: the scheduler on the owner's snapshot with the frozen parameters, at the last review plus an hour. Run with `SHUHARI_PARITY_DIR=<export dir> cargo test -p shuhari-core --test scheduler -- --ignored --nocapture`.
 #[test]
-#[ignore = "a report; needs EZBER_PARITY_DIR: the private snapshot's export"]
+#[ignore = "a report; needs SHUHARI_PARITY_DIR: the private snapshot's export"]
 fn report_snapshot_scheduler() {
     let export = parity::load();
     let model = Model::new(&export.c4_parameters).unwrap();

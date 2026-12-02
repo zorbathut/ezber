@@ -347,7 +347,7 @@ fn store_log_named_before_the_rename_is_renamed_at_open() {
 }
 
 /// Set for the child process of `store_log_named_before_the_rename_with_a_hot_journal_is_rolled_back_at_open`: the store's directory.
-const HOT_JOURNAL_CHILD_ENV: &str = "EZBER_TEST_HOT_JOURNAL_CHILD";
+const HOT_JOURNAL_CHILD_ENV: &str = "SHUHARI_TEST_HOT_JOURNAL_CHILD";
 
 /// A writer of the old build killed mid-transaction leaves a rollback journal beside `ezber.db` and half its changes in it; opening the store renames both, and SQLite rolls the change back under the new name.
 #[test]
@@ -668,16 +668,17 @@ fn store_fixture_v1_loads() {
     assert!(store.index_inconsistencies().unwrap().is_empty());
 }
 
-/// Writes the v1 fixture. Run once, by hand, when the fixture was first made: `EZBER_FIXTURE_OUT=<dir> cargo test -p shuhari-core --test store -- --ignored store_fixture_v1_write`. Never rerun it to "update" the checked-in fixture.
+/// Writes the v1 fixture. Run once, by hand, when the fixture was first made: `SHUHARI_FIXTURE_OUT=<dir> cargo test -p shuhari-core --test store -- --ignored store_fixture_v1_write`. Never rerun it to "update" the checked-in fixture.
 #[test]
 #[ignore]
 fn store_fixture_v1_write() {
     let out = PathBuf::from(
-        std::env::var("EZBER_FIXTURE_OUT").expect("set EZBER_FIXTURE_OUT to an empty directory"),
+        std::env::var("SHUHARI_FIXTURE_OUT")
+            .expect("set SHUHARI_FIXTURE_OUT to an empty directory"),
     );
     assert!(
         dir_names(&out).is_empty(),
-        "EZBER_FIXTURE_OUT must be empty or absent"
+        "SHUHARI_FIXTURE_OUT must be empty or absent"
     );
     let scene = Scene::new();
     let mut store = store_open(&scene.data);

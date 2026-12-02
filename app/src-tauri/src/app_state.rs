@@ -37,7 +37,7 @@ pub fn app_client() -> EventClient {
     EventClient {
         name: env!("CARGO_PKG_NAME").to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
-        build: option_env!("EZBER_BUILD_ID").map(str::to_string),
+        build: option_env!("SHUHARI_BUILD_ID").map(str::to_string),
         extra: Default::default(),
     }
 }

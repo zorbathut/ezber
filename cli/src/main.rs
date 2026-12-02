@@ -18,7 +18,7 @@ use shuhari_core::deck_import::{DeckImportOptions, DeckImportPlan, deck_imports_
 use shuhari_core::efficiency::{
     EfficiencyKeyPart, EfficiencyNotReady, EfficiencyReferenceNone, EfficiencyStatus,
 };
-use shuhari_core::env::{Clock, Moment, Random};
+use shuhari_core::env::{Clock, Moment, Random, env_retired_check};
 use shuhari_core::event::{
     EventBody, EventClient, EventImport, EventLearningConfirm, EventModelFitChosen,
     EventModelFitKeptReason, EventModelFitRequest, EventModelSource, EventRevealButton,
@@ -412,7 +412,7 @@ fn client() -> EventClient {
     EventClient {
         name: env!("CARGO_PKG_NAME").to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
-        build: option_env!("EZBER_BUILD_ID").map(str::to_string),
+        build: option_env!("SHUHARI_BUILD_ID").map(str::to_string),
         extra: Default::default(),
     }
 }
@@ -3671,7 +3671,11 @@ fn run(command: &Command) -> Result<(), Failure> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match run(&cli.command) {
+    let result = match env_retired_check(std::env::vars_os().map(|(name, _)| name)) {
+        Ok(()) => run(&cli.command),
+        Err(error) => Err(Failure::from(error)),
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failure::User(message)) => {
             eprintln!("shuhari-cli: {message}");

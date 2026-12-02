@@ -24,7 +24,7 @@ if [ -n "$(git -C "$repo" status --porcelain)" ]; then
     build_id+="-dirty"
 fi
 
-export EZBER_BUILD_ID="$build_id"
+export SHUHARI_BUILD_ID="$build_id"
 export CARGO_PROFILE_DEV_OPT_LEVEL=2
 export CARGO_PROFILE_DEV_DEBUG=line-tables-only
 export CARGO_TARGET_DIR="$repo/target/android"

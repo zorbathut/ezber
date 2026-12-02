@@ -18,13 +18,13 @@ mkdir -p "$repo/target/selfdrive"
 work=$(mktemp -d "$repo/target/selfdrive/browse-work.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-EZBER_SELFDRIVE_SCENE_OUT="$work/scene" cargo test --quiet --manifest-path "$repo/Cargo.toml" -p shuhari-app --test selfdrive_scene -- --ignored --exact selfdrive_scene_browse_write >"$work/scene.log" 2>&1 || { cat "$work/scene.log" >&2; exit 1; }
+SHUHARI_SELFDRIVE_SCENE_OUT="$work/scene" cargo test --quiet --manifest-path "$repo/Cargo.toml" -p shuhari-app --test selfdrive_scene -- --ignored --exact selfdrive_scene_browse_write >"$work/scene.log" 2>&1 || { cat "$work/scene.log" >&2; exit 1; }
 "$cli" import --data-dir "$work/store" --collection "$work/scene/collection.anki2" >"$work/cli.log" 2>&1 || { cat "$work/cli.log" >&2; exit 1; }
 "$cli" handover --data-dir "$work/store" --deck 1700000000001 >>"$work/cli.log" 2>&1 || { cat "$work/cli.log" >&2; exit 1; }
 "$cli" model-default --data-dir "$work/store" >>"$work/cli.log" 2>&1 || { cat "$work/cli.log" >&2; exit 1; }
 
 status=0
-EZBER_DATA_DIR="$work/store" EZBER_SELFDRIVE="browse" EZBER_SELFDRIVE_SHOTS="$shots" WEBKIT_DISABLE_COMPOSITING_MODE=1 \
+SHUHARI_DATA_DIR="$work/store" SHUHARI_SELFDRIVE="browse" SHUHARI_SELFDRIVE_SHOTS="$shots" WEBKIT_DISABLE_COMPOSITING_MODE=1 \
     timeout 300 xvfb-run -a -n 120 "$app" >"$shots/app.log" 2>&1 || status=$?
 echo "selfdrive-browse.sh: the app exited with $status; snapshots and the app's log in $shots" >&2
 exit "$status"

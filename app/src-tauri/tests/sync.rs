@@ -2091,7 +2091,7 @@ fn records_no_device_of_the_account_could_read_are_passed_over_and_counted_until
 }
 
 /// Set for the child process of `nothing_secret_reaches_what_the_app_shows_or_logs`: the server's base URL, the setup code and the data directory, separated by newlines.
-const SECRETS_CHILD_ENV: &str = "EZBER_TEST_SECRETS_CHILD";
+const SECRETS_CHILD_ENV: &str = "SHUHARI_TEST_SECRETS_CHILD";
 const SECRETS_TEST: &str = "nothing_secret_reaches_what_the_app_shows_or_logs";
 const PASSWORD_THIRD: &str = "test-password-third-one";
 
