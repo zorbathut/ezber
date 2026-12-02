@@ -17,8 +17,8 @@ use crate::remote::SyncError;
 /// The settings file's name in the store's directory.
 pub const SYNC_CONFIG_FILE: &str = "sync.json";
 
-/// The format of `sync.json` this version writes and reads.
-pub const SYNC_CONFIG_FORMAT: u32 = 2;
+/// The format of `sync.json` this version writes and reads. Format 1 held the password; format 2 held keys made under the encryption's labels from before the program was renamed from Ezber (`crypt`), which open nothing now.
+pub const SYNC_CONFIG_FORMAT: u32 = 3;
 
 /// A persisted format: fields by name; a key nothing reads is refused, so that a misspelt one is not quietly ignored. It holds no password: `auth`, by which the device signs in, and the account's key, either of which reads and writes the account's data.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,16 +145,27 @@ pub fn sync_config_read(paths: &StorePaths) -> Result<SyncConfig, SyncError> {
     };
     let fields: serde_json::Map<String, serde_json::Value> =
         serde_json::from_str(&text).map_err(|error| unusable(error.to_string()))?;
-    // Read apart first, so that an older version's file is told as such, not as one with fields unknown.
-    if fields.get("format").and_then(serde_json::Value::as_u64)
-        != Some(u64::from(SYNC_CONFIG_FORMAT))
-    {
-        return Err(SyncError::Config {
-            detail: format!(
-                "{} was written by an older version of Shuhari, which kept the password there; set sync up again (`shuhari-cli sync-setup`, or on Home) and delete nothing else",
-                path.display()
-            ),
-        });
+    // Read apart first, so that another version's file is told as such, not as one with fields unknown.
+    let refused = |detail: String| SyncError::Config {
+        detail: format!("{} {detail}", path.display()),
+    };
+    match fields.get("format").and_then(serde_json::Value::as_u64) {
+        Some(format) if format == u64::from(SYNC_CONFIG_FORMAT) => {}
+        Some(2) => {
+            return Err(refused(
+                "was written by a version from before the program was renamed from Ezber, whose encryption this one does not read. The account has to be reset on the server once, for every device together (`shuhari-server user reset`); after that, each device forgets its sync settings and sets sync up again (on Home: Forget, then set up; or `shuhari-cli sync-setup`), and nothing else is deleted".to_string(),
+            ));
+        }
+        Some(format) if format > u64::from(SYNC_CONFIG_FORMAT) => {
+            return Err(refused(format!(
+                "was written by a newer version (format {format}; this one reads {SYNC_CONFIG_FORMAT}); update this one"
+            )));
+        }
+        _ => {
+            return Err(refused(
+                "was written by an older version, which kept the password there; set sync up again (`shuhari-cli sync-setup`, or on Home) and delete nothing else".to_string(),
+            ));
+        }
     }
     let config: SyncConfig = serde_json::from_value(serde_json::Value::Object(fields))
         .map_err(|error| unusable(error.to_string()))?;

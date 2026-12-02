@@ -1,6 +1,6 @@
 //! Device-side encryption: the server keeps only what this module seals, and never sees a password, a key or a plaintext. Pure functions; the keys live in memory in `Zeroizing`.
 //!
-//! - **From the password** (`password_keys`): `salt = SHA-256("ezber-salt-v2" ‖ user ‖ 0 ‖ account salt)`, the account salt 16 random bytes drawn when the account is set up or its password changed (`AccountSalt`); `stretched = argon2id(password, salt)` at this format's fixed cost (`CRYPT_ARGON2_*`), 64 bytes; `auth = HMAC-SHA-256(stretched, "ezber-auth")`, the secret a device signs in with; `kek = HMAC-SHA-256(stretched, "ezber-kek")`, the key that seals the account's key.
+//! - **From the password** (`password_keys`): `salt = SHA-256("shuhari-salt-v2" ‖ user ‖ 0 ‖ account salt)`, the account salt 16 random bytes drawn when the account is set up or its password changed (`AccountSalt`); `stretched = argon2id(password, salt)` at this format's fixed cost (`CRYPT_ARGON2_*`), 64 bytes; `auth = HMAC-SHA-256(stretched, "shuhari-auth")`, the secret a device signs in with; `kek = HMAC-SHA-256(stretched, "shuhari-kek")`, the key that seals the account's key.
 //! - **The account's key** (`MasterKey`): 32 random bytes made by the device that sets the account up, kept on the server only sealed under `kek` (`MasterKey::wrap`). Every other key is `HMAC-SHA-256(MK, label)` (`AccountKeys`): one for records, one that names files' links, one for snapshots and manifests, and a key-check value by which a device tells whether its key is the account's.
 //! - **Records** (`record_seal`): events and links, padded to a multiple of `CRYPT_RECORD_BLOCK` and sealed with XChaCha20-Poly1305 under the record key with a random nonce, bound to their id by the associated data.
 //! - **Files** (`blob_seal`): sealed under a key made from the file itself (`blob_key_media`, `blob_key_personal`) with a fixed nonce, and named by a hash of what was sealed (`blob_id`), so that the server checks every upload against its name without reading it.
@@ -124,7 +124,7 @@ pub fn account_salt_random() -> AccountSalt {
 
 /// The salt a server gives for a name it holds no account set up of (unknown, or waiting for its first device): made from a secret of the server's and the name, so that it is the same at every asking and shaped as a real one, and the answer tells neither whether the name exists nor whether its account is set up.
 pub fn salt_fake(server_secret: &[u8], user: &str) -> AccountSalt {
-    hmac_sha256(server_secret, &[b"ezber-salt-fake", user.as_bytes()])[..CRYPT_ACCOUNT_SALT_LEN]
+    hmac_sha256(server_secret, &[b"shuhari-salt-fake", user.as_bytes()])[..CRYPT_ACCOUNT_SALT_LEN]
         .try_into()
         .expect("16 of 32 bytes")
 }
@@ -132,7 +132,7 @@ pub fn salt_fake(server_secret: &[u8], user: &str) -> AccountSalt {
 /// The salt argon2id stretches a user's password with: the user's name and the account's salt, so that another user's salt, or another account's, is no use.
 pub fn password_salt(user: &str, account_salt: &AccountSalt) -> [u8; 32] {
     Sha256::new()
-        .chain_update(b"ezber-salt-v2")
+        .chain_update(b"shuhari-salt-v2")
         .chain_update(user.as_bytes())
         .chain_update([0])
         .chain_update(account_salt)
@@ -177,8 +177,8 @@ impl PasswordKeys {
     /// The keys `stretched` splits into: each an HMAC of it under a label of its own, so that knowing `auth`, as the server does at every request, tells nothing of `kek`.
     pub fn of_stretched(stretched: &[u8; 64]) -> PasswordKeys {
         PasswordKeys {
-            auth: Zeroizing::new(hmac_sha256(stretched, &[b"ezber-auth"])),
-            kek: Zeroizing::new(hmac_sha256(stretched, &[b"ezber-kek"])),
+            auth: Zeroizing::new(hmac_sha256(stretched, &[b"shuhari-auth"])),
+            kek: Zeroizing::new(hmac_sha256(stretched, &[b"shuhari-kek"])),
         }
     }
 
@@ -214,7 +214,7 @@ impl MasterKey {
 
     fn wrap_associated(user: &str, account_salt: &AccountSalt) -> Vec<u8> {
         [
-            b"ezber-mk-v2".as_slice(),
+            b"shuhari-mk-v2".as_slice(),
             user.as_bytes(),
             b"\0",
             account_salt,
@@ -250,11 +250,11 @@ impl MasterKey {
     /// The keys made from this one.
     pub fn keys(&self) -> AccountKeys {
         let key = |label: &[u8]| Zeroizing::new(hmac_sha256(&*self.0, &[label]));
-        let check = hmac_sha256(&*self.0, &[b"ezber-key-check"]);
+        let check = hmac_sha256(&*self.0, &[b"shuhari-key-check"]);
         AccountKeys {
-            record: key(b"ezber-record-key"),
-            index: key(b"ezber-index-key"),
-            file: key(b"ezber-file-key"),
+            record: key(b"shuhari-record-key"),
+            index: key(b"shuhari-index-key"),
+            file: key(b"shuhari-file-key"),
             check: check[..CRYPT_KEY_CHECK_LEN]
                 .try_into()
                 .expect("16 of 32 bytes"),
@@ -325,7 +325,7 @@ pub fn link_id(index_key: &[u8; 32], kind: &str, name: &str) -> String {
 
 /// The key of a media file: from its content alone, so that the same picture from two users is the same blob (convergent encryption). Whoever holds the exact bytes can therefore tell that some user on the server has them.
 pub fn blob_key_media(plaintext: &[u8]) -> Key {
-    Zeroizing::new(sha3_256(&[b"ezber-blob-key", plaintext]))
+    Zeroizing::new(sha3_256(&[b"shuhari-blob-key", plaintext]))
 }
 
 /// The key of a snapshot or a manifest: from its content and the account's file key, so that it is the same on each of the user's devices and unrelated to any other user's.
@@ -351,7 +351,7 @@ pub fn blob_open(key: &[u8; 32], mut sealed: Vec<u8>) -> Result<Vec<u8>, CryptRe
 
 /// A blob's id: a hash of what is stored (the ciphertext), so that the server checks every upload against its id and nothing else can be put under it.
 pub fn blob_id(sealed: &[u8]) -> String {
-    hex::encode(sha3_256(&[b"ezber-blob-id", sealed]))
+    hex::encode(sha3_256(&[b"shuhari-blob-id", sealed]))
 }
 
 /// Whether `id` is a blob id: 64 lowercase hexadecimal digits.
@@ -383,25 +383,25 @@ mod tests {
 
     const USER: &str = "test-user";
     const PASSWORD: &str = "correct horse battery";
-    const KEK: &str = "5cea831421b80a0ed706155da5e164f3f774937de7ce9420cb39476d5784d68b";
+    const KEK: &str = "8598aef8e020dbf5c2a154c07bf6f7c85a187127568480d1e2017286de03855f";
     const ACCOUNT_SALT: [u8; 16] = [
         0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xab, 0xac, 0xad, 0xae,
         0xaf,
     ];
     const MK: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
-    const MK_WRAPPED: &str = "6465666768696a6b6c6d6e6f707172737475767778797a7b8c0906a8c58011b63ffae6a0e68dad43ded40a8313124cad406a40ab3c39ec31b882115e93dc7ad175809782f33c3542";
-    const EVENT_RECORD: &str = "c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf90b651e29e947e5fe2eca5d4f079f00a66eb4a05c84e2568c7ccca597824804e23684fdd952d765108bd89613911e021afbadd1da400d604b345730cd4b86cda9f5ece7d641252b1f5ca4a98fefcc959643de87edd4811d04acbaeb0af848ad94491990ef6fac6796b4e018e033f52fe8c65f2985214ca82a5b584f0a75ee9569cf272fece617b1ac036f87af2ede55dacf6dfacc56cd0d14704d8d4106f4110d0e5073ead424b54caa38859de369fe28b8d3228f60e24f6d7ccc3df963a652ccd10319dcbf808a2fc577afca66e5729a538eb27177ebeb80f8eb98f69b2ab8bfabd70232ee362a29fdc30fb59cfec6ba431b7500d92a5f0c0cebcfcc8b2ca60eaf79a224758cd74753b934264d73958";
+    const MK_WRAPPED: &str = "6465666768696a6b6c6d6e6f707172737475767778797a7b8d90525f6ae558af45cf1416ee91943fd7fa4af60c9af93f32f647cd0271c82504011c6437e94855fdc5a46c9811a47a";
+    const EVENT_RECORD: &str = "c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfd3af7cf076b23aff1571cd9b9636471a3cf95c6cf960828097834c2505f0c7712944fb5d9616ff109e1d09d68b696612719622b3ba82e0fd4957e8a38a6f594c45d962a406300204b85d8cadf9d4e96df428d47d9173bdeaf770c1309d052c8ada6fa56986f0ca6765dca48dc1a8a52e5a2b33df3e83bea9e0a8c67810fcf6b7e97592d00dc5ebb2ba9b32cb4ffbbcb098503149c8ede1cba07a3f9d6ded91d3a4c9d272d0f9184b463e5f695853c805b49fafdff2193a2711ffb6662b7e777e7c3bb3be7a17016a2eb16c706f32aaf1876f26c67754147adfe39ad91c111830bda1c61310b174d3decdb486bfcf8ed01e7ff6ba5a9b53ce3ac644e15707c782792fb386356d56b40c3dc3b152a7fe96";
 
     #[test]
     fn the_password_is_stretched_and_split_as_the_vectors_say() {
         assert_eq!(
             hex::encode(password_salt(USER, &ACCOUNT_SALT)),
-            "e4bfb33082baf14dc8c9dc0aa87cefb3d1ab32a03078bfc95c4b07129bd51be1"
+            "bd1d4417dc5176b46b4435bab9e8ec3dbcc1646658302270bfda2f9419e2b5f8"
         );
         let stretched = password_stretch(USER, &ACCOUNT_SALT, PASSWORD);
         assert_eq!(
             hex::encode(*stretched),
-            "a52080e7b785482e30bf4a1785d56daa969c68c0d6cb7c6a86174a15b8396180f64256e07ed631374b027285b7094caa2c20a59882d11323e94a4b3d1334b78d"
+            "91a1c79a669e3b7344d9f17bea384fc0b2b589e008561d65e457f9686ad216eb4dba34d75f287b5d6934fd098a7806a068a798138254fba8548cc4f086aa1553"
         );
         let keys = PasswordKeys::of_stretched(&stretched);
         // What joining and changing the password call, end to end.
@@ -409,7 +409,7 @@ mod tests {
         assert_eq!((*joined.auth, *joined.kek), (*keys.auth, *keys.kek));
         assert_eq!(
             *keys.auth_text(),
-            "1bcc4619563089d3598412ed2580d5fd01cef3ccfbacab57d9103bdd3f9ff5fa"
+            "5636502117fcaf43b3ab953a515167b72466636cfc62ee3fac380b1377a6cf67"
         );
         assert_eq!(hex::encode(*keys.kek), KEK);
         // Another user with the same password and salt, or the same user under another account salt (a reset, another server), gets other keys.
@@ -477,21 +477,21 @@ mod tests {
         let keys = MasterKey::from_bytes(key(MK)).keys();
         assert_eq!(
             hex::encode(*keys.record),
-            "140b0ce92a1685129944bfc4a53e71d40642c7636a96bb98c781c4bf99c4a9c9"
+            "25bca756dfc9f9299a8541c28663b1d3a453bcd07dda9c793059e8211b305973"
         );
         assert_eq!(
             hex::encode(*keys.index),
-            "afb7cf651c81c88d2afa5e6b476972360a43e537b85323895a8f1223f6c1e641"
+            "fa5ceb9b3ceaa96ef5b9b083296f78d687f1edb11e5e3d642380b004cf7f9d60"
         );
         assert_eq!(
             hex::encode(*keys.file),
-            "7c550a82db2eb6396d90f3f7bacf46f016215031e687667f1990afc3d133cb16"
+            "cb5771969bbc6d69670eed24e869e724e17a0555de9627b62cd08f1381303412"
         );
-        assert_eq!(hex::encode(keys.check), "6066f9f70063d7170c198ea68b5fc24d");
+        assert_eq!(hex::encode(keys.check), "5655ecda78b7598caae6ebccb7a55d8d");
         assert_ne!(MasterKey::random().keys().check, keys.check);
         assert_eq!(
             link_id(&keys.index, "media", &"a".repeat(64)),
-            "acc9af79b6d3271747ace44c73cbda79adedd27a09db3599e33746dfd5834c79"
+            "ea1e7643a7aaa89fbb540d4995507cc02f93de621d11b113a39987107b433071"
         );
         assert_ne!(
             link_id(&keys.index, "manifest", &"a".repeat(64)),
@@ -591,16 +591,16 @@ mod tests {
         let key_media = blob_key_media(&media);
         assert_eq!(
             hex::encode(*key_media),
-            "871c2ba6a71ea24715435ce636b708a553ce817d52a5f5a5d2cf64291f89bcf6"
+            "464338373c428fd477f4764331d2a7bb64dacd5bd3b638dc343d4d52c1781530"
         );
         let sealed = blob_seal(&key_media, media.clone());
         assert_eq!(
             hex::encode(&sealed),
-            "ef4fbc72bad9a8efe61e9230354a6c7bc586d99be57431de700811752f398305"
+            "facfd357f4ccd4aa341975a629fcb9eab387d9aef33e2c910c4587d9dd39828d"
         );
         assert_eq!(
             blob_id(&sealed),
-            "427a4718c903fdecbb75365e7eed2a81eb5fd70dcaab588e1252787c7a7e3687"
+            "6d645a857ff31d03e7c77b7f67f6dd4c396ff4e16aa17259dcaae82970f2c88b"
         );
         assert_eq!(
             blob_seal(&blob_key_media(&media), media.clone()),
@@ -642,12 +642,12 @@ mod tests {
         let key_one = blob_key_personal(&file_key, &snapshot);
         assert_eq!(
             hex::encode(*key_one),
-            "00fbb6195c732c832395c13953c578a953156cd1e1cee66c3c52d140716e0712"
+            "3456be81c9e047630728188a006082e31deec059bc079419d5e535bcf9c9f20f"
         );
         let sealed = blob_seal(&key_one, snapshot.clone());
         assert_eq!(
             hex::encode(&sealed),
-            "c0286859b452fc054f2965db014f6e2cbd1c07a3be330d991579cfc201d752cd3c1c3f"
+            "696e18a478ff7803e02a31bfc8829d4715a1b25a4825a409242e65001fd233ae2b5cd4"
         );
         let other = blob_key_personal(&MasterKey::random().keys().file, &snapshot);
         assert_ne!(*other, *key_one);
@@ -663,7 +663,7 @@ mod tests {
         let secret: [u8; 32] = std::array::from_fn(|i| i as u8);
         assert_eq!(
             hex::encode(salt_fake(&secret, USER)),
-            "a74f47608b27b125d5e440c0f058335e"
+            "17e1f370be6b9a7a1f01aa4c92398957"
         );
         assert_eq!(salt_fake(&secret, USER), salt_fake(&secret, USER));
         assert_ne!(salt_fake(&secret, USER), salt_fake(&secret, "test-other"));
