@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from ezber_research.model_fsrs import FitResult
+from shuhari_research.model_fsrs import FitResult
 
 
 class FakeRunner:

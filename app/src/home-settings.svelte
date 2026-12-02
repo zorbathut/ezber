@@ -140,8 +140,8 @@ function run(task: Promise<void>): void {
         <p data-model="none">{modelNoneText(status.model_fit)}</p>
         {#if status.model_fit.due.kind === "too-little"}
           <p class="muted">
-            With the command-line tool (close the app first): <code>ezber-cli model-default --data-dir {dataDirQuoted}</code> puts the library's default parameters in use for a collection too small to fit, so that reviewing can start; they are no fit of your reviews, and the app fits the model by itself as soon as the history is enough. Or
-            <code>ezber-cli model-load --data-dir {dataDirQuoted} --frozen &lt;frozen file&gt;</code> loads a frozen file.
+            With the command-line tool (close the app first): <code>shuhari-cli model-default --data-dir {dataDirQuoted}</code> puts the library's default parameters in use for a collection too small to fit, so that reviewing can start; they are no fit of your reviews, and the app fits the model by itself as soon as the history is enough. Or
+            <code>shuhari-cli model-load --data-dir {dataDirQuoted} --frozen &lt;frozen file&gt;</code> loads a frozen file.
           </p>
         {/if}
       {/if}

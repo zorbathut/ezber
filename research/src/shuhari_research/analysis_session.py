@@ -10,8 +10,8 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from ezber_research.analysis_compare import PRACTICAL_BAR, cluster_bootstrap_mean
-from ezber_research.metrics import clip, log_loss_each
+from shuhari_research.analysis_compare import PRACTICAL_BAR, cluster_bootstrap_mean
+from shuhari_research.metrics import clip, log_loss_each
 
 # Test folds whose predictions are used to fit the calibration and state models; the later folds are only scored.
 TUNING_FOLDS = (0, 1)

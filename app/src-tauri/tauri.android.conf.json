@@ -7,8 +7,8 @@
   },
   "app": {
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' http://ezbermedia.localhost data: blob:; font-src 'self' http://ezbermedia.localhost data:; media-src 'self' blob:; frame-src 'self'; connect-src ipc: http://ipc.localhost http://ezbermedia.localhost; object-src 'none'; base-uri 'none'; form-action 'none'",
-      "devCsp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' http://ezbermedia.localhost data: blob:; font-src 'self' http://ezbermedia.localhost data:; media-src 'self' blob:; frame-src 'self'; connect-src ipc: http://ipc.localhost http://ezbermedia.localhost ws://localhost:1420; object-src 'none'; base-uri 'none'; form-action 'none'"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' http://shuharimedia.localhost data: blob:; font-src 'self' http://shuharimedia.localhost data:; media-src 'self' blob:; frame-src 'self'; connect-src ipc: http://ipc.localhost http://shuharimedia.localhost; object-src 'none'; base-uri 'none'; form-action 'none'",
+      "devCsp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' http://shuharimedia.localhost data: blob:; font-src 'self' http://shuharimedia.localhost data:; media-src 'self' blob:; frame-src 'self'; connect-src ipc: http://ipc.localhost http://shuharimedia.localhost ws://localhost:1420; object-src 'none'; base-uri 'none'; form-action 'none'"
     }
   }
 }

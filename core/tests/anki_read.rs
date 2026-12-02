@@ -1,10 +1,10 @@
 mod support;
 
-use ezber_core::ErrorUser;
-use ezber_core::anki_read::{AnkiCollection, AnkiContent, AnkiDeckKind, AnkiNotetypeKind};
-use ezber_core::anki_snapshot::snapshot_open;
-use ezber_core::store::AnkiImportReplace;
-use ezber_core::store::StorePaths;
+use shuhari_core::ErrorUser;
+use shuhari_core::anki_read::{AnkiCollection, AnkiContent, AnkiDeckKind, AnkiNotetypeKind};
+use shuhari_core::anki_snapshot::snapshot_open;
+use shuhari_core::store::AnkiImportReplace;
+use shuhari_core::store::StorePaths;
 use support::{
     AnkiFixture, FIXTURE_DECK_FILTERED, FIXTURE_NOTETYPE_CLOZE, Scene, dir_state, error_user,
     store_open,

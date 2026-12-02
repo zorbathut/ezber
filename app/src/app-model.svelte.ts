@@ -130,9 +130,9 @@ export function appModelCreate(deps: AppDeps) {
   function notice(level: Notice["level"], text: string): void {
     // Every notice also goes to the console, the app's log.
     if (level === "error") {
-      console.error(`[ezber] ${text}`);
+      console.error(`[shuhari] ${text}`);
     } else {
-      console.warn(`[ezber] ${text}`);
+      console.warn(`[shuhari] ${text}`);
     }
     model.notices.push({ id: noticeNext, level, text });
     noticeNext += 1;
@@ -328,7 +328,7 @@ export function appModelCreate(deps: AppDeps) {
   async function settingsSaveRun(): Promise<boolean> {
     const status = model.status;
     if (status === undefined) {
-      console.error("[ezber] the settings were saved with no status, which the form is never shown without");
+      console.error("[shuhari] the settings were saved with no status, which the form is never shown without");
       return false;
     }
     const parsed = settingsParse(settingsFormTexts(model.settingsForm, status.settings), status.settings);
@@ -461,7 +461,7 @@ export function appModelCreate(deps: AppDeps) {
         model.info = await deps.run("app_info", null);
       } catch (error) {
         model.fatal = errorText(error);
-        console.error(`[ezber] cannot start: ${model.fatal}`);
+        console.error(`[shuhari] cannot start: ${model.fatal}`);
         return;
       }
       warningsShow(model.info.warnings);
@@ -583,7 +583,7 @@ export function appModelCreate(deps: AppDeps) {
     /** The user typed `text` into the settings form's `key` field. */
     settingsEdit(key: SettingsKey, text: string): void {
       if (model.status === undefined) {
-        console.error("[ezber] a setting was edited with no status, which the form is never shown without");
+        console.error("[shuhari] a setting was edited with no status, which the form is never shown without");
         return;
       }
       model.settingsForm = settingsFormEdit(model.settingsForm, key, text, model.status.settings);
@@ -680,7 +680,7 @@ export function appModelCreate(deps: AppDeps) {
           syncRun("sync_now").catch(errorShow);
         },
         onError: (error) => {
-          console.error(`[ezber] ${errorText(error)}`);
+          console.error(`[shuhari] ${errorText(error)}`);
         },
       });
       browseController = created;

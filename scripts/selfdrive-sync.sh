@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the app's self-drive `sync` script (`app/src/selfdrive.ts`) against a throwaway `ezber-server`: `scripts/selfdrive-sync.sh <absolute shots dir>`. Builds the server and the command-line tool; the app must be built for self-driving first (`app/src-tauri/src/selfdrive.rs` says how), at `target/selfdrive/debug/ezber-app`.
+# Runs the app's self-drive `sync` script (`app/src/selfdrive.ts`) against a throwaway `shuhari-server`: `scripts/selfdrive-sync.sh <absolute shots dir>`. Builds the server and the command-line tool; the app must be built for self-driving first (`app/src-tauri/src/selfdrive.rs` says how), at `target/selfdrive/debug/shuhari-app`.
 #
 # Everything lives in a temporary directory under `target/selfdrive/`, deleted at the end: the server's data, with a user whose setup code this script passes to the page and throwaway passwords made from the port (`selfdriveSyncPassword`), a fresh store, and a command-line device of the same user's. The server listens on 127.0.0.1 only. As the page's snapshots appear in the shots directory, this script changes the server: after `sync-synced` it puts a record no device could have written on it, signed in with the store's `auth`; after `sync-records-unreadable` it changes the password from the command-line device; after `sync-password-changed` it stops it. The app runs under its own Xvfb display from :120 up. Exits with the app's status: 1 when the script failed, and 1 when a password, the setup code, an `auth` or the account's key appears in the app's or the server's output, which are kept in the shots directory.
 set -euo pipefail
@@ -8,11 +8,11 @@ repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 shots=${1:?usage: $0 <absolute shots dir>}
 [[ "$shots" = /* ]] || { echo "selfdrive-sync.sh: give the shots directory as an absolute path" >&2; exit 2; }
 mkdir -p "$shots"
-app="$repo/target/selfdrive/debug/ezber-app"
+app="$repo/target/selfdrive/debug/shuhari-app"
 [ -x "$app" ] || { echo "selfdrive-sync.sh: no $app; build it as app/src-tauri/src/selfdrive.rs says" >&2; exit 2; }
-cargo build --quiet --manifest-path "$repo/Cargo.toml" -p ezber-server -p ezber-cli
-server="$repo/target/debug/ezber-server"
-cli="$repo/target/debug/ezber-cli"
+cargo build --quiet --manifest-path "$repo/Cargo.toml" -p shuhari-server -p shuhari-cli
+server="$repo/target/debug/shuhari-server"
+cli="$repo/target/debug/shuhari-cli"
 
 # Under the self-drive build, never in /tmp: a small RAM disk shared by every session on this machine.
 mkdir -p "$repo/target/selfdrive"

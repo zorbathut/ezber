@@ -3,7 +3,7 @@
 import numpy as np
 import pandas as pd
 
-from ezber_research.metrics import auc, clip_counts, log_loss, log_loss_each, rmse_bins
+from shuhari_research.metrics import auc, clip_counts, log_loss, log_loss_each, rmse_bins
 
 # A difference in log loss counts as real only if its interval excludes zero and it is at least this large: half the published gap between FSRS-6 and FSRS-7.
 PRACTICAL_BAR = 0.003

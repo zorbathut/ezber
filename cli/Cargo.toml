@@ -1,22 +1,22 @@
 [package]
-name = "ezber-cli"
+name = "shuhari-cli"
 version = "0.1.0"
 edition = "2024"
-description = "Command-line front end to the Ezber core."
+description = "Command-line front end to the Shuhari core."
 license = "MIT"
 publish = false
 
 [dependencies]
 chrono = "0.4.45"
 clap = { version = "4.6.7", features = ["derive"] }
-ezber-core = { version = "0.1.0", path = "../core" }
-ezber-sync = { version = "0.1.0", path = "../sync" }
+shuhari-core = { version = "0.1.0", path = "../core" }
+shuhari-sync = { version = "0.1.0", path = "../sync" }
 getrandom = "0.4.3"
 # The password and setup code read from their files are wiped from memory once used.
 zeroize = "1.9.1"
 
 [dev-dependencies]
-ezber-core = { version = "0.1.0", path = "../core", features = ["test-support"] }
-ezber-server = { version = "0.1.0", path = "../server" }
+shuhari-core = { version = "0.1.0", path = "../core", features = ["test-support"] }
+shuhari-server = { version = "0.1.0", path = "../server" }
 tempfile = "3.27.0"
 serde_json = "1.0.154"

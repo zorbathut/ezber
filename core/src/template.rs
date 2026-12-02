@@ -45,7 +45,7 @@ pub struct CardSource<'a> {
 
 // Media URLs
 
-/// The URL prefix local media names are rewritten under, such as `ezbermedia://localhost/`: a scheme, then printable ASCII needing no escaping in an HTML attribute or an unquoted CSS `url()`, ending in `/`. An `http` or `https` base, such as `http://ezbermedia.localhost/`, names its host, which is what the card frame's CSP then allows.
+/// The URL prefix local media names are rewritten under, such as `shuharimedia://localhost/`: a scheme, then printable ASCII needing no escaping in an HTML attribute or an unquoted CSS `url()`, ending in `/`. An `http` or `https` base, such as `http://shuharimedia.localhost/`, names its host, which is what the card frame's CSP then allows.
 ///
 /// The contract between rendering and the app's media handler: a media name is a non-empty string other than `.` and `..`, without `/` or `\`, in NFC, and is encoded as its UTF-8 bytes with every byte other than an ASCII letter, digit, `-`, `.`, `_` or `~` written as `%XX` (uppercase hex), so the name is one opaque path segment. A name the base knows the stored content of (`with_versions`) has the URL `<base><sha256>/<encoded name>`: the URL names that content for good, so whatever a webview keeps under it stays right, and a name given other content by a later import gets another URL. A name without stored content has `<base><encoded name>`, which no handler serves. `media_from_url` inverts the first form exactly and refuses any other URL, so the handler can serve whatever it accepts without further checks.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,7 +156,7 @@ impl MediaBase {
         }
     }
 
-    /// The CSP source that allows this base's URLs and as little else as the form allows: an http(s) base's origin (`http://ezbermedia.localhost`, the form wry gives a custom scheme on Android), never all of `http:`; any other base's whole scheme (`ezbermedia:`).
+    /// The CSP source that allows this base's URLs and as little else as the form allows: an http(s) base's origin (`http://shuharimedia.localhost`, the form wry gives a custom scheme on Android), never all of `http:`; any other base's whole scheme (`shuharimedia:`).
     pub fn csp_source(&self) -> String {
         if url_scheme_http(&self.base) {
             url_origin(&self.base)
@@ -334,7 +334,7 @@ pub struct Unsupported {
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum UnsupportedReason {
-    /// Something Anki would show that Ezber does not render.
+    /// Something Anki would show that Shuhari does not render.
     #[error("unsupported: {0}")]
     Feature(Feature),
     /// A template Anki itself would reject, or (for an unclosed tag) render as literal text.

@@ -2,19 +2,19 @@
 
 mod support;
 
-use ezber_core::answer_time::AnswerSecondsSource;
-use ezber_core::event::{
+use shuhari_core::answer_time::AnswerSecondsSource;
+use shuhari_core::event::{
     EventBody, EventIndicatorLevel, EventIndicatorMinimum, EventRevealButton, EventSchedulerReason,
 };
-use ezber_core::history::Grade;
-use ezber_core::indicator::{
+use shuhari_core::history::Grade;
+use shuhari_core::indicator::{
     Indicator, IndicatorLevel, IndicatorMinimum, IndicatorReference, IndicatorUnfinished,
 };
-use ezber_core::scheduler::{SchedulerAsk, SchedulerChoice};
-use ezber_core::session::{
+use shuhari_core::scheduler::{SchedulerAsk, SchedulerChoice};
+use shuhari_core::session::{
     Session, SessionNext, SessionPhase, SessionPresented, indicator_record, indicator_record_again,
 };
-use ezber_core::settings::SettingsChange;
+use shuhari_core::settings::SettingsChange;
 use support::{AnkiFixture, FIT_FLAT_PARAMETERS, FIXTURE_DECK_TURKISH, SessionScene, revlog_kind};
 
 /// The reading for deciding whether to start, as Home and `status` show it.
@@ -290,7 +290,7 @@ fn below_a_good_time_to_start_the_step_still_puts_the_scheduler_s_pick_up_with_t
         (before.level, before.unfinished, before.on_offer_cards),
         (IndicatorLevel::BelowGood, None, 3)
     );
-    let ezber_core::scheduler::SchedulerChoice::Card(pick) = session
+    let shuhari_core::scheduler::SchedulerChoice::Card(pick) = session
         .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
         .unwrap()
         .decision
@@ -408,8 +408,8 @@ fn a_record_is_written_again_by_the_rule_it_states_and_one_without_cards_left_un
     );
 }
 
-fn recipe_small() -> ezber_core::efficiency::EfficiencyRecipe {
-    ezber_core::efficiency::EfficiencyRecipe {
+fn recipe_small() -> shuhari_core::efficiency::EfficiencyRecipe {
+    shuhari_core::efficiency::EfficiencyRecipe {
         deck_cards: 40,
         deck_days: 30,
         deck_new_per_day: 10,
@@ -453,7 +453,7 @@ fn level_recorded(card: &SessionPresented) -> EventIndicatorLevel {
 #[test]
 fn a_sitting_reads_a_good_time_through_its_last_due_card_under_the_minimum_then_drops_by_the_early_cards_efficiency()
  {
-    use ezber_core::event::EventIndicatorLevel::{GoodTime, Stop, TakeItOrLeaveIt, TimeToBurn};
+    use shuhari_core::event::EventIndicatorLevel::{GoodTime, Stop, TakeItOrLeaveIt, TimeToBurn};
     let scene = SessionScene::with_fixture(&support::minimum_sitting_fixture());
     let mut session = scene.session();
     support::minimum_sitting_prepare(&scene, &mut session, recipe_small());
@@ -536,7 +536,7 @@ fn a_sitting_reads_a_good_time_through_its_last_due_card_under_the_minimum_then_
     let clock = support::ClockManual::new(review.scheduler.decided_ms, 0);
     let mut again = Session::new(
         support::store_open_clock(&before.path().join("data"), &clock, 9),
-        ezber_core::template::MediaBase::new(support::SESSION_MEDIA_BASE).unwrap(),
+        shuhari_core::template::MediaBase::new(support::SESSION_MEDIA_BASE).unwrap(),
     );
     again.efficiency_recipe_set(recipe_small());
     again

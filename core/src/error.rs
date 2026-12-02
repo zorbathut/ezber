@@ -31,21 +31,21 @@ pub enum Error {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ErrorUser {
-    #[error("no Ezber store at {dir}; run an import to create one")]
+    #[error("no Shuhari store at {dir}; run an import to create one")]
     StoreMissing { dir: PathBuf },
-    #[error("{dir} is not empty and holds no Ezber store; give a new or empty directory")]
+    #[error("{dir} is not empty and holds no Shuhari store; give a new or empty directory")]
     StoreDirNotEmpty { dir: PathBuf },
-    #[error("another Ezber process has the data directory {dir} open")]
+    #[error("another Shuhari process has the data directory {dir} open")]
     StoreLocked { dir: PathBuf },
     #[error(
-        "the store at {dir} has format version {found}, newer than this program supports ({supported}); use a newer version of Ezber"
+        "the store at {dir} has format version {found}, newer than this program supports ({supported}); use a newer version of Shuhari"
     )]
     StoreFormatNewer {
         dir: PathBuf,
         found: i64,
         supported: i64,
     },
-    #[error("{path} is not a usable Ezber store: {detail}")]
+    #[error("{path} is not a usable Shuhari store: {detail}")]
     StoreInvalid { path: PathBuf, detail: String },
     #[error("event {seq} (kind {kind:?}) in the log cannot be read by this version: {detail}")]
     EventInvalid {
@@ -176,11 +176,11 @@ pub enum ErrorUser {
     )]
     SyncMailboxNumbers { mailbox_id: String, detail: String },
     #[error(
-        "{path} is a deck package of an older format ({format}), which this version of Ezber does not read yet; export the deck again from a current Anki"
+        "{path} is a deck package of an older format ({format}), which this version of Shuhari does not read yet; export the deck again from a current Anki"
     )]
     PackageFormatOlder { path: PathBuf, format: String },
     #[error(
-        "{path} is a deck package of format {found}, newer than this version of Ezber reads ({supported}); use a newer version of Ezber"
+        "{path} is a deck package of format {found}, newer than this version of Shuhari reads ({supported}); use a newer version of Shuhari"
     )]
     PackageFormatNewer {
         path: PathBuf,
@@ -200,7 +200,7 @@ pub enum ErrorUser {
     )]
     DeckImportClockBehind { now_ms: i64, base_ms: i64 },
     #[error(
-        "the import in force is a deck import: {cards_dropped} cards now in Ezber are not in this Anki collection and would be dropped, and what deck imports changed in other cards would be undone; nothing was imported. Import it replacing everything to do so anyway"
+        "the import in force is a deck import: {cards_dropped} cards now in Shuhari are not in this Anki collection and would be dropped, and what deck imports changed in other cards would be undone; nothing was imported. Import it replacing everything to do so anyway"
     )]
     AnkiImportOverDeckImport {
         cards_dropped: u64,

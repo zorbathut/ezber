@@ -1,12 +1,12 @@
-//! The server over HTTPS (`SyncTransport` for `ezber-server`, `protocol`): blocking, with its own TLS and certificate roots (rustls and the Mozilla roots built in), so that it asks nothing of the platform and runs alike on a desktop and on Android. Plain HTTP is taken too, and a round over it to another machine warns (`SyncWarning::Unencrypted`).
+//! The server over HTTPS (`SyncTransport` for `shuhari-server`, `protocol`): blocking, with its own TLS and certificate roots (rustls and the Mozilla roots built in), so that it asks nothing of the platform and runs alike on a desktop and on Android. Plain HTTP is taken too, and a round over it to another machine warns (`SyncWarning::Unencrypted`).
 
 use std::collections::BTreeSet;
 use std::time::Duration;
 
 use base64::Engine;
-use ezber_core::store_file::FILE_SNAPSHOT_SIZE_MAX;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use shuhari_core::store_file::FILE_SNAPSHOT_SIZE_MAX;
 use ureq::Agent;
 use ureq::http::{Method, Request, Uri};
 use zeroize::Zeroizing;
@@ -31,7 +31,7 @@ const HTTP_BODY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// The most a blob's answer may hold: the largest file, with room to spare.
 const HTTP_FILE_RESPONSE_MAX: u64 = 2 * FILE_SNAPSHOT_SIZE_MAX;
 
-/// The most any other answer (JSON) may hold, far below a file's: the largest honest ones are a page of records (`PROTOCOL_EVENTS_PAGE_BYTES` and one record more, in base64: tens of MiB at most) and a user's links (`ezber-server`'s `links_max`, 100,000 of about 500 bytes each as JSON: about 50 MiB), so that a server sending without end is cut off before the device runs out of memory.
+/// The most any other answer (JSON) may hold, far below a file's: the largest honest ones are a page of records (`PROTOCOL_EVENTS_PAGE_BYTES` and one record more, in base64: tens of MiB at most) and a user's links (`shuhari-server`'s `links_max`, 100,000 of about 500 bytes each as JSON: about 50 MiB), so that a server sending without end is cut off before the device runs out of memory.
 pub const HTTP_JSON_RESPONSE_MAX: u64 = 64 << 20;
 
 /// Whether `host` (as a URL names it, an IPv6 address without its brackets) is this machine, where nothing travels over a network.
@@ -465,8 +465,8 @@ mod tests {
                 false,
             ),
             (
-                "https://sync.example.org:8443/ezber/",
-                "https://sync.example.org:8443/ezber",
+                "https://sync.example.org:8443/shuhari/",
+                "https://sync.example.org:8443/shuhari",
                 false,
             ),
             ("http://127.0.0.1:8470", "http://127.0.0.1:8470", false),

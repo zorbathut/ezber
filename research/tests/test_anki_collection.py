@@ -2,8 +2,8 @@ import sqlite3
 
 import pytest
 
-from ezber_research.anki_collection import CollectionError, collection_read
-from ezber_research.history import Review
+from shuhari_research.anki_collection import CollectionError, collection_read
+from shuhari_research.history import Review
 
 
 def make_collection(path, config=(("rollover", b"4"), ("localOffset", b"360"))):

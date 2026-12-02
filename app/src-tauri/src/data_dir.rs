@@ -1,7 +1,7 @@
 //! Where the app keeps its data. A development build never touches the real data directory: it refuses to start unless `EZBER_DATA_DIR` names one, and refuses one that is the real directory under another name. A release build uses `EZBER_DATA_DIR` if it is set and otherwise the real directory, where the store creates itself by its own rules on first start:
 //!
 //! - On Linux (and any Unix but Android) the XDG data directory, `$XDG_DATA_HOME/ezber` (by default `~/.local/share/ezber`).
-//! - On Windows `<Local AppData>\ezber-store`, the folder found by asking the system for the user's Local AppData (`win32::known_folder`), not by `%LOCALAPPDATA%`. Not `%LOCALAPPDATA%\Ezber`, which is where the per-user installer puts the app itself (and where its updates and uninstaller work), nor Tauri's app data folder named by the identifier, which the uninstaller offers to delete; and not under the roaming `%APPDATA%`, which a domain may copy to other machines, where the copy would carry this device's id and sync credentials and sync as this device. Windows compares names without regard to case, and so does the development build's check.
+//! - On Windows `<Local AppData>\ezber-store`, the folder found by asking the system for the user's Local AppData (`win32::known_folder`), not by `%LOCALAPPDATA%`. Not `%LOCALAPPDATA%\Shuhari`, which is where the per-user installer puts the app itself (and where its updates and uninstaller work), nor Tauri's app data folder named by the identifier, which the uninstaller offers to delete; and not under the roaming `%APPDATA%`, which a domain may copy to other machines, where the copy would carry this device's id and sync credentials and sync as this device. Windows compares names without regard to case, and so does the development build's check.
 //!
 //! On Android the store is in the app's private directory instead (`run_android` in `lib.rs`).
 
@@ -18,7 +18,7 @@ pub const DATA_DIR_WINDOWS: &str = "ezber-store";
 /// The environment the data directory (and the Anki collection the import suggests) is resolved from: the variables everywhere, and on Windows the user's known folders.
 #[derive(Clone, Debug, Default)]
 pub struct DataDirEnv {
-    pub ezber_data_dir: Option<OsString>,
+    pub shuhari_data_dir: Option<OsString>,
     pub xdg_data_home: Option<OsString>,
     pub home: Option<OsString>,
     /// The user's Local AppData (Windows only); None elsewhere, or when the system does not say.
@@ -35,7 +35,7 @@ impl DataDirEnv {
             let known = |folder| match known_folder(folder) {
                 Ok(path) => Some(path),
                 Err(error) => {
-                    eprintln!("ezber: the system does not say where {folder:?} is: {error}");
+                    eprintln!("shuhari: the system does not say where {folder:?} is: {error}");
                     None
                 }
             };
@@ -47,7 +47,7 @@ impl DataDirEnv {
         #[cfg(not(windows))]
         let (local_app_data, roaming_app_data) = (None, None);
         DataDirEnv {
-            ezber_data_dir: std::env::var_os(DATA_DIR_ENV),
+            shuhari_data_dir: std::env::var_os(DATA_DIR_ENV),
             xdg_data_home: std::env::var_os("XDG_DATA_HOME"),
             home: std::env::var_os("HOME"),
             local_app_data,
@@ -69,7 +69,7 @@ fn path_absolute(value: &Option<OsString>) -> Option<PathBuf> {
 /// The data directory for a development (`debug`) or release build.
 pub fn data_dir_resolve(env: &DataDirEnv, debug: bool) -> Result<PathBuf, ErrorReport> {
     let given = env
-        .ezber_data_dir
+        .shuhari_data_dir
         .as_ref()
         .filter(|value| !value.is_empty());
     match given {
@@ -184,9 +184,9 @@ mod tests {
     use super::*;
 
     #[cfg(not(windows))]
-    fn env(ezber: Option<&str>, xdg: Option<&str>, home: Option<&str>) -> DataDirEnv {
+    fn env(shuhari: Option<&str>, xdg: Option<&str>, home: Option<&str>) -> DataDirEnv {
         DataDirEnv {
-            ezber_data_dir: ezber.map(OsString::from),
+            shuhari_data_dir: shuhari.map(OsString::from),
             xdg_data_home: xdg.map(OsString::from),
             home: home.map(OsString::from),
             ..DataDirEnv::default()
@@ -194,9 +194,9 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn env_windows(ezber: Option<&str>, local: Option<&Path>) -> DataDirEnv {
+    fn env_windows(shuhari: Option<&str>, local: Option<&Path>) -> DataDirEnv {
         DataDirEnv {
-            ezber_data_dir: ezber.map(OsString::from),
+            shuhari_data_dir: shuhari.map(OsString::from),
             // Read on Unix only: never the real directory on Windows.
             xdg_data_home: Some(OsString::from(r"C:\xdg")),
             home: Some(OsString::from(r"C:\home")),

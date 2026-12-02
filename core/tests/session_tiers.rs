@@ -5,13 +5,13 @@ mod support;
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 
-use ezber_core::efficiency::EfficiencyRecipe;
-use ezber_core::event::{EventRevealButton, EventSchedulerReason};
-use ezber_core::history::Grade;
-use ezber_core::indicator::{IndicatorLevel, IndicatorMinimum};
-use ezber_core::scheduler::SchedulerAsk;
-use ezber_core::session::{Session, SessionNext};
-use ezber_core::settings::SettingsChange;
+use shuhari_core::efficiency::EfficiencyRecipe;
+use shuhari_core::event::{EventRevealButton, EventSchedulerReason};
+use shuhari_core::history::Grade;
+use shuhari_core::indicator::{IndicatorLevel, IndicatorMinimum};
+use shuhari_core::scheduler::SchedulerAsk;
+use shuhari_core::session::{Session, SessionNext};
+use shuhari_core::settings::SettingsChange;
 use support::{AnkiFixture, SessionScene};
 
 fn recipe_small() -> EfficiencyRecipe {
@@ -47,7 +47,7 @@ fn clear_due(session: &mut Session) {
         let outlook = session
             .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
             .unwrap();
-        let ezber_core::scheduler::SchedulerChoice::Card(pick) = &outlook.decision.choice else {
+        let shuhari_core::scheduler::SchedulerChoice::Card(pick) = &outlook.decision.choice else {
             return;
         };
         if !pick.offer.reason().ready() {
@@ -122,9 +122,9 @@ fn clear_returning(scene: &SessionScene, session: &mut Session) {
             .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
             .unwrap();
         match &outlook.decision.choice {
-            ezber_core::scheduler::SchedulerChoice::Card(pick)
+            shuhari_core::scheduler::SchedulerChoice::Card(pick)
                 if pick.offer.reason().tier()
-                    == ezber_core::scheduler::SchedulerTier::Returning =>
+                    == shuhari_core::scheduler::SchedulerTier::Returning =>
             {
                 session.review_next().unwrap();
                 answer(session, Grade::Good);
@@ -174,7 +174,7 @@ fn scene_tiers() -> (SessionScene, Session) {
 #[test]
 fn one_sitting_offers_every_tier_in_order_and_every_review_it_makes_is_saved_and_worked_out_again()
 {
-    use ezber_core::scheduler::SchedulerTier;
+    use shuhari_core::scheduler::SchedulerTier;
     let (scene, mut session) = scene_tiers();
     let survey = session
         .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
@@ -182,7 +182,7 @@ fn one_sitting_offers_every_tier_in_order_and_every_review_it_makes_is_saved_and
         .decision
         .survey;
     let count = |reason| survey.offered_count(reason);
-    use ezber_core::scheduler::SchedulerReason as Reason;
+    use shuhari_core::scheduler::SchedulerReason as Reason;
     assert_eq!(
         (
             count(Reason::Due),
@@ -240,7 +240,8 @@ fn one_sitting_offers_every_tier_in_order_and_every_review_it_makes_is_saved_and
         assert!(reasons.contains(&&reason), "{reason:?} in {reasons:?}");
     }
     // Returning cards come as their time comes; the other tiers follow one another in order.
-    let tier = |reason: &EventSchedulerReason| ezber_core::event::event_paced_tier(reason).unwrap();
+    let tier =
+        |reason: &EventSchedulerReason| shuhari_core::event::event_paced_tier(reason).unwrap();
     let others: Vec<usize> = reasons
         .iter()
         .map(|reason| tier(reason))
@@ -269,7 +270,8 @@ fn one_sitting_offers_every_tier_in_order_and_every_review_it_makes_is_saved_and
     let reviews = events
         .iter()
         .filter(|event| {
-            event.kind == <ezber_core::event::EventReview as ezber_core::event::EventPayload>::KIND
+            event.kind
+                == <shuhari_core::event::EventReview as shuhari_core::event::EventPayload>::KIND
         })
         .count();
     let sitting = picks.len();
@@ -281,7 +283,7 @@ fn one_sitting_offers_every_tier_in_order_and_every_review_it_makes_is_saved_and
         &mut Default::default(),
     );
     assert_eq!(checked.len(), reviews);
-    use ezber_core::session::SessionRecordEfficiency;
+    use shuhari_core::session::SessionRecordEfficiency;
     let last: Vec<&SessionRecordEfficiency> = checked[checked.len() - sitting..]
         .iter()
         .map(|checked| &checked.efficiency)
@@ -293,7 +295,7 @@ fn one_sitting_offers_every_tier_in_order_and_every_review_it_makes_is_saved_and
 
 #[test]
 fn a_record_naming_another_table_says_its_efficiencies_cannot_be_checked() {
-    use ezber_core::session::{SessionRecordEfficiency, session_record_efficiency};
+    use shuhari_core::session::{SessionRecordEfficiency, session_record_efficiency};
     let scene = SessionScene::with_fixture(&AnkiFixture::review_deck_wide(40));
     let mut session = scene.session();
     scene_failed_and_returned(&scene, &mut session, 0);
@@ -330,7 +332,7 @@ fn a_record_naming_another_table_says_its_efficiencies_cannot_be_checked() {
 }
 
 /// A real record of an early pick, with two early candidates or more.
-fn early_record() -> ezber_core::event::EventSchedulerRecord {
+fn early_record() -> shuhari_core::event::EventSchedulerRecord {
     let scene = SessionScene::with_fixture(&AnkiFixture::review_deck_wide(40));
     let mut session = scene.session();
     scene_failed_and_returned(&scene, &mut session, 0);
@@ -346,7 +348,7 @@ fn early_record() -> ezber_core::event::EventSchedulerRecord {
 
 #[test]
 fn an_early_pick_s_record_states_its_estimate_and_the_writer_refuses_one_that_does_not() {
-    use ezber_core::event::{EventIndicatorLevel, EventSchedulerRecord, event_write_check};
+    use shuhari_core::event::{EventIndicatorLevel, EventSchedulerRecord, event_write_check};
     let record = early_record();
     assert_eq!(event_write_check(&record), Ok(()));
     let early_candidates = record
@@ -382,7 +384,7 @@ fn an_early_pick_s_record_states_its_estimate_and_the_writer_refuses_one_that_do
             "an unknown reference kind",
             Box::new(|record| {
                 record.efficiency.as_mut().unwrap().reference_kind = Some(
-                    ezber_core::event::EventEfficiencyReference::Other("guessed".to_string()),
+                    shuhari_core::event::EventEfficiencyReference::Other("guessed".to_string()),
                 )
             }),
         ),
@@ -421,7 +423,7 @@ fn an_early_pick_s_record_states_its_estimate_and_the_writer_refuses_one_that_do
             Box::new(|record| {
                 record
                     .candidates
-                    .push(ezber_core::event::EventSchedulerCandidate {
+                    .push(shuhari_core::event::EventSchedulerCandidate {
                         card_id: "anki:1".to_string(),
                         predicted_recall: Some(0.5),
                         reason: Some(EventSchedulerReason::Due),
@@ -461,7 +463,7 @@ fn an_early_pick_s_record_states_its_estimate_and_the_writer_refuses_one_that_do
 
 #[test]
 fn an_early_record_round_trips_and_words_and_fields_of_a_later_version_load() {
-    use ezber_core::event::{
+    use shuhari_core::event::{
         EventEfficiencyReference, EventSchedulerRecord, event_payload_parse, event_payload_write,
         event_write_check,
     };
@@ -502,12 +504,12 @@ fn an_early_record_round_trips_and_words_and_fields_of_a_later_version_load() {
 
 #[test]
 fn a_record_states_which_study_its_intake_counted_and_one_without_or_with_a_later_word_loads() {
-    use ezber_core::event::{
+    use shuhari_core::event::{
         EventSchedulerIntakeStudy, EventSchedulerRecord, event_payload_parse, event_payload_write,
         event_write_check,
     };
-    use ezber_core::session::session_record_study_counted;
-    use ezber_core::study::StudyCounted;
+    use shuhari_core::session::session_record_study_counted;
+    use shuhari_core::study::StudyCounted;
     let record = early_record();
     assert_eq!(
         record.intake_study,

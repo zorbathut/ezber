@@ -31,7 +31,7 @@ const busy = $derived(model.homeBusy);
 let confirmingDeck = $state<number | undefined>(undefined);
 
 // There is no way yet to get a file to the Android app.
-const deckImportOffered = !__EZBER_ANDROID__;
+const deckImportOffered = !__SHUHARI_ANDROID__;
 const deckImport = $derived(model.deckImport);
 const deckPhase = $derived(deckImportPhase(deckImport));
 const deckPreview = $derived(deckImportPreviewShown(deckImport));
@@ -190,7 +190,7 @@ function count(value: number | undefined): string {
     <h2>Decks</h2>
     <table class="decks">
       <thead>
-        <tr><th>Deck</th><th>Cards</th><th>Ezber</th><th></th></tr>
+        <tr><th>Deck</th><th>Cards</th><th>Shuhari</th><th></th></tr>
       </thead>
       <tbody>
         {#each status.decks as deck (deck.deck_id)}
@@ -213,7 +213,7 @@ function count(value: number | undefined): string {
                 <button type="button" data-action="refresh:{deck.deck_id}" disabled={busy} onclick={() => run(app.deckHandover({ deck_id: deck.deck_id }))}>Refresh suspension state</button>
               {:else if confirmingDeck === deck.deck_id}
                 <div class="confirm" data-confirm>
-                  <p>Handing a deck over is <strong>one-way</strong> in this version: Ezber will schedule its cards from now on, and nothing goes back to Anki. Suspend the deck in Anki afterwards, so Anki stops scheduling it too.</p>
+                  <p>Handing a deck over is <strong>one-way</strong> in this version: Shuhari will schedule its cards from now on, and nothing goes back to Anki. Suspend the deck in Anki afterwards, so Anki stops scheduling it too.</p>
                   <button
                     type="button"
                     class="primary"

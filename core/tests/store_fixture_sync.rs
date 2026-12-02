@@ -6,20 +6,20 @@
 
 mod support;
 
-use ezber_core::store::AnkiImportReplace;
+use shuhari_core::store::AnkiImportReplace;
 use std::path::{Path, PathBuf};
 
-use ezber_core::event::{
+use shuhari_core::event::{
     EventBody, EventPayload, EventRevealButton, EventReviewCorrection, EventSyncMerged,
 };
-use ezber_core::event_ledger::events_fold_order;
-use ezber_core::history::Grade;
-use ezber_core::indicator::IndicatorMinimum;
-use ezber_core::scheduler::SchedulerAsk;
-use ezber_core::session::{Session, SessionNext};
-use ezber_core::store::{StoreOpenMode, StorePaths};
-use ezber_core::store_event::event_export_jsonl;
-use ezber_core::template::MediaBase;
+use shuhari_core::event_ledger::events_fold_order;
+use shuhari_core::history::Grade;
+use shuhari_core::indicator::IndicatorMinimum;
+use shuhari_core::scheduler::SchedulerAsk;
+use shuhari_core::session::{Session, SessionNext};
+use shuhari_core::store::{StoreOpenMode, StorePaths};
+use shuhari_core::store_event::event_export_jsonl;
+use shuhari_core::template::MediaBase;
 use support::{
     AnkiFixture, DAY_MS, FIXTURE_DECK_TURKISH, Mailbox, REVIEW_CARD_LEARNED, SESSION_MEDIA_BASE,
     SESSION_START_MS, SessionScene, SyncDevice, dir_names, store_open_mode,
@@ -148,7 +148,7 @@ fn store_fixture_v2_sync1_loads() {
     assert!(place(EventReviewCorrection::KIND, false) < place("review", true));
     let review_id = own[3].event_id.clone();
     let mut session = Session::new(store, MediaBase::new(SESSION_MEDIA_BASE).unwrap());
-    let collected = ezber_core::card_history::collection_inputs(session.store()).unwrap();
+    let collected = shuhari_core::card_history::collection_inputs(session.store()).unwrap();
     assert!(collected.inputs.notices.is_empty());
     let in_force = collected.inputs.cards[&REVIEW_CARD_LEARNED]
         .review_in_force(&review_id)
@@ -185,7 +185,7 @@ fn review(device: &mut SyncDevice, grade: Grade) -> String {
     event.event_id
 }
 
-/// Writes the first sync fixture. Run once, by hand, when the fixture was first made: `EZBER_FIXTURE_OUT=<dir> cargo test -p ezber-core --test store_fixture_sync -- --ignored store_fixture_v2_sync1_write`. Never rerun it to "update" the checked-in fixture.
+/// Writes the first sync fixture. Run once, by hand, when the fixture was first made: `EZBER_FIXTURE_OUT=<dir> cargo test -p shuhari-core --test store_fixture_sync -- --ignored store_fixture_v2_sync1_write`. Never rerun it to "update" the checked-in fixture.
 #[test]
 #[ignore]
 fn store_fixture_v2_sync1_write() {

@@ -1,4 +1,4 @@
-//! The Ezber core: the event log, the Anki snapshot store and the index derived from it.
+//! The Shuhari core: the event log, the Anki snapshot store and the index derived from it.
 //!
 //! Nothing here reads the wall clock, draws its own randomness or knows a default path: the clock and random source are passed in (`env`), and the data directory is always given by the caller.
 
@@ -36,9 +36,9 @@ pub mod template;
 
 pub use error::{Error, ErrorUser};
 
-// The test support is also compiled into this crate's own integration tests, where it names the crate `ezber_core`; this lets it do so here too.
+// The test support is also compiled into this crate's own integration tests, where it names the crate `shuhari_core`; this lets it do so here too.
 #[cfg(feature = "test-support")]
-extern crate self as ezber_core;
+extern crate self as shuhari_core;
 
 #[cfg(feature = "test-support")]
 // Compiled as library code here, where clippy asks for a `Default` beside each fixture's `new`; the tests build fixtures with `new` only.

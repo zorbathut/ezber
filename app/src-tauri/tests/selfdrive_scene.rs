@@ -1,6 +1,6 @@
 //! The scenes the app's self-drive scripts run on (`app/src/selfdrive.ts`), written on request. For `stage4`: the review deck of the core's tests (a learned card due, two new cards, a suspended one) with one more new card, so that a card never shown is on offer where the script needs a question at once. For `indicator`: the same with 40 more learned cards, all long overdue, so that the indicator's reference rate is known and it is time to work now. For `browse`: the `stage4` scene with a picture on the learned card's back and 30 more cards in the Default deck, which is not handed over.
 
-use ezber_core::test_support::{
+use shuhari_core::test_support::{
     AnkiFixture, FIXTURE_DECK_DEFAULT, PackageFixture, REVIEW_CARD_LEARNED, card_turkish,
     note_basic, turkish_export,
 };
@@ -31,7 +31,7 @@ fn the_scene_holds_one_more_new_card_than_the_review_deck() {
     assert_eq!(new(&scene), new(&AnkiFixture::review_deck()) + 1);
 }
 
-/// Writes the scene's collection to `collection.anki2` in `EZBER_SELFDRIVE_SCENE_OUT`: `EZBER_SELFDRIVE_SCENE_OUT=<dir> cargo test -p ezber-app --test selfdrive_scene -- --ignored`. Then import it with `ezber-cli`, hand over deck 1700000000001 and load a model (which may build the efficiency table into the index; the scripts do not depend on it).
+/// Writes the scene's collection to `collection.anki2` in `EZBER_SELFDRIVE_SCENE_OUT`: `EZBER_SELFDRIVE_SCENE_OUT=<dir> cargo test -p shuhari-app --test selfdrive_scene -- --ignored`. Then import it with `shuhari-cli`, hand over deck 1700000000001 and load a model (which may build the efficiency table into the index; the scripts do not depend on it).
 #[test]
 #[ignore = "writes the self-drive scene where it is asked to"]
 fn selfdrive_scene_write() {
@@ -43,7 +43,7 @@ fn selfdrive_scene_write() {
     selfdrive_scene().write(&out.join("collection.anki2"));
 }
 
-/// Writes the `indicator` script's scene likewise: `EZBER_SELFDRIVE_SCENE_OUT=<dir> cargo test -p ezber-app --test selfdrive_scene -- --ignored selfdrive_scene_indicator_write`.
+/// Writes the `indicator` script's scene likewise: `EZBER_SELFDRIVE_SCENE_OUT=<dir> cargo test -p shuhari-app --test selfdrive_scene -- --ignored selfdrive_scene_indicator_write`.
 #[test]
 #[ignore = "writes the self-drive scene where it is asked to"]
 fn selfdrive_scene_indicator_write() {
@@ -55,7 +55,7 @@ fn selfdrive_scene_indicator_write() {
     selfdrive_scene_on(AnkiFixture::review_deck_wide(40)).write(&out.join("collection.anki2"));
 }
 
-/// Writes the `fit` and `autofit` scripts' scene likewise: the review deck's collection with the history of 60 more cards, enough for a fit that trains: `EZBER_SELFDRIVE_SCENE_OUT=<dir> cargo test -p ezber-app --test selfdrive_scene -- --ignored selfdrive_scene_fit_write`. For `fit`, import it, hand over deck 1700000000001 and put the library's defaults in use (`ezber-cli model-default`); for `autofit`, import it and hand the deck over only.
+/// Writes the `fit` and `autofit` scripts' scene likewise: the review deck's collection with the history of 60 more cards, enough for a fit that trains: `EZBER_SELFDRIVE_SCENE_OUT=<dir> cargo test -p shuhari-app --test selfdrive_scene -- --ignored selfdrive_scene_fit_write`. For `fit`, import it, hand over deck 1700000000001 and put the library's defaults in use (`shuhari-cli model-default`); for `autofit`, import it and hand the deck over only.
 #[test]
 #[ignore = "writes the self-drive scene where it is asked to"]
 fn selfdrive_scene_fit_write() {
@@ -102,7 +102,7 @@ fn the_deck_scene_s_package_lacks_one_card_of_the_scene_and_adds_two() {
     assert_eq!(package.difference(&scene).count(), 2);
 }
 
-/// Writes the `deck` script's scene likewise, into `collection.anki2` (the `stage4` scene) and `deck.apkg` (its Turkish deck exported, one card left out and two added): `EZBER_SELFDRIVE_SCENE_OUT=<dir> cargo test -p ezber-app --test selfdrive_scene -- --ignored selfdrive_scene_deck_write`. `scripts/selfdrive-deck.sh` writes it, imports the collection with `ezber-cli` and hands deck 1700000000001 over.
+/// Writes the `deck` script's scene likewise, into `collection.anki2` (the `stage4` scene) and `deck.apkg` (its Turkish deck exported, one card left out and two added): `EZBER_SELFDRIVE_SCENE_OUT=<dir> cargo test -p shuhari-app --test selfdrive_scene -- --ignored selfdrive_scene_deck_write`. `scripts/selfdrive-deck.sh` writes it, imports the collection with `shuhari-cli` and hands deck 1700000000001 over.
 #[test]
 #[ignore = "writes the self-drive scene where it is asked to"]
 fn selfdrive_scene_deck_write() {
@@ -148,7 +148,7 @@ fn scene_tone() -> Vec<u8> {
     wav
 }
 
-/// Writes the scene for trying sync with media likewise, into `collection.anki2` and its media folder `collection.media`: the `stage4` scene with a picture on every note's front and a sound on the first note's back: `EZBER_SELFDRIVE_SCENE_OUT=<dir> cargo test -p ezber-app --test selfdrive_scene -- --ignored selfdrive_scene_media_write`. Import it with `ezber-cli`, hand over deck 1700000000001 and load a model, then sync it up; a device joining shows the cards with their pictures once the media have arrived.
+/// Writes the scene for trying sync with media likewise, into `collection.anki2` and its media folder `collection.media`: the `stage4` scene with a picture on every note's front and a sound on the first note's back: `EZBER_SELFDRIVE_SCENE_OUT=<dir> cargo test -p shuhari-app --test selfdrive_scene -- --ignored selfdrive_scene_media_write`. Import it with `shuhari-cli`, hand over deck 1700000000001 and load a model, then sync it up; a device joining shows the cards with their pictures once the media have arrived.
 #[test]
 #[ignore = "writes the self-drive scene where it is asked to"]
 fn selfdrive_scene_media_write() {
@@ -296,7 +296,7 @@ fn png_pattern(width: u32, height: u32) -> Vec<u8> {
     png
 }
 
-/// Writes the `browse` script's scene likewise, its picture in the collection's media folder: `EZBER_SELFDRIVE_SCENE_OUT=<dir> cargo test -p ezber-app --test selfdrive_scene -- --ignored selfdrive_scene_browse_write`. Then import it, hand over deck 1700000000001 and put the library's defaults in use (`scripts/selfdrive-browse.sh` does all of it).
+/// Writes the `browse` script's scene likewise, its picture in the collection's media folder: `EZBER_SELFDRIVE_SCENE_OUT=<dir> cargo test -p shuhari-app --test selfdrive_scene -- --ignored selfdrive_scene_browse_write`. Then import it, hand over deck 1700000000001 and put the library's defaults in use (`scripts/selfdrive-browse.sh` does all of it).
 #[test]
 #[ignore = "writes the self-drive scene where it is asked to"]
 fn selfdrive_scene_browse_write() {

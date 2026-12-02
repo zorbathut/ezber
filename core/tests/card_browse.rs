@@ -2,16 +2,16 @@
 
 mod support;
 
-use ezber_core::ErrorUser;
-use ezber_core::anki_read::{AnkiField, AnkiNotetype, AnkiNotetypeKind, AnkiTemplate};
-use ezber_core::card_browse::{
+use shuhari_core::ErrorUser;
+use shuhari_core::anki_read::{AnkiField, AnkiNotetype, AnkiNotetypeKind, AnkiTemplate};
+use shuhari_core::card_browse::{
     CARD_BROWSE_TEXT_CHARS, CardBrowseIndex, CardBrowseRow, CardBrowseSource, CardBrowseState,
     browse_fold,
 };
-use ezber_core::event::{EventRevealButton, card_id_anki_parse};
-use ezber_core::history::{Grade, HistoryRowRole};
-use ezber_core::session::{Session, SessionBrowseJob, SessionNext};
-use ezber_core::store::AnkiImportReplace;
+use shuhari_core::event::{EventRevealButton, card_id_anki_parse};
+use shuhari_core::history::{Grade, HistoryRowRole};
+use shuhari_core::session::{Session, SessionBrowseJob, SessionNext};
+use shuhari_core::store::AnkiImportReplace;
 use support::{
     AnkiFixture, DAY_MS, FIXTURE_CARD_FILTERED, FIXTURE_DECK_TURKISH, FIXTURE_NOTETYPE_BASIC,
     MEDIA_HOUSE, REVIEW_CARD_LEARNED, REVIEW_CARD_NEW_EARLY, REVIEW_CARD_NEW_LATE,
@@ -502,7 +502,7 @@ fn a_cards_detail_has_its_sides_note_history_and_prediction() {
             ),
             (
                 Some(Grade::Good),
-                CardBrowseSource::Ezber {
+                CardBrowseSource::Shuhari {
                     stuck: false,
                     guessed: true,
                     corrected: true
@@ -649,7 +649,7 @@ fn one_text_index_build_at_a_time_per_import_and_a_stored_one_is_never_replaced(
     assert_eq!(session.browse_job().unwrap(), SessionBrowseJob::Ready);
 }
 
-/// A card whose home deck the collection lacks is listed as one Ezber cannot show, with why, and the rest of the listing stands.
+/// A card whose home deck the collection lacks is listed as one Shuhari cannot show, with why, and the rest of the listing stands.
 #[test]
 fn a_card_whose_deck_is_missing_cannot_be_shown_and_the_rest_are_listed() {
     const CARD_ORPHAN: i64 = 1_710_000_000_030;

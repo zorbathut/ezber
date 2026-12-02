@@ -6,8 +6,8 @@
 
 use std::path::PathBuf;
 
-use ezber_core::history::{HistoryAnkiRow, HistoryCard, HistoryInstance};
 use serde::Deserialize;
+use shuhari_core::history::{HistoryAnkiRow, HistoryCard, HistoryInstance};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -1,17 +1,17 @@
-//! `ezber-cli deck-import` and the `import` it constrains, driven as a user would: a preview writes nothing and says what would change, listing the cards the package lacks up to a cap; the import records one import and hands over nothing it did not create; an Anki collection import over it is refused unless asked to replace everything.
+//! `shuhari-cli deck-import` and the `import` it constrains, driven as a user would: a preview writes nothing and says what would change, listing the cards the package lacks up to a cap; the import records one import and hands over nothing it did not create; an Anki collection import over it is refused unless asked to replace everything.
 
 use std::path::Path;
 use std::process::Command;
 
-use ezber_core::store::{StoreOpenMode, StorePaths};
-use ezber_core::test_support::{
+use shuhari_core::store::{StoreOpenMode, StorePaths};
+use shuhari_core::test_support::{
     AnkiFixture, FIXTURE_DECK_DEFAULT, FIXTURE_DECK_TURKISH, FIXTURE_NOTETYPE_BASIC,
     PackageFixture, Scene, card_turkish, deck_parents_add, note_basic, store_open_mode, tree_state,
 };
 
-const CLI: &str = env!("CARGO_BIN_EXE_ezber-cli");
+const CLI: &str = env!("CARGO_BIN_EXE_shuhari-cli");
 
-/// Runs `ezber-cli` with `args`; its standard output, or a failure with everything it printed.
+/// Runs `shuhari-cli` with `args`; its standard output, or a failure with everything it printed.
 fn cli(args: &[&str]) -> Result<String, String> {
     let output = Command::new(CLI).args(args).output().unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
@@ -252,7 +252,7 @@ fn a_package_of_an_older_format_is_refused_and_writes_nothing() {
         .into_iter()
         .filter(|member| member.name != "meta")
         .collect();
-    ezber_core::test_support::package_members_write(&package, &members);
+    shuhari_core::test_support::package_members_write(&package, &members);
     let files = store_files(&scene.data);
     let refused = cli(&[
         "deck-import",

@@ -1,13 +1,13 @@
 //! The persisted event kinds: each round trips through its typed view, keeps fields and vocabulary values it does not know (at the top and in nested objects) as their exact text, and treats only the fields added later as optional. Rules across fields and ranges of values are the writer's to enforce (`event_write_check`); the reader takes whatever has the right types, so a later writer's data always loads.
 
-use ezber_core::event::{
+use serde_json::{Value, json};
+use shuhari_core::event::{
     EventBody, EventDeckHandover, EventImport, EventIndicatorLevel, EventIndicatorMinimum,
     EventIndicatorReference, EventModelFit, EventModelFitKept, EventPayload, EventRevealButton,
     EventReview, EventReviewAbandoned, EventReviewCorrection, EventSchedulerGuessable,
     EventSchedulerReason, EventSettings, EventSyncMerged, card_id_anki, card_id_anki_parse,
     event_payload_parse, event_payload_write, event_write_check,
 };
-use serde_json::{Value, json};
 
 fn scheduler_json() -> Value {
     json!({
@@ -61,7 +61,7 @@ fn review_json() -> Value {
         "guessed": false,
         "focus_lapses": [{"lost_ms": 120, "regained_ms": 130}, {"lost_ms": 290}],
         "scheduler": scheduler_json(),
-        "client": {"name": "ezber-cli", "version": "0.1.0"},
+        "client": {"name": "shuhari-cli", "version": "0.1.0"},
         "scripted": true
     })
 }
@@ -491,7 +491,7 @@ fn model_fit_kept_json() -> Value {
 /// The default parameters as JSON numbers that read back as the same `f32`s (each the shortest decimal of its `f32`), as the writer writes them.
 fn default_parameters_json() -> Value {
     json!(
-        ezber_core::model::MODEL_DEFAULT_PARAMETERS
+        shuhari_core::model::MODEL_DEFAULT_PARAMETERS
             .iter()
             .map(|value| value.to_string().parse::<f64>().unwrap())
             .collect::<Vec<f64>>()
@@ -1494,7 +1494,7 @@ fn settings_out_of_range_load_and_only_the_writer_refuses_them() {
 
 #[test]
 fn a_paced_record_counts_every_card_on_offer_and_lists_the_first_of_each_tier() {
-    use ezber_core::event::{EVENT_CANDIDATES_TIER_MAX, EVENT_NEW_NEXT_MAX};
+    use shuhari_core::event::{EVENT_CANDIDATES_TIER_MAX, EVENT_NEW_NEXT_MAX};
     assert_eq!((EVENT_CANDIDATES_TIER_MAX, EVENT_NEW_NEXT_MAX), (10, 10));
     // 15 due cards on offer: the first 10 listed, the pick first. An 11th could only be the pick appended after them, and a pick of the scheduler's own is the first.
     let due = |listed: usize, count: u64| {
@@ -1603,7 +1603,7 @@ fn a_paced_record_counts_every_card_on_offer_and_lists_the_first_of_each_tier() 
 #[test]
 fn a_card_ahead_of_time_loads_from_an_earlier_version_and_this_version_neither_picks_nor_counts_one()
  {
-    use ezber_core::event::EVENT_PACED_REASONS;
+    use shuhari_core::event::EVENT_PACED_REASONS;
     // As an earlier version wrote a pick of a card ahead of time on the user's request: 40 counted ahead, the first 10 listed, early cards counted and no count of the tiers not yet due that came after.
     let ahead: Vec<Value> = (0..10)
         .map(|index| json!({"card_id": format!("anki:{}", 700 + index), "predicted_recall": 0.9, "reason": "ahead"}))
@@ -1995,7 +1995,7 @@ fn a_new_card_pick_records_the_assignment_its_first_showing_fixes() {
 
 #[test]
 fn the_confirmation_setting_is_one_of_three_words_absent_meaning_randomised() {
-    use ezber_core::event::EventLearningConfirm;
+    use shuhari_core::event::EventLearningConfirm;
     assert_eq!(EventLearningConfirm::WORDS, ["randomised", "1m", "10m"]);
     for word in EventLearningConfirm::WORDS {
         let mut settings = settings_json();
@@ -2015,7 +2015,7 @@ fn the_confirmation_setting_is_one_of_three_words_absent_meaning_randomised() {
 
 #[test]
 fn counts_of_learners_and_cards_not_yet_due_absent_from_a_record_written_before_them_are_zero() {
-    use ezber_core::event::EVENT_PACED_REASONS;
+    use shuhari_core::event::EVENT_PACED_REASONS;
     let absent = [
         "learning",
         "learning-confirm",
@@ -2235,9 +2235,9 @@ fn a_paced_record_names_the_rule_of_the_guessable_kind_and_a_record_without_one_
 
 #[test]
 fn a_paced_record_states_its_intake_costs_and_a_record_without_them_loads_as_the_fixed_charge() {
-    use ezber_core::event::EventSchedulerIntakeCostRule;
-    use ezber_core::scheduler::SchedulerIntakeCost;
-    use ezber_core::session::session_record_intake_cost;
+    use shuhari_core::event::EventSchedulerIntakeCostRule;
+    use shuhari_core::scheduler::SchedulerIntakeCost;
+    use shuhari_core::session::session_record_intake_cost;
     assert_eq!(
         EventSchedulerIntakeCostRule::WORDS,
         ["fixed", "deck-first-day"]
@@ -2960,20 +2960,23 @@ fn a_record_s_decimals_read_back_exactly() {
     }
     for value in values {
         let text = format!("{{\"u_ref\":{}}}", serde_json::to_string(&value).unwrap());
-        let read: ezber_core::event::EventSchedulerIndicator =
-            ezber_core::event::event_payload_parse(&text).unwrap();
+        let read: shuhari_core::event::EventSchedulerIndicator =
+            shuhari_core::event::event_payload_parse(&text).unwrap();
         assert_eq!(
             read.u_ref.map(f64::to_bits),
             Some(value.to_bits()),
             "{text}"
         );
-        assert_eq!(ezber_core::event::event_payload_write(&read).unwrap(), text);
+        assert_eq!(
+            shuhari_core::event::event_payload_write(&read).unwrap(),
+            text
+        );
     }
 }
 
 #[test]
 fn who_asked_for_a_fit_and_why_a_refit_kept_the_model_round_trip_absent_known_and_unknown() {
-    use ezber_core::event::{EventModelFitKept, EventModelFitKeptReason, EventModelFitRequest};
+    use shuhari_core::event::{EventModelFitKept, EventModelFitKeptReason, EventModelFitRequest};
     // Absent: an event written before the fields existed loads, and our writer accepts it.
     let kept = model_fit_kept_json();
     let fitted = model_fit_fitted_json();
@@ -3038,7 +3041,7 @@ fn who_asked_for_a_fit_and_why_a_refit_kept_the_model_round_trip_absent_known_an
 
 #[test]
 fn a_refit_kept_by_the_kind_guard_is_automatic_and_kept_a_levelling_off_fit_from_a_falling_model() {
-    use ezber_core::event::EventModelFitKept;
+    use shuhari_core::event::EventModelFitKept;
     // A best fit of the levelling-off kind beating a model in use whose recall keeps falling by the margin for another kind.
     let mut guarded = model_fit_kept_json();
     guarded["incumbent_kind"] = json!("recall-keeps-falling");

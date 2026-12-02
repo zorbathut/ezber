@@ -2,7 +2,7 @@
 //!
 //! Every cell is type-checked: Anki's tables declare loose column types, and real collections hold, for instance, REAL values in integer columns (Anki's own `fix_props.sql` repairs them). Such a cell is refused with the table, row and column named, never converted.
 //!
-//! Only what Ezber uses is read; the collection itself is preserved whole in the snapshot store, so nothing else needs carrying. Rows come back in id order (note-type fields and templates in `ord` order), never in whatever order SQLite happens to return.
+//! Only what Shuhari uses is read; the collection itself is preserved whole in the snapshot store, so nothing else needs carrying. Rows come back in id order (note-type fields and templates in `ord` order), never in whatever order SQLite happens to return.
 
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};

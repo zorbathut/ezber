@@ -5,23 +5,23 @@ mod support;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use ezber_core::ErrorUser;
-use ezber_core::anki_package::PackageLimits;
-use ezber_core::anki_read::{AnkiDeck, AnkiDeckKind};
-use ezber_core::anki_snapshot::snapshot_open;
-use ezber_core::card_history::collection_inputs;
-use ezber_core::deck_handover::{
+use rusqlite::types::Value;
+use shuhari_core::ErrorUser;
+use shuhari_core::anki_package::PackageLimits;
+use shuhari_core::anki_read::{AnkiDeck, AnkiDeckKind};
+use shuhari_core::anki_snapshot::snapshot_open;
+use shuhari_core::card_history::collection_inputs;
+use shuhari_core::deck_handover::{
     CardEligibility, CardLeftTo, cards_eligibility, cards_left_find, deck_seen_read,
 };
-use ezber_core::deck_import::{
+use shuhari_core::deck_import::{
     DeckImportOptions, DeckImportPlan, DeckImportStale, deck_import_prepare, deck_import_store,
     deck_imports_stale,
 };
-use ezber_core::event::{EventBody, EventPayload, card_id_anki};
-use ezber_core::history::Grade;
-use ezber_core::session::{Session, SessionNext};
-use ezber_core::store::{AnkiImportReplace, DeckImportDone, DeckImported, Store};
-use rusqlite::types::Value;
+use shuhari_core::event::{EventBody, EventPayload, card_id_anki};
+use shuhari_core::history::Grade;
+use shuhari_core::session::{Session, SessionNext};
+use shuhari_core::store::{AnkiImportReplace, DeckImportDone, DeckImported, Store};
 use support::{
     AnkiFixture, FIXTURE_DECK_DEFAULT, FIXTURE_DECK_FILTERED, FIXTURE_DECK_TURKISH,
     FIXTURE_NOTETYPE_BASIC, FIXTURE_NOTETYPE_CLOZE, Mailbox, PackageFixture, REVIEW_CARD_LEARNED,
@@ -86,7 +86,7 @@ fn clash_detail(error: ErrorUser) -> String {
 }
 
 /// The latest import's snapshot, decompressed, held open while used.
-fn snapshot_latest(store: &mut Store) -> ezber_core::anki_snapshot::SnapshotOpen {
+fn snapshot_latest(store: &mut Store) -> shuhari_core::anki_snapshot::SnapshotOpen {
     let sha256 = store
         .index()
         .unwrap()
@@ -252,7 +252,7 @@ fn a_package_of_a_handed_over_deck_adds_its_new_card_and_leaves_every_other_row_
     let note = row(after.path(), "notes", NOTE_NEW).unwrap();
     assert_eq!(note[1], Value::Text(format!("guid{NOTE_NEW}")));
     assert_eq!(note[6], Value::Text("kalem\u{1f}pen".to_string()));
-    // Ezber schedules it: the deck was handed over before it joined.
+    // Shuhari schedules it: the deck was handed over before it joined.
     assert_eq!(
         eligibility(&mut session)[&CARD_NEW],
         CardEligibility::Eligible
@@ -926,7 +926,7 @@ fn review(scene: &SessionScene, session: &mut Session, new: bool, grade: Grade) 
     scene.clock.advance(4_000);
     session
         .review_reveal(
-            ezber_core::event::EventRevealButton::Show,
+            shuhari_core::event::EventRevealButton::Show,
             scene.clock.peek(),
             vec![],
         )
@@ -949,10 +949,10 @@ fn the_history_of_every_card_is_kept_whole() {
     let mut session = scene.session();
     let reviewed = review(&scene, &mut session, false, Grade::Good);
     review(&scene, &mut session, true, Grade::Again);
-    let reviewed = ezber_core::event::card_id_anki_parse(&reviewed).unwrap();
+    let reviewed = shuhari_core::event::card_id_anki_parse(&reviewed).unwrap();
     let before = collection_inputs(session.store()).unwrap().inputs.cards;
     assert!(!before[&reviewed].reviews.is_empty());
-    // The card reviewed in Ezber is removed; its reviews stay, in the log and in the inputs.
+    // The card reviewed in Shuhari is removed; its reviews stay, in the log and in the inputs.
     let mut export = turkish_plus_one();
     let note = export
         .cards
@@ -1077,7 +1077,7 @@ fn the_index_rebuilt_from_the_log_is_the_one_the_import_made() {
         .unwrap()
         .iter()
         .find(|event| {
-            event.kind == ezber_core::event::EventImport::KIND
+            event.kind == shuhari_core::event::EventImport::KIND
                 && event.payload.contains("deck_import")
         })
         .unwrap()
@@ -1422,8 +1422,9 @@ fn a_deck_import_merged_into_an_older_collection_is_reported_by_the_merge_and_th
     let status = a.session.status().unwrap();
     assert_eq!(status.deck_imports_stale, expected);
     // The import in force is the deck import; the latest collection import made on each device is that device's own.
-    let event_id =
-        |entry: Option<ezber_core::event_ledger::LedgerEntry<_>>| entry.map(|entry| entry.event_id);
+    let event_id = |entry: Option<shuhari_core::event_ledger::LedgerEntry<_>>| {
+        entry.map(|entry| entry.event_id)
+    };
     assert_eq!(
         event_id(status.import_latest),
         Some(deck.imported.event.event_id.clone())
@@ -1442,7 +1443,7 @@ fn a_deck_import_merged_into_an_older_collection_is_reported_by_the_merge_and_th
     assert!(merged.deck_imports_stale.is_empty());
 }
 
-/// A removed card is as a card deleted in Anki: an Anki row of it dropped as a conflict while its deck was Ezber's (a "Forget" after the handover) is no longer dropped once the card is gone, and joins its inputs.
+/// A removed card is as a card deleted in Anki: an Anki row of it dropped as a conflict while its deck was Shuhari's (a "Forget" after the handover) is no longer dropped once the card is gone, and joins its inputs.
 #[test]
 fn a_removed_card_s_dropped_anki_rows_join_its_history_as_for_a_card_deleted_in_anki() {
     let scene = SessionScene::new();
@@ -1493,7 +1494,7 @@ fn a_created_deck_does_not_take_the_id_of_a_deck_once_handed_over() {
     let scene = SessionScene::with_fixture(&collection);
     let mut session = scene.session();
     session.deck_handover(DECK_GONE).unwrap();
-    // The deck deleted in Anki: its id is free in the collection, but was Ezber's.
+    // The deck deleted in Anki: its id is free in the collection, but was Shuhari's.
     AnkiFixture::review_deck().write(&scene.scene.collection);
     session
         .anki_import(&scene.scene.collection, AnkiImportReplace::IfNoDeckImport)
@@ -1608,7 +1609,7 @@ fn a_first_deck_import_takes_nothing_of_the_package_but_what_it_merges() {
         .create_collation("unicase", unicase_compare)
         .unwrap();
     connection
-        .execute_batch(ezber_core::anki_read::ANKI_SCHEMA_18)
+        .execute_batch(shuhari_core::anki_read::ANKI_SCHEMA_18)
         .unwrap();
     drop(connection);
     assert_eq!(schema(snapshot.path()), schema(&fresh));
@@ -1676,9 +1677,9 @@ fn a_merge_other_devices_could_never_fetch_is_refused_before_it_is_recorded() {
             PackageLimits::DEFAULT.manifest_bytes_max
         ),
         (
-            ezber_core::store_file::FILE_SNAPSHOT_SIZE_MAX,
-            ezber_core::store_file::FILE_SNAPSHOT_UNCOMPRESSED_MAX,
-            ezber_core::store_file::FILE_MANIFEST_SIZE_MAX
+            shuhari_core::store_file::FILE_SNAPSHOT_SIZE_MAX,
+            shuhari_core::store_file::FILE_SNAPSHOT_UNCOMPRESSED_MAX,
+            shuhari_core::store_file::FILE_MANIFEST_SIZE_MAX
         )
     );
 }
@@ -1790,7 +1791,7 @@ fn a_missing_card_whose_question_has_lines_is_listed_with_a_space_between_them()
 
 #[test]
 fn a_listing_of_missing_cards_is_capped_and_each_question_cut_where_it_is_long() {
-    use ezber_core::deck_import::{
+    use shuhari_core::deck_import::{
         DECK_IMPORT_MISSING_LISTED, DECK_IMPORT_QUESTION_CHARS, DeckImportCardMissing,
     };
     let missing = |card_id: i64, question: String| DeckImportCardMissing {

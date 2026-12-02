@@ -3,8 +3,8 @@
 use std::io::Write;
 use std::path::PathBuf;
 
-use ezber_core::store::StorePaths;
 use serde::{Deserialize, Serialize};
+use shuhari_core::store::StorePaths;
 
 use zeroize::Zeroizing;
 
@@ -129,7 +129,7 @@ pub fn sync_config_read(paths: &StorePaths) -> Result<SyncConfig, SyncError> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Err(SyncError::Config {
                 detail: format!(
-                    "sync is not set up for {}; run `ezber-cli sync-setup` first",
+                    "sync is not set up for {}; run `shuhari-cli sync-setup` first",
                     paths.dir.display()
                 ),
             });
@@ -151,7 +151,7 @@ pub fn sync_config_read(paths: &StorePaths) -> Result<SyncConfig, SyncError> {
     {
         return Err(SyncError::Config {
             detail: format!(
-                "{} was written by an older version of Ezber, which kept the password there; set sync up again (`ezber-cli sync-setup`, or on Home) and delete nothing else",
+                "{} was written by an older version of Shuhari, which kept the password there; set sync up again (`shuhari-cli sync-setup`, or on Home) and delete nothing else",
                 path.display()
             ),
         });
@@ -174,7 +174,7 @@ pub fn sync_config_write(paths: &StorePaths, config: &SyncConfig) -> Result<(), 
     }
     std::fs::create_dir_all(&paths.tmp).map_err(io)?;
     let mut temp = tempfile::Builder::new()
-        .prefix(&format!("{}sync-", ezber_core::store::TMP_PREFIX))
+        .prefix(&format!("{}sync-", shuhari_core::store::TMP_PREFIX))
         .tempfile_in(&paths.tmp)
         .map_err(io)?;
     // Mode 600 on Unix. Windows has no mode to set: there the file inherits its folder's access list. The app's own store is under the user's Local AppData, which only that user (and administrators) may read; an accepted limitation is a store put elsewhere with `EZBER_DATA_DIR`, in a folder others may read (one at the root of C: or of a second drive, say), whose `sync.json` they may then read too, the account's key with it.

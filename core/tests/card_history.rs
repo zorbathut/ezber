@@ -1,12 +1,12 @@
-//! The adapter from the log to model histories: Ezber's own events in fold order (by time, at one clock reading by write order), and every event the log may hold (from this writer or a later one) either used or reported, never a failure.
+//! The adapter from the log to model histories: Shuhari's own events in fold order (by time, at one clock reading by write order), and every event the log may hold (from this writer or a later one) either used or reported, never a failure.
 
 mod support;
 
-use ezber_core::card_history::{cards_inputs, collection_inputs};
-use ezber_core::event_ledger::EventLedger;
-use ezber_core::history::{Grade, HistoryAnkiRow};
-use ezber_core::store_event::EventRecord;
 use serde_json::{Value, json};
+use shuhari_core::card_history::{cards_inputs, collection_inputs};
+use shuhari_core::event_ledger::EventLedger;
+use shuhari_core::history::{Grade, HistoryAnkiRow};
+use shuhari_core::store_event::EventRecord;
 
 const CARD: i64 = 1_710_000_000_001;
 
@@ -59,8 +59,8 @@ fn correction(seq: i64, time_ms: i64, review_seq: i64, grade: u8) -> EventRecord
     )
 }
 
-fn learned() -> Vec<ezber_core::anki_read::AnkiRevlog> {
-    vec![ezber_core::anki_read::AnkiRevlog {
+fn learned() -> Vec<shuhari_core::anki_read::AnkiRevlog> {
+    vec![shuhari_core::anki_read::AnkiRevlog {
         id: 1_000,
         cid: CARD,
         usn: 0,
@@ -194,7 +194,7 @@ fn an_unreadable_event_is_collected_not_fatal() {
 #[test]
 fn a_card_whose_anki_rows_break_the_rule_is_one_problem_not_everyones() {
     let mut rows = learned();
-    rows.push(ezber_core::anki_read::AnkiRevlog {
+    rows.push(shuhari_core::anki_read::AnkiRevlog {
         ease: 9,
         id: 2_000,
         ..rows[0].clone()
@@ -312,7 +312,7 @@ fn marks_another_writer_put_on_a_stuck_press_and_an_empty_correction_are_reporte
     assert_eq!(notices[0].event_id, "e2");
 }
 
-/// Prints, for a store (`EZBER_LAPSES_DATA_DIR`, opened read only), the history's lapse count against the `lapses` column Anki keeps for each card of the latest import. Anki's column counts only Anki's reviews, so cards with Ezber reviews are shown apart. A check by eye, for real data: `EZBER_LAPSES_DATA_DIR=<data dir> cargo test -p ezber-core --test card_history -- --ignored --nocapture report_lapses_against_anki`.
+/// Prints, for a store (`EZBER_LAPSES_DATA_DIR`, opened read only), the history's lapse count against the `lapses` column Anki keeps for each card of the latest import. Anki's column counts only Anki's reviews, so cards with Shuhari reviews are shown apart. A check by eye, for real data: `EZBER_LAPSES_DATA_DIR=<data dir> cargo test -p shuhari-core --test card_history -- --ignored --nocapture report_lapses_against_anki`.
 #[test]
 #[ignore]
 fn report_lapses_against_anki() {
@@ -320,13 +320,13 @@ fn report_lapses_against_anki() {
         .expect("set EZBER_LAPSES_DATA_DIR to a data directory");
     let mut store = support::store_open_mode(
         std::path::Path::new(&dir),
-        ezber_core::store::StoreOpenMode::ReadOnly,
+        shuhari_core::store::StoreOpenMode::ReadOnly,
     )
     .expect("the store opens");
     let collected = collection_inputs(&mut store).unwrap();
     let (mut ours_total, mut anki_total, mut matching, mut compared) = (0, 0, 0, 0);
     let mut mismatches = Vec::new();
-    let mut with_ezber = Vec::new();
+    let mut with_shuhari = Vec::new();
     for card in &collected.cards {
         let inputs = collected
             .inputs
@@ -342,7 +342,7 @@ fn report_lapses_against_anki() {
             }
         };
         if !inputs.reviews.is_empty() {
-            with_ezber.push((card.id, ours, card.lapses, inputs.reviews.len()));
+            with_shuhari.push((card.id, ours, card.lapses, inputs.reviews.len()));
             continue;
         }
         compared += 1;
@@ -362,10 +362,10 @@ fn report_lapses_against_anki() {
         println!("  card {card_id}: {ours} here, {anki} in Anki");
     }
     println!(
-        "cards with Ezber reviews (Anki's column cannot count those): {}",
-        with_ezber.len()
+        "cards with Shuhari reviews (Anki's column cannot count those): {}",
+        with_shuhari.len()
     );
-    for (card_id, ours, anki, reviews) in &with_ezber {
-        println!("  card {card_id}: {ours} here, {anki} in Anki, {reviews} Ezber reviews");
+    for (card_id, ours, anki, reviews) in &with_shuhari {
+        println!("  card {card_id}: {ours} here, {anki} in Anki, {reviews} Shuhari reviews");
     }
 }

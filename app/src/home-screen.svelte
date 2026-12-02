@@ -38,7 +38,7 @@ const pointers = $derived(
     importing: model.importing,
     ankiRefusal: model.ankiRefusal,
     ankiImportPath: model.ankiImportPath,
-    android: __EZBER_ANDROID__,
+    android: __SHUHARI_ANDROID__,
   }),
 );
 
@@ -70,7 +70,7 @@ function run(task: Promise<void>): void {
     <HomeCollection {app} />
   {:else}
     <header>
-      <h1>Ezber</h1>
+      <h1>Shuhari</h1>
       <nav>
         {#each HOME_PAGES as page (page)}
           <button type="button" data-action="page:{page}" onclick={() => app.homePageOpen(page)}>{HOME_PAGE_TITLES[page]}</button>
@@ -105,7 +105,7 @@ function run(task: Promise<void>): void {
           {/each}
         </ul>
         {#if intake !== undefined}<p data-intake>{intake}</p>{/if}
-        <p class="muted" data-outlook={outlook.kind}>{cardsText(outlook.eligible)} scheduled by Ezber.</p>
+        <p class="muted" data-outlook={outlook.kind}>{cardsText(outlook.eligible)} scheduled by Shuhari.</p>
         {#if outlook.kind === "ready"}
           <button type="button" class="primary" data-action="start" disabled={busy} onclick={() => run(app.reviewStart(false))}>Start</button>
         {/if}

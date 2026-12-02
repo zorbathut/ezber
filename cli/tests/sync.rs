@@ -1,20 +1,20 @@
-//! Two stores syncing through a real server on a loopback port, driven through `ezber-cli` as a user would: the first sets the account up with its setup code, the second signs in; they end holding the same events in the same order, the files with them; a password changed on one is asked for again on the other.
+//! Two stores syncing through a real server on a loopback port, driven through `shuhari-cli` as a user would: the first sets the account up with its setup code, the second signs in; they end holding the same events in the same order, the files with them; a password changed on one is asked for again on the other.
 
 use std::path::Path;
 use std::process::Command;
 
-use ezber_core::event_ledger::events_fold_order;
-use ezber_core::store::{StoreOpenMode, StorePaths};
-use ezber_core::store_file::{FileKind, file_read, files_held};
-use ezber_core::test_support::{
+use shuhari_core::event_ledger::events_fold_order;
+use shuhari_core::store::{StoreOpenMode, StorePaths};
+use shuhari_core::store_file::{FileKind, file_read, files_held};
+use shuhari_core::test_support::{
     AnkiFixture, FIXTURE_DECK_TURKISH, Scene, sha256_hex, store_open_mode,
 };
-use ezber_server::{ServerPaths, serve, user_add};
-use ezber_sync::crypt::{blob_id, blob_key_media, blob_seal};
+use shuhari_server::{ServerPaths, serve, user_add};
+use shuhari_sync::crypt::{blob_id, blob_key_media, blob_seal};
 
-const CLI: &str = env!("CARGO_BIN_EXE_ezber-cli");
+const CLI: &str = env!("CARGO_BIN_EXE_shuhari-cli");
 
-/// Runs `ezber-cli` with `args`; its standard output, or a failure with everything it printed.
+/// Runs `shuhari-cli` with `args`; its standard output, or a failure with everything it printed.
 fn cli(args: &[&str]) -> Result<String, String> {
     let output = Command::new(CLI).args(args).output().unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
@@ -39,7 +39,7 @@ fn server_start(dir: &Path) -> String {
         serve(
             paths,
             "127.0.0.1:0",
-            ezber_server::ServerLimits::DEFAULT,
+            shuhari_server::ServerLimits::DEFAULT,
             move |address| sender.send(address).unwrap(),
         )
         .unwrap();

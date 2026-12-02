@@ -244,7 +244,7 @@ fn model_loss_one(recalled: bool, p: f32) -> f64 {
     if recalled { -p.ln() } else { -(1.0 - p).ln() }
 }
 
-/// The mean log loss of `model` over `items`' targets, each predicted from its true history (the reviews before it in its instance), summed in `f64` in the targets' order. This is the loss every fit is judged by: the research package's in-sample loss of a frozen condition is the same mean (`research/src/ezber_research/forward.py`, `training_loss`), and an ignored parity test holds the two together on the owner's snapshot.
+/// The mean log loss of `model` over `items`' targets, each predicted from its true history (the reviews before it in its instance), summed in `f64` in the targets' order. This is the loss every fit is judged by: the research package's in-sample loss of a frozen condition is the same mean (`research/src/shuhari_research/forward.py`, `training_loss`), and an ignored parity test holds the two together on the owner's snapshot.
 ///
 /// The predictions are the library's walk over each card's reviews (`predict_retrievability_from_card_prefixes`), the call the research driver's `predict` makes, so they are its predictions bit for bit. A target is recalled unless its grade is Again.
 pub fn model_loss(items: &ModelItems, model: &Model) -> Result<f64, ModelError> {

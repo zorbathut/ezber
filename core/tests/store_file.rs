@@ -2,18 +2,18 @@
 
 mod support;
 
-use ezber_core::store::AnkiImportReplace;
+use shuhari_core::store::AnkiImportReplace;
 use std::collections::BTreeSet;
 
-use ezber_core::ErrorUser;
-use ezber_core::anki_snapshot::snapshot_open;
-use ezber_core::media::{MediaManifest, MediaManifestEntry, media_manifest_read};
-use ezber_core::store::StorePaths;
-use ezber_core::store_file::{
+use rusqlite::Connection;
+use shuhari_core::ErrorUser;
+use shuhari_core::anki_snapshot::snapshot_open;
+use shuhari_core::media::{MediaManifest, MediaManifestEntry, media_manifest_read};
+use shuhari_core::store::StorePaths;
+use shuhari_core::store_file::{
     FileKind, FileRef, FileWritten, file_check, file_read, file_write, files_held, files_required,
     media_wanted,
 };
-use rusqlite::Connection;
 use support::{MEDIA_HOUSE, Scene, error_user, sha256_hex, store_open};
 
 /// A store that imported `Scene::with_media`, and one file of each kind it holds: its snapshot, its manifest and the blob of `house.jpg`.
@@ -278,7 +278,7 @@ fn an_import_made_before_media_was_imported_needs_only_its_snapshot_and_wants_no
         .events()
         .unwrap()
         .iter()
-        .map(ezber_core::store_event::EventWire::of_record)
+        .map(shuhari_core::store_event::EventWire::of_record)
         .collect();
     assert_eq!(
         files_required(&events[1..]),

@@ -6,8 +6,8 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
-use ezber_server::{ServerLimits, ServerPaths, serve, user_add};
-use ezber_sync::crypt::MasterKey;
+use shuhari_server::{ServerLimits, ServerPaths, serve, user_add};
+use shuhari_sync::crypt::MasterKey;
 
 /// A server on a loopback port with `limits`, for the rest of the test process: its address and the `Authorization` header of its one user (`test-user`), set up.
 struct Started {
@@ -198,7 +198,7 @@ fn links_beyond_the_most_a_user_may_hold_are_refused() {
     let auth = started.auth.clone();
     let agent = support::agent();
     let put = |n: u8| {
-        let path = format!("/v1/links/{}", ezber_sync::crypt::blob_id(&[n]));
+        let path = format!("/v1/links/{}", shuhari_sync::crypt::blob_id(&[n]));
         support::request_full(&agent, &base, "PUT", &path, Some(&auth), Some(b"link")).0
     };
     assert_eq!([put(1), put(2), put(3)], [201, 201, 201]);

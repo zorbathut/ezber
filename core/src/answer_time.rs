@@ -1,8 +1,8 @@
 //! How long the owner takes to answer a card, by outcome, from his own log: the expected minutes of a review that the usefulness indicator counts work in (`indicator`).
 //!
-//! **Observations.** Answers in the review phase only, as the indicator counts the minutes of due cards: a first showing and a first day's steps take a different time. Every graded row of Anki's current revlog of kind Review (`history::ANKI_KIND_REVIEW`; Learning, Relearning, Filtered (cram) and Manual rows are left out), rows of cards no longer in the collection included, its `time` column capped at `ANSWER_TIME_CAP_MS` (Anki caps it there by default, and Ezber's own study time is capped there too); a row with a negative time is left out and counted. And every Ezber review a person made (not `scripted`) of a card past its first day (`history::HistoryCard::ezber_past_first_day`, so a card whose history cannot be built contributes none), timed as study time times it (`study::StudyShowing::of_review`: from the question shown to the answer, by the core's receipt times, less the time the window was unfocused, capped likewise). A review the history leaves out for an unusable grade is left out here too.
+//! **Observations.** Answers in the review phase only, as the indicator counts the minutes of due cards: a first showing and a first day's steps take a different time. Every graded row of Anki's current revlog of kind Review (`history::ANKI_KIND_REVIEW`; Learning, Relearning, Filtered (cram) and Manual rows are left out), rows of cards no longer in the collection included, its `time` column capped at `ANSWER_TIME_CAP_MS` (Anki caps it there by default, and Shuhari's own study time is capped there too); a row with a negative time is left out and counted. And every Shuhari review a person made (not `scripted`) of a card past its first day (`history::HistoryCard::shuhari_past_first_day`, so a card whose history cannot be built contributes none), timed as study time times it (`study::StudyShowing::of_review`: from the question shown to the answer, by the core's receipt times, less the time the window was unfocused, capped likewise). A review the history leaves out for an unusable grade is left out here too.
 //!
-//! **Outcome.** Anki's Again is not recalled, its other grades recalled. An Ezber review is not recalled when the model counts it so (`history::HistoryInForce::model_grade`: Again, a stuck press or a guess), after its corrections, the latest in the log winning for each of the grade and the mark; a correction with an unusable grade is left out, as the history leaves it out.
+//! **Outcome.** Anki's Again is not recalled, its other grades recalled. A Shuhari review is not recalled when the model counts it so (`history::HistoryInForce::model_grade`: Again, a stuck press or a guess), after its corrections, the latest in the log winning for each of the grade and the mark; a correction with an unusable grade is left out, as the history leaves it out.
 //!
 //! **Medians.** Of each outcome, the median in whole milliseconds (an even count takes the mean of the middle two), floored at `ANSWER_TIME_FLOOR_SECONDS`. With fewer than `ANSWER_TIME_OBSERVATIONS_MIN` observations in all, or none of one outcome, `ANSWER_TIME_DEFAULT_SECONDS` stands for both, and the result says so.
 
@@ -24,7 +24,7 @@ pub const ANSWER_TIME_DEFAULT_SECONDS: f64 = 6.0;
 /// The least either median is taken as, so that a review never takes no time.
 pub const ANSWER_TIME_FLOOR_SECONDS: f64 = 0.5;
 
-/// The longest an observation counts, as Anki and Ezber's study time cap it.
+/// The longest an observation counts, as Anki and Shuhari's study time cap it.
 pub const ANSWER_TIME_CAP_MS: i64 = STUDY_SHOWING_MAX_MS;
 
 /// Where the answer seconds come from.
@@ -54,9 +54,9 @@ impl AnswerSeconds {
     }
 }
 
-/// One Ezber review as an observation.
+/// One Shuhari review as an observation.
 #[derive(Clone, Debug, PartialEq)]
-struct AnswerEzber {
+struct AnswerShuhari {
     active_ms: i64,
     in_force: HistoryInForce,
 }
@@ -69,10 +69,10 @@ pub struct AnswerTimes {
     anki_not_recalled: Vec<i64>,
     /// Anki's graded rows with a negative time, left out.
     pub anki_excluded: usize,
-    /// Ezber's, by review event id, whatever the card's phase.
-    ezber: BTreeMap<String, AnswerEzber>,
-    /// Of each card with Ezber reviews, the review event ids of those made past its first day: only these of `ezber` count.
-    ezber_past_first_day: BTreeMap<i64, BTreeSet<String>>,
+    /// Shuhari's, by review event id, whatever the card's phase.
+    shuhari: BTreeMap<String, AnswerShuhari>,
+    /// Of each card with Shuhari reviews, the review event ids of those made past its first day: only these of `shuhari` count.
+    shuhari_past_first_day: BTreeMap<i64, BTreeSet<String>>,
 }
 
 impl AnswerTimes {
@@ -116,13 +116,13 @@ impl AnswerTimes {
         times
     }
 
-    /// Takes which of a card's Ezber reviews were made past its first day from its inputs as they now stand; after each review or correction of the card, as either can move its later reviews into or out of its first day.
+    /// Takes which of a card's Shuhari reviews were made past its first day from its inputs as they now stand; after each review or correction of the card, as either can move its later reviews into or out of its first day.
     pub fn card_update(&mut self, card_id: i64, inputs: &CardInputs) {
         // A history that cannot be built leaves its reviews' phases unknown, so none counts; an eligible card's is reported among the excluded cards.
         let past: BTreeSet<String> = match inputs.history(card_id) {
             Ok(history) => {
                 let places: BTreeSet<i64> =
-                    history.ezber_past_first_day().iter().copied().collect();
+                    history.shuhari_past_first_day().iter().copied().collect();
                 inputs
                     .reviews
                     .iter()
@@ -133,9 +133,9 @@ impl AnswerTimes {
             Err(_) => BTreeSet::new(),
         };
         if past.is_empty() {
-            self.ezber_past_first_day.remove(&card_id);
+            self.shuhari_past_first_day.remove(&card_id);
         } else {
-            self.ezber_past_first_day.insert(card_id, past);
+            self.shuhari_past_first_day.insert(card_id, past);
         }
     }
 
@@ -152,9 +152,9 @@ impl AnswerTimes {
                 None => return,
             },
         };
-        self.ezber.insert(
+        self.shuhari.insert(
             entry.event_id.clone(),
-            AnswerEzber {
+            AnswerShuhari {
                 active_ms: showing.active_ms,
                 in_force: HistoryInForce {
                     grade,
@@ -174,7 +174,7 @@ impl AnswerTimes {
                 None => return,
             },
         };
-        let Some(observation) = self.ezber.get_mut(&correction.review_event_id) else {
+        let Some(observation) = self.shuhari.get_mut(&correction.review_event_id) else {
             return;
         };
         if let Some(grade) = grade {
@@ -187,30 +187,30 @@ impl AnswerTimes {
 
     /// The medians, or the default when there are too few observations.
     pub fn seconds(&self) -> AnswerSeconds {
-        let mut ezber_recalled = Vec::new();
-        let mut ezber_not_recalled = Vec::new();
+        let mut shuhari_recalled = Vec::new();
+        let mut shuhari_not_recalled = Vec::new();
         let past: BTreeSet<&str> = self
-            .ezber_past_first_day
+            .shuhari_past_first_day
             .values()
             .flatten()
             .map(String::as_str)
             .collect();
-        for (event_id, observation) in &self.ezber {
+        for (event_id, observation) in &self.shuhari {
             if !past.contains(event_id.as_str()) {
                 continue;
             }
             if observation.in_force.model_grade() == Grade::Again {
-                ezber_not_recalled.push(observation.active_ms);
+                shuhari_not_recalled.push(observation.active_ms);
             } else {
-                ezber_recalled.push(observation.active_ms);
+                shuhari_recalled.push(observation.active_ms);
             }
         }
-        ezber_recalled.sort_unstable();
-        ezber_not_recalled.sort_unstable();
-        let recalled = [self.anki_recalled.as_slice(), &ezber_recalled];
-        let not_recalled = [self.anki_not_recalled.as_slice(), &ezber_not_recalled];
-        let observations_recalled = self.anki_recalled.len() + ezber_recalled.len();
-        let observations_not_recalled = self.anki_not_recalled.len() + ezber_not_recalled.len();
+        shuhari_recalled.sort_unstable();
+        shuhari_not_recalled.sort_unstable();
+        let recalled = [self.anki_recalled.as_slice(), &shuhari_recalled];
+        let not_recalled = [self.anki_not_recalled.as_slice(), &shuhari_not_recalled];
+        let observations_recalled = self.anki_recalled.len() + shuhari_recalled.len();
+        let observations_not_recalled = self.anki_not_recalled.len() + shuhari_not_recalled.len();
         let measured = observations_recalled + observations_not_recalled
             >= ANSWER_TIME_OBSERVATIONS_MIN
             && observations_recalled > 0

@@ -5,12 +5,12 @@
 use std::collections::BTreeMap;
 
 use base64::Engine;
-use ezber_sync::protocol::{protocol_secret_hash, protocol_user_name_valid};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use shuhari_sync::protocol::{protocol_secret_hash, protocol_user_name_valid};
 
 use crate::{ServerError, ServerPaths, dir_remove, random_bytes, server_open, time_now_ms};
 
-/// Part of `server.db`'s persisted format. `state` is `new` until the account's first device sets it up with the setup code, whose hash `setup_hash` holds; `ready` once it has, with `auth_hash` (the hash of the secret its devices sign in with), `wrapped_mk` (the account's key, wrapped on the device under the password's key) and `key_check` (by which a device tells its key is the account's) and `account_salt` (which the password was stretched with, given to any device about to sign in, `ezber_sync::crypt::AccountSalt`). `generation` names the directory of the account's data.
+/// Part of `server.db`'s persisted format. `state` is `new` until the account's first device sets it up with the setup code, whose hash `setup_hash` holds; `ready` once it has, with `auth_hash` (the hash of the secret its devices sign in with), `wrapped_mk` (the account's key, wrapped on the device under the password's key) and `key_check` (by which a device tells its key is the account's) and `account_salt` (which the password was stretched with, given to any device about to sign in, `shuhari_sync::crypt::AccountSalt`). `generation` names the directory of the account's data.
 pub(crate) const USER_SCHEMA: &str = "
 CREATE TABLE user (
     name TEXT PRIMARY KEY NOT NULL CHECK (length(name) BETWEEN 1 AND 32 AND name NOT GLOB '*[^a-z0-9_-]*'),
@@ -201,7 +201,7 @@ fn setup_code_new() -> String {
 
 /// The hash of a setup code as `server.db` keeps it: of the code as a device sends it (`protocol_setup_code_canonical`), which the code as printed is already but for its dashes.
 fn setup_hash(code: &str) -> String {
-    protocol_secret_hash(&ezber_sync::protocol::protocol_setup_code_canonical(code))
+    protocol_secret_hash(&shuhari_sync::protocol::protocol_setup_code_canonical(code))
 }
 
 fn generation_new() -> String {
@@ -255,7 +255,7 @@ pub fn user_reset(paths: &ServerPaths, name: &str) -> Result<String, ServerError
 fn data_remove(paths: &ServerPaths, name: &str, generation: &str) {
     if let Err(error) = dir_remove(&paths.generation_dir(name, generation)) {
         eprintln!(
-            "ezber-server: warning: the old data could not be deleted now ({error}); the server deletes it when it next starts"
+            "shuhari-server: warning: the old data could not be deleted now ({error}); the server deletes it when it next starts"
         );
         return;
     }
@@ -268,7 +268,7 @@ fn data_remove(paths: &ServerPaths, name: &str, generation: &str) {
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
             ) => {}
         Err(error) => eprintln!(
-            "ezber-server: warning: {} could not be deleted now ({error}); the server deletes it when it next starts",
+            "shuhari-server: warning: {} could not be deleted now ({error}); the server deletes it when it next starts",
             paths.user_dir(name).display()
         ),
     }
@@ -338,7 +338,7 @@ mod tests {
             [4, 4, 4, 4, 4, 4, 2],
             "{code}"
         );
-        let canonical = ezber_sync::protocol::protocol_setup_code_canonical(&code);
+        let canonical = shuhari_sync::protocol::protocol_setup_code_canonical(&code);
         assert_eq!(canonical, code.replace('-', ""));
         assert!(
             canonical.bytes().all(|b| SETUP_CODE_ALPHABET.contains(&b)),
@@ -419,7 +419,7 @@ mod tests {
         let code = setup_code_new();
         assert_eq!(
             setup_hash(&code),
-            protocol_secret_hash(&ezber_sync::protocol::protocol_setup_code_canonical(
+            protocol_secret_hash(&shuhari_sync::protocol::protocol_setup_code_canonical(
                 &code.to_uppercase()
             ))
         );

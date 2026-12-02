@@ -3,19 +3,19 @@
 #[path = "support/parity.rs"]
 mod parity;
 
-use ezber_core::history::{
-    ANKI_KIND_LEARNING, ANKI_KIND_REVIEW, Grade, HistoryAnkiRow, HistoryCard, HistoryEzberReview,
-    HistoryInstance, HistoryResponse, HistoryReview,
+use shuhari_core::history::{
+    ANKI_KIND_LEARNING, ANKI_KIND_REVIEW, Grade, HistoryAnkiRow, HistoryCard, HistoryInstance,
+    HistoryResponse, HistoryReview, HistoryShuhariReview,
 };
 use std::num::NonZeroUsize;
 
-use ezber_core::model::{
+use shuhari_core::model::{
     MODEL_CROSSING_HORIZON_MS, MODEL_DAY_MS, MODEL_DEFAULT_PARAMETERS, MODEL_DIFFICULTY_RANGE,
     MODEL_FIT_SEEDS_MAX, MODEL_FIT_THREADS_MAX, Model, ModelCrossing, ModelError, ModelFallback,
     ModelFit, ModelFitBest, ModelItems, ModelSeedOutcome, ModelState, ModelTarget, model_days,
     model_fit, model_fit_best, model_fit_seeds, model_fit_threads, model_loss,
 };
-use ezber_core::model_fingerprint::model_fit_kind;
+use shuhari_core::model_fingerprint::model_fit_kind;
 
 const SECOND_MS: i64 = 1_000;
 const MINUTE_MS: i64 = 60 * SECOND_MS;
@@ -26,12 +26,12 @@ fn default_model() -> Model {
     Model::new(&MODEL_DEFAULT_PARAMETERS).unwrap()
 }
 
-/// An instance built through the history rule from Ezber reviews at the given times.
+/// An instance built through the history rule from Shuhari reviews at the given times.
 fn instance(entries: &[(i64, Grade)]) -> HistoryInstance {
-    let ezber: Vec<HistoryEzberReview> = entries
+    let shuhari: Vec<HistoryShuhariReview> = entries
         .iter()
         .enumerate()
-        .map(|(index, &(time_ms, grade))| HistoryEzberReview {
+        .map(|(index, &(time_ms, grade))| HistoryShuhariReview {
             review_id: format!("r{index}"),
             place: index as i64,
             time_ms,
@@ -39,7 +39,7 @@ fn instance(entries: &[(i64, Grade)]) -> HistoryInstance {
             guessed: false,
         })
         .collect();
-    let card = HistoryCard::from_reviews(&[], &ezber, &[]).unwrap();
+    let card = HistoryCard::from_reviews(&[], &shuhari, &[]).unwrap();
     assert_eq!(card.instances().len(), 1);
     card.instances()[0].clone()
 }
@@ -393,7 +393,7 @@ fn items_are_every_review_after_the_first_in_time_order() {
         instance(&[(5 * DAY_MS, Grade::Good)]),
         instance(&[(DAY_MS, Grade::Good), (3 * DAY_MS, Grade::Again)]),
     ];
-    let items = ezber_core::model::ModelItems::from_instances(&instances);
+    let items = shuhari_core::model::ModelItems::from_instances(&instances);
     let target = |instance, position| ModelTarget { instance, position };
     // Ties in time go to the lower instance.
     assert_eq!(items.targets(), &[target(0, 1), target(2, 1), target(0, 2)]);
@@ -425,7 +425,7 @@ fn synthetic_instances(cards: i64, reviews: i64) -> Vec<HistoryInstance> {
 #[test]
 fn fitting_too_little_data_reports_the_fallback() {
     let fit = model_fit(
-        &ezber_core::model::ModelItems::from_instances(&synthetic_instances(3, 5)),
+        &shuhari_core::model::ModelItems::from_instances(&synthetic_instances(3, 5)),
         1,
     )
     .unwrap();
@@ -438,7 +438,7 @@ fn fitting_nothing_is_refused() {
     let only_first_reviews = [instance(&[(0, Grade::Good)])];
     assert_eq!(
         model_fit(
-            &ezber_core::model::ModelItems::from_instances(&only_first_reviews),
+            &shuhari_core::model::ModelItems::from_instances(&only_first_reviews),
             1
         ),
         Err(ModelError::FitNothing)
@@ -447,7 +447,7 @@ fn fitting_nothing_is_refused() {
 
 #[test]
 fn fitting_enough_data_trains_and_is_repeatable() {
-    let items = ezber_core::model::ModelItems::from_instances(&synthetic_instances(60, 12));
+    let items = shuhari_core::model::ModelItems::from_instances(&synthetic_instances(60, 12));
     let first = model_fit(&items, 2023).unwrap();
     assert_eq!(first.fallback, ModelFallback::None);
     assert_eq!(first.parameters.len(), 34);
@@ -644,7 +644,7 @@ fn a_tie_goes_to_the_lowest_seed_whatever_order_the_seeds_are_given_in() {
 
 #[test]
 fn the_best_of_one_kind_is_found_among_all_kinds() {
-    use ezber_core::model_fingerprint::ModelFitKind;
+    use shuhari_core::model_fingerprint::ModelFitKind;
     let variants = FitVariants::new();
     // The frozen parameters are of the kind whose long-range recall keeps falling, the library's defaults of the other.
     let frozen = frozen_c4();
@@ -840,7 +840,7 @@ fn the_best_of_real_fits_is_one_of_them() {
 }
 
 #[test]
-fn anki_and_ezber_halves_of_one_history_give_one_state() {
+fn anki_and_shuhari_halves_of_one_history_give_one_state() {
     // The model reads only times and grades: the same reviews from either source give the same state.
     let model = default_model();
     let from_anki = HistoryCard::from_reviews(
@@ -875,7 +875,7 @@ fn anki_and_ezber_halves_of_one_history_give_one_state() {
             ivl: 0,
             taken_ms: 0,
         }],
-        &[HistoryEzberReview {
+        &[HistoryShuhariReview {
             review_id: "a".to_string(),
             place: 0,
             time_ms: 2 * DAY_MS,
@@ -891,7 +891,7 @@ fn anki_and_ezber_halves_of_one_history_give_one_state() {
     );
 }
 
-// Parity with the research package on the owner's snapshot (see `support/parity.rs`). Run with `EZBER_PARITY_DIR=<export dir> cargo test -p ezber-core --test model -- --ignored --nocapture`.
+// Parity with the research package on the owner's snapshot (see `support/parity.rs`). Run with `EZBER_PARITY_DIR=<export dir> cargo test -p shuhari-core --test model -- --ignored --nocapture`.
 
 fn parity_instances(export: &parity::ParityExport) -> Vec<HistoryInstance> {
     parity::instances(&parity::card_histories(export))
@@ -926,7 +926,7 @@ fn parity_instances_positions_and_gaps() {
         .iter()
         .map(|instance| instance.run().gaps_ms())
         .collect();
-    let items = ezber_core::model::ModelItems::from_instances(&instances);
+    let items = shuhari_core::model::ModelItems::from_instances(&instances);
     let theirs = export.targets();
     assert_eq!(items.targets().len(), theirs.len(), "target count");
     let mut max_days_difference = 0.0f64;
@@ -966,7 +966,7 @@ fn parity_predictions_with_the_frozen_parameters() {
     let export = parity::load();
     let instances = parity_instances(&export);
     let model = Model::new(&export.c4_parameters).unwrap();
-    let items = ezber_core::model::ModelItems::from_instances(&instances);
+    let items = shuhari_core::model::ModelItems::from_instances(&instances);
     let theirs = export.targets();
     assert_eq!(items.targets().len(), theirs.len(), "target count");
     let mut max_difference = 0.0f64;
@@ -998,7 +998,7 @@ fn parity_fit_reproduces_the_frozen_parameters() {
     let export = parity::load();
     let instances = parity_instances(&export);
     let fit = model_fit(
-        &ezber_core::model::ModelItems::from_instances(&instances),
+        &shuhari_core::model::ModelItems::from_instances(&instances),
         1,
     )
     .unwrap();
@@ -1048,7 +1048,7 @@ fn parity_loss_with_the_frozen_parameters() {
     assert!((ours - PARITY_LOSS_FROZEN_C4).abs() <= 1e-6, "{ours}");
 }
 
-/// Figures for the design: with the frozen parameters, how long after a new card's reviews its predicted recall falls below 0.85. Numbers only; run with `cargo test -p ezber-core --test model -- --ignored --nocapture report_frozen_crossings`.
+/// Figures for the design: with the frozen parameters, how long after a new card's reviews its predicted recall falls below 0.85. Numbers only; run with `cargo test -p shuhari-core --test model -- --ignored --nocapture report_frozen_crossings`.
 #[test]
 #[ignore = "a report, not a check"]
 fn report_frozen_crossings() {

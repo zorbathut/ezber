@@ -2,16 +2,16 @@
 
 mod support;
 
-use ezber_core::store::AnkiImportReplace;
+use shuhari_core::store::AnkiImportReplace;
 use std::collections::BTreeMap;
 
-use ezber_core::anki_read::AnkiDeck;
-use ezber_core::guessable::{
+use shuhari_core::anki_read::AnkiDeck;
+use shuhari_core::guessable::{
     GUESSABLE_ANSWER_SHARE_MIN, GUESSABLE_DECK_CARDS_MIN, GuessableRule, GuessableShare,
     guessable_first_sight, guessable_kind,
 };
-use ezber_core::history::{Grade, HistoryInstance, HistoryReview};
-use ezber_core::model::MODEL_DAY_MS;
+use shuhari_core::history::{Grade, HistoryInstance, HistoryReview};
+use shuhari_core::model::MODEL_DAY_MS;
 use support::{
     AnkiFixture, FIXTURE_CARD_FILTERED, FIXTURE_DECK_DEFAULT, FIXTURE_DECK_FILTERED,
     REVIEW_CARD_LEARNED, REVIEW_CARD_NEW_EARLY, Scene, card_turkish, note_basic, store_open,
@@ -162,7 +162,7 @@ fn share_fixture(yes: i64) -> AnkiFixture {
         name: "a languages\u{1f}Türkçe\u{1f}evet".to_string(),
         mtime_secs: 1_700_000_000,
         usn: 2,
-        kind: ezber_core::anki_read::AnkiDeckKind::Normal,
+        kind: shuhari_core::anki_read::AnkiDeckKind::Normal,
     });
     let spellings = ["Yes", "yes", " <b>YES</b>", "yes&nbsp;"];
     for index in 0..yes + 3 {
@@ -255,7 +255,7 @@ fn cards_with_no_answer_do_not_dilute_the_share_of_those_with_one() {
     let mut fixture = share_fixture(26);
     for index in 0..300 {
         let note = 1_742_000_000_000 + index;
-        fixture.notes.push(ezber_core::anki_read::AnkiNote {
+        fixture.notes.push(shuhari_core::anki_read::AnkiNote {
             id: note,
             guid: format!("cloze{index}"),
             mid: support::FIXTURE_NOTETYPE_CLOZE,

@@ -13,9 +13,9 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ezber_research.model_fsrs import FallbackError, ProcessRunner, run_subprocess
+from shuhari_research.model_fsrs import FallbackError, ProcessRunner, run_subprocess
 
-log = logging.getLogger("ezber_research")
+log = logging.getLogger("shuhari_research")
 
 RESEARCH_ROOT = Path(__file__).resolve().parents[2]
 REPOSITORY_ROOT = RESEARCH_ROOT.parent
@@ -116,7 +116,7 @@ def tool_metadata(binary: Path) -> dict:
 
 def collection_load(path: Path):
     """Read an Anki collection, turning a file the reader cannot use into a user error."""
-    from ezber_research.anki_collection import CollectionError, collection_read
+    from shuhari_research.anki_collection import CollectionError, collection_read
 
     try:
         return collection_read(path)
@@ -135,7 +135,7 @@ def collection_source(path: Path, collection) -> dict:
 
 def collection_next_day_at_s(collection) -> int:
     """The day rollover after the collection's last review, which fixes Anki's day boundaries for every review in it."""
-    from ezber_research.elapsed import next_day_at_after
+    from shuhari_research.elapsed import next_day_at_after
 
     return next_day_at_after(collection_last_review_ms(collection), collection.rollover_hour, collection.local_offset_minutes_west)
 
@@ -180,9 +180,9 @@ def harness_check(raw_dir: Path, benchmark_results: Path, count: int) -> bool:
 
     The moving average must match exactly (reviews evaluated, and log loss to the published six decimals). Default-parameter FSRS-7, predicted through the production path, must match within `DEFAULT_FSRS7_TOLERANCE`.
     """
-    from ezber_research.anki_raw10k import raw_user_read
-    from ezber_research.harness import benchmark_default_fsrs7, benchmark_moving_average
-    from ezber_research.model_fsrs import FsrsDriver
+    from shuhari_research.anki_raw10k import raw_user_read
+    from shuhari_research.harness import benchmark_default_fsrs7, benchmark_moving_average
+    from shuhari_research.model_fsrs import FsrsDriver
 
     moving = published_rows(benchmark_results / BENCHMARK_MOVING_AVERAGE)
     default = published_rows(benchmark_results / BENCHMARK_DEFAULT_FSRS7)
@@ -217,9 +217,9 @@ def backtest_to_run_dir(
     """Run the backtest for one user and write targets, predictions, the review stream and `run.json` to a new run directory under `out_root`."""
     import numpy as np
 
-    from ezber_research.backtest import CONDITIONS, backtest_run
-    from ezber_research.history import cram_count, fsrs_era_start_ms
-    from ezber_research.model_fsrs import FsrsDriver
+    from shuhari_research.backtest import CONDITIONS, backtest_run
+    from shuhari_research.history import cram_count, fsrs_era_start_ms
+    from shuhari_research.model_fsrs import FsrsDriver
 
     binary = driver_binary()
     unknown = [name for name in condition_names if name not in CONDITIONS]
@@ -277,7 +277,7 @@ def run_owner(collection_path: Path, condition_names: Sequence[str], seeds: Sequ
 
 
 def run_raw_user(raw_dir: Path, user: int, condition_names: Sequence[str], seeds: Sequence[int], out_root: Path) -> Path:
-    from ezber_research.anki_raw10k import raw_user_read
+    from shuhari_research.anki_raw10k import raw_user_read
 
     path = raw_dir / "revlogs" / f"{user}.revlog"
     raw = raw_user_read(path)
@@ -290,8 +290,8 @@ def report_run(run_dir: Path, n_resamples: int, n_placebo: int, bootstrap_seed: 
     import numpy as np
     import pandas as pd
 
-    from ezber_research.report import report_build
-    from ezber_research.report_markdown import report_markdown
+    from shuhari_research.report import report_build
+    from shuhari_research.report_markdown import report_markdown
 
     if not (run_dir / "run.json").exists():
         raise UserError(f"{run_dir} is not a run directory (no run.json)")
@@ -341,8 +341,8 @@ def frozen_committed_blob(frozen_path: Path, run_process: ProcessRunner) -> str:
 
 def freeze_write(collection, source: dict, out_path: Path, cutoff_ms: int | None, seed: int, fit_seeds: int, added_after_analysis: str | None, runner, metadata: dict, run_process: ProcessRunner, now: datetime) -> dict:
     """Fit the frozen conditions on a collection's history up to the cutoff (by default its last review) and write them, with the rules they will be judged by, to a new file. The proposed model is fitted with `fit_seeds` seeds from `seed` on, keeping the lowest training loss; `added_after_analysis` marks a file made after its snapshot was analysed, with the reason (see `forward.frozen_fit`). Refused unless the research code is committed."""
-    from ezber_research.forward import frozen_fit, utc_text
-    from ezber_research.split import TooLittleData
+    from shuhari_research.forward import frozen_fit, utc_text
+    from shuhari_research.split import TooLittleData
 
     if out_path.exists():
         raise UserError(f"{out_path} already exists; a frozen file is never overwritten")
@@ -364,9 +364,9 @@ def freeze_write(collection, source: dict, out_path: Path, cutoff_ms: int | None
 
 def score_write(frozen_path: Path, collection, source: dict, out_dir: Path, runner, metadata: dict, run_process: ProcessRunner, now: datetime) -> Path:
     """Score a committed frozen file on a later collection into a new directory under `out_dir`, holding `report.json` and `report.md`."""
-    from ezber_research.forward import frozen_added_after_analysis, frozen_fits, frozen_score, frozen_validate, utc_text, utc_text_ms
-    from ezber_research.report_markdown import forward_markdown
-    from ezber_research.split import TooLittleData
+    from shuhari_research.forward import frozen_added_after_analysis, frozen_fits, frozen_score, frozen_validate, utc_text, utc_text_ms
+    from shuhari_research.report_markdown import forward_markdown
+    from shuhari_research.split import TooLittleData
 
     blob = frozen_committed_blob(frozen_path, run_process)
     try:
@@ -409,7 +409,7 @@ def score_write(frozen_path: Path, collection, source: dict, out_dir: Path, runn
 
 def _sample_user_job(job: tuple) -> dict:
     """Backtest and report one sampled user, and record what happened in the user's directory so that the summary can be rebuilt without rerunning."""
-    from ezber_research.split import TooLittleData
+    from shuhari_research.split import TooLittleData
 
     raw_dir, user, condition_names, seeds, user_root, n_resamples, n_placebo, bootstrap_seed = job
     user_root.mkdir(parents=True, exist_ok=False)
@@ -432,8 +432,8 @@ def _sample_user_job(job: tuple) -> dict:
 
 def summarise_sample(out_root: Path, owner_run_dir: Path | None, n_resamples: int, bootstrap_seed: int) -> tuple[Path, int]:
     """Write the across-user summary from the per-user outcomes already in `out_root`. Returns the summary path and how many users failed."""
-    from ezber_research.aggregate import aggregate_reports
-    from ezber_research.report_markdown import aggregate_markdown
+    from shuhari_research.aggregate import aggregate_reports
+    from shuhari_research.report_markdown import aggregate_markdown
 
     outcomes = [json.loads(path.read_text()) for path in sorted(out_root.glob(f"user-*/{OUTCOME_FILE}"))]
     if not outcomes:
@@ -468,7 +468,7 @@ def run_raw_sample(raw_dir: Path, count: int, condition_names: Sequence[str], se
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="ezber-research")
+    parser = argparse.ArgumentParser(prog="shuhari-research")
     commands = parser.add_subparsers(dest="command", required=True)
 
     sample = commands.add_parser("raw10k-sample", help="extract a seeded sample of users from the raw 10k archive")
@@ -551,8 +551,8 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             return 0
         if args.command in ("freeze", "score-frozen"):
-            from ezber_research.forward import ForwardError
-            from ezber_research.model_fsrs import FsrsDriver
+            from shuhari_research.forward import ForwardError
+            from shuhari_research.model_fsrs import FsrsDriver
 
             collection = collection_load(args.collection)
             source = collection_source(args.collection, collection)

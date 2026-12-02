@@ -1,13 +1,13 @@
 [package]
-name = "ezber-core"
+name = "shuhari-core"
 version = "0.1.0"
 edition = "2024"
-description = "Ezber's storage, Anki import and (later) memory model; no UI, no wall clock, no fixed paths."
+description = "Shuhari's storage, Anki import and (later) memory model; no UI, no wall clock, no fixed paths."
 license = "MIT"
 publish = false
 
 [features]
-# Exposes the shared test support (`tests/support`: the synthetic Anki collection builder, fake clock and random source) as `ezber_core::test_support`, for other crates' tests.
+# Exposes the shared test support (`tests/support`: the synthetic Anki collection builder, fake clock and random source) as `shuhari_core::test_support`, for other crates' tests.
 test-support = []
 
 [dependencies]

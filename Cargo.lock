@@ -1142,121 +1142,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ezber-app"
-version = "0.1.0"
-dependencies = [
- "cairo-rs",
- "chrono",
- "ezber-core",
- "ezber-server",
- "ezber-sync",
- "getrandom 0.4.3",
- "libc",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "signal-hook",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tempfile",
- "ts-rs",
- "webkit2gtk",
- "windows-sys 0.61.2",
- "zeroize",
-]
-
-[[package]]
-name = "ezber-cli"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "clap",
- "ezber-core",
- "ezber-server",
- "ezber-sync",
- "getrandom 0.4.3",
- "serde_json",
- "tempfile",
- "zeroize",
-]
-
-[[package]]
-name = "ezber-core"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "dunce",
- "fsrs",
- "hex",
- "html5gum",
- "htmlescape",
- "libc",
- "percent-encoding",
- "prost",
- "rusqlite",
- "serde",
- "serde_json",
- "sha1",
- "sha2 0.11.1",
- "tempfile",
- "thiserror 2.0.21",
- "unicase",
- "unicode-normalization",
- "uuid",
- "zip",
- "zstd",
-]
-
-[[package]]
-name = "ezber-server"
-version = "0.1.0"
-dependencies = [
- "axum",
- "base64 0.23.1",
- "clap",
- "ezber-core",
- "ezber-sync",
- "getrandom 0.4.3",
- "hex",
- "hyper",
- "hyper-util",
- "libc",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "ureq",
-]
-
-[[package]]
-name = "ezber-sync"
-version = "0.1.0"
-dependencies = [
- "argon2",
- "base64 0.23.1",
- "chacha20poly1305",
- "ezber-core",
- "getrandom 0.4.3",
- "hex",
- "hmac",
- "rcgen",
- "rusqlite",
- "rustls",
- "serde",
- "serde_json",
- "sha2 0.11.1",
- "sha3",
- "subtle",
- "tempfile",
- "thiserror 2.0.21",
- "ureq",
- "zeroize",
-]
-
-[[package]]
 name = "fallible-iterator"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3988,6 +3873,121 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+
+[[package]]
+name = "shuhari-app"
+version = "0.1.0"
+dependencies = [
+ "cairo-rs",
+ "chrono",
+ "getrandom 0.4.3",
+ "libc",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "shuhari-core",
+ "shuhari-server",
+ "shuhari-sync",
+ "signal-hook",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tempfile",
+ "ts-rs",
+ "webkit2gtk",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "shuhari-cli"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "clap",
+ "getrandom 0.4.3",
+ "serde_json",
+ "shuhari-core",
+ "shuhari-server",
+ "shuhari-sync",
+ "tempfile",
+ "zeroize",
+]
+
+[[package]]
+name = "shuhari-core"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "dunce",
+ "fsrs",
+ "hex",
+ "html5gum",
+ "htmlescape",
+ "libc",
+ "percent-encoding",
+ "prost",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2 0.11.1",
+ "tempfile",
+ "thiserror 2.0.21",
+ "unicase",
+ "unicode-normalization",
+ "uuid",
+ "zip",
+ "zstd",
+]
+
+[[package]]
+name = "shuhari-server"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "clap",
+ "getrandom 0.4.3",
+ "hex",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "shuhari-core",
+ "shuhari-sync",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "ureq",
+]
+
+[[package]]
+name = "shuhari-sync"
+version = "0.1.0"
+dependencies = [
+ "argon2",
+ "base64 0.23.1",
+ "chacha20poly1305",
+ "getrandom 0.4.3",
+ "hex",
+ "hmac",
+ "rcgen",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "sha3",
+ "shuhari-core",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "ureq",
+ "zeroize",
+]
 
 [[package]]
 name = "signal-hook"

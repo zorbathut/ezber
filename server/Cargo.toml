@@ -1,8 +1,8 @@
 [package]
-name = "ezber-server"
+name = "shuhari-server"
 version = "0.1.0"
 edition = "2024"
-description = "The Ezber sync server: for each user, a mailbox numbering sealed records as they arrive and links to sealed blobs; it never sees a password or plaintext."
+description = "The Shuhari sync server: for each user, a mailbox numbering sealed records as they arrive and links to sealed blobs; it never sees a password or plaintext."
 license = "MIT"
 publish = false
 
@@ -10,7 +10,7 @@ publish = false
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query"] }
 base64 = "0.23.1"
 clap = { version = "4.6.7", features = ["derive"] }
-ezber-sync = { version = "0.1.0", path = "../sync" }
+shuhari-sync = { version = "0.1.0", path = "../sync" }
 # Setup codes, generations and mailbox ids are drawn from the operating system, so no random-number crate.
 getrandom = "0.4.3"
 # The connections are served with hyper directly, for the timeouts and the cap axum::serve does not offer.
@@ -30,5 +30,5 @@ libc = "0.2.191"
 
 [dev-dependencies]
 base64 = "0.23.1"
-ezber-core = { version = "0.1.0", path = "../core", features = ["test-support"] }
+shuhari-core = { version = "0.1.0", path = "../core", features = ["test-support"] }
 ureq = "3.4.2"

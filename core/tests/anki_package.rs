@@ -4,9 +4,9 @@ mod support;
 
 use std::path::PathBuf;
 
-use ezber_core::ErrorUser;
-use ezber_core::anki_package::{AnkiPackage, PackageLimits, package_read};
-use ezber_core::store::StorePaths;
+use shuhari_core::ErrorUser;
+use shuhari_core::anki_package::{AnkiPackage, PackageLimits, package_read};
+use shuhari_core::store::StorePaths;
 use support::{
     AnkiFixture, FIXTURE_DECK_TURKISH, FIXTURE_NOTETYPE_BASIC, FIXTURE_NOTETYPE_CLOZE,
     PackageFixture, PackageMember, collection_execute, dir_names, error_user,
@@ -30,7 +30,7 @@ impl Place {
         self.root.path().join("deck.apkg")
     }
 
-    fn read(&self, limits: &PackageLimits) -> Result<AnkiPackage, ezber_core::Error> {
+    fn read(&self, limits: &PackageLimits) -> Result<AnkiPackage, shuhari_core::Error> {
         package_read(&self.paths, &self.package(), limits)
     }
 
@@ -528,7 +528,7 @@ fn a_collection_that_does_not_hold_together_is_refused() {
 #[test]
 fn a_template_nested_too_deep_is_refused() {
     let mut fixture = AnkiFixture::standard();
-    let depth = ezber_core::template::TEMPLATE_NESTING_MAX + 1;
+    let depth = shuhari_core::template::TEMPLATE_NESTING_MAX + 1;
     fixture.notetypes[0].templates[0].a_format = format!(
         "{}{{{{Back}}}}{}",
         "{{#Back}}".repeat(depth),
@@ -689,7 +689,7 @@ fn a_media_name_longer_than_a_file_name_may_be_is_refused() {
 /// The package is opened once, to copy it; everything after reads the copy. So a file rewritten or deleted after the copy changes nothing of what is read, and the hash is of the bytes read.
 #[test]
 fn a_package_is_read_from_its_one_copy_whatever_becomes_of_the_file_after() {
-    use ezber_core::anki_package::{package_copy, package_read_copy};
+    use shuhari_core::anki_package::{package_copy, package_read_copy};
     let place = Place::new();
     fixture().write(&place.package());
     let original = std::fs::read(place.package()).unwrap();

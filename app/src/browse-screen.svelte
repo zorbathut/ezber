@@ -114,7 +114,7 @@ function focusOnMount(element: HTMLInputElement): void {
               <p class="muted">Sounds: {[...card.sides.question_sounds, ...card.sides.answer_sounds].map((sound) => sound.name).join(", ")}</p>
             {/if}
           {:else}
-            <p class="error">Ezber can't show this card: {card.unsupported}</p>
+            <p class="error">Shuhari can't show this card: {card.unsupported}</p>
           {/if}
           <dl>
             <dt>State</dt>

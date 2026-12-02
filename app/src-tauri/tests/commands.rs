@@ -1,8 +1,9 @@
 //! The command layer against real stores built from synthetic collections: what each command returns and what it appends, without a Tauri runtime.
 
-use ezber_app::app_state::{AppState, BACKUP_EVERY_WRITES};
-use ezber_app::commands;
-use ezber_app::dto::{
+use serde_json::Value;
+use shuhari_app::app_state::{AppState, BACKUP_EVERY_WRITES};
+use shuhari_app::commands;
+use shuhari_app::dto::{
     BrowseAnkiRole, BrowseCardRequest, BrowseReview, BrowseSearchRequest, BrowseState,
     DeckHandoverRequest, DeckImportDeckState, DeckImportPlan, DeckImportPreview,
     DeckImportPreviewRequest, DeckImportRun, DeckImportRunRequest, ErrorKind, ErrorReport,
@@ -12,15 +13,14 @@ use ezber_app::dto::{
     ReviewPick, ReviewPrevious, ReviewRevealRequest, ReviewShownRequest, SettingsSetRequest,
     StatusOutlook,
 };
-use ezber_app::efficiency_build::{EfficiencyRunner, efficiency_runner_default};
-use ezber_app::media_scheme::{MEDIA_BASE_URL, MEDIA_BASE_WEBKIT, media_respond};
-use ezber_core::event::{EventBody, EventReview, card_id_anki};
-use ezber_core::store_event::EventRecord;
-use ezber_core::test_support::{
+use shuhari_app::efficiency_build::{EfficiencyRunner, efficiency_runner_default};
+use shuhari_app::media_scheme::{MEDIA_BASE_URL, MEDIA_BASE_WEBKIT, media_respond};
+use shuhari_core::event::{EventBody, EventReview, card_id_anki};
+use shuhari_core::store_event::EventRecord;
+use shuhari_core::test_support::{
     AnkiFixture, FIXTURE_DECK_TURKISH, PackageFixture, REVIEW_CARD_LEARNED, REVIEW_CARD_NEW_EARLY,
     REVIEW_CARD_SUSPENDED, RandomFake, SessionScene, card_turkish, note_basic, turkish_export,
 };
-use serde_json::Value;
 use tauri::http::{Method, Request, StatusCode};
 
 fn state_open(scene: &SessionScene, scripted: bool, backup_every_writes: u32) -> AppState {
@@ -34,15 +34,17 @@ fn state_open(scene: &SessionScene, scripted: bool, backup_every_writes: u32) ->
         None,
         fit_runner_unused(),
         false,
-        ezber_app::sync_run::SyncAllowance::Allowed(ezber_app::sync_run::sync_remote_open_http()),
+        shuhari_app::sync_run::SyncAllowance::Allowed(
+            shuhari_app::sync_run::sync_remote_open_http(),
+        ),
     )
     .expect("the app state opens")
 }
 
 /// A fit runner for tests that start no fit.
-fn fit_runner_unused() -> ezber_app::model_fit_run::ModelFitRunner {
+fn fit_runner_unused() -> shuhari_app::model_fit_run::ModelFitRunner {
     std::sync::Arc::new(
-        |_| -> Result<ezber_core::session::SessionFitRun, ErrorReport> {
+        |_| -> Result<shuhari_core::session::SessionFitRun, ErrorReport> {
             panic!("this test starts no fit")
         },
     )
@@ -116,7 +118,7 @@ fn lapse(lost_ms: i64, regained_ms: Option<i64>) -> FocusLapse {
     }
 }
 
-/// `url`, a media URL in the page's form, as wry hands it to the scheme's handler: on Android and Windows it turns the page's `http://ezbermedia.localhost/` back into the scheme's form.
+/// `url`, a media URL in the page's form, as wry hands it to the scheme's handler: on Android and Windows it turns the page's `http://shuharimedia.localhost/` back into the scheme's form.
 fn handed_over(url: &str) -> String {
     url.replacen(MEDIA_BASE_URL, MEDIA_BASE_WEBKIT, 1)
 }
@@ -193,7 +195,7 @@ fn status_describes_the_import_the_decks_the_model_and_the_outlook() {
         "learned and two new; the suspended card and the unsupported one are not"
     );
     let model = status.model.expect("a model");
-    assert_eq!(model.source, ezber_app::dto::ModelSource::FrozenFile);
+    assert_eq!(model.source, shuhari_app::dto::ModelSource::FrozenFile);
     assert!(model.frozen_path.is_some());
     assert_eq!(
         (
@@ -266,7 +268,7 @@ fn status_describes_how_the_model_was_chosen_and_its_fingerprint() {
         .expect("a fit");
     assert!(fitted.adopted);
     let model = commands::status(&state).unwrap().model.expect("a model");
-    assert_eq!(model.source, ezber_app::dto::ModelSource::Fit);
+    assert_eq!(model.source, shuhari_app::dto::ModelSource::Fit);
     assert_eq!(model.seed_count, Some(2));
     let chosen = fitted.best.chosen().unwrap();
     assert_eq!(model.seed, Some(chosen.seed));
@@ -405,7 +407,7 @@ fn show_answer_then_grade_writes_one_review_with_the_front_end_times_and_the_app
         (6_600, None)
     );
     let json = payload(event);
-    assert_eq!(json["client"]["name"], "ezber-app");
+    assert_eq!(json["client"]["name"], "shuhari-app");
     assert!(
         json.get("scripted").is_none(),
         "a person's review is not marked scripted"
@@ -521,7 +523,7 @@ fn undo_shows_the_previous_card_and_corrects_its_grade() {
         (json["review_event_id"].as_str(), json["grade"].as_u64()),
         (Some(graded.event_id.as_str()), Some(1))
     );
-    assert_eq!(json["client"]["name"], "ezber-app");
+    assert_eq!(json["client"]["name"], "shuhari-app");
 }
 
 #[test]
@@ -720,7 +722,7 @@ fn import_runs_again_after_a_failed_one_and_refreshes_the_media_the_scheme_serve
     let scene = SessionScene::new();
     scene.scene.media_put("house.jpg", b"jpeg bytes");
     let state = state_open(&scene, false, BACKUP_EVERY_WRITES);
-    let base = ezber_core::template::MediaBase::new(MEDIA_BASE_URL).unwrap();
+    let base = shuhari_core::template::MediaBase::new(MEDIA_BASE_URL).unwrap();
     let get = |state: &AppState| {
         let resolver = state.media_resolver();
         let request = Request::builder()
@@ -798,7 +800,7 @@ fn sounds_come_with_the_urls_the_media_scheme_serves() {
         .uri(handed_over(url))
         .body(Vec::new())
         .unwrap();
-    let base = ezber_core::template::MediaBase::new(MEDIA_BASE_URL).unwrap();
+    let base = shuhari_core::template::MediaBase::new(MEDIA_BASE_URL).unwrap();
     let response = media_respond(&state.media_resolver(), &base, &request);
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.body().as_slice(), b"mp3 bytes");
@@ -1192,7 +1194,7 @@ fn every_setting_goes_from_the_request_to_the_status() {
         ("refit_after_reviews", serde_json::json!(250)),
     ];
     let names: Vec<&str> = samples.iter().map(|(name, _)| *name).collect();
-    assert_eq!(names, ezber_core::settings::SETTINGS_NAMES);
+    assert_eq!(names, shuhari_core::settings::SETTINGS_NAMES);
     let scene = SessionScene::new();
     let state = state_ready(&scene);
     for (name, value) in samples {
@@ -1251,7 +1253,7 @@ fn grade_up(state: &AppState, grade: u8) {
 
 #[test]
 fn a_lapse_return_crosses_with_its_reason_and_nothing_says_when_it_comes() {
-    use ezber_app::dto::ReviewReason;
+    use shuhari_app::dto::ReviewReason;
     let scene = scene_learned_only();
     let state = state_ready(&scene);
     let due = card(commands::review_next(&state).unwrap());
@@ -1310,7 +1312,7 @@ fn a_lapse_return_crosses_with_its_reason_and_nothing_says_when_it_comes() {
 
 #[test]
 fn a_learner_crosses_with_its_reason_and_nothing_says_how_many_wait_and_when_the_first_comes() {
-    use ezber_app::dto::ReviewReason;
+    use shuhari_app::dto::ReviewReason;
     let scene = SessionScene::with_fixture(&{
         let mut fixture = AnkiFixture::review_deck();
         fixture
@@ -1449,7 +1451,10 @@ fn the_confirmation_setting_crosses_in_the_core_s_words() {
         "randomised",
         "the default"
     );
-    for word in ezber_core::event::EventLearningConfirm::WORDS.iter().rev() {
+    for word in shuhari_core::event::EventLearningConfirm::WORDS
+        .iter()
+        .rev()
+    {
         let request: SettingsSetRequest =
             serde_json::from_value(serde_json::json!({ "learning_confirm": word })).unwrap();
         commands::settings_set(&state, request).unwrap_or_else(|error| panic!("{word}: {error:?}"));
@@ -1496,18 +1501,18 @@ fn the_target_is_zero_or_at_least_a_first_day() {
 
 /// The indicator read while reviewing as Home's reading would be had it been read against no minimum, with `reason` the reason under no minimum: what a card put up at the same moment carries, when the two agree on the level.
 fn as_reviewing(
-    home: &ezber_app::dto::Indicator,
-    reason: ezber_app::dto::IndicatorReason,
-) -> ezber_app::dto::Indicator {
-    ezber_app::dto::Indicator {
-        minimum: ezber_app::dto::IndicatorMinimum::Zero,
+    home: &shuhari_app::dto::Indicator,
+    reason: shuhari_app::dto::IndicatorReason,
+) -> shuhari_app::dto::Indicator {
+    shuhari_app::dto::Indicator {
+        minimum: shuhari_app::dto::IndicatorMinimum::Zero,
         reason,
         ..home.clone()
     }
 }
 
 /// What Home reads of the indicator now.
-fn home_indicator(state: &AppState) -> ezber_app::dto::Indicator {
+fn home_indicator(state: &AppState) -> shuhari_app::dto::Indicator {
     match commands::status(state).unwrap().outlook {
         StatusOutlook::Ready { indicator, .. } | StatusOutlook::Nothing { indicator, .. } => {
             indicator
@@ -1518,7 +1523,7 @@ fn home_indicator(state: &AppState) -> ezber_app::dto::Indicator {
 
 #[test]
 fn the_indicator_crosses_with_the_status_and_each_card_and_agrees_with_the_record() {
-    use ezber_app::dto::{IndicatorLevel, IndicatorReference};
+    use shuhari_app::dto::{IndicatorLevel, IndicatorReference};
     let scene = SessionScene::with_fixture(&AnkiFixture::review_deck_wide(40));
     let state = state_ready(&scene);
     scene.clock.step_set(0);
@@ -1537,13 +1542,13 @@ fn the_indicator_crosses_with_the_status_and_each_card_and_agrees_with_the_recor
     assert!(home.urgent_minutes >= 1.0 && home.caveat_long_range);
     assert!(matches!(
         home.efficiency,
-        ezber_app::dto::IndicatorEfficiency::NotReady { .. }
+        shuhari_app::dto::IndicatorEfficiency::NotReady { .. }
     ));
     // Every card urgent: work now, to start and while reviewing alike, for the same reason.
     let up = card(commands::review_next(&state).unwrap());
     assert!(matches!(
         home.reason,
-        ezber_app::dto::IndicatorReason::WorkNow { urgent: true, .. }
+        shuhari_app::dto::IndicatorReason::WorkNow { urgent: true, .. }
     ));
     assert_eq!(up.indicator, as_reviewing(&home, home.reason.clone()));
     grade_up(&state, 3);
@@ -1568,7 +1573,7 @@ fn the_indicator_crosses_with_the_status_and_each_card_and_agrees_with_the_recor
 #[test]
 fn nothing_due_carries_the_indicator_below_a_good_time_and_a_learner_back_soon_left_unfinished_beside_it()
  {
-    use ezber_app::dto::IndicatorLevel;
+    use shuhari_app::dto::IndicatorLevel;
     let scene = scene_learned_only();
     let state = state_ready(&scene);
     scene.clock.step_set(0);
@@ -1604,7 +1609,7 @@ fn nothing_due_carries_the_indicator_below_a_good_time_and_a_learner_back_soon_l
 
 #[test]
 fn below_a_good_time_the_scheduler_s_own_pick_puts_a_card_up_and_says_what_is_on_offer() {
-    use ezber_app::dto::IndicatorLevel;
+    use shuhari_app::dto::IndicatorLevel;
     // The plain review deck: below a good time, the learned card due and two new cards on offer.
     let scene = SessionScene::new();
     let state = state_ready(&scene);
@@ -1614,17 +1619,17 @@ fn below_a_good_time_the_scheduler_s_own_pick_puts_a_card_up_and_says_what_is_on
     assert_eq!((home.on_offer_cards, home.not_due_cards), (3, 0));
     // The card put up reads the same cards while reviewing: the due card and the new ones that fit are a good time, under the minimum though they are.
     let up = card(commands::review_next(&state).unwrap());
-    let ezber_app::dto::IndicatorReason::BelowGood {
+    let shuhari_app::dto::IndicatorReason::BelowGood {
         short,
-        new: ezber_app::dto::IndicatorReasonNew::Short { minutes },
+        new: shuhari_app::dto::IndicatorReasonNew::Short { minutes },
         ..
     } = &home.reason
     else {
         panic!("{:?}", home.reason)
     };
     assert_eq!(*minutes, home.new_fit_minutes);
-    let reviewing = ezber_app::dto::IndicatorReason::GoodTime {
-        minimum: ezber_app::dto::IndicatorMinimum::Zero,
+    let reviewing = shuhari_app::dto::IndicatorReason::GoodTime {
+        minimum: shuhari_app::dto::IndicatorMinimum::Zero,
         minimum_minutes: 0.0,
         due: Some(short.clone()),
         new_minutes: Some(home.new_fit_minutes),
@@ -1637,7 +1642,7 @@ fn below_a_good_time_the_scheduler_s_own_pick_puts_a_card_up_and_says_what_is_on
     };
     assert_eq!(
         up.indicator,
-        ezber_app::dto::Indicator {
+        shuhari_app::dto::Indicator {
             level: IndicatorLevel::GoodTime,
             ..as_reviewing(&home, reviewing)
         }
@@ -1647,7 +1652,7 @@ fn below_a_good_time_the_scheduler_s_own_pick_puts_a_card_up_and_says_what_is_on
 #[test]
 fn home_reads_the_indicator_to_start_each_card_while_reviewing_and_home_again_once_the_sitting_ends()
  {
-    use ezber_app::dto::{IndicatorLevel, IndicatorMinimum};
+    use shuhari_app::dto::{IndicatorLevel, IndicatorMinimum};
     let scene = scene_learned_only();
     let state = state_ready(&scene);
     scene.clock.step_set(0);
@@ -1672,7 +1677,7 @@ fn home_reads_the_indicator_to_start_each_card_while_reviewing_and_home_again_on
             .indicator
             .unwrap()
             .amount_min,
-        Some(ezber_core::event::EventIndicatorMinimum::Zero)
+        Some(shuhari_core::event::EventIndicatorMinimum::Zero)
     );
     // Nothing left: the review screen's reading is still the one while reviewing; Home's is the one to start again.
     let ReviewNext::Nothing { indicator, .. } = commands::review_next(&state).unwrap() else {
@@ -1688,7 +1693,7 @@ fn home_reads_the_indicator_to_start_each_card_while_reviewing_and_home_again_on
 
 #[test]
 fn a_card_not_yet_due_is_offered_when_nothing_else_is_and_crosses_with_its_reason() {
-    use ezber_app::dto::ReviewReason;
+    use shuhari_app::dto::ReviewReason;
     let scene = scene_learned_only();
     let state = state_ready(&scene);
     card(commands::review_next(&state).unwrap());
@@ -1730,9 +1735,9 @@ fn a_card_not_yet_due_is_offered_when_nothing_else_is_and_crosses_with_its_reaso
     );
     // Nothing but a card with no estimate: below a good time, to start and while reviewing alike.
     let reviewing = match &indicator.reason {
-        ezber_app::dto::IndicatorReason::BelowGood { short, new, .. } => {
-            ezber_app::dto::IndicatorReason::BelowGood {
-                minimum: ezber_app::dto::IndicatorMinimum::Zero,
+        shuhari_app::dto::IndicatorReason::BelowGood { short, new, .. } => {
+            shuhari_app::dto::IndicatorReason::BelowGood {
+                minimum: shuhari_app::dto::IndicatorMinimum::Zero,
                 minimum_minutes: 0.0,
                 short: short.clone(),
                 new: new.clone(),
@@ -1745,7 +1750,7 @@ fn a_card_not_yet_due_is_offered_when_nothing_else_is_and_crosses_with_its_reaso
     let review = review_of(events(&state).last().unwrap());
     assert_eq!(
         review.scheduler.pick_reason,
-        Some(ezber_core::event::EventSchedulerReason::EarlyUnestimated)
+        Some(shuhari_core::event::EventSchedulerReason::EarlyUnestimated)
     );
 }
 
@@ -1753,8 +1758,8 @@ fn a_card_not_yet_due_is_offered_when_nothing_else_is_and_crosses_with_its_reaso
 fn home_efficiency(
     state: &AppState,
 ) -> (
-    ezber_app::dto::IndicatorEfficiency,
-    ezber_app::dto::EfficiencyBuild,
+    shuhari_app::dto::IndicatorEfficiency,
+    shuhari_app::dto::EfficiencyBuild,
 ) {
     let status = commands::status(state).unwrap();
     let indicator = match status.outlook {
@@ -1767,8 +1772,8 @@ fn home_efficiency(
 }
 
 /// A recipe for a table that takes moments to build.
-fn efficiency_recipe_small() -> ezber_core::efficiency::EfficiencyRecipe {
-    ezber_core::efficiency::EfficiencyRecipe {
+fn efficiency_recipe_small() -> shuhari_core::efficiency::EfficiencyRecipe {
+    shuhari_core::efficiency::EfficiencyRecipe {
         deck_cards: 30,
         deck_days: 20,
         deck_new_per_day: 10,
@@ -1796,7 +1801,9 @@ fn state_building(scene: &SessionScene, runner: EfficiencyRunner) -> AppState {
         Some(runner),
         fit_runner_unused(),
         false,
-        ezber_app::sync_run::SyncAllowance::Allowed(ezber_app::sync_run::sync_remote_open_http()),
+        shuhari_app::sync_run::SyncAllowance::Allowed(
+            shuhari_app::sync_run::sync_remote_open_http(),
+        ),
     )
     .unwrap();
     import(&state, scene);
@@ -1830,7 +1837,7 @@ fn reshow_gap_set(state: &AppState, reshow_gap_ms: i64) {
 
 #[test]
 fn home_starts_building_the_table_by_itself_and_again_after_a_change_of_settings() {
-    use ezber_app::dto::{EfficiencyBuild, EfficiencyNotReadyWhy, IndicatorEfficiency};
+    use shuhari_app::dto::{EfficiencyBuild, EfficiencyNotReadyWhy, IndicatorEfficiency};
     let scene = SessionScene::with_fixture(&AnkiFixture::review_deck_wide(40));
     let state = state_building(&scene, efficiency_runner_default());
     // Reading the status starts the build; it lands, and the estimate is ready.
@@ -1923,7 +1930,7 @@ impl RunnerScripted {
 
 #[test]
 fn a_table_out_of_date_is_built_again_and_a_failure_counts_against_the_settings_it_was_built_for() {
-    use ezber_app::dto::{EfficiencyBuild, IndicatorEfficiency};
+    use shuhari_app::dto::{EfficiencyBuild, IndicatorEfficiency};
     let scene = SessionScene::with_fixture(&AnkiFixture::review_deck_wide(40));
     let (script, runner) = RunnerScripted::new();
     let state = state_building(&scene, runner);
@@ -1964,7 +1971,7 @@ fn a_table_out_of_date_is_built_again_and_a_failure_counts_against_the_settings_
 
 #[test]
 fn a_build_that_panics_ends_as_failed_and_leaves_the_session_working() {
-    use ezber_app::dto::EfficiencyBuild;
+    use shuhari_app::dto::EfficiencyBuild;
     let scene = SessionScene::with_fixture(&AnkiFixture::review_deck_wide(40));
     let (script, runner) = RunnerScripted::new();
     let state = state_building(&scene, runner);
@@ -2318,7 +2325,7 @@ fn a_deck_import_serves_the_media_of_the_cards_it_adds_at_once() {
     PackageFixture::new(export)
         .with_media("kalem.png", b"png bytes")
         .write(&package);
-    let base = ezber_core::template::MediaBase::new(MEDIA_BASE_URL).unwrap();
+    let base = shuhari_core::template::MediaBase::new(MEDIA_BASE_URL).unwrap();
     let get = |state: &AppState| {
         let resolver = state.media_resolver();
         let request = Request::builder()
@@ -2405,7 +2412,7 @@ fn search(
     state: &AppState,
     query: &str,
     limit: u32,
-) -> Result<ezber_app::dto::BrowseFound, ErrorReport> {
+) -> Result<shuhari_app::dto::BrowseFound, ErrorReport> {
     commands::browse_search(
         state,
         BrowseSearchRequest {
@@ -2465,14 +2472,14 @@ fn browse_search_before_any_import_lists_nothing() {
 fn browse_search_refuses_a_limit_out_of_range() {
     let scene = SessionScene::new();
     let state = state_ready(&scene);
-    for limit in [0, ezber_app::dto::BROWSE_LIMIT_MAX + 1] {
+    for limit in [0, shuhari_app::dto::BROWSE_LIMIT_MAX + 1] {
         assert_eq!(
             error_of(search(&state, "", limit)).kind,
             ErrorKind::Internal
         );
     }
     assert_eq!(
-        search(&state, "", ezber_app::dto::BROWSE_LIMIT_MAX)
+        search(&state, "", shuhari_app::dto::BROWSE_LIMIT_MAX)
             .unwrap()
             .total,
         6
@@ -2564,7 +2571,7 @@ fn browse_searches_at_once_after_an_import_build_the_text_index_once() {
 fn browse_search_refuses_a_query_longer_than_the_cap() {
     let scene = SessionScene::new();
     let state = state_ready(&scene);
-    let cap = ezber_app::dto::BROWSE_QUERY_CHARS_MAX as usize;
+    let cap = shuhari_app::dto::BROWSE_QUERY_CHARS_MAX as usize;
     // Counted in characters, not bytes.
     assert_eq!(search(&state, &"ğ".repeat(cap), 10).unwrap().total, 0);
     let refused = error_of(search(&state, &"ğ".repeat(cap + 1), 10));

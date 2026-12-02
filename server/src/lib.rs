@@ -1,4 +1,4 @@
-//! The Ezber sync server: for each user, a mailbox that numbers the records their devices send as they arrive and gives them back in that order, and the links from their files to blobs; for every user together, the blobs. Everything it keeps was sealed on a device (`ezber_sync::crypt`): it sees no password and no plaintext, and validates nothing about what it keeps but its shape and, for a blob, that it hashes to its id. The protocol is `ezber_sync::protocol`.
+//! The Shuhari sync server: for each user, a mailbox that numbers the records their devices send as they arrive and gives them back in that order, and the links from their files to blobs; for every user together, the blobs. Everything it keeps was sealed on a device (`shuhari_sync::crypt`): it sees no password and no plaintext, and validates nothing about what it keeps but its shape and, for a blob, that it hashes to its id. The protocol is `shuhari_sync::protocol`.
 //!
 //! The data directory:
 //!
@@ -33,11 +33,13 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use base64::Engine;
-use ezber_sync::crypt::{
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use serde::Deserialize;
+use shuhari_sync::crypt::{
     CRYPT_ACCOUNT_SALT_LEN, CRYPT_KEY_CHECK_LEN, blob_id, blob_id_valid, bytes_equal_constant_time,
     salt_fake,
 };
-use ezber_sync::protocol::{
+use shuhari_sync::protocol::{
     PROTOCOL_BLOB_SIZE_MAX, PROTOCOL_EVENTS_BODY_MAX, PROTOCOL_EVENTS_LIMIT_MAX,
     PROTOCOL_EVENTS_PAGE_BYTES, PROTOCOL_HELD_IDS_MAX, PROTOCOL_LINK_SIZE_MAX,
     PROTOCOL_MAILBOX_CHANGED, ProtocolAccount, ProtocolAccountSetup, ProtocolAppended,
@@ -45,8 +47,6 @@ use ezber_sync::protocol::{
     ProtocolRecordNew, ProtocolSalt, protocol_event_id_valid, protocol_secret_hash,
     protocol_user_name_valid,
 };
-use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
-use serde::Deserialize;
 
 pub use blob::SERVER_BLOB_UNUSED_MAX_DAYS;
 pub use user::{UserListed, UserState, user_add, user_list, user_remove, user_reset};
@@ -201,7 +201,7 @@ fn dir_lock(paths: &ServerPaths) -> Result<std::fs::File, ServerError> {
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(std::fs::TryLockError::WouldBlock) => Err(ServerError::User(format!(
-            "another ezber-server is serving {}",
+            "another shuhari-server is serving {}",
             paths.dir.display()
         ))),
         Err(std::fs::TryLockError::Error(error)) => Err(io_error(&path)(error)),
@@ -310,7 +310,7 @@ fn tmp_sweep(paths: &ServerPaths) -> Result<(), ServerError> {
 fn entry_remove(entry: &std::fs::DirEntry) -> Result<(), ServerError> {
     let path = entry.path();
     eprintln!(
-        "ezber-server: removing {}, which no user's row names (left by a user's removal or reset that stopped short)",
+        "shuhari-server: removing {}, which no user's row names (left by a user's removal or reset that stopped short)",
         path.display()
     );
     if entry.file_type().map_err(io_error(&path))?.is_dir() {
@@ -399,7 +399,7 @@ impl From<ServerError> for Failure {
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
         if let Some(detail) = &self.internal {
-            eprintln!("ezber-server: internal error: {detail}");
+            eprintln!("shuhari-server: internal error: {detail}");
         }
         let body = Json(ProtocolError {
             error: self.error,
@@ -408,7 +408,7 @@ impl IntoResponse for Failure {
         if self.status == StatusCode::UNAUTHORIZED {
             return (
                 self.status,
-                [(header::WWW_AUTHENTICATE, "Basic realm=\"ezber\"")],
+                [(header::WWW_AUTHENTICATE, "Basic realm=\"shuhari\"")],
                 body,
             )
                 .into_response();
@@ -491,7 +491,7 @@ impl UploadLog {
             .into_iter()
             .map(|(name, bytes)| {
                 format!(
-                    "ezber-server: uploads on {}: {name} sent {bytes} bytes",
+                    "shuhari-server: uploads on {}: {name} sent {bytes} bytes",
                     blob::day_date(day)
                 )
             })
@@ -1200,7 +1200,7 @@ pub struct ServerLimits {
     pub body_timeout: Duration,
     /// How long a connection may last in all, whatever it is doing: the end for one whose client reads an answer too slowly.
     pub connection_timeout: Duration,
-    /// The most links a user may hold: each is one file (a snapshot, a manifest, a media file) of theirs, and every round lists them all, so that a user holding `auth` alone cannot grow the listing past what a device reads (`ezber_sync::http::HTTP_JSON_RESPONSE_MAX`).
+    /// The most links a user may hold: each is one file (a snapshot, a manifest, a media file) of theirs, and every round lists them all, so that a user holding `auth` alone cannot grow the listing past what a device reads (`shuhari_sync::http::HTTP_JSON_RESPONSE_MAX`).
     pub links_max: usize,
 }
 
@@ -1234,7 +1234,7 @@ async fn connections_serve(
             Ok((stream, _)) => stream,
             Err(error) => {
                 // Out of file descriptors, say: reported, and tried again shortly rather than in a tight loop.
-                eprintln!("ezber-server: accepting a connection: {error}");
+                eprintln!("shuhari-server: accepting a connection: {error}");
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 continue;
             }
@@ -1268,7 +1268,7 @@ pub fn serve(
     // `dir_private` and `files_private` do nothing off Unix, the only platform the server is supported on.
     #[cfg(not(unix))]
     eprintln!(
-        "ezber-server: warning: this platform is not supported for serving; the data directory and the files in it are not made private to the server's user"
+        "shuhari-server: warning: this platform is not supported for serving; the data directory and the files in it are not made private to the server's user"
     );
     let connection = server_open(&paths)?;
     // Held until the server ends.
@@ -1280,7 +1280,7 @@ pub fn serve(
     let expired = blob::blobs_expire(&paths)?;
     if expired > 0 {
         eprintln!(
-            "ezber-server: deleted {expired} blobs unused for more than {SERVER_BLOB_UNUSED_MAX_DAYS} days before the latest use of any"
+            "shuhari-server: deleted {expired} blobs unused for more than {SERVER_BLOB_UNUSED_MAX_DAYS} days before the latest use of any"
         );
     }
     let salt_secret: Vec<u8> = {

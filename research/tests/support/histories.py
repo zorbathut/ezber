@@ -1,6 +1,6 @@
 """A small synthetic review history with known structure, for orchestration tests."""
 
-from ezber_research.history import Review
+from shuhari_research.history import Review
 
 from tests.support.logs import DAY_MS, HOUR_MS, MINUTE_MS, learn, relearn, rev
 

@@ -1,11 +1,11 @@
-# Ezber
+# Shuhari
 
 A spaced-repetition flashcard program, meant as a better Anki. It is in early development.
 
-- **Flexible hours.** Ezber allows you to do work whenever you want and do as much as you want. Instead of Anki's hard daily work gate, it tells you how useful the work currently is. If you've got time to burn it will let you keep working on the most useful stuff for a *very* long time; if you're busy, it will let you know when you should *really* put some time in.
+- **Flexible hours.** Shuhari allows you to do work whenever you want and do as much as you want. Instead of Anki's hard daily work gate, it tells you how useful the work currently is. If you've got time to burn it will let you keep working on the most useful stuff for a *very* long time; if you're busy, it will let you know when you should *really* put some time in.
 - **Continuous updates.** No day rollover and no daily batch. If you work at 11pm, it won't have an entire new batch at 2am; if you work at 2am, it will have quite a lot more to do 20 hours later, even though it's the same "day".
 - **Minimal tuning.** You're here to learn things, not to tinker with FSRS settings. Requires only the information it really *can't* figure out, then solves the rest on its own.
-- **Optimized new card introduction.** Ezber does not try to show you a fixed number of cards per day; the number of cards depends on how much time you're spending and how well you're doing. Ezber doesn't overload you and it also doesn't let you slack. (As long as you keep using Ezber. We can't force you to do that. That part's up to you.)
+- **Optimized new card introduction.** Shuhari does not try to show you a fixed number of cards per day; the number of cards depends on how much time you're spending and how well you're doing. Shuhari doesn't overload you and it also doesn't let you slack. (As long as you keep using Shuhari. We can't force you to do that. That part's up to you.)
 - **Anki import.** No export right now; pester me if you need it.
 - **Online encrypted sync.** The server never sees your actual card data.
 
@@ -20,11 +20,11 @@ There are *certainly* many missing features. Issues reporting them are appreciat
 | Path | What it is |
 |---|---|
 | ``DESIGN.md` | The reasoning, the evidence for each claim, the decisions still open, and what has been built so far. |
-| `core/` | `ezber-core`, the Rust library: store and event log, Anki import, card rendering, memory model, scheduler, review session. No UI, wall clock or fixed paths. |
-| `cli/` | `ezber-cli`, a command-line front end to the core. |
+| `core/` | `shuhari-core`, the Rust library: store and event log, Anki import, card rendering, memory model, scheduler, review session. No UI, wall clock or fixed paths. |
+| `cli/` | `shuhari-cli`, a command-line front end to the core. |
 | `app/` | The desktop app: a Tauri shell (`src-tauri/`) over the core, with a Svelte and TypeScript front end (`src/`). It also builds for Android. |
-| `sync/` | `ezber-sync`, the client side of sync, including the on-device encryption. |
-| `server/` | `ezber-server`, the sync server. `server/README.md` covers deployment and what the operator can see. |
+| `sync/` | `shuhari-sync`, the client side of sync, including the on-device encryption. |
+| `server/` | `shuhari-server`, the sync server. `server/README.md` covers deployment and what the operator can see. |
 | `research/` | The Python backtest package, its Rust FSRS driver, and frozen model parameters. |
 | `corpus/` | Indexes of the reference material: papers, datasets, other SRS projects. The material itself is not in this repository. |
 | `scripts/` | Android build scripts and a self-drive sync test. |
@@ -62,10 +62,10 @@ uv run pytest
 **The command line.** Every command takes `--data-dir`, the absolute path of a store's directory. To import an Anki collection into a new store (Anki must be closed) and look at the result:
 
 ```bash
-cargo run -p ezber-cli -- import --data-dir ~/ezber-store --collection "path/to/collection.anki2"
-cargo run -p ezber-cli -- status --data-dir ~/ezber-store
-cargo run -p ezber-cli -- fit --data-dir ~/ezber-store     # or model-default, for a short history
-cargo run -p ezber-cli -- --help
+cargo run -p shuhari-cli -- import --data-dir ~/ezber-store --collection "path/to/collection.anki2"
+cargo run -p shuhari-cli -- status --data-dir ~/ezber-store
+cargo run -p shuhari-cli -- fit --data-dir ~/ezber-store     # or model-default, for a short history
+cargo run -p shuhari-cli -- --help
 ```
 
 **The desktop app.** A development build will not start without `EZBER_DATA_DIR`, so it never touches real data. Point it at a scratch store:

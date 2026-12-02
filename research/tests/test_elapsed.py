@@ -1,6 +1,6 @@
 import pytest
 
-from ezber_research.elapsed import anki_day_difference, anki_day_index, exact_days, next_day_at_after, shown_days
+from shuhari_research.elapsed import anki_day_difference, anki_day_index, exact_days, next_day_at_after, shown_days
 
 DAY_S = 86_400
 # Rollover at 06:00 UTC (local midnight at UTC-6). Any instant with that phase works as next_day_at.

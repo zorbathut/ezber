@@ -1,6 +1,6 @@
-# Ezber research corpus
+# Shuhari research corpus
 
-Reference material gathered for designing Ezber. Everything here is third-party content (code, papers, data) collected for study; none of it is Ezber's own code. Papers are copies of freely available versions (arXiv, author pages, open-access venues) — treat the directory as private research material, not something to redistribute.
+Reference material gathered for designing Shuhari. Everything here is third-party content (code, papers, data) collected for study; none of it is Shuhari's own code. Papers are copies of freely available versions (arXiv, author pages, open-access venues) — treat the directory as private research material, not something to redistribute.
 
 ## Map
 

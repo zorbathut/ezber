@@ -8,14 +8,14 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
-use ezber_sync::config::SyncConfig;
-use ezber_sync::crypt::MasterKey;
-use ezber_sync::encrypted::EncryptedRemote;
-use ezber_sync::http::HttpTransport;
-use ezber_sync::protocol::{ProtocolAccountSetup, protocol_secret_hash};
 use serde_json::Value;
+use shuhari_sync::config::SyncConfig;
+use shuhari_sync::crypt::MasterKey;
+use shuhari_sync::encrypted::EncryptedRemote;
+use shuhari_sync::http::HttpTransport;
+use shuhari_sync::protocol::{ProtocolAccountSetup, protocol_secret_hash};
 
-pub const BINARY: &str = env!("CARGO_BIN_EXE_ezber-server");
+pub const BINARY: &str = env!("CARGO_BIN_EXE_shuhari-server");
 
 /// The password the tests' devices choose.
 pub const PASSWORD: &str = "test-password-zqx-Kp7vW2mR9tL4";
@@ -77,7 +77,7 @@ pub fn agent() -> ureq::Agent {
 }
 
 /// Sends a request to the server at `base`; its status, its `WWW-Authenticate` header and its body.
-/// `path` with the mailbox id a write names (`ezber_sync::protocol`, "A write to the mailbox"), as `GET /v1/info` gives it under `auth` now, unless it names one already: a test about something else writes as a device does. A test of the id itself names it.
+/// `path` with the mailbox id a write names (`shuhari_sync::protocol`, "A write to the mailbox"), as `GET /v1/info` gives it under `auth` now, unless it names one already: a test about something else writes as a device does. A test of the id itself names it.
 fn mailbox_id_named(
     agent: &ureq::Agent,
     base: &str,
@@ -152,7 +152,7 @@ pub fn account_setup_raw(
         key_check: hex::encode(master.keys().check),
         account_salt: hex::encode([0x5a; 16]),
     };
-    let canonical = ezber_sync::protocol::protocol_setup_code_canonical(code);
+    let canonical = shuhari_sync::protocol::protocol_setup_code_canonical(code);
     let (status, _, bytes) = request_full(
         &agent(),
         base,
@@ -197,7 +197,7 @@ fn spawn(data: &Path) -> (Process, String, Arc<Mutex<Vec<u8>>>) {
     let mut readers = vec![collect(Box::new(stderr), &output)];
     let mut line = String::new();
     stdout.read_line(&mut line).unwrap();
-    let Some(base) = line.trim().strip_prefix("ezber-server: listening on ") else {
+    let Some(base) = line.trim().strip_prefix("shuhari-server: listening on ") else {
         child.kill().unwrap();
         child.wait().unwrap();
         for reader in readers {
@@ -302,7 +302,7 @@ impl Server {
 
     /// Joins the account `name` as a device does (`account_join`), stretching the password: with `code`, setting it up, or signing in.
     pub fn join(&self, name: &str, password: &str, code: Option<&str>) -> SyncConfig {
-        ezber_sync::account::account_join(&self.base, name, password, code)
+        shuhari_sync::account::account_join(&self.base, name, password, code)
             .unwrap()
             .0
     }

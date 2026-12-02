@@ -2,11 +2,11 @@
 
 mod support;
 
-use ezber_core::history::{
-    Grade, HistoryCard, HistoryEzberReview, HistoryInstance, HistoryResponse, HistoryReview,
+use shuhari_core::history::{
+    Grade, HistoryCard, HistoryInstance, HistoryResponse, HistoryReview, HistoryShuhariReview,
 };
-use ezber_core::model::{MODEL_DAY_MS, MODEL_DEFAULT_PARAMETERS, Model, ModelCrossing};
-use ezber_core::model_fingerprint::{
+use shuhari_core::model::{MODEL_DAY_MS, MODEL_DEFAULT_PARAMETERS, Model, ModelCrossing};
+use shuhari_core::model_fingerprint::{
     MODEL_FINGERPRINT_LAPSE_THRESHOLD, MODEL_FINGERPRINT_RECALL_AFTER_MS,
     MODEL_FINGERPRINT_TWO_PASSES_GAP_MS, MODEL_FIT_KIND_LEVELS_OFF_FROM, MODEL_WORKLOAD_DAYS,
     MODEL_WORKLOAD_DUE_PER_CARD_MAX, ModelChange, ModelFitKind, model_change, model_fingerprint,
@@ -19,10 +19,10 @@ const DAY_MS: i64 = MODEL_DAY_MS;
 const NOW_MS: i64 = 1_800_000_000_000;
 
 fn instance(entries: &[(i64, Grade)]) -> HistoryInstance {
-    let ezber: Vec<HistoryEzberReview> = entries
+    let shuhari: Vec<HistoryShuhariReview> = entries
         .iter()
         .enumerate()
-        .map(|(index, &(time_ms, grade))| HistoryEzberReview {
+        .map(|(index, &(time_ms, grade))| HistoryShuhariReview {
             review_id: format!("r{index}"),
             place: index as i64,
             time_ms,
@@ -30,7 +30,7 @@ fn instance(entries: &[(i64, Grade)]) -> HistoryInstance {
             guessed: false,
         })
         .collect();
-    let card = HistoryCard::from_reviews(&[], &ezber, &[]).unwrap();
+    let card = HistoryCard::from_reviews(&[], &shuhari, &[]).unwrap();
     card.instances()[0].clone()
 }
 
@@ -313,7 +313,7 @@ fn a_switch_between_the_kinds_is_flagged_and_so_is_a_large_change_of_first_due_o
     };
     assert!(!model_change(&a, &later).flagged());
     later.first_good_due = ModelCrossing::NotWithin {
-        horizon_ms: ezber_core::model::MODEL_CROSSING_HORIZON_MS,
+        horizon_ms: shuhari_core::model::MODEL_CROSSING_HORIZON_MS,
     };
     assert!(model_change(&a, &later).first_good_due_change_large);
     // The workload alone.

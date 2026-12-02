@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from ezber_research.session import session_ids
+from shuhari_research.session import session_ids
 
 
 class TooLittleData(ValueError):

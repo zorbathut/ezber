@@ -6,11 +6,11 @@ from datetime import UTC, datetime
 
 import pytest
 
-from ezber_research import cli
-from ezber_research.anki_collection import Collection
-from ezber_research.forward import METADATA_KEYS, frozen_validate
-from ezber_research.model_fsrs import run_subprocess
-from ezber_research.split import TooLittleData
+from shuhari_research import cli
+from shuhari_research.anki_collection import Collection
+from shuhari_research.forward import METADATA_KEYS, frozen_validate
+from shuhari_research.model_fsrs import run_subprocess
+from shuhari_research.split import TooLittleData
 
 from tests.support.histories import special_log, synthetic_logs
 from tests.support.logs import rev

@@ -3,9 +3,9 @@
 use std::net::TcpListener;
 use std::sync::Arc;
 
-use ezber_sync::SyncError;
-use ezber_sync::http::HttpTransport;
-use ezber_sync::transport::SyncTransport;
+use shuhari_sync::SyncError;
+use shuhari_sync::http::HttpTransport;
+use shuhari_sync::transport::SyncTransport;
 
 #[test]
 fn a_server_whose_certificate_no_public_root_signed_is_refused() {
@@ -154,7 +154,7 @@ fn a_json_answer_larger_than_any_honest_one_is_refused_unread() {
         let (mut stream, _) = listener.accept().unwrap();
         let mut buffer = [0u8; 4096];
         assert!(stream.read(&mut buffer).unwrap() > 0);
-        let total = ezber_sync::http::HTTP_JSON_RESPONSE_MAX + (1 << 20);
+        let total = shuhari_sync::http::HTTP_JSON_RESPONSE_MAX + (1 << 20);
         write!(
             stream,
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {total}\r\n\r\n["

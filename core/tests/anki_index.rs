@@ -1,16 +1,16 @@
 mod support;
 
-use ezber_core::ErrorUser;
-use ezber_core::anki_index::RevlogClassification;
-use ezber_core::anki_index::{AnkiIndex, IndexRebuildReason};
-use ezber_core::anki_snapshot::snapshot_path;
-use ezber_core::efficiency::EfficiencyStored;
-use ezber_core::event::{EventBody, EventImport};
-use ezber_core::store::AnkiImportReplace;
-use ezber_core::store::{Store, StoreOpenMode, StorePaths};
-use ezber_core::store_event::event_export_jsonl;
-use ezber_core::store_file::{FileKind, file_path, file_write};
 use rusqlite::Connection;
+use shuhari_core::ErrorUser;
+use shuhari_core::anki_index::RevlogClassification;
+use shuhari_core::anki_index::{AnkiIndex, IndexRebuildReason};
+use shuhari_core::anki_snapshot::snapshot_path;
+use shuhari_core::efficiency::EfficiencyStored;
+use shuhari_core::event::{EventBody, EventImport};
+use shuhari_core::store::AnkiImportReplace;
+use shuhari_core::store::{Store, StoreOpenMode, StorePaths};
+use shuhari_core::store_event::event_export_jsonl;
+use shuhari_core::store_file::{FileKind, file_path, file_write};
 use support::{
     AnkiFixture, FIXTURE_CARD_FILTERED, FIXTURE_DECK_FILTERED, FIXTURE_DECK_TURKISH, Scene,
     error_user, revlog_row, store_open, store_open_mode,
@@ -189,7 +189,7 @@ fn index_filtered_deck_card_reports_its_home_deck() {
     let decks = store.index().unwrap().decks().unwrap();
     assert_eq!(
         decks.iter().find(|deck| deck.id == card.did).unwrap().kind,
-        ezber_core::anki_read::AnkiDeckKind::Filtered
+        shuhari_core::anki_read::AnkiDeckKind::Filtered
     );
     let others: Vec<_> = cards
         .iter()
@@ -200,16 +200,16 @@ fn index_filtered_deck_card_reports_its_home_deck() {
 
 #[derive(Debug, PartialEq)]
 struct IndexAnswers {
-    imports: Vec<ezber_core::anki_index::IndexImport>,
-    cards: Vec<ezber_core::anki_read::AnkiCard>,
-    notes: Vec<ezber_core::anki_read::AnkiNote>,
-    decks: Vec<ezber_core::anki_read::AnkiDeck>,
-    notetypes: Vec<ezber_core::anki_read::AnkiNotetype>,
-    revlog_current: Vec<ezber_core::anki_read::AnkiRevlog>,
-    revlog_vanished: Vec<ezber_core::anki_index::RevlogVanished>,
-    revlog_history: Vec<ezber_core::anki_index::RevlogHistory>,
-    counts: ezber_core::anki_index::IndexCounts,
-    answer_shares: std::collections::BTreeMap<i64, ezber_core::guessable::GuessableShare>,
+    imports: Vec<shuhari_core::anki_index::IndexImport>,
+    cards: Vec<shuhari_core::anki_read::AnkiCard>,
+    notes: Vec<shuhari_core::anki_read::AnkiNote>,
+    decks: Vec<shuhari_core::anki_read::AnkiDeck>,
+    notetypes: Vec<shuhari_core::anki_read::AnkiNotetype>,
+    revlog_current: Vec<shuhari_core::anki_read::AnkiRevlog>,
+    revlog_vanished: Vec<shuhari_core::anki_index::RevlogVanished>,
+    revlog_history: Vec<shuhari_core::anki_index::RevlogHistory>,
+    counts: shuhari_core::anki_index::IndexCounts,
+    answer_shares: std::collections::BTreeMap<i64, shuhari_core::guessable::GuessableShare>,
 }
 
 fn answers(index: &AnkiIndex) -> IndexAnswers {
@@ -602,7 +602,7 @@ fn index_whose_imports_are_not_a_start_of_the_log_s_is_rebuilt_keeping_its_effic
 /// Rendering every card of a collection, with each note type's CSS processed once, finds what rendering each card alone finds: the same cards unsupported for the same reasons, the same media.
 #[test]
 fn every_card_rendered_together_is_as_each_rendered_alone() {
-    use ezber_core::anki_render::{anki_card_render, anki_cards_render};
+    use shuhari_core::anki_render::{anki_card_render, anki_cards_render};
     let mut fixture = AnkiFixture::media();
     // A second note type whose CSS is refused, and cards of both.
     let mut refused = fixture.notetypes[0].clone();
@@ -620,12 +620,12 @@ fn every_card_rendered_together_is_as_each_rendered_alone() {
     card.nid = 1_705_000_000_009;
     fixture.cards.push(card);
     let scene = Scene::with_fixture(&fixture);
-    let content = ezber_core::anki_read::AnkiCollection::open(&scene.collection)
+    let content = shuhari_core::anki_read::AnkiCollection::open(&scene.collection)
         .unwrap()
         .content()
         .unwrap();
     let together = anki_cards_render(&content);
-    let base = ezber_core::template::MediaBase::new("ezber-listing:/").unwrap();
+    let base = shuhari_core::template::MediaBase::new("shuhari-listing:/").unwrap();
     let mut unsupported = Vec::new();
     let mut media = std::collections::BTreeSet::new();
     for card in &content.cards {

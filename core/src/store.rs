@@ -392,7 +392,7 @@ fn log_open(path: &Path, mode: StoreOpenMode) -> Result<Connection, Error> {
 
 /// Creates `ezber.db` complete in a scratch file and moves it into place, so a crash never leaves a half-made store.
 fn log_create(paths: &StorePaths, random: &mut dyn Random) -> Result<(), Error> {
-    let temp = file_temp(paths, "ezber-", ".db")?.into_temp_path();
+    let temp = file_temp(paths, "shuhari-", ".db")?.into_temp_path();
     {
         let mut connection = Connection::open(&temp)?;
         let transaction = connection.transaction()?;

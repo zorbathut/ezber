@@ -2,7 +2,7 @@
 
 import math
 
-from ezber_research.report import SET_ALL, SET_INTER
+from shuhari_research.report import SET_ALL, SET_INTER
 
 
 def _cell(value) -> str:

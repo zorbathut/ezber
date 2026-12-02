@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Ezber",
+  "productName": "Shuhari",
   "version": "0.1.0",
   "identifier": "dev.ezber.desktop",
   "build": {
@@ -11,10 +11,10 @@
   },
   "app": {
     "withGlobalTauri": false,
-    "windows": [{ "label": "main", "title": "Ezber", "width": 1100, "height": 900 }],
+    "windows": [{ "label": "main", "title": "Shuhari", "width": 1100, "height": 900 }],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' ezbermedia: data: blob:; font-src 'self' ezbermedia: data:; media-src 'self' blob:; frame-src 'self'; connect-src ipc: http://ipc.localhost ezbermedia:; object-src 'none'; base-uri 'none'; form-action 'none'",
-      "devCsp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' ezbermedia: data: blob:; font-src 'self' ezbermedia: data:; media-src 'self' blob:; frame-src 'self'; connect-src ipc: http://ipc.localhost ezbermedia: ws://localhost:1420; object-src 'none'; base-uri 'none'; form-action 'none'",
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' shuharimedia: data: blob:; font-src 'self' shuharimedia: data:; media-src 'self' blob:; frame-src 'self'; connect-src ipc: http://ipc.localhost shuharimedia:; object-src 'none'; base-uri 'none'; form-action 'none'",
+      "devCsp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' shuharimedia: data: blob:; font-src 'self' shuharimedia: data:; media-src 'self' blob:; frame-src 'self'; connect-src ipc: http://ipc.localhost shuharimedia: ws://localhost:1420; object-src 'none'; base-uri 'none'; form-action 'none'",
       "dangerousDisableAssetCspModification": ["style-src"]
     }
   },

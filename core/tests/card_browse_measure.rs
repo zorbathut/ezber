@@ -1,17 +1,17 @@
-//! What browsing costs on a collection of 20,000 cards over 20 decks, every deck handed over and half the cards with two Anki reviews: building the text index, the first search after an import (the text index, every card's state and the live state), the same split as the app does it (the text index read under the lock, built off it, kept and searched under it), searches once those are kept, the states worked out again after a review, a card's detail, and one scheduler survey for comparison. A measurement, not a check: `cargo test --release -p ezber-core --test card_browse_measure -- --ignored --nocapture`.
+//! What browsing costs on a collection of 20,000 cards over 20 decks, every deck handed over and half the cards with two Anki reviews: building the text index, the first search after an import (the text index, every card's state and the live state), the same split as the app does it (the text index read under the lock, built off it, kept and searched under it), searches once those are kept, the states worked out again after a review, a card's detail, and one scheduler survey for comparison. A measurement, not a check: `cargo test --release -p shuhari-core --test card_browse_measure -- --ignored --nocapture`.
 
 mod support;
 
 use std::time::Instant;
 
-use ezber_core::anki_read::{AnkiDeck, AnkiDeckKind};
-use ezber_core::card_browse::CardBrowseIndex;
-use ezber_core::event::EventRevealButton;
-use ezber_core::history::Grade;
-use ezber_core::indicator::IndicatorMinimum;
-use ezber_core::scheduler::SchedulerAsk;
-use ezber_core::session::SessionNext;
-use ezber_core::store::AnkiImportReplace;
+use shuhari_core::anki_read::{AnkiDeck, AnkiDeckKind};
+use shuhari_core::card_browse::CardBrowseIndex;
+use shuhari_core::event::EventRevealButton;
+use shuhari_core::history::Grade;
+use shuhari_core::indicator::IndicatorMinimum;
+use shuhari_core::scheduler::SchedulerAsk;
+use shuhari_core::session::SessionNext;
+use shuhari_core::store::AnkiImportReplace;
 use support::{AnkiFixture, DAY_MS, SessionScene, card_turkish, note_basic, revlog_kind};
 
 const DECKS: i64 = 20;
@@ -100,7 +100,7 @@ fn card_browse_measure() {
         .peek(SchedulerAsk::Next, IndicatorMinimum::Zero)
         .unwrap();
     let start = Instant::now();
-    let ezber_core::session::SessionBrowseJob::Build(job) = session.browse_job().unwrap() else {
+    let shuhari_core::session::SessionBrowseJob::Build(job) = session.browse_job().unwrap() else {
         panic!("another import is in force")
     };
     let job_read_ms = ms(start);
@@ -111,7 +111,7 @@ fn card_browse_measure() {
     assert!(session.browse_store(built).unwrap());
     session.browse_search("", 300).unwrap();
     let stored_search_ms = ms(start);
-    let search = |session: &mut ezber_core::session::Session, query: &str| {
+    let search = |session: &mut shuhari_core::session::Session, query: &str| {
         let start = Instant::now();
         let found = session.browse_search(query, 300).unwrap();
         (ms(start), found.total)

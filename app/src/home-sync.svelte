@@ -41,7 +41,7 @@ function syncPasswordAgain(): void {
   // The form is shown only while sync is set up.
   const taken = sync === undefined ? undefined : syncPasswordAgainTake(sync, syncPassword, syncSetupCode);
   if (taken === undefined) {
-    console.error("[ezber] the password was entered again with sync not set up");
+    console.error("[shuhari] the password was entered again with sync not set up");
     return;
   }
   syncPassword = taken.password;

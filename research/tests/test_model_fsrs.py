@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from ezber_research.model_fsrs import DriverError, FsrsDriver
+from shuhari_research.model_fsrs import DriverError, FsrsDriver
 
 ITEMS = {"cards": [{"card_id": 7, "reviews": [[3, 0.0], [1, 2.5]]}], "prefixes": [[0, 2, 1000]]}
 

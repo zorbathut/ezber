@@ -1,8 +1,8 @@
 [package]
-name = "ezber-sync"
+name = "shuhari-sync"
 version = "0.1.0"
 edition = "2024"
-description = "Sync between Ezber stores through a server: one round over a small remote interface, and its HTTP client."
+description = "Sync between Shuhari stores through a server: one round over a small remote interface, and its HTTP client."
 license = "MIT"
 publish = false
 
@@ -11,13 +11,13 @@ publish = false
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
 base64 = "0.23.1"
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
-ezber-core = { version = "0.1.0", path = "../core" }
+shuhari-core = { version = "0.1.0", path = "../core" }
 getrandom = "0.4.3"
 hex = "0.4.3"
 hmac = { version = "0.13.0", features = ["zeroize"] }
 # Constant-time comparison of secrets' hashes and key checks (`crypt::bytes_equal_constant_time`); already built for rustls.
 subtle = "2.6.1"
-# For `ezber_core::store_event::event_payload_valid`, which asks SQLite, as a store does.
+# For `shuhari_core::store_event::event_payload_valid`, which asks SQLite, as a store does.
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
@@ -30,7 +30,7 @@ ureq = "3.4.2"
 zeroize = { version = "1.9.1", features = ["serde"] }
 
 [dev-dependencies]
-ezber-core = { version = "0.1.0", path = "../core", features = ["test-support"] }
+shuhari-core = { version = "0.1.0", path = "../core", features = ["test-support"] }
 # A TLS server with a certificate no public root signed, for the client to refuse; ring, as ureq uses, so no second crypto library is built.
 rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "ring"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }

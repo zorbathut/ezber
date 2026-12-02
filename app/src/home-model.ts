@@ -770,7 +770,7 @@ export function modelFitOffered(fit: StatusModelFit): boolean {
 
 /** What Home says with no model in use: that it is being fitted, or why not, and what works meanwhile (nothing is scheduled without a model). */
 export function modelNoneText(fit: StatusModelFit): string {
-  const meanwhile = "Ezber schedules nothing without a model, so reviewing waits for it; importing, handing decks over and the settings work meanwhile.";
+  const meanwhile = "Shuhari schedules nothing without a model, so reviewing waits for it; importing, handing decks over and the settings work meanwhile.";
   if (fit.run.kind === "running") {
     return `The model is being fitted for the first time. ${meanwhile}`;
   }
@@ -900,16 +900,16 @@ export function ankiRefusalCurrent(refusal: AnkiImportRefusal, status: Status | 
 /** The warning's heading: what replacing everything does, in the owner's terms. */
 export function ankiReplaceHeading(cardsDropped: number): string {
   if (cardsDropped === 0) {
-    return "This will undo what deck files changed in Ezber";
+    return "This will undo what deck files changed in Shuhari";
   }
-  return `This will remove ${cardsText(cardsDropped)} from Ezber`;
+  return `This will remove ${cardsText(cardsDropped)} from Shuhari`;
 }
 
 /** The warning's sentences, one each: which cards go, what else is undone, what is kept. */
 export const ANKI_REPLACE_LINES: readonly string[] = [
   "The cards removed are those that deck files brought and this Anki collection does not hold.",
   "Changes that deck files made to other cards are undone: those cards become as this Anki collection has them.",
-  "Review history is kept: every review made in Ezber stays in its log.",
+  "Review history is kept: every review made in Shuhari stays in its log.",
 ];
 
 /** The button that replaces everything, saying what it removes. */
@@ -1368,7 +1368,7 @@ function syncWarningText(warning: SyncWarning, nowMs: number): string {
     case "deck-import-stale":
       return `Warning: ${sentenceEnded(warning.message)}`;
     case "records-newer":
-      return `${warning.count} ${warning.count === 1 ? "record was" : "records were"} written by a newer version of Ezber and passed over; this device does not have what they hold.`;
+      return `${warning.count} ${warning.count === 1 ? "record was" : "records were"} written by a newer version of Shuhari and passed over; this device does not have what they hold.`;
     default:
       return unreachable(warning);
   }
@@ -1386,7 +1386,7 @@ export function syncWarningLines(state: SyncState, nowMs: number): string[] {
     );
   }
   if (state.events_unknown > 0) {
-    lines.push("A newer version of Ezber wrote some of this history: update this device.");
+    lines.push("A newer version of Shuhari wrote some of this history: update this device.");
   }
   for (const warning of state.warnings) {
     lines.push(syncWarningText(warning, nowMs));

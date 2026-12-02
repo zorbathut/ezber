@@ -6,12 +6,12 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use ezber_core::Error;
-use ezber_core::session::Session;
-use ezber_sync::crypt::{MasterKey, blob_id};
-use ezber_sync::encrypted::EncryptedRemote;
-use ezber_sync::transport::{LinkSealed, RecordSealed, SyncTransport, TransportInfo};
-use ezber_sync::{SyncError, SyncLocal};
+use shuhari_core::Error;
+use shuhari_core::session::Session;
+use shuhari_sync::crypt::{MasterKey, blob_id};
+use shuhari_sync::encrypted::EncryptedRemote;
+use shuhari_sync::transport::{LinkSealed, RecordSealed, SyncTransport, TransportInfo};
+use shuhari_sync::{SyncError, SyncLocal};
 
 /// Where a fault is injected.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,7 +105,7 @@ pub fn key_test() -> MasterKey {
     MasterKey::from_bytes([7; 32])
 }
 
-/// A server in memory, below encryption, as `ezber-server` behaves: records numbered as they arrive, a record whose event id is held passed over whatever its bytes; blobs checked against their ids; a link put in place of any of its id.
+/// A server in memory, below encryption, as `shuhari-server` behaves: records numbered as they arrive, a record whose event id is held passed over whatever its bytes; blobs checked against their ids; a link put in place of any of its id.
 #[derive(Clone)]
 pub struct MemoryServer {
     pub mailbox_id: String,
@@ -232,7 +232,7 @@ impl SyncTransport for TransportFaulty<'_> {
                 }
                 server
                     .append_bodies
-                    .push(ezber_sync::protocol::protocol_records_body_len(records));
+                    .push(shuhari_sync::protocol::protocol_records_body_len(records));
                 for record in records {
                     server.record_put(record.clone());
                 }

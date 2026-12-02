@@ -1,10 +1,10 @@
-//! The app fits the model on a worker thread: when asked (Home's button, `AppState::model_fit_start`), and by itself when the refit rule says a fit is due (`ezber_core::model_source::model_refit_due`), which it checks at start-up, after an import and at each of Home's readings of the status, never after a review (`AppState::model_fit_kick`). The session's lock is held only to take the job and to store the outcome, never while the seeds are fitted, so reviewing goes on meanwhile.
+//! The app fits the model on a worker thread: when asked (Home's button, `AppState::model_fit_start`), and by itself when the refit rule says a fit is due (`shuhari_core::model_source::model_refit_due`), which it checks at start-up, after an import and at each of Home's readings of the status, never after a review (`AppState::model_fit_kick`). The session's lock is held only to take the job and to store the outcome, never while the seeds are fitted, so reviewing goes on meanwhile.
 //!
 //! **When a fit lands.** A fit asked for is stored as soon as it ends: the button is on Home. An automatic fit's run is kept when it ends (`ModelFitState::Finished`) and stored at Home's next reading of the status (`AppState::model_fit_finished_store`), so that the model never changes by itself in the middle of a sitting; it is checked for being out of date then. Storing a fit that made a new model the model in use starts the efficiency table's build for it in the same step, so that a sitting started at once has a table to read.
 //!
 //! **One at a time, and before the efficiency table.** A second fit is never started while one runs or waits to be stored (a second press is an expected race and changes nothing). While a fit runs, no efficiency table is built (`AppState::efficiency_kick` starts none), and a fit waits for a table build already under way to end (both hold the app's background lock while they compute), so the two never compete for the processors and a table is never built for a model about to be replaced.
 //!
-//! **Out of date, and the latch.** A fit whose job went out of date while it ran (the model in use changed, or an import changed Anki's history: `ezber_core::session::SessionFitOutOfDate`) is not recorded. One asked for starts again from a new job at once; an automatic one starts again at the same reading if one is still due. After `MODEL_FIT_ATTEMPTS_MAX` such fits in a row, or after a fit fails or panics, the fit ends as failed, with why on Home and in the app's log; an automatic failure also sets a latch for this process (`ModelFitLatch`), so that a fit that cannot succeed is not started again at every reading.
+//! **Out of date, and the latch.** A fit whose job went out of date while it ran (the model in use changed, or an import changed Anki's history: `shuhari_core::session::SessionFitOutOfDate`) is not recorded. One asked for starts again from a new job at once; an automatic one starts again at the same reading if one is still due. After `MODEL_FIT_ATTEMPTS_MAX` such fits in a row, or after a fit fails or panics, the fit ends as failed, with why on Home and in the app's log; an automatic failure also sets a latch for this process (`ModelFitLatch`), so that a fit that cannot succeed is not started again at every reading.
 //!
 //! This is not built on `efficiency_build` though the shape is alike: a build is keyed by what it builds for and retried by Home's every reading of the status, while a fit is started by a press or by the due rule, reports progress and an outcome, and lands at a moment of its own; what they share is the catching of panics, a few lines each.
 
@@ -13,11 +13,11 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use ezber_core::Error;
-use ezber_core::event::{EventBody, EventModelFitKeptReason};
-use ezber_core::model::{MODEL_FIT_THREADS_PER_FIT, model_fit_threads};
-use ezber_core::model_source::{ModelFitKeptReason, ModelFitRequest};
-use ezber_core::session::{SessionFitJob, SessionFitRun, SessionFitStored, SessionModelRefit};
+use shuhari_core::Error;
+use shuhari_core::event::{EventBody, EventModelFitKeptReason};
+use shuhari_core::model::{MODEL_FIT_THREADS_PER_FIT, model_fit_threads};
+use shuhari_core::model_source::{ModelFitKeptReason, ModelFitRequest};
+use shuhari_core::session::{SessionFitJob, SessionFitRun, SessionFitStored, SessionModelRefit};
 
 use crate::background::{background_compute, priority_lower};
 use crate::commands::panic_text;
@@ -59,7 +59,7 @@ pub fn model_fit_runner_default() -> ModelFitRunner {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelFitRule {
     pub due: bool,
-    /// The attempt or load the rule counts from (`ezber_core::model_source::ModelRefitSince`).
+    /// The attempt or load the rule counts from (`shuhari_core::model_source::ModelRefitSince`).
     pub since_event_id: Option<String>,
     pub reviews_since: u64,
     pub refit_after_reviews: u64,
@@ -319,7 +319,7 @@ impl ModelFitControl {
 
     /// Ends as failed; an automatic fit sets the latch.
     fn failed(&mut self, error: ErrorReport) {
-        eprintln!("ezber: fitting the model failed: {}", error.message);
+        eprintln!("shuhari: fitting the model failed: {}", error.message);
         self.state = ModelFitState::Failed {
             message: error.message,
         };
@@ -371,7 +371,7 @@ pub fn model_fit_stored_summary(
 ) -> Result<ModelFitStoreOutcome<ModelFitStoredSummary>, ErrorReport> {
     Ok(match stored? {
         SessionFitStored::OutOfDate(why) => {
-            eprintln!("ezber: a fit was out of date when it was to be stored ({why:?})");
+            eprintln!("shuhari: a fit was out of date when it was to be stored ({why:?})");
             ModelFitStoreOutcome::OutOfDate
         }
         SessionFitStored::Written(fitted) => {
@@ -435,7 +435,7 @@ mod tests {
             );
         }
         // Never more than the core's cap.
-        assert_eq!(fits(64), ezber_core::model::MODEL_FIT_THREADS_MAX);
+        assert_eq!(fits(64), shuhari_core::model::MODEL_FIT_THREADS_MAX);
     }
 
     #[test]

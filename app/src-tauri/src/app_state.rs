@@ -5,16 +5,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread::JoinHandle;
 
-use ezber_core::env::{Clock, Random};
-use ezber_core::event::EventClient;
-use ezber_core::media::MediaResolver;
-use ezber_core::session::Session;
-use ezber_core::store::{Store, StoreBackup, StoreOpenMode, StorePaths};
-use ezber_core::template::MediaBase;
+use shuhari_core::env::{Clock, Random};
+use shuhari_core::event::EventClient;
+use shuhari_core::media::MediaResolver;
+use shuhari_core::session::Session;
+use shuhari_core::store::{Store, StoreBackup, StoreOpenMode, StorePaths};
+use shuhari_core::template::MediaBase;
 
-use ezber_core::model::{MODEL_FIT_SEEDS_DEFAULT, model_fit_seeds};
-use ezber_core::model_source::ModelFitRequest;
-use ezber_core::session::{SessionFitRun, SessionFitStored, SessionModelRefit};
+use shuhari_core::model::{MODEL_FIT_SEEDS_DEFAULT, model_fit_seeds};
+use shuhari_core::model_source::ModelFitRequest;
+use shuhari_core::session::{SessionFitRun, SessionFitStored, SessionModelRefit};
 
 use crate::dto::{AppInfo, EfficiencyBuild, ErrorKind, ErrorReport, ModelFitRun};
 use crate::efficiency_build::{
@@ -99,7 +99,7 @@ fn model_fit_store_written(
     if matches!(stored, Ok(SessionFitStored::Written(_)))
         && let Some(warning) = written_after(locked, sync, WriteSend::Now)
     {
-        eprintln!("ezber: {warning}");
+        eprintln!("shuhari: {warning}");
     }
     model_fit_stored_summary(stored)
 }
@@ -189,7 +189,7 @@ impl EfficiencyStarter {
                 *self.worker.lock().unwrap_or_else(PoisonError::into_inner) = Some(worker);
             }
             Err(error) => {
-                eprintln!("ezber: the efficiency build could not be started: {error}");
+                eprintln!("shuhari: the efficiency build could not be started: {error}");
                 *build = EfficiencyBuildState::Failed {
                     key_digest: key_digest.clone(),
                 };
@@ -374,7 +374,7 @@ impl AppState {
         let rule = ModelFitRule::of(refit);
         let mut control = self.fit_control();
         if control.automatic_wanted(&rule) {
-            eprintln!("ezber: fitting the model by itself: {:?}", refit.due);
+            eprintln!("shuhari: fitting the model by itself: {:?}", refit.due);
             self.model_fit_spawn(&mut control, ModelFitRequest::Automatic, Some(&rule));
         }
     }
@@ -396,7 +396,7 @@ impl AppState {
         match refit {
             Ok(refit) => self.model_fit_kick(&refit),
             // Anything the rule cannot read is a bug, shown when Home reads the status.
-            Err(error) => eprintln!("ezber: reading whether a fit is due failed: {error}"),
+            Err(error) => eprintln!("shuhari: reading whether a fit is due failed: {error}"),
         }
     }
 
@@ -501,11 +501,11 @@ impl AppState {
         }
     }
 
-    /// Makes the session look for and build tables of `recipe`, as a test seam (`ezber_core::session::Session::efficiency_recipe_set`).
+    /// Makes the session look for and build tables of `recipe`, as a test seam (`shuhari_core::session::Session::efficiency_recipe_set`).
     #[doc(hidden)]
     pub fn efficiency_recipe_set(
         &self,
-        recipe: ezber_core::efficiency::EfficiencyRecipe,
+        recipe: shuhari_core::efficiency::EfficiencyRecipe,
     ) -> Result<(), ErrorReport> {
         self.lock()?.session.efficiency_recipe_set(recipe);
         Ok(())

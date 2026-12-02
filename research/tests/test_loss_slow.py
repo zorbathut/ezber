@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from ezber_research import cli
-from ezber_research.forward import frozen_fit, frozen_validate, history_fingerprint
+from shuhari_research import cli
+from shuhari_research.forward import frozen_fit, frozen_validate, history_fingerprint
 
 pytestmark = pytest.mark.slow
 
@@ -36,7 +36,7 @@ def test_the_pre_registered_file_is_scorable_against_its_own_snapshot(snapshot):
 
 def test_refitting_the_pre_registered_file_reproduces_it_and_its_training_loss_is_the_cores(snapshot):
     frozen, path, collection = snapshot
-    from ezber_research.model_fsrs import FsrsDriver, run_subprocess
+    from shuhari_research.model_fsrs import FsrsDriver, run_subprocess
 
     driver = FsrsDriver(cli.DRIVER_BINARY, run_subprocess)
     metadata = {key: frozen[key] for key in ("code_version", "driver_sha256", "fsrs_revision", "training", "uv_lock_sha256")}

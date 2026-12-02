@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
 
-from ezber_research.history import Review
+from shuhari_research.history import Review
 
 
 class CollectionError(Exception):

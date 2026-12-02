@@ -2,12 +2,12 @@
 
 mod support;
 
-use ezber_core::event::{EventRevealButton, EventSchedulerReason, card_id_anki};
-use ezber_core::history::Grade;
-use ezber_core::indicator::IndicatorMinimum;
-use ezber_core::scheduler::{SchedulerAsk, SchedulerIntakeCost, SchedulerWait};
-use ezber_core::session::{Session, SessionNext, SessionPresented};
-use ezber_core::settings::SettingsChange;
+use shuhari_core::event::{EventRevealButton, EventSchedulerReason, card_id_anki};
+use shuhari_core::history::Grade;
+use shuhari_core::indicator::IndicatorMinimum;
+use shuhari_core::scheduler::{SchedulerAsk, SchedulerIntakeCost, SchedulerWait};
+use shuhari_core::session::{Session, SessionNext, SessionPresented};
+use shuhari_core::settings::SettingsChange;
 use support::{
     DECK_COST_DEAR, DECK_COST_DEAR_LEARNED, DECK_COST_DEAR_NEW_FIRST, FIXTURE_DECK_TURKISH,
     REVIEW_CARD_NEW_EARLY, SessionScene, deck_cost_fixture,
@@ -139,11 +139,11 @@ fn a_dear_deck_s_new_card_waits_while_a_cheap_deck_s_card_behind_it_is_offered()
     assert_eq!(checked.len(), 2);
 }
 
-fn new_offered(survey: &ezber_core::scheduler::SchedulerSurvey) -> Vec<String> {
+fn new_offered(survey: &shuhari_core::scheduler::SchedulerSurvey) -> Vec<String> {
     survey
         .offered
         .iter()
-        .filter(|offered| offered.offer.reason() == ezber_core::scheduler::SchedulerReason::New)
+        .filter(|offered| offered.offer.reason() == shuhari_core::scheduler::SchedulerReason::New)
         .map(|offered| offered.card_id.clone())
         .collect()
 }

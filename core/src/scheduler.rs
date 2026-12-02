@@ -6,7 +6,7 @@
 //!
 //! **Cards not yet due.** A card under the threshold rule, not due, out of its re-show gap and with predicted recall below `SCHEDULER_AHEAD_RECALL_MAX` is on offer, after everything due and new. When an efficiency estimate is given (`SchedulerEfficiency`: the model's estimate of what a minute reviewing it now buys, relative to a review at the threshold), a card of the guessable kind (passed at its first showing, never failed on a later day, and with an answer common in its deck, `guessable::GuessableShare::common`: on a third or more of the deck's cards with an answer, in a deck of ten or more of them; `guessable::guessable_kind`. It looks efficient because it is guessed) is offered after every card with an estimate, and a card whose estimate cannot be taken after those; without one (no table for the model and settings in use) every such card is offered as one with no estimate.
 //!
-//! **Lapse returns.** A card that lapsed in Ezber, and has not been recalled since, waits for its return whatever the model predicts, and is on offer again `SCHEDULER_LAPSE_RETURN_MS` after its latest failure or once `SCHEDULER_LAPSE_RETURN_SHOWINGS` other cards have been shown since it, whichever comes first (and its re-show gap has passed). A failed return is a failure since the lapse, so it waits again, timed from that failure; the first successful recall ends it, and the threshold rule takes over. The time runs from the failure as the history times it (the running maximum of the core clock over the card's reviews), so if the clock steps back after the failure the return by time is delayed by the step, unless the showings come first: a step back never holds it forever, nor brings it at once.
+//! **Lapse returns.** A card that lapsed in Shuhari, and has not been recalled since, waits for its return whatever the model predicts, and is on offer again `SCHEDULER_LAPSE_RETURN_MS` after its latest failure or once `SCHEDULER_LAPSE_RETURN_SHOWINGS` other cards have been shown since it, whichever comes first (and its re-show gap has passed). A failed return is a failure since the lapse, so it waits again, timed from that failure; the first successful recall ends it, and the threshold rule takes over. The time runs from the failure as the history times it (the running maximum of the core clock over the card's reviews), so if the clock steps back after the failure the return by time is delayed by the step, unless the showings come first: a step back never holds it forever, nor brings it at once.
 //!
 //! **First day of a new card.** Derived from the log (`history::HistoryCard::learning`), so a rebuild always agrees. From its first showing until its first successful recall (a review the model counts as recalled: not a guess, not a stuck press), a card is on offer again whenever its re-show gap has passed (`SchedulerPhase::Learning`). After that recall, its one confirmation is on offer once the card's confirmation delay has passed since the recall (`SchedulerPhase::LearningConfirm`); a card passed on its very first showing goes straight there. A failed confirmation sends it back to the first step, and the next first recall starts a new confirmation with the same delay. A passed confirmation holds the card off offer for `SCHEDULER_LEARNING_HOLD_MS` whatever the model predicts (`SchedulerPhase::LearningHold`); when the hold ends the card is on offer for one follow-up review, whatever the model predicts; after that it is an ordinary card: passed, under the threshold rule; failed, a lapse with its return (it has been recalled before, hours earlier). A recall at least four hours after the review before it ends the first day at once, with no hold and no follow-up (`history::HistoryCard::learning`).
 //!
@@ -30,7 +30,7 @@ pub const SCHEDULER_RESHOW_GAP_MAX_MS: i64 = 365 * MODEL_DAY_MS;
 /// `SchedulerPaced`'s name in the review log.
 pub const SCHEDULER_PACED_NAME: &str = "paced";
 
-/// **[guess]** for the spacing: how long after a lapse in Ezber the card is on offer again, whatever its predicted recall. Ten minutes after a lapse the owner passed 57% where the model predicted 65 to 71%, and the cards the model would have held back were recalled 81% of the time (design section 15, "Scheduling changes the measurements point to"); no benefit to later recall was detectable, so this rests on the threshold rule, not on proven gain.
+/// **[guess]** for the spacing: how long after a lapse in Shuhari the card is on offer again, whatever its predicted recall. Ten minutes after a lapse the owner passed 57% where the model predicted 65 to 71%, and the cards the model would have held back were recalled 81% of the time (design section 15, "Scheduling changes the measurements point to"); no benefit to later recall was detectable, so this rests on the threshold rule, not on proven gain.
 pub const SCHEDULER_LAPSE_RETURN_MS: i64 = 10 * 60_000;
 
 /// **[guess]** ...or after this many showings of other cards since the lapse, whichever comes first, so that a quick sitting does not end before the card returns. Same evidence as `SCHEDULER_LAPSE_RETURN_MS`.
@@ -150,7 +150,7 @@ pub fn scheduler_confirm_draw(device_id: &str, card_id: &str) -> f64 {
 pub enum SchedulerPhase {
     /// The threshold rule.
     Review,
-    /// It lapsed in Ezber and has not been recalled since (`history::HistoryCard::failure_since_lapse`): its return is pending, timed from its last review, the latest failure (see the module documentation).
+    /// It lapsed in Shuhari and has not been recalled since (`history::HistoryCard::failure_since_lapse`): its return is pending, timed from its last review, the latest failure (see the module documentation).
     LapseReturn {
         /// Showings of other cards (reviews, and cards shown and abandoned) since the latest failure, by place in the fold; counted up to `SCHEDULER_LAPSE_RETURN_SHOWINGS`, beyond which more make no difference.
         showings_since: u64,
@@ -179,7 +179,7 @@ pub struct SchedulerCard<S> {
     pub card_id: String,
     /// None for a card with no model history: a new card.
     pub memory: Option<SchedulerMemory<S>>,
-    /// When the card was last put in front of the user in Ezber, answered or not; None if never. A review (in Ezber or Anki) counts as a showing too, so the scheduler uses the later of this and the last review.
+    /// When the card was last put in front of the user in Shuhari, answered or not; None if never. A review (in Shuhari or Anki) counts as a showing too, so the scheduler uses the later of this and the last review.
     pub last_shown_ms: Option<i64>,
     /// New cards are offered lowest key first.
     pub new_order: i64,

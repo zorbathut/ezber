@@ -1,6 +1,6 @@
 """Builders for review logs used across tests."""
 
-from ezber_research.history import KIND_FILTERED, KIND_LEARNING, KIND_MANUAL, KIND_RELEARNING, KIND_REVIEW, Review
+from shuhari_research.history import KIND_FILTERED, KIND_LEARNING, KIND_MANUAL, KIND_RELEARNING, KIND_REVIEW, Review
 
 MINUTE_MS = 60_000
 HOUR_MS = 60 * MINUTE_MS

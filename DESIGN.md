@@ -1,4 +1,4 @@
-# Ezber design: the ideal memory-learning program
+# Shuhari design: the ideal memory-learning program
 
 Compiled 2026-11-10 from design discussion and revised after a hostile review the same day. This is a statement of what we would ideally build and why, not a build plan. Nothing here is implemented.
 
@@ -9,7 +9,7 @@ Each claim carries an evidence label:
 - **[guess]** — plausible reasoning with no direct evidence yet.
 - **[measured]** — a result of our own backtest, summarised in section 10.
 
-Papers are cited by author and year; the indexes in `corpus/papers/*/README.md` give the files. Apart from the index files under `corpus/` in this repository, paths beginning `corpus/` or `personal/` are in the reference tree, `../ezber-reference/`, which is outside it (see `CLAUDE.md`).
+Papers are cited by author and year; the indexes in `corpus/papers/*/README.md` give the files. Apart from the index files under `corpus/` in this repository, paths beginning `corpus/` or `personal/` are in the reference tree, `../shuhari-reference/`, which is outside it (see `CLAUDE.md`).
 
 ## 1. What the user should experience
 
@@ -252,7 +252,7 @@ Removing "done for today" removes a completion signal. MaiMemo treats task compl
 | Do hints help? | None exists | Randomised: offer the hint on a random half of low-recall reviews, compare the next unaided review. Slow with one user. |
 | Typed versus self-graded calibration | None exists | Needs our own log. |
 
-**Backtest of 2026-11-10. [measured]** Code in `research/`; outputs in `../ezber-reference/work/backtest/` (`owner/` and `sample300/`, each with a readable report). Models were refitted on five expanding time-series folds and scored on later reviews; the owner's history gave 41,769 scored predictions, and 297 users were drawn from the 10,000-user raw dataset. Differences are in log loss, negative favouring the first-named option, and counted as real only if the 95% interval excludes zero and the size is at least 0.003.
+**Backtest of 2026-11-10. [measured]** Code in `research/`; outputs in `../shuhari-reference/work/backtest/` (`owner/` and `sample300/`, each with a readable report). Models were refitted on five expanding time-series folds and scored on later reviews; the owner's history gave 41,769 scored predictions, and 297 users were drawn from the 10,000-user raw dataset. Differences are in log loss, negative favouring the first-named option, and counted as real only if the 95% interval excludes zero and the size is at least 0.003.
 
 | Question | Owner | Sample mean | Sample median | Sampled users where it is real |
 | --- | --- | --- | --- | --- |
@@ -293,7 +293,7 @@ On the history up to the snapshot it would pass the first and fail the second.
 
 ## 12. Content, import and switchover
 
-- **Cards come from Anki for now.** The program imports Anki decks: notes, card templates, media and scheduling state. Authoring, generating and curating cards is deferred, and is a large area in its own right. Until it is designed, Anki remains the authoring tool. **Revised 2026-11-22 (section 19):** Ezber now keeps its own collection. An Anki collection is one way to fill it and a deck file is another; Anki is still where cards are written, but no longer the owner of what Ezber holds.
+- **Cards come from Anki for now.** The program imports Anki decks: notes, card templates, media and scheduling state. Authoring, generating and curating cards is deferred, and is a large area in its own right. Until it is designed, Anki remains the authoring tool. **Revised 2026-11-22 (section 19):** Shuhari now keeps its own collection. An Anki collection is one way to fill it and a deck file is another; Anki is still where cards are written, but no longer the owner of what Shuhari holds.
 - **History import is lossless.** The owner's 51,492 reviews are the training data for everything "fitted from the log", so import comes first. Imported reviews are stored verbatim (section 6).
 - **Switchover.** Reviewing the same card in both programs breaks both models, so a card is scheduled by one program at a time. The owner first decided (2026-11-10) that the program would not schedule real reviews until its predictions had been checked against Anki history, and later that day dropped the forward part of that check as a gate (section 11); the backtest is done. Most of that check is an ordinary backtest: fit on the earlier part of the history and score predictions on the later part. Continuing to import while reviewing stays in Anki adds two things only: reviews that did not exist when the model was tuned, which guards against fitting the history by repeated adjustment, and regular exercise of the importer. Neither a backtest nor shadowing tests our own scheduling, the new log fields or the review interaction; those need real use, so this stage should be short. After that, cards move across deck by deck (owner, 2026-11-10), so that only part of the material is exposed if the new scheduler misbehaves. What still limits handing over real decks is export: until the program can write its reviews back in a form Anki imports, a handover is one-way.
 - **Export.** The log and cards must be exportable in a form Anki can import, so that trying this is not a one-way door.
@@ -543,7 +543,7 @@ The owner suspected the model trusts new cards too much. Checked on the history:
 The owner asked for an Android port reusing the UI and the logic, as a brief trial before a sync server is designed. What exists is a debuggable build installed over USB, with a copy of a desktop store pushed onto the phone. `CLAUDE.md` has the commands.
 
 - **What carried over unchanged:** the core (its tests pass on an x86_64 emulator; the arm64 build was tested only under the emulator's translation) and the whole front end. The shell has an Android entry point; the store lives in `ezber/` under the app's private directory.
-- **What Android needed:** a store lock by `flock` (the standard library's lock call is unsupported there; it is the same system call on Linux); event times rounded to whole milliseconds (Chromium's WebView reports fractions); the media address in the form Android serves it (`http://ezbermedia.localhost/`), with the card's and the page's content-security rules naming that one origin; standard output sent to the system log; the Back key leaving the review screen; a touch layout by media queries; a clean process exit.
+- **What Android needed:** a store lock by `flock` (the standard library's lock call is unsupported there; it is the same system call on Linux); event times rounded to whole milliseconds (Chromium's WebView reports fractions); the media address in the form Android serves it (`http://shuharimedia.localhost/`), with the card's and the page's content-security rules naming that one origin; standard output sent to the system log; the Back key leaving the review screen; a touch layout by media queries; a clean process exit.
 - **Same meaning as the desktop:** a card stays up while the app is in the background and the time away is a focus lapse. If Android ends the process the card that was up is abandoned at close, or not recorded if the process is killed outright; graded reviews are written at once and survive.
 - **Background work:** the efficiency build runs at low priority on both platforms, and on Android leaves two processors free. On a four-core emulator the app took about 6 minutes to build the table for a test store; a pushed store brings its table with it. **[measured, emulator only]** On the owner's Pixel 9a a 40-seed fit asked for from Home took about five seconds (owner's report, 2026-11-16); the table build is not timed there.
 - **The copy is throwaway.** It keeps the desktop's device id, so its events must never be merged into the desktop's log; each carries an Android build id in `client.build`. The debug app is to be uninstalled before the sync project starts. Cloud backup and device-to-device transfer of the app's data are turned off.
@@ -597,7 +597,7 @@ Known consequences, accepted:
 What follows in this subsection is how the round and the files work; how the server stores things and how a device signs in was replaced the same week by "Encrypted on the device", below.
 
 - **A new mailbox id at every server start.** Devices keep their cursors per mailbox id, so after a restart or a restore each device sends everything it holds and takes everything once. Nothing has to be remembered after restoring a server from a backup.
-- **One round** (`ezber-cli sync`): upload any required file or referenced media the server lacks; send events (everything held, on first contact with a mailbox id; afterwards what was written here); take events page by page, fetching each page's snapshots and media lists first; then fetch referenced media, one file at a time. Sending needs no session state and may run with a card up; merging stops quietly if a card goes up and resumes later. A file that cannot be sent or fetched is reported and does not stop events, except that receiving stays stopped at an import whose snapshot no device can supply.
+- **One round** (`shuhari-cli sync`): upload any required file or referenced media the server lacks; send events (everything held, on first contact with a mailbox id; afterwards what was written here); take events page by page, fetching each page's snapshots and media lists first; then fetch referenced media, one file at a time. Sending needs no session state and may run with a card up; merging stops quietly if a card goes up and resumes later. A file that cannot be sent or fetched is reported and does not stop events, except that receiving stays stopped at an import whose snapshot no device can supply.
 - **The index** applies the imports it lacks when its list is a start of the log's, and otherwise rebuilds, keeping the efficiency table.
 - **Checks.** Real process kills of client and server during 20,000-event exchanges and 100 MB transfers, concurrent devices, three stores with clocks apart, server restarts and a restore: no event lost or doubled, stores identical. **[measured]**
 
@@ -624,13 +624,13 @@ The owner asked for the server's data to be encrypted and files de-duplicated ac
 - **Reviewing is never held by the network.** The session lock is taken for each local step and never across a call to the server. A merge is refused while a card is up; the round stops quietly and resumes at the next trigger. Forgetting the server or setting up another abandons a round under way at its next step.
 - **Automatic refits wait** until one round has exchanged events or failed since start, when sync is set up. A fit asked for is not held.
 - **The phone joins from a fresh install** with its own device id: enter the three fields and the first round brings everything. Cards are usable as soon as events are in; pictures that arrive later appear without a restart. The script that pushed a copy of the desktop's store is removed, and the debug app installed before sync existed must be uninstalled first (it shares the desktop's device id).
-- **A development build on the desktop does not sync** unless a run allows it (`EZBER_SYNC_ALLOW=1`): a copy of a synced store carries its password and device id, and a development build pointed at one would push whatever the copy holds, scripted reviews included, as the original. The release build is unaffected; the phone's debug build syncs, as its store is never a copy. `ezber-cli sync` on a copy would push as the original, and runs only when asked.
+- **A development build on the desktop does not sync** unless a run allows it (`EZBER_SYNC_ALLOW=1`): a copy of a synced store carries its password and device id, and a development build pointed at one would push whatever the copy holds, scripted reviews included, as the original. The release build is unaffected; the phone's debug build syncs, as its store is never a copy. `shuhari-cli sync` on a copy would push as the original, and runs only when asked.
 - **Checks.** 720 reviews on one device beside looping rounds and a second device feeding events: no error, stores identical. Kills mid-merge and mid-download on the emulator: store intact, sync resumes. With sync not set up the app opens no network connection. The device's keys are in `sync.json` (mode 600) and nowhere else: not in the app's state, logs, the phone's log or snapshots. **[measured]**
 - **Known limits.** A stalled file transfer can hold a round for up to 30 minutes (the HTTP client has no stall timeout); Home shows it and Forget gets past it. Android does not block plain HTTP from this app, so the warning on Home is the only guard. Closing the desktop window does not send; answers from the last 30 seconds go at the next start. A round re-reads what the whole log needs under the lock: about 75 ms at 20,000 events. Not tried on a real phone.
 
 Left to build: nothing of this design. Not designed: checking one device's decision records on another; field-by-field settings merges; a signed release for the phone.
 
-## 19. Deck import: Ezber keeps its own collection (2026-11-22)
+## 19. Deck import: Shuhari keeps its own collection (2026-11-22)
 
 The owner asked for a way to import a deck file, with the option of removing cards a newer version of a deck has dropped, built to last. Until then the cards in force were whatever the latest import of the whole Anki collection held.
 
@@ -644,7 +644,7 @@ The owner asked for a way to import a deck file, with the option of removing car
 - A note type of the same id and shape is replaced by the file's; one whose name is taken is renamed as Anki does; one of the same id and a different shape is refused.
 - Refused, naming what clashed: a media name already used by a different file, an id already used by a different note, a note type of a different shape. Renaming on a media clash is left for later.
 - Review history in a package is not imported. Anki's review log is carried over row for row, and an import that would show any row as new, changed or vanished is refused as an internal error.
-- A deck file can be the first thing imported into an empty store: the merge then starts from an empty collection of Ezber's own.
+- A deck file can be the first thing imported into an empty store: the merge then starts from an empty collection of Shuhari's own.
 
 **An Anki collection import after a deck import** would drop what deck files brought, since the latest import is the whole truth. The owner: replace entirely, with gigantic warnings; more if people ask. So it is refused unless forced; the refusal counts the cards that would go, and the app's replace button works only for the count and the collection it was shown for.
 
@@ -664,11 +664,11 @@ The owner asked for a way to import a deck file, with the option of removing car
 
 ## 20. Browsing cards (2026-11-23)
 
-The owner asked for a list of cards like Anki's Browse, with a text search to find a card. Built read-only: Home's "Browse cards" (desktop and phone) and `ezber-cli browse`.
+The owner asked for a list of cards like Anki's Browse, with a text search to find a card. Built read-only: Home's "Browse cards" (desktop and phone) and `shuhari-cli browse`.
 
 - **The list** is every card of the collection in force, ordered by deck, question and id (lowercased code points, not a language's collation: Turkish ç, ğ, ı, ö, ş, ü sort after z). Each row: question and answer as one line of text, deck, a state (can't be shown, suspended, in Anki, new, reset, learning, relearning, due and when, or reviewed but not scheduled) and the review count. The answer drops the question only when its template begins with `{{FrontSide}}` and a space follows the question's text, so text is never cut, only sometimes not shortened.
 - **Search**: case-insensitive (the whole string lowercased, the dot of a lowercased İ dropped; not accent-insensitive), every word of the query must occur in one of the question, answer, a field, the tags or the deck name. At most 1,000 characters.
-- **A card's detail**: question and answer in the review screen's card frame, its fields, tags, state and recall now, and its history of Anki rows and Ezber reviews.
+- **A card's detail**: question and answer in the review screen's card frame, its fields, tags, state and recall now, and its history of Anki rows and Shuhari reviews.
 - **Cost [measured]** on 20,000 generated cards in a release build: a search 0.3 to 2.5 ms; the text built once per import in force, about 0.3 to 0.4 s, off the session lock in the app, one build at a time; a card's detail 25 to 38 ms (the higher figures on a loaded machine).
 - **Browsing writes nothing**, the index included (tested from a cold session).
 
@@ -684,7 +684,7 @@ The owner found the new Pokemon Type Summaries deck brutal and asked whether the
 - The Summaries deck is dear because of time per showing (26 s against 2.4 to 5.9 elsewhere), not more showings. The old Pokemon Types deck began nothing like it, so it is no prior.
 - **Starting a new card at its deck's difficulty in the model: not built.** Out of sample it improves log loss by 0.0002 to 0.0006, a tenth of what fitting to the owner bought; the first grades already separate the decks.
 
-**Built: intake charges each deck's own figure.** A deck's figure is the mean first-day study minutes of its cards' first days (from the first review through the one that ends the first day; Anki runs end at graduation, Ezber's include the next-day follow-up), with a card still in its first day counted as its minutes so far plus its phase's rest, never below the finished cards' figure; shrunk toward 0.65 as (n x mean + 3 x 0.65)/(n + 3) **[estimated]**, and called rough under 10 first days **[guess]**. Part of the live state, from eligible cards only (suspended cards, leeches among them, are left out, so a hard deck may read low). A new card is offered while its own deck's figure fits what the target leaves; the rests of cards in their first day are scaled by their deck's figure over 0.65 (**[guess]**). Each record states the rule (`intake_cost`: `deck-first-day` or `fixed`) and the figures that decided; a record without it is worked out again under the fixed 0.65. Home and `ezber-cli status` show each deck's figure, and say when a deck's new cards are held by their cost.
+**Built: intake charges each deck's own figure.** A deck's figure is the mean first-day study minutes of its cards' first days (from the first review through the one that ends the first day; Anki runs end at graduation, Shuhari's include the next-day follow-up), with a card still in its first day counted as its minutes so far plus its phase's rest, never below the finished cards' figure; shrunk toward 0.65 as (n x mean + 3 x 0.65)/(n + 3) **[estimated]**, and called rough under 10 first days **[guess]**. Part of the live state, from eligible cards only (suspended cards, leeches among them, are left out, so a hard deck may read low). A new card is offered while its own deck's figure fits what the target leaves; the rests of cards in their first day are scaled by their deck's figure over 0.65 (**[guess]**). Each record states the rule (`intake_cost`: `deck-first-day` or `fixed`) and the figures that decided; a record without it is worked out again under the fixed 0.65. Home and `shuhari-cli status` show each deck's figure, and say when a deck's new cards are held by their cost.
 
 **On the owner's store at merge [measured]:** Faces 0.63, Pokemon Types 0.19, Summaries 2.31 (rough, 6 first days). About 8 Summaries cards fit an empty 20-minute day, where the fixed charge admitted about 30.
 

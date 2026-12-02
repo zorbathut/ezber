@@ -2,7 +2,7 @@
 //!
 //! **The reader takes anything of the right types; the rules are the writer's.** A rule across fields (a stuck press has no grade) or a range of values (a grade is 1 to 4, a threshold below 1) is checked by `EventFields::write_check` when an event is appended (`store_event::event_append`), never when one is read: a later version may relax a rule or widen a range, and its events must still load here. Whoever interprets a typed view decides what to do with a payload our writer would not have produced (see `card_history`). The one exception is a duplicate key, refused on read because which value counts would be a guess; our writer cannot produce one, nor a lone UTF-16 surrogate, which a typed `String` field refuses but `extra` keeps as text.
 //!
-//! **Times.** Every field named `…_ms` is a moment in Unix epoch milliseconds (UTC), except the durations `reshow_gap_ms`, the scheduler record's `lapse_return_ms`, `learning_reshow_ms`, `learning_confirm_ms` and `learning_hold_ms`, and those spelled as such. Which clock made it: a `…_received_ms` field, `decided_ms`, `abandoned_received_ms`, and the event envelope's `time_ms` are the core's injected clock when the step reached it; every other moment in a review event (`shown_ms`, `reveal_ms`, `answer_shown_ms`, `answered_ms`, `continued_ms`, the focus lapses) is the front end's own stamp of when the user saw or did the thing; a revlog-derived or `data_cutoff_ms` time is Anki's (the device that reviewed). Ezber orders events by the envelope's `time_ms`, at one reading by the order their writer wrote them (`event_ledger::events_fold_order`), never by the other times (see `card_history`).
+//! **Times.** Every field named `…_ms` is a moment in Unix epoch milliseconds (UTC), except the durations `reshow_gap_ms`, the scheduler record's `lapse_return_ms`, `learning_reshow_ms`, `learning_confirm_ms` and `learning_hold_ms`, and those spelled as such. Which clock made it: a `…_received_ms` field, `decided_ms`, `abandoned_received_ms`, and the event envelope's `time_ms` are the core's injected clock when the step reached it; every other moment in a review event (`shown_ms`, `reveal_ms`, `answer_shown_ms`, `answered_ms`, `continued_ms`, the focus lapses) is the front end's own stamp of when the user saw or did the thing; a revlog-derived or `data_cutoff_ms` time is Anki's (the device that reviewed). Shuhari orders events by the envelope's `time_ms`, at one reading by the order their writer wrote them (`event_ledger::events_fold_order`), never by the other times (see `card_history`).
 //!
 //! The stored payload text is the truth; a typed view is a reading of it. Rows are append-only, so a typed view is never written back over a row; `event_payload_write` exists for new rows and to show that a view reproduces what it read.
 //!
@@ -210,7 +210,7 @@ fn present_together(what: &str, fields: &[bool]) -> Result<(), String> {
 /// The program that wrote an event.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EventClient {
-    /// The program's crate name, such as `ezber-cli`.
+    /// The program's crate name, such as `shuhari-cli`.
     pub name: String,
     pub version: String,
     /// A build identifier, where the build provides one.
@@ -281,10 +281,10 @@ pub struct EventImport {
     /// Referenced names with no file in the media folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_missing: Option<u64>,
-    /// Cards Ezber cannot render, and so never schedules.
+    /// Cards Shuhari cannot render, and so never schedules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cards_unsupported: Option<u64>,
-    /// Anki revlog rows of handed-over cards dated after they came under Ezber, which the history rule uses (graded reviews): kept and reported.
+    /// Anki revlog rows of handed-over cards dated after they came under Shuhari, which the history rule uses (graded reviews): kept and reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conflicts_kept: Option<u64>,
     /// The other such rows (Anki's own scheduling actions, cram reviews): left out of the model history and reported.
@@ -355,7 +355,7 @@ pub struct EventDeckImportDeck {
     pub extra: EventExtra,
 }
 
-/// Ezber takes over the scheduling of one Anki deck's cards, or, for a deck already handed over, refreshes the record of which of its cards Anki has suspended. Per deck id: a parent deck's handover does not cover its children. The deck is Ezber's from its first handover on.
+/// Shuhari takes over the scheduling of one Anki deck's cards, or, for a deck already handed over, refreshes the record of which of its cards Anki has suspended. Per deck id: a parent deck's handover does not cover its children. The deck is Shuhari's from its first handover on.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EventDeckHandover {
     /// The Anki deck id.
@@ -468,7 +468,7 @@ event_fields_checked!(EventSettings, |settings| {
 
 event_vocabulary!(
     EventModelSource {
-        /// Fitted by Ezber to the store's reviews.
+        /// Fitted by Shuhari to the store's reviews.
         Fit = "fit",
         /// Taken from a research package frozen file.
         FrozenFile = "frozen-file",
@@ -905,7 +905,7 @@ event_vocabulary!(
     EventSchedulerReason {
         /// Its predicted recall is below the threshold: the one reason ranked by recall.
         Due = "due",
-        /// A review card that lapsed in Ezber, back after its lapse-return spacing.
+        /// A review card that lapsed in Shuhari, back after its lapse-return spacing.
         LapseReturn = "lapse-return",
         /// A card in its first day, back after the re-show gap until its first successful recall.
         Learning = "learning",
@@ -1630,7 +1630,7 @@ pub struct EventSchedulerRecord {
     pub assignment: Option<EventSchedulerAssignment>,
     /// Whether the card came from the user's request (for a new card; in earlier versions' records also to work ahead) rather than the scheduler's own choice.
     pub user_override: bool,
-    /// The paced scheduler's constants, each absent from a record whose scheduler had no such rule. Durations in milliseconds: how long after a lapse in Ezber (or a failure since, before it is recalled again) a review card returns, or after how many showings of other cards, whichever comes first; how long a learning card waits before it is shown again (the re-show gap), the picked card's own delay before its confirmation (stated only on a pick of a card in or entering its first day, and then the delay that applies to it), and how long a card is held after a passed confirmation before its follow-up.
+    /// The paced scheduler's constants, each absent from a record whose scheduler had no such rule. Durations in milliseconds: how long after a lapse in Shuhari (or a failure since, before it is recalled again) a review card returns, or after how many showings of other cards, whichever comes first; how long a learning card waits before it is shown again (the re-show gap), the picked card's own delay before its confirmation (stated only on a pick of a card in or entering its first day, and then the delay that applies to it), and how long a card is held after a passed confirmation before its follow-up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lapse_return_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2282,7 +2282,7 @@ pub struct EventReview {
     pub focus_lapses: Vec<EventFocusLapse>,
     #[serde(with = "event_part")]
     pub scheduler: EventSchedulerRecord,
-    /// True for a review a script drove (`ezber-cli review-once`) rather than a person; absent for a person's.
+    /// True for a review a script drove (`shuhari-cli review-once`) rather than a person; absent for a person's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scripted: Option<bool>,
     #[serde(

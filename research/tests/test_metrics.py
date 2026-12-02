@@ -3,7 +3,7 @@ import math
 import numpy as np
 import pytest
 
-from ezber_research.metrics import CLIP, auc, calibration_table, clip_counts, log_loss, log_loss_each, rmse_bins, rmse_bins_keys
+from shuhari_research.metrics import CLIP, auc, calibration_table, clip_counts, log_loss, log_loss_each, rmse_bins, rmse_bins_keys
 
 
 def test_log_loss_matches_hand_computation():

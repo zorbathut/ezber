@@ -95,11 +95,11 @@ export function deckImportMissingCount(plan: DeckImportPlan): number {
 export function deckImportDeckText(deck: DeckImportPlanDeck): string {
   switch (deck.state) {
     case "created":
-      return `${deck.name}: new; it will be created and scheduled by Ezber.`;
+      return `${deck.name}: new; it will be created and scheduled by Shuhari.`;
     case "handed-over":
-      return `${deck.name}: already in the collection, scheduled by Ezber.`;
+      return `${deck.name}: already in the collection, scheduled by Shuhari.`;
     case "not-handed-over":
-      return `${deck.name}: already in the collection, not handed over; Ezber does not schedule its cards until it is (under Decks).`;
+      return `${deck.name}: already in the collection, not handed over; Shuhari does not schedule its cards until it is (under Decks).`;
     case "not-created":
       return `${deck.name}: not in the collection, and no card of the file goes into it; it is not created.`;
     default: {

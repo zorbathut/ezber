@@ -1,12 +1,12 @@
-//! Handing Anki decks over to Ezber, which cards that makes Ezber's to schedule, and the Anki reviews of those cards that came after.
+//! Handing Anki decks over to Shuhari, which cards that makes Shuhari's to schedule, and the Anki reviews of those cards that came after.
 //!
-//! A deck is handed over by id alone: its subdecks are separate decks. A card belongs to its home deck (`AnkiCard::deck_home`, the original deck of a card sitting in a filtered deck) in the latest import; a card moved out of a handed-over deck in Anki is no longer Ezber's, and is reported (`cards_left_find`), as is a handed-over deck that is no longer in the collection. There is no handing back.
+//! A deck is handed over by id alone: its subdecks are separate decks. A card belongs to its home deck (`AnkiCard::deck_home`, the original deck of a card sitting in a filtered deck) in the latest import; a card moved out of a handed-over deck in Anki is no longer Shuhari's, and is reported (`cards_left_find`), as is a handed-over deck that is no longer in the collection. There is no handing back.
 //!
-//! **Handing over again** refreshes the record of which of the deck's cards Anki has suspended: the deck stays Ezber's from its first handover, and a card suspended then can be brought in by unsuspending it in Anki, importing, and handing the deck over again.
+//! **Handing over again** refreshes the record of which of the deck's cards Anki has suspended: the deck stays Shuhari's from its first handover, and a card suspended then can be brought in by unsuspending it in Anki, importing, and handing the deck over again.
 //!
 //! **Eligibility.** A card of a handed-over deck is scheduled when it renders and was not suspended in Anki at the latest handover that lists it. Suspending it in Anki later changes nothing, so the owner can suspend the deck in Anki to stop Anki scheduling it. A card no handover lists (it joined the deck later) counts as suspended exactly when Anki had it suspended in the first import that showed it in the deck (`AnkiIndex::cards_deck_first_seen`).
 //!
-//! **Conflicts.** Anki revlog rows of a card of a handed-over deck dated after the card came under Ezber: the later of the deck's first handover and the first import that showed the card in the deck. Earlier rows are ordinary history. A row the history rule uses as a review (`history::HistoryRowRole::Review`) was a real exposure: it stays in the card's history and is reported as kept. Every other row (Anki's own scheduling actions, which do not apply to a card Ezber schedules, and cram reviews, which the rule leaves out anyway) is left out of the history and reported as dropped: a "Forget" in Anki must not end Ezber's learning run.
+//! **Conflicts.** Anki revlog rows of a card of a handed-over deck dated after the card came under Shuhari: the later of the deck's first handover and the first import that showed the card in the deck. Earlier rows are ordinary history. A row the history rule uses as a review (`history::HistoryRowRole::Review`) was a real exposure: it stays in the card's history and is reported as kept. Every other row (Anki's own scheduling actions, which do not apply to a card Shuhari schedules, and cram reviews, which the rule leaves out anyway) is left out of the history and reported as dropped: a "Forget" in Anki must not end Shuhari's learning run.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -25,12 +25,12 @@ pub enum ConflictKind {
     Dropped,
 }
 
-/// An Anki revlog row of a handed-over card dated after the card came under Ezber.
+/// An Anki revlog row of a handed-over card dated after the card came under Shuhari.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Conflict {
     pub row: AnkiRevlog,
     pub deck_id: i64,
-    /// When the card came under Ezber.
+    /// When the card came under Shuhari.
     pub since_ms: i64,
     pub kind: ConflictKind,
 }
@@ -93,7 +93,7 @@ pub fn deck_seen_read(
         .collect()
 }
 
-/// When a card came under Ezber in a deck: the later of the deck's first handover and the first import showing the card there. None if the deck was never handed over.
+/// When a card came under Shuhari in a deck: the later of the deck's first handover and the first import showing the card there. None if the deck was never handed over.
 fn since_ms(
     card_id: i64,
     deck_id: i64,
@@ -144,7 +144,7 @@ pub enum CardLeftTo {
     Deleted,
 }
 
-/// A card that was Ezber's in a handed-over deck and is no longer in it.
+/// A card that was Shuhari's in a handed-over deck and is no longer in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CardLeft {
     pub card_id: i64,
@@ -152,7 +152,7 @@ pub struct CardLeft {
     pub to: CardLeftTo,
 }
 
-/// Cards that were Ezber's in a handed-over deck (listed by one of its handovers, or first seen in it after its first handover) and are not in it now, by card id. A card that joined after the latest handover and left again between two imports is not seen.
+/// Cards that were Shuhari's in a handed-over deck (listed by one of its handovers, or first seen in it after its first handover) and are not in it now, by card id. A card that joined after the latest handover and left again between two imports is not seen.
 pub fn cards_left_find(
     cards: &[AnkiCard],
     ledger: &EventLedger,
@@ -207,17 +207,17 @@ pub fn decks_missing_find(decks: &[AnkiDeck], ledger: &EventLedger) -> Vec<i64> 
         .collect()
 }
 
-/// Whether Ezber schedules a card of the latest import, and if not why not.
+/// Whether Shuhari schedules a card of the latest import, and if not why not.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CardEligibility {
     Eligible,
     /// Its home deck has not been handed over.
     NotHandedOver,
-    /// Ezber cannot render it; the reason as the index records it.
+    /// Shuhari cannot render it; the reason as the index records it.
     Unsupported(String),
     /// Anki had it suspended at the latest handover that lists it.
     SuspendedAtHandover,
-    /// No handover lists it, and Anki had it suspended when Ezber first saw it in the deck.
+    /// No handover lists it, and Anki had it suspended when Shuhari first saw it in the deck.
     SuspendedWhenFirstSeen,
 }
 
@@ -275,9 +275,9 @@ pub struct DeckSummary {
     /// Suspended in Anki now.
     pub suspended: u64,
     pub unsupported: u64,
-    /// Cards Ezber schedules; 0 unless handed over.
+    /// Cards Shuhari schedules; 0 unless handed over.
     pub eligible: u64,
-    /// Every handover of the deck, the first making it Ezber's.
+    /// Every handover of the deck, the first making it Shuhari's.
     pub handovers: Vec<LedgerEntry<EventDeckHandover>>,
 }
 

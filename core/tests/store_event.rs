@@ -1,11 +1,11 @@
 mod support;
 
-use ezber_core::ErrorUser;
-use ezber_core::event::{EventBody, EventImport, event_payload_parse, event_payload_write};
-use ezber_core::store::AnkiImportReplace;
-use ezber_core::store::{StoreOpenMode, StorePaths};
-use ezber_core::store_event::{EventRecord, event_export_jsonl};
 use rusqlite::Connection;
+use shuhari_core::ErrorUser;
+use shuhari_core::event::{EventBody, EventImport, event_payload_parse, event_payload_write};
+use shuhari_core::store::AnkiImportReplace;
+use shuhari_core::store::{StoreOpenMode, StorePaths};
+use shuhari_core::store_event::{EventRecord, event_export_jsonl};
 use support::{Scene, error_user, store_open, store_open_mode};
 
 fn log_connection(scene: &Scene) -> Connection {
@@ -287,7 +287,7 @@ fn event_ids_are_unique_and_rows_carry_writer_identity() {
         assert_eq!(event.device_id, store.device_id());
         assert_eq!(
             event.format_version,
-            ezber_core::store_event::EVENT_FORMAT_VERSION
+            shuhari_core::store_event::EVENT_FORMAT_VERSION
         );
         assert_eq!(
             event.utc_offset_minutes,
@@ -338,7 +338,7 @@ fn event_payload_check_agrees_with_the_table() {
         "{\"a\":NaN}",
     ];
     for (index, payload) in payloads.iter().enumerate() {
-        let valid = ezber_core::store_event::event_payload_valid(&connection, payload).unwrap();
+        let valid = shuhari_core::store_event::event_payload_valid(&connection, payload).unwrap();
         let inserted = connection
             .execute(
                 "INSERT INTO event (event_id, device_id, format_version, time_ms, utc_offset_minutes, kind, payload) VALUES (?1, 'other-device', 1, 1900000000000, 0, 'test-kind', ?2)",

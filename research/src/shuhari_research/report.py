@@ -3,11 +3,11 @@
 import numpy as np
 import pandas as pd
 
-from ezber_research.analysis_compare import PRACTICAL_BAR, condition_metrics, describe_difference, paired_difference
-from ezber_research.analysis_session import SessionSettings, session_analysis
-from ezber_research.backtest import BASELINE_CONSTANT_ALL, BASELINE_MOVING_ALL, BASELINE_MOVING_INTER, BASELINES, CONDITIONS, TRAIN_ALL, sessions_of
-from ezber_research.elapsed import DAY_MS, MINUTE_MS
-from ezber_research.metrics import calibration_table
+from shuhari_research.analysis_compare import PRACTICAL_BAR, condition_metrics, describe_difference, paired_difference
+from shuhari_research.analysis_session import SessionSettings, session_analysis
+from shuhari_research.backtest import BASELINE_CONSTANT_ALL, BASELINE_MOVING_ALL, BASELINE_MOVING_INTER, BASELINES, CONDITIONS, TRAIN_ALL, sessions_of
+from shuhari_research.elapsed import DAY_MS, MINUTE_MS
+from shuhari_research.metrics import calibration_table
 
 SET_INTER = "inter"  # targets on a later Anki day than the card's previous review
 SET_INTER_ROUNDED = "inter, rounded gap ≥ 1"  # the same, without those under 12 hours after the previous review

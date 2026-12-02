@@ -2,15 +2,15 @@
 //!
 //! Every step can be repeated: the server passes over events and files it holds, a merge passes over events the store holds, a file is written only whole and checked, and each cursor moves only once what it records is done. So a round that fails anywhere, or a process that dies in one, leaves the store as consistent as before, and the next round carries on.
 //!
-//! The round needs the session only for short local steps (`SyncLocal`), never while it waits on the server: reading what to send and which files the events need, each merge, and recording what was sent. Files are read and written beside the session (`ezber_core::store_file`).
+//! The round needs the session only for short local steps (`SyncLocal`), never while it waits on the server: reading what to send and which files the events need, each merge, and recording what was sent. Files are read and written beside the session (`shuhari_core::store_file`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ezber_core::Error;
-use ezber_core::session::Session;
-use ezber_core::store::{EventsMerged, StorePaths};
-use ezber_core::store_event::EventWire;
-use ezber_core::store_file::{
+use shuhari_core::Error;
+use shuhari_core::session::Session;
+use shuhari_core::store::{EventsMerged, StorePaths};
+use shuhari_core::store_event::EventWire;
+use shuhari_core::store_file::{
     FileKind, FileRef, file_check, file_path, file_read, file_write, files_held, files_required,
     media_wanted,
 };
@@ -344,7 +344,7 @@ fn files_upload(
         let path = file_path(paths, file.kind, &file.name);
         let size = std::fs::metadata(&path)
             .map_err(|error| {
-                SyncError::Core(ezber_core::Error::Io {
+                SyncError::Core(shuhari_core::Error::Io {
                     path,
                     source: error,
                 })
@@ -368,7 +368,7 @@ fn files_upload(
     Ok(moved)
 }
 
-/// Sends the store's outgoing events (`ezber_core::store::Store::events_outgoing`), which the remote sends in pages, and records them sent once the server holds them all: recorded after a page, an interrupted first send to a mailbox under a new id would leave the other stores' events in later pages unsent for good. How many were sent.
+/// Sends the store's outgoing events (`shuhari_core::store::Store::events_outgoing`), which the remote sends in pages, and records them sent once the server holds them all: recorded after a page, an interrupted first send to a mailbox under a new id would leave the other stores' events in later pages unsent for good. How many were sent.
 fn events_send(
     remote: &mut impl SyncRemote,
     local: &mut impl SyncLocal,

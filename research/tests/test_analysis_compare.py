@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from ezber_research.analysis_compare import cluster_bootstrap_mean, condition_metrics, paired_difference
+from shuhari_research.analysis_compare import cluster_bootstrap_mean, condition_metrics, paired_difference
 
 
 def make(n=4000, seed=0):

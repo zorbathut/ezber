@@ -1,12 +1,12 @@
-//! `ezber-cli browse`, driven as a user would: the listing of a search with its total, and one card's detail; neither writes anything.
+//! `shuhari-cli browse`, driven as a user would: the listing of a search with its total, and one card's detail; neither writes anything.
 
 use std::process::Command;
 
-use ezber_core::test_support::{REVIEW_CARD_LEARNED, SessionScene, tree_state};
+use shuhari_core::test_support::{REVIEW_CARD_LEARNED, SessionScene, tree_state};
 
-const CLI: &str = env!("CARGO_BIN_EXE_ezber-cli");
+const CLI: &str = env!("CARGO_BIN_EXE_shuhari-cli");
 
-/// Runs `ezber-cli` with `args`; its standard output, or a failure with everything it printed.
+/// Runs `shuhari-cli` with `args`; its standard output, or a failure with everything it printed.
 fn cli(args: &[&str]) -> Result<String, String> {
     let output = Command::new(CLI).args(args).output().unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();

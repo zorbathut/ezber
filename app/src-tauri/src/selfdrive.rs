@@ -2,7 +2,7 @@
 //!
 //! A script that fails says why on the console and makes the app exit with status 1 once the window has closed.
 //!
-//! It runs from a build of its own, with the front end built in, which `cargo test` cannot overwrite with a build lacking it: in `app/`, `CARGO_TARGET_DIR=../../target/selfdrive npx tauri build --debug --no-bundle` (tauri runs cargo in `app/src-tauri`, so the directory is relative to that, and the build lands in the repository's `target/selfdrive`), then `EZBER_DATA_DIR=<a scratch copy> EZBER_SELFDRIVE=<script> EZBER_SELFDRIVE_SHOTS=<absolute dir> WEBKIT_DISABLE_COMPOSITING_MODE=1 xvfb-run -a ../target/selfdrive/debug/ezber-app`.
+//! It runs from a build of its own, with the front end built in, which `cargo test` cannot overwrite with a build lacking it: in `app/`, `CARGO_TARGET_DIR=../../target/selfdrive npx tauri build --debug --no-bundle` (tauri runs cargo in `app/src-tauri`, so the directory is relative to that, and the build lands in the repository's `target/selfdrive`), then `EZBER_DATA_DIR=<a scratch copy> EZBER_SELFDRIVE=<script> EZBER_SELFDRIVE_SHOTS=<absolute dir> WEBKIT_DISABLE_COMPOSITING_MODE=1 xvfb-run -a ../target/selfdrive/debug/shuhari-app`.
 //!
 //! Under Xvfb, WebKitGTK's compositing mode can leave the webview painting no animation frame until something forces a paint, and a card's shown time waits for one, so a script stalls at its first question; `WEBKIT_DISABLE_COMPOSITING_MODE=1` avoids it.
 //!
@@ -71,7 +71,7 @@ pub fn selfdrive_setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::E
         match WebViewExt::settings(&webview.inner()) {
             Some(settings) => settings.set_enable_write_console_messages_to_stdout(true),
             None => eprintln!(
-                "ezber: selfdrive: the webview has no settings; its console will not reach stdout"
+                "shuhari: selfdrive: the webview has no settings; its console will not reach stdout"
             ),
         }
     })?;
@@ -127,7 +127,7 @@ pub async fn selfdrive_snapshot(
                         });
                     if sender.send(outcome).is_err() {
                         eprintln!(
-                            "ezber: selfdrive: a snapshot finished after its command gave up"
+                            "shuhari: selfdrive: a snapshot finished after its command gave up"
                         );
                     }
                 },

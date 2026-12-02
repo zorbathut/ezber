@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
-from ezber_research.history import Review
+from shuhari_research.history import Review
 
 
 @dataclass(frozen=True)
@@ -25,7 +25,7 @@ def _dataset_class():
     from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
 
     field = descriptor_pb2.FieldDescriptorProto
-    file = descriptor_pb2.FileDescriptorProto(name="ezber_research/anki_raw10k.proto", package="ezber_research.raw10k", syntax="proto3")
+    file = descriptor_pb2.FileDescriptorProto(name="shuhari_research/anki_raw10k.proto", package="shuhari_research.raw10k", syntax="proto3")
 
     def message(name: str, fields: list[tuple[str, int, int]]):
         descriptor = file.message_type.add(name=name)
@@ -51,10 +51,10 @@ def _dataset_class():
     message("DeckEntry", [("id", 1, field.TYPE_INT64), ("parent_id", 2, field.TYPE_INT64), ("preset_id", 3, field.TYPE_INT64)])
     dataset = message("Dataset", [("next_day_at", 4, field.TYPE_INT64)])
     for name, number, type_name in (("revlogs", 1, "RevlogEntry"), ("cards", 2, "CardEntry"), ("decks", 3, "DeckEntry")):
-        dataset.field.add(name=name, number=number, type=field.TYPE_MESSAGE, label=field.LABEL_REPEATED, type_name=f".ezber_research.raw10k.{type_name}")
+        dataset.field.add(name=name, number=number, type=field.TYPE_MESSAGE, label=field.LABEL_REPEATED, type_name=f".shuhari_research.raw10k.{type_name}")
     pool = descriptor_pool.DescriptorPool()
     pool.Add(file)
-    return message_factory.GetMessageClass(pool.FindMessageTypeByName("ezber_research.raw10k.Dataset"))
+    return message_factory.GetMessageClass(pool.FindMessageTypeByName("shuhari_research.raw10k.Dataset"))
 
 
 def raw_user_parse(data: bytes) -> RawUser:

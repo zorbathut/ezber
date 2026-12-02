@@ -2,24 +2,24 @@
 
 mod support;
 
-use ezber_core::store::AnkiImportReplace;
+use shuhari_core::store::AnkiImportReplace;
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ezber_core::event::EventRevealButton;
-use ezber_core::history::Grade;
-use ezber_core::session::SessionNext;
-use ezber_core::store::StorePaths;
-use ezber_core::store_event::EventWire;
-use ezber_core::store_file::{FileKind, file_read, files_held};
-use ezber_core::test_support::{
+use shuhari_core::event::EventRevealButton;
+use shuhari_core::history::Grade;
+use shuhari_core::session::SessionNext;
+use shuhari_core::store::StorePaths;
+use shuhari_core::store_event::EventWire;
+use shuhari_core::store_file::{FileKind, file_read, files_held};
+use shuhari_core::test_support::{
     AnkiFixture, FIXTURE_DECK_TURKISH, SESSION_START_MS, SessionScene, SyncDevice, sha256_hex,
 };
-use ezber_sync::account::account_join;
-use ezber_sync::sync_round;
+use shuhari_sync::account::account_join;
+use shuhari_sync::sync_round;
 use support::{PASSWORD, Server, base64_encode, bytes_contain, files_at_rest};
 
 /// A forwarder on a loopback port to the server at `target` (which may change, as the server starts again on another port), recording every byte a client sends; slowed, when asked, to a pace an upload can be caught at.
@@ -348,7 +348,7 @@ fn neither_what_the_devices_send_nor_what_the_server_keeps_holds_anything_in_cle
 
     // The password changed through the forwarder too, and the second device signing in with the new one: neither password leaves a device either.
     const PASSWORD_NEW: &str = "test-wire-password-changed";
-    let changed = ezber_sync::account::account_password_change(&config_a, PASSWORD_NEW).unwrap();
+    let changed = shuhari_sync::account::account_password_change(&config_a, PASSWORD_NEW).unwrap();
     let (rejoined, _) = account_join(&url, "owner", PASSWORD_NEW, None).unwrap();
     assert_eq!(*rejoined.master_key, *changed.master_key);
     let new_needles = self::needles(&[
@@ -389,7 +389,7 @@ fn neither_what_the_devices_send_nor_what_the_server_keeps_holds_anything_in_cle
     assert!(
         bytes_contain(
             &at_rest,
-            ezber_sync::protocol::protocol_secret_hash(&changed.auth).as_bytes()
+            shuhari_sync::protocol::protocol_secret_hash(&changed.auth).as_bytes()
         ),
         "the hash of `auth` is kept, and found"
     );

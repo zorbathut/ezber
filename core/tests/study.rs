@@ -1,8 +1,8 @@
 //! Study time, derived from the review events: each showing from its question shown to its end, by the core's receipt times, less the time the window was unfocused, capped per card; scripted showings left out; placed on a running-maximum clock; summed over a rolling 24 hours.
 
-use ezber_core::event::{EventReview, EventReviewAbandoned, event_payload_parse};
-use ezber_core::event_ledger::LedgerEntry;
-use ezber_core::study::{
+use shuhari_core::event::{EventReview, EventReviewAbandoned, event_payload_parse};
+use shuhari_core::event_ledger::LedgerEntry;
+use shuhari_core::study::{
     STUDY_SHOWING_MAX_MS, STUDY_WINDOW_MS, StudyCounted, StudyLog, StudyShowing,
 };
 
@@ -343,9 +343,9 @@ fn picked_for(reason: Option<&str>) -> StudyShowing {
 
 #[test]
 fn a_showing_is_early_by_the_reason_its_card_was_picked_for() {
-    use ezber_core::event::EventSchedulerReason;
-    use ezber_core::scheduler::{SchedulerReason, SchedulerTier};
-    use ezber_core::study::study_reason_early;
+    use shuhari_core::event::EventSchedulerReason;
+    use shuhari_core::scheduler::{SchedulerReason, SchedulerTier};
+    use shuhari_core::study::study_reason_early;
     for reason in ["early", "early-guessable", "early-unestimated", "ahead"] {
         assert!(picked_for(Some(reason)).early, "{reason}");
     }

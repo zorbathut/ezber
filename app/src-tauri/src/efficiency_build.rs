@@ -4,9 +4,9 @@ use std::num::NonZeroUsize;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
-use ezber_core::efficiency::{EfficiencyNotReady, EfficiencyStatus, EfficiencyTable};
-use ezber_core::session::{SessionEfficiency, SessionEfficiencyJob, SessionEfficiencyStored};
-use ezber_core::{Error, ErrorUser};
+use shuhari_core::efficiency::{EfficiencyNotReady, EfficiencyStatus, EfficiencyTable};
+use shuhari_core::session::{SessionEfficiency, SessionEfficiencyJob, SessionEfficiencyStored};
+use shuhari_core::{Error, ErrorUser};
 
 use crate::background::{background_compute, priority_lower};
 use crate::commands::panic_text;
@@ -39,7 +39,7 @@ pub fn efficiency_runner_default() -> EfficiencyRunner {
     })
 }
 
-/// Where the app's building of the table stands. `key_digest` names the model and settings a build is or was for (`ezber_core::efficiency::EfficiencyKey::digest`).
+/// Where the app's building of the table stands. `key_digest` names the model and settings a build is or was for (`shuhari_core::efficiency::EfficiencyKey::digest`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EfficiencyBuildState {
     Idle,
@@ -99,20 +99,20 @@ pub fn efficiency_kick_plan(
         // No model in use, or nothing imported: no table to build, and Home says why there is no outlook.
         Err(Error::User(_)) => return EfficiencyKick::Report(EfficiencyBuild::Idle),
         Err(error) => {
-            eprintln!("ezber: reading where the efficiency table stands failed: {error}");
+            eprintln!("shuhari: reading where the efficiency table stands failed: {error}");
             return EfficiencyKick::Report(EfficiencyBuild::Failed);
         }
     };
     let key_digest = match efficiency.key.digest() {
         Ok(key_digest) => key_digest,
         Err(error) => {
-            eprintln!("ezber: the efficiency table's key cannot be digested: {error}");
+            eprintln!("shuhari: the efficiency table's key cannot be digested: {error}");
             return EfficiencyKick::Report(EfficiencyBuild::Failed);
         }
     };
     if efficiency_build_wanted(&efficiency.status, &key_digest, state) {
         if let EfficiencyStatus::NotReady(why) = &efficiency.status {
-            eprintln!("ezber: building the efficiency table: {why:?}");
+            eprintln!("shuhari: building the efficiency table: {why:?}");
         }
         EfficiencyKick::Start { key_digest }
     } else {
@@ -195,7 +195,7 @@ pub fn efficiency_build_run(
         Ok(_) => EfficiencyBuildState::Idle,
         Err(error) => {
             eprintln!(
-                "ezber: building the efficiency table failed: {}",
+                "shuhari: building the efficiency table failed: {}",
                 error.message
             );
             EfficiencyBuildState::Failed {
@@ -208,7 +208,7 @@ pub fn efficiency_build_run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ezber_core::efficiency::{EfficiencyKeyPart, EfficiencyUnsupported};
+    use shuhari_core::efficiency::{EfficiencyKeyPart, EfficiencyUnsupported};
 
     fn statuses() -> Vec<(EfficiencyStatus, bool)> {
         vec![

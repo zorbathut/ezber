@@ -21,20 +21,20 @@
 
 mod support;
 
-use ezber_core::store::AnkiImportReplace;
+use shuhari_core::store::AnkiImportReplace;
 use std::path::{Path, PathBuf};
 
-use ezber_core::event::{EventBody, EventModelSource, EventRevealButton};
-use ezber_core::history::Grade;
-use ezber_core::indicator::IndicatorMinimum;
-use ezber_core::scheduler::SchedulerAsk;
-use ezber_core::session::{
+use shuhari_core::event::{EventBody, EventModelSource, EventRevealButton};
+use shuhari_core::history::Grade;
+use shuhari_core::indicator::IndicatorMinimum;
+use shuhari_core::scheduler::SchedulerAsk;
+use shuhari_core::session::{
     Session, SessionNext, session_record_guessable_rule, session_record_indicator_minimum,
     session_record_intake_cost, session_record_study_counted,
 };
-use ezber_core::store::{StoreOpenMode, StorePaths};
-use ezber_core::store_event::event_export_jsonl;
-use ezber_core::template::MediaBase;
+use shuhari_core::store::{StoreOpenMode, StorePaths};
+use shuhari_core::store_event::event_export_jsonl;
+use shuhari_core::template::MediaBase;
 use support::{
     FIXTURE_DECK_TURKISH, REVIEW_CARD_LEARNED, REVIEW_CARD_NEW_EARLY, SESSION_MEDIA_BASE,
     SessionScene, dir_names, store_open_mode,
@@ -93,8 +93,8 @@ fn fixture8_dir() -> PathBuf {
 }
 
 /// The recipe of the efficiency table the eighth fixture was written with: small enough for a debug build.
-fn fixture8_recipe() -> ezber_core::efficiency::EfficiencyRecipe {
-    ezber_core::efficiency::EfficiencyRecipe {
+fn fixture8_recipe() -> shuhari_core::efficiency::EfficiencyRecipe {
+    shuhari_core::efficiency::EfficiencyRecipe {
         deck_cards: 40,
         deck_days: 30,
         deck_new_per_day: 10,
@@ -250,6 +250,7 @@ fn store_fixture_v1_session2_loads() {
             .iter()
             .any(|lapse| lapse.regained_ms.is_none())
     );
+    // Written before the rename from Ezber, and kept as written.
     assert_eq!(graded.client.as_ref().unwrap().name, "ezber-test");
     let EventBody::Review(stuck) = &bodies[5] else {
         unreachable!()
@@ -293,7 +294,7 @@ fn store_fixture_v1_session2_loads() {
     session.review_next().unwrap();
 }
 
-/// Wrote the second fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p ezber-core --test store_fixture_session -- --ignored store_fixture_v1_session2_write`). Kept as a record of how it was made, updated only to compile; it no longer writes what the fixture holds (see the module documentation).
+/// Wrote the second fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p shuhari-core --test store_fixture_session -- --ignored store_fixture_v1_session2_write`). Kept as a record of how it was made, updated only to compile; it no longer writes what the fixture holds (see the module documentation).
 #[test]
 #[ignore]
 fn store_fixture_v1_session2_write() {
@@ -334,7 +335,7 @@ fn store_fixture_v1_session2_write() {
         .review_reveal(
             EventRevealButton::Show,
             1_800_000_101_000,
-            vec![ezber_core::event::EventFocusLapse {
+            vec![shuhari_core::event::EventFocusLapse {
                 lost_ms: 1_800_000_100_500,
                 regained_ms: None,
                 extra: Default::default(),
@@ -377,7 +378,7 @@ fn store_fixture_v1_session2_write() {
         2,
         1,
     ));
-    fixture.revlog.push(ezber_core::anki_read::AnkiRevlog {
+    fixture.revlog.push(shuhari_core::anki_read::AnkiRevlog {
         factor: 0,
         ..support::revlog_kind(handover_ms + 60_000, REVIEW_CARD_LEARNED, 0, 4)
     });
@@ -473,7 +474,7 @@ fn store_fixture_v1_session3_loads() {
     session.review_next().unwrap();
 }
 
-/// Wrote the third fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p ezber-core --test store_fixture_session -- --ignored store_fixture_v1_session3_write`). Kept as a record of how it was made (see the module documentation).
+/// Wrote the third fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p shuhari-core --test store_fixture_session -- --ignored store_fixture_v1_session3_write`). Kept as a record of how it was made (see the module documentation).
 #[test]
 #[ignore]
 fn store_fixture_v1_session3_write() {
@@ -491,7 +492,7 @@ fn store_fixture_v1_session3_write() {
         .unwrap();
     session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
     session.model_default().unwrap();
-    let seeds = ezber_core::model::model_fit_seeds(40).unwrap();
+    let seeds = shuhari_core::model::model_fit_seeds(40).unwrap();
     let threads = std::num::NonZeroUsize::new(4).unwrap();
     assert!(session.model_fit(&seeds, threads).unwrap().adopted);
     assert!(!session.model_fit(&seeds, threads).unwrap().adopted);
@@ -533,7 +534,7 @@ fn store_fixture_v1_session3_write() {
 
 #[test]
 fn store_fixture_v1_session4_loads() {
-    use ezber_core::event::EventSchedulerReason;
+    use shuhari_core::event::EventSchedulerReason;
     let root = tempfile::tempdir().unwrap();
     let data = root.path().join("data");
     copy_dir(&fixture4_dir().join("data"), &data);
@@ -662,7 +663,7 @@ fn store_fixture_v1_session4_loads() {
         learned.lapses, 2,
         "the guessed fail and the last guessed pass, each years after the review before it"
     );
-    let collected = ezber_core::card_history::collection_inputs(session.store()).unwrap();
+    let collected = shuhari_core::card_history::collection_inputs(session.store()).unwrap();
     let history = collected.inputs.cards[&REVIEW_CARD_LEARNED]
         .history(REVIEW_CARD_LEARNED)
         .unwrap();
@@ -678,11 +679,11 @@ fn store_fixture_v1_session4_loads() {
     session.review_next().unwrap();
 }
 
-/// Wrote the fourth fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p ezber-core --test store_fixture_session -- --ignored store_fixture_v1_session4_write`). Kept as a record of how it was made (see the module documentation).
+/// Wrote the fourth fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p shuhari-core --test store_fixture_session -- --ignored store_fixture_v1_session4_write`). Kept as a record of how it was made (see the module documentation).
 #[test]
 #[ignore]
 fn store_fixture_v1_session4_write() {
-    use ezber_core::settings::SettingsChange;
+    use shuhari_core::settings::SettingsChange;
     let out = PathBuf::from(
         std::env::var("EZBER_FIXTURE_OUT").expect("set EZBER_FIXTURE_OUT to an empty directory"),
     );
@@ -726,18 +727,21 @@ fn store_fixture_v1_session4_write() {
         (card.card_id, written.event_id)
     };
     let (card, later_pass) = review(&mut session, false, Grade::Good, true);
-    assert_eq!(card, ezber_core::event::card_id_anki(REVIEW_CARD_LEARNED));
+    assert_eq!(card, shuhari_core::event::card_id_anki(REVIEW_CARD_LEARNED));
     let (card, _) = review(&mut session, true, Grade::Good, true);
-    assert_eq!(card, ezber_core::event::card_id_anki(REVIEW_CARD_NEW_EARLY));
+    assert_eq!(
+        card,
+        shuhari_core::event::card_id_anki(REVIEW_CARD_NEW_EARLY)
+    );
     scene.clock.advance(3 * 365 * support::DAY_MS);
     let (card, _) = review(&mut session, false, Grade::Again, true);
-    assert_eq!(card, ezber_core::event::card_id_anki(REVIEW_CARD_LEARNED));
+    assert_eq!(card, shuhari_core::event::card_id_anki(REVIEW_CARD_LEARNED));
     session
         .review_correct(&later_pass, None, Some(false))
         .unwrap();
     scene.clock.advance(3 * 365 * support::DAY_MS);
     let (card, _) = review(&mut session, false, Grade::Easy, true);
-    assert_eq!(card, ezber_core::event::card_id_anki(REVIEW_CARD_LEARNED));
+    assert_eq!(card, shuhari_core::event::card_id_anki(REVIEW_CARD_LEARNED));
     let store = session.into_store();
     let mut exported = Vec::new();
     event_export_jsonl(&store.events().unwrap(), &mut exported).unwrap();
@@ -756,7 +760,7 @@ fn store_fixture_v1_session4_write() {
 
 #[test]
 fn store_fixture_v1_session5_loads() {
-    use ezber_core::event::{EventSchedulerDueOrder, EventSchedulerReason};
+    use shuhari_core::event::{EventSchedulerDueOrder, EventSchedulerReason};
     let root = tempfile::tempdir().unwrap();
     let data = root.path().join("data");
     copy_dir(&fixture5_dir().join("data"), &data);
@@ -797,7 +801,7 @@ fn store_fixture_v1_session5_loads() {
             )
         })
         .collect();
-    let learned = ezber_core::event::card_id_anki(REVIEW_CARD_LEARNED);
+    let learned = shuhari_core::event::card_id_anki(REVIEW_CARD_LEARNED);
     assert_eq!(
         picks[0],
         (
@@ -828,7 +832,7 @@ fn store_fixture_v1_session5_loads() {
         let counts = scheduler.offered_counts.as_ref().expect("the counts");
         assert!(counts.extra.is_empty());
         // Written before learners were counted: every reason reads, the learners' as 0.
-        for reason in &ezber_core::event::EVENT_PACED_REASONS {
+        for reason in &shuhari_core::event::EVENT_PACED_REASONS {
             let count = counts.count(reason).expect("every count reads");
             if matches!(
                 reason,
@@ -883,12 +887,12 @@ fn store_fixture_v1_session5_loads() {
     session.review_next().unwrap();
 }
 
-/// Wrote the fifth fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p ezber-core --test store_fixture_session -- --ignored store_fixture_v1_session5_write`). Kept as a record of how it was made, updated only to compile; it no longer writes what the fixture holds (see the module documentation).
+/// Wrote the fifth fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p shuhari-core --test store_fixture_session -- --ignored store_fixture_v1_session5_write`). Kept as a record of how it was made, updated only to compile; it no longer writes what the fixture holds (see the module documentation).
 #[test]
 #[ignore]
 fn store_fixture_v1_session5_write() {
-    use ezber_core::event::EventSchedulerReason;
-    use ezber_core::scheduler::SCHEDULER_LAPSE_RETURN_MS;
+    use shuhari_core::event::EventSchedulerReason;
+    use shuhari_core::scheduler::SCHEDULER_LAPSE_RETURN_MS;
     let out = PathBuf::from(
         std::env::var("EZBER_FIXTURE_OUT").expect("set EZBER_FIXTURE_OUT to an empty directory"),
     );
@@ -915,7 +919,7 @@ fn store_fixture_v1_session5_write() {
     let card = presented(session.review_next().unwrap());
     assert_eq!(
         card.card_id,
-        ezber_core::event::card_id_anki(REVIEW_CARD_LEARNED)
+        shuhari_core::event::card_id_anki(REVIEW_CARD_LEARNED)
     );
     let lapse = grade(&mut session, Grade::Again);
     let EventBody::Review(lapse) = lapse.body().unwrap() else {
@@ -926,7 +930,7 @@ fn store_fixture_v1_session5_write() {
     let card = presented(session.review_next().unwrap());
     assert_eq!(
         card.card_id,
-        ezber_core::event::card_id_anki(REVIEW_CARD_NEW_EARLY)
+        shuhari_core::event::card_id_anki(REVIEW_CARD_NEW_EARLY)
     );
     session.review_shown(1_800_000_103_000).unwrap();
     session.review_abandon(None, vec![]).unwrap();
@@ -936,7 +940,7 @@ fn store_fixture_v1_session5_write() {
     let card = presented(session.review_next().unwrap());
     assert_eq!(
         card.card_id,
-        ezber_core::event::card_id_anki(REVIEW_CARD_NEW_EARLY)
+        shuhari_core::event::card_id_anki(REVIEW_CARD_NEW_EARLY)
     );
     grade(&mut session, Grade::Good);
     scene.clock.set(lapse_ms + SCHEDULER_LAPSE_RETURN_MS);
@@ -989,7 +993,7 @@ fn store_fixture_v1_session5_write() {
 
 #[test]
 fn store_fixture_v1_session6_loads() {
-    use ezber_core::event::{
+    use shuhari_core::event::{
         EventAssignmentArm, EventAssignmentExperiment, EventLearningConfirm, EventSchedulerReason,
         card_id_anki,
     };
@@ -1035,7 +1039,7 @@ fn store_fixture_v1_session6_loads() {
         ),
         (Some(EventLearningConfirm::Randomised), Some(2.0))
     );
-    let reviews: Vec<(usize, ezber_core::event::EventReview)> = bodies
+    let reviews: Vec<(usize, shuhari_core::event::EventReview)> = bodies
         .iter()
         .enumerate()
         .filter_map(|(index, body)| match body {
@@ -1164,13 +1168,13 @@ fn store_fixture_v1_session6_loads() {
     session.review_next().unwrap();
 }
 
-/// Wrote the sixth fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p ezber-core --test store_fixture_session -- --ignored store_fixture_v1_session6_write`). Kept as a record of how it was made (see the module documentation).
+/// Wrote the sixth fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p shuhari-core --test store_fixture_session -- --ignored store_fixture_v1_session6_write`). Kept as a record of how it was made (see the module documentation).
 #[test]
 #[ignore]
 fn store_fixture_v1_session6_write() {
-    use ezber_core::event::{EventLearningConfirm, EventSchedulerReason};
-    use ezber_core::scheduler::SchedulerConfirmArm;
-    use ezber_core::settings::SettingsChange;
+    use shuhari_core::event::{EventLearningConfirm, EventSchedulerReason};
+    use shuhari_core::scheduler::SchedulerConfirmArm;
+    use shuhari_core::settings::SettingsChange;
     let out = PathBuf::from(
         std::env::var("EZBER_FIXTURE_OUT").expect("set EZBER_FIXTURE_OUT to an empty directory"),
     );
@@ -1224,13 +1228,13 @@ fn store_fixture_v1_session6_write() {
         )
     };
     let (card, _, _) = review(&mut session, SchedulerAsk::Next, Grade::Good, 20_000);
-    assert_eq!(card, ezber_core::event::card_id_anki(REVIEW_CARD_LEARNED));
+    assert_eq!(card, shuhari_core::event::card_id_anki(REVIEW_CARD_LEARNED));
     // Both first showings failed (exposures); then the early card failed again and passed, the late one passed.
     let (card, reason, _) = review(&mut session, SchedulerAsk::Next, Grade::Again, 10_000);
     assert_eq!(
         (card, reason),
         (
-            ezber_core::event::card_id_anki(REVIEW_CARD_NEW_EARLY),
+            shuhari_core::event::card_id_anki(REVIEW_CARD_NEW_EARLY),
             EventSchedulerReason::New
         )
     );
@@ -1249,9 +1253,9 @@ fn store_fixture_v1_session6_write() {
     // The late card's arm is a minute, the early card's ten: its confirmation comes first, passed and held; the early one's is failed.
     let device_id = session.store().device_id().to_string();
     let arm = |card: i64| {
-        SchedulerConfirmArm::of_draw(ezber_core::scheduler::scheduler_confirm_draw(
+        SchedulerConfirmArm::of_draw(shuhari_core::scheduler::scheduler_confirm_draw(
             &device_id,
-            &ezber_core::event::card_id_anki(card),
+            &shuhari_core::event::card_id_anki(card),
         ))
     };
     assert_eq!(
@@ -1285,7 +1289,7 @@ fn store_fixture_v1_session6_write() {
     assert_eq!(
         (card, reason),
         (
-            ezber_core::event::card_id_anki(FIXTURE6_CARD_NEW_LAST),
+            shuhari_core::event::card_id_anki(FIXTURE6_CARD_NEW_LAST),
             EventSchedulerReason::New
         )
     );
@@ -1298,7 +1302,7 @@ fn store_fixture_v1_session6_write() {
     while let SessionNext::Presented(card) = session.review_next().unwrap() {
         let reason = card.scheduler.pick_reason.clone().unwrap();
         let grade = if reason == EventSchedulerReason::LearningFollowup
-            && card.card_id == ezber_core::event::card_id_anki(REVIEW_CARD_NEW_EARLY)
+            && card.card_id == shuhari_core::event::card_id_anki(REVIEW_CARD_NEW_EARLY)
         {
             Grade::Again
         } else {
@@ -1332,7 +1336,7 @@ fn store_fixture_v1_session6_write() {
 
 #[test]
 fn store_fixture_v1_session7_loads() {
-    use ezber_core::event::{EventIndicatorLevel, EventSchedulerReason};
+    use shuhari_core::event::{EventIndicatorLevel, EventSchedulerReason};
     let root = tempfile::tempdir().unwrap();
     let data = root.path().join("data");
     copy_dir(&fixture7_dir().join("data"), &data);
@@ -1351,7 +1355,7 @@ fn store_fixture_v1_session7_loads() {
             "review-abandoned"
         ]
     );
-    let records: Vec<(usize, ezber_core::event::EventSchedulerRecord)> = events
+    let records: Vec<(usize, shuhari_core::event::EventSchedulerRecord)> = events
         .iter()
         .enumerate()
         .filter_map(|(index, event)| match event.body().unwrap() {
@@ -1404,7 +1408,7 @@ fn store_fixture_v1_session7_loads() {
         } else {
             SchedulerAsk::Next
         };
-        let ezber_core::scheduler::SchedulerChoice::Card(pick) = session
+        let shuhari_core::scheduler::SchedulerChoice::Card(pick) = session
             .peek(ask, IndicatorMinimum::Setting)
             .unwrap()
             .decision
@@ -1430,12 +1434,13 @@ fn store_fixture_v1_session7_loads() {
             assert_eq!(
                 (indicator.level, reviewing.level),
                 (
-                    ezber_core::indicator::IndicatorLevel::BelowGood,
-                    ezber_core::indicator::IndicatorLevel::GoodTime
+                    shuhari_core::indicator::IndicatorLevel::BelowGood,
+                    shuhari_core::indicator::IndicatorLevel::GoodTime
                 )
             );
         }
-        let again = ezber_core::session::indicator_record_again(record, &indicator, &pick).unwrap();
+        let again =
+            shuhari_core::session::indicator_record_again(record, &indicator, &pick).unwrap();
         let read = record.indicator.as_ref().unwrap();
         // Worked out again the numbers may differ in their last bits from the build that wrote them; what is read back is compared exactly below.
         let close = |a: Option<f64>, b: Option<f64>| match (a, b) {
@@ -1515,12 +1520,12 @@ fn store_fixture_v1_session7_loads() {
     session.review_next().unwrap();
 }
 
-/// Wrote the seventh fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p ezber-core --test store_fixture_session -- --ignored store_fixture_v1_session7_write`). Kept as a record of how it was made (see the module documentation).
+/// Wrote the seventh fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p shuhari-core --test store_fixture_session -- --ignored store_fixture_v1_session7_write`). Kept as a record of how it was made (see the module documentation).
 #[test]
 #[ignore]
 fn store_fixture_v1_session7_write() {
-    use ezber_core::event::{EventIndicatorLevel, EventSchedulerReason};
-    use ezber_core::settings::SettingsChange;
+    use shuhari_core::event::{EventIndicatorLevel, EventSchedulerReason};
+    use shuhari_core::settings::SettingsChange;
     let out = PathBuf::from(
         std::env::var("EZBER_FIXTURE_OUT").expect("set EZBER_FIXTURE_OUT to an empty directory"),
     );
@@ -1595,8 +1600,8 @@ fn store_fixture_v1_session7_write() {
 
 #[test]
 fn store_fixture_v1_session8_loads() {
-    use ezber_core::event::{EventIndicatorReference, EventSchedulerReason};
-    use ezber_core::indicator::{IndicatorReference, IndicatorReferenceKind};
+    use shuhari_core::event::{EventIndicatorReference, EventSchedulerReason};
+    use shuhari_core::indicator::{IndicatorReference, IndicatorReferenceKind};
     let root = tempfile::tempdir().unwrap();
     let data = root.path().join("data");
     copy_dir(&fixture8_dir().join("data"), &data);
@@ -1614,7 +1619,7 @@ fn store_fixture_v1_session8_loads() {
             "review"
         ]
     );
-    let reviews: Vec<(usize, ezber_core::event::EventSchedulerRecord)> = events
+    let reviews: Vec<(usize, shuhari_core::event::EventSchedulerRecord)> = events
         .iter()
         .enumerate()
         .filter_map(|(index, event)| match event.body().unwrap() {
@@ -1701,12 +1706,12 @@ fn store_fixture_v1_session8_loads() {
     session.review_next().unwrap();
 }
 
-/// Wrote the eighth fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p ezber-core --test store_fixture_session -- --ignored store_fixture_v1_session8_write`). Kept as a record of how it was made (see the module documentation).
+/// Wrote the eighth fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p shuhari-core --test store_fixture_session -- --ignored store_fixture_v1_session8_write`). Kept as a record of how it was made (see the module documentation).
 #[test]
 #[ignore]
 fn store_fixture_v1_session8_write() {
-    use ezber_core::event::{EventIndicatorReference, EventSchedulerReason};
-    use ezber_core::settings::SettingsChange;
+    use shuhari_core::event::{EventIndicatorReference, EventSchedulerReason};
+    use shuhari_core::settings::SettingsChange;
     let out = PathBuf::from(
         std::env::var("EZBER_FIXTURE_OUT").expect("set EZBER_FIXTURE_OUT to an empty directory"),
     );
@@ -1770,14 +1775,14 @@ fn store_fixture_v1_session8_write() {
 
 #[test]
 fn store_fixture_v1_session9_loads() {
-    use ezber_core::event::{EventIndicatorLevel, EventSchedulerReason};
-    use ezber_core::session::SessionRecordEfficiency;
+    use shuhari_core::event::{EventIndicatorLevel, EventSchedulerReason};
+    use shuhari_core::session::SessionRecordEfficiency;
     let root = tempfile::tempdir().unwrap();
     let data = root.path().join("data");
     copy_dir(&fixture9_dir().join("data"), &data);
     let store = store_open_mode(&data, StoreOpenMode::Existing).expect("the fixture loads");
     let events = store.events().unwrap();
-    let records: Vec<ezber_core::event::EventSchedulerRecord> = events
+    let records: Vec<shuhari_core::event::EventSchedulerRecord> = events
         .iter()
         .filter_map(|event| match event.body().unwrap() {
             EventBody::Review(review) => Some(review.scheduler),
@@ -1875,13 +1880,13 @@ fn store_fixture_v1_session9_loads() {
     session.review_next().unwrap();
 }
 
-/// Wrote the ninth fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p ezber-core --test store_fixture_session -- --ignored store_fixture_v1_session9_write`). Kept as a record of how it was made (see the module documentation).
+/// Wrote the ninth fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p shuhari-core --test store_fixture_session -- --ignored store_fixture_v1_session9_write`). Kept as a record of how it was made (see the module documentation).
 #[test]
 #[ignore]
 fn store_fixture_v1_session9_write() {
-    use ezber_core::event::EventSchedulerReason;
-    use ezber_core::scheduler::SchedulerChoice;
-    use ezber_core::settings::SettingsChange;
+    use shuhari_core::event::EventSchedulerReason;
+    use shuhari_core::scheduler::SchedulerChoice;
+    use shuhari_core::settings::SettingsChange;
     let out = PathBuf::from(
         std::env::var("EZBER_FIXTURE_OUT").expect("set EZBER_FIXTURE_OUT to an empty directory"),
     );
@@ -2037,14 +2042,14 @@ fn store_fixture_v1_session9_write() {
 
 #[test]
 fn store_fixture_v1_session10_loads() {
-    use ezber_core::event::{EventSchedulerIntakeStudy, EventSchedulerReason};
-    use ezber_core::study::StudyCounted;
+    use shuhari_core::event::{EventSchedulerIntakeStudy, EventSchedulerReason};
+    use shuhari_core::study::StudyCounted;
     let root = tempfile::tempdir().unwrap();
     let data = root.path().join("data");
     copy_dir(&fixture10_dir().join("data"), &data);
     let store = store_open_mode(&data, StoreOpenMode::Existing).expect("the fixture loads");
     let events = store.events().unwrap();
-    let reviews: Vec<(usize, ezber_core::event::EventReview)> = events
+    let reviews: Vec<(usize, shuhari_core::event::EventReview)> = events
         .iter()
         .enumerate()
         .filter_map(|(index, event)| match event.body().unwrap() {
@@ -2132,11 +2137,11 @@ fn store_fixture_v1_session10_loads() {
     session.review_next().unwrap();
 }
 
-/// Wrote the tenth fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p ezber-core --test store_fixture_session -- --ignored store_fixture_v1_session10_write`). Kept as a record of how it was made (see the module documentation).
+/// Wrote the tenth fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p shuhari-core --test store_fixture_session -- --ignored store_fixture_v1_session10_write`). Kept as a record of how it was made (see the module documentation).
 #[test]
 #[ignore]
 fn store_fixture_v1_session10_write() {
-    use ezber_core::event::EventSchedulerReason;
+    use shuhari_core::event::EventSchedulerReason;
     let out = PathBuf::from(
         std::env::var("EZBER_FIXTURE_OUT").expect("set EZBER_FIXTURE_OUT to an empty directory"),
     );
@@ -2171,11 +2176,11 @@ fn store_fixture_v1_session10_write() {
 
 #[test]
 fn store_fixture_v1_session11_loads() {
-    use ezber_core::event::EventPayload;
-    use ezber_core::event::{
+    use shuhari_core::event::EventPayload;
+    use shuhari_core::event::{
         EventIndicatorLevel, EventIndicatorMinimum, EventSchedulerReason, EventSettings,
     };
-    use ezber_core::indicator::IndicatorLevel;
+    use shuhari_core::indicator::IndicatorLevel;
     let root = tempfile::tempdir().unwrap();
     let data = root.path().join("data");
     copy_dir(&fixture11_dir().join("data"), &data);
@@ -2194,7 +2199,7 @@ fn store_fixture_v1_session11_loads() {
         .iter()
         .rposition(|event| event.kind == EventSettings::KIND)
         .unwrap();
-    let sitting: Vec<(usize, ezber_core::event::EventReview)> = events
+    let sitting: Vec<(usize, shuhari_core::event::EventReview)> = events
         .iter()
         .enumerate()
         .skip(settings_last)
@@ -2208,7 +2213,7 @@ fn store_fixture_v1_session11_loads() {
         .take_while(|(_, review)| review.scheduler.pick_reason == Some(EventSchedulerReason::Due))
         .count();
     assert!(due >= 2, "{due}");
-    let level = |review: &ezber_core::event::EventReview| {
+    let level = |review: &shuhari_core::event::EventReview| {
         review
             .scheduler
             .indicator
@@ -2298,11 +2303,11 @@ fn store_fixture_v1_session11_loads() {
     session.review_next().unwrap();
 }
 
-/// Wrote the eleventh fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p ezber-core --test store_fixture_session -- --ignored store_fixture_v1_session11_write`). Kept as a record of how it was made (see the module documentation).
+/// Wrote the eleventh fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p shuhari-core --test store_fixture_session -- --ignored store_fixture_v1_session11_write`). Kept as a record of how it was made (see the module documentation).
 #[test]
 #[ignore]
 fn store_fixture_v1_session11_write() {
-    use ezber_core::event::{EventIndicatorLevel, EventSchedulerReason};
+    use shuhari_core::event::{EventIndicatorLevel, EventSchedulerReason};
     let out = PathBuf::from(
         std::env::var("EZBER_FIXTURE_OUT").expect("set EZBER_FIXTURE_OUT to an empty directory"),
     );
@@ -2344,8 +2349,8 @@ fn store_fixture_v1_session11_write() {
 
 #[test]
 fn store_fixture_v1_session12_loads() {
-    use ezber_core::event::{EventModelFitChosen, EventModelFitKeptReason, EventModelFitRequest};
-    use ezber_core::model_source::ModelRefitDue;
+    use shuhari_core::event::{EventModelFitChosen, EventModelFitKeptReason, EventModelFitRequest};
+    use shuhari_core::model_source::ModelRefitDue;
     let root = tempfile::tempdir().unwrap();
     let data = root.path().join("data");
     copy_dir(&fixture12_dir().join("data"), &data);
@@ -2407,12 +2412,12 @@ fn store_fixture_v1_session12_loads() {
     assert_eq!(rebuilt.len(), 2);
 }
 
-/// Wrote the twelfth fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p ezber-core --test store_fixture_session -- --ignored store_fixture_v1_session12_write`). Kept as a record of how it was made (see the module documentation).
+/// Wrote the twelfth fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p shuhari-core --test store_fixture_session -- --ignored store_fixture_v1_session12_write`). Kept as a record of how it was made (see the module documentation).
 #[test]
 #[ignore]
 fn store_fixture_v1_session12_write() {
-    use ezber_core::model_source::ModelFitRequest;
-    use ezber_core::session::SessionFitStored;
+    use shuhari_core::model_source::ModelFitRequest;
+    use shuhari_core::session::SessionFitStored;
     let out = PathBuf::from(
         std::env::var("EZBER_FIXTURE_OUT").expect("set EZBER_FIXTURE_OUT to an empty directory"),
     );
@@ -2451,10 +2456,10 @@ fn store_fixture_v1_session12_write() {
         .unwrap();
     let run = job
         .run_with(threads, |items, seed| match seed {
-            1 => ezber_core::model::model_fit(items, 1),
-            _ => Ok(ezber_core::model::ModelFit {
+            1 => shuhari_core::model::model_fit(items, 1),
+            _ => Ok(shuhari_core::model::ModelFit {
                 parameters: falling.clone(),
-                fallback: ezber_core::model::ModelFallback::None,
+                fallback: shuhari_core::model::ModelFallback::None,
             }),
         })
         .unwrap();
@@ -2468,7 +2473,7 @@ fn store_fixture_v1_session12_write() {
         "adopted when asked"
     );
     session
-        .settings_set(&ezber_core::settings::SettingsChange {
+        .settings_set(&shuhari_core::settings::SettingsChange {
             refit_after_reviews: Some(2),
             ..Default::default()
         })
@@ -2507,10 +2512,10 @@ fn store_fixture_v1_session12_write() {
 
 /// What each review of the thirteenth fixture's sitting records of the indicator: why its card was picked, the level, the cards left unfinished.
 fn fixture13_said(
-    records: &[ezber_core::event::EventSchedulerRecord],
+    records: &[shuhari_core::event::EventSchedulerRecord],
 ) -> Vec<(
-    ezber_core::event::EventSchedulerReason,
-    ezber_core::event::EventIndicatorLevel,
+    shuhari_core::event::EventSchedulerReason,
+    shuhari_core::event::EventIndicatorLevel,
     u64,
 )> {
     records
@@ -2528,12 +2533,12 @@ fn fixture13_said(
 
 /// The thirteenth fixture's sitting as its writer made it (see the module documentation).
 fn fixture13_said_expected() -> Vec<(
-    ezber_core::event::EventSchedulerReason,
-    ezber_core::event::EventIndicatorLevel,
+    shuhari_core::event::EventSchedulerReason,
+    shuhari_core::event::EventIndicatorLevel,
     u64,
 )> {
-    use ezber_core::event::EventIndicatorLevel::{BelowGood, GoodTime};
-    use ezber_core::event::EventSchedulerReason::{
+    use shuhari_core::event::EventIndicatorLevel::{BelowGood, GoodTime};
+    use shuhari_core::event::EventSchedulerReason::{
         Due, LapseReturn, Learning, LearningConfirm, New,
     };
     vec![
@@ -2548,13 +2553,13 @@ fn fixture13_said_expected() -> Vec<(
 
 #[test]
 fn store_fixture_v1_session13_loads() {
-    use ezber_core::event::EventIndicatorMinimum;
+    use shuhari_core::event::EventIndicatorMinimum;
     let root = tempfile::tempdir().unwrap();
     let data = root.path().join("data");
     copy_dir(&fixture13_dir().join("data"), &data);
     let store = store_open_mode(&data, StoreOpenMode::Existing).expect("the fixture loads");
     let events = store.events().unwrap();
-    let records: Vec<ezber_core::event::EventSchedulerRecord> = events
+    let records: Vec<shuhari_core::event::EventSchedulerRecord> = events
         .iter()
         .filter_map(|event| match event.body().unwrap() {
             EventBody::Review(review) => {
@@ -2595,12 +2600,12 @@ fn store_fixture_v1_session13_loads() {
     assert_eq!(rebuilt.len(), records.len());
 }
 
-/// Wrote the thirteenth fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p ezber-core --test store_fixture_session -- --ignored store_fixture_v1_session13_write`). Kept as a record of how it was made (see the module documentation).
+/// Wrote the thirteenth fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p shuhari-core --test store_fixture_session -- --ignored store_fixture_v1_session13_write`). Kept as a record of how it was made (see the module documentation).
 #[test]
 #[ignore]
 fn store_fixture_v1_session13_write() {
-    use ezber_core::scheduler::SCHEDULER_LAPSE_RETURN_MS;
-    use ezber_core::settings::SettingsChange;
+    use shuhari_core::scheduler::SCHEDULER_LAPSE_RETURN_MS;
+    use shuhari_core::settings::SettingsChange;
     let out = PathBuf::from(
         std::env::var("EZBER_FIXTURE_OUT").expect("set EZBER_FIXTURE_OUT to an empty directory"),
     );
@@ -2668,8 +2673,8 @@ fn fixture14_dir() -> PathBuf {
 
 /// The fourteenth fixture's sitting as its writer made it: the cards each review picked, with why.
 fn fixture14_reviews(
-    events: &[ezber_core::store_event::EventRecord],
-) -> Vec<(usize, ezber_core::event::EventReview)> {
+    events: &[shuhari_core::store_event::EventRecord],
+) -> Vec<(usize, shuhari_core::event::EventReview)> {
     events
         .iter()
         .enumerate()
@@ -2682,10 +2687,10 @@ fn fixture14_reviews(
 
 #[test]
 fn store_fixture_v1_session14_loads() {
-    use ezber_core::event::{
+    use shuhari_core::event::{
         EventImport, EventPayload, EventSchedulerGuessable, EventSchedulerReason,
     };
-    use ezber_core::guessable::GuessableRule;
+    use shuhari_core::guessable::GuessableRule;
     use std::collections::BTreeSet;
     let root = tempfile::tempdir().unwrap();
     let data = root.path().join("data");
@@ -2789,7 +2794,7 @@ fn store_fixture_v1_session14_loads() {
             .map(|offered| offered.card_id.clone())
             .collect::<Vec<String>>()
     };
-    use ezber_core::scheduler::SchedulerReason as Reason;
+    use shuhari_core::scheduler::SchedulerReason as Reason;
     let early = offered(&mut session, Reason::Early);
     assert_eq!(early.first(), Some(&review.card_id));
     session.guessable_rule_set(GuessableRule::FirstSight);
@@ -2810,13 +2815,13 @@ fn store_fixture_v1_session14_loads() {
     session.review_next().unwrap();
 }
 
-/// Wrote the fourteenth fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p ezber-core --test store_fixture_session -- --ignored store_fixture_v1_session14_write`). Kept as a record of how it was made (see the module documentation).
+/// Wrote the fourteenth fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p shuhari-core --test store_fixture_session -- --ignored store_fixture_v1_session14_write`). Kept as a record of how it was made (see the module documentation).
 #[test]
 #[ignore]
 fn store_fixture_v1_session14_write() {
-    use ezber_core::event::{EventSchedulerReason, card_id_anki_parse};
-    use ezber_core::scheduler::{SchedulerOffer, SchedulerReason};
-    use ezber_core::settings::SettingsChange;
+    use shuhari_core::event::{EventSchedulerReason, card_id_anki_parse};
+    use shuhari_core::scheduler::{SchedulerOffer, SchedulerReason};
+    use shuhari_core::settings::SettingsChange;
     let out = PathBuf::from(
         std::env::var("EZBER_FIXTURE_OUT").expect("set EZBER_FIXTURE_OUT to an empty directory"),
     );
@@ -2939,15 +2944,15 @@ fn fixture15_dir() -> PathBuf {
 
 #[test]
 fn store_fixture_v1_session15_loads() {
-    use ezber_core::event::{EventSchedulerIntakeCostRule, EventSchedulerReason, card_id_anki};
-    use ezber_core::scheduler::SchedulerIntakeCost;
+    use shuhari_core::event::{EventSchedulerIntakeCostRule, EventSchedulerReason, card_id_anki};
+    use shuhari_core::scheduler::SchedulerIntakeCost;
     use support::{DECK_COST_DEAR, DECK_COST_DEAR_NEW_FIRST};
     let root = tempfile::tempdir().unwrap();
     let data = root.path().join("data");
     copy_dir(&fixture15_dir().join("data"), &data);
     let store = store_open_mode(&data, StoreOpenMode::Existing).expect("the fixture loads");
     let events = store.events().unwrap();
-    let reviews: Vec<ezber_core::event::EventReview> = events
+    let reviews: Vec<shuhari_core::event::EventReview> = events
         .iter()
         .filter_map(|event| match event.body().unwrap() {
             EventBody::Review(review) => Some(review),
@@ -2965,7 +2970,7 @@ fn store_fixture_v1_session15_loads() {
             Ok(SchedulerIntakeCost::DeckFirstDay)
         );
     }
-    let new_picks: Vec<&ezber_core::event::EventReview> = reviews
+    let new_picks: Vec<&shuhari_core::event::EventReview> = reviews
         .iter()
         .filter(|review| review.scheduler.pick_reason == Some(EventSchedulerReason::New))
         .collect();
@@ -3028,12 +3033,12 @@ fn store_fixture_v1_session15_loads() {
     session.review_next().unwrap();
 }
 
-/// Wrote the fifteenth fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p ezber-core --test store_fixture_session -- --ignored store_fixture_v1_session15_write`). Kept as a record of how it was made (see the module documentation).
+/// Wrote the fifteenth fixture, once, by hand (`EZBER_FIXTURE_OUT=<dir> cargo test -p shuhari-core --test store_fixture_session -- --ignored store_fixture_v1_session15_write`). Kept as a record of how it was made (see the module documentation).
 #[test]
 #[ignore]
 fn store_fixture_v1_session15_write() {
-    use ezber_core::event::{EventSchedulerReason, card_id_anki};
-    use ezber_core::settings::SettingsChange;
+    use shuhari_core::event::{EventSchedulerReason, card_id_anki};
+    use shuhari_core::settings::SettingsChange;
     use support::{DECK_COST_DEAR, DECK_COST_DEAR_NEW_FIRST};
     let out = PathBuf::from(
         std::env::var("EZBER_FIXTURE_OUT").expect("set EZBER_FIXTURE_OUT to an empty directory"),
@@ -3070,7 +3075,7 @@ fn store_fixture_v1_session15_write() {
             .unwrap()
             .decision
             .survey
-            .offered_count(ezber_core::scheduler::SchedulerReason::Due)
+            .offered_count(shuhari_core::scheduler::SchedulerReason::Due)
             > 0
         {
             let SessionNext::Presented(card) = session.review_next().unwrap() else {

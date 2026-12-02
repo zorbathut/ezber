@@ -5,9 +5,9 @@ mod parity;
 
 use std::collections::BTreeSet;
 
-use ezber_core::history::{Grade, HistoryCard, HistoryEzberReview, HistoryResponse};
-use ezber_core::model::{MODEL_DEFAULT_PARAMETERS, Model, ModelCrossing};
-use ezber_core::scheduler::{
+use shuhari_core::history::{Grade, HistoryCard, HistoryResponse, HistoryShuhariReview};
+use shuhari_core::model::{MODEL_DEFAULT_PARAMETERS, Model, ModelCrossing};
+use shuhari_core::scheduler::{
     SCHEDULER_AHEAD_RECALL_MAX, SCHEDULER_CONFIRM_ARM_PROBABILITY,
     SCHEDULER_FIRST_DAY_REST_CONFIRMING_MINUTES, SCHEDULER_FIRST_DAY_REST_HELD_MINUTES,
     SCHEDULER_FIRST_DAY_REST_UNRECALLED_MINUTES, SCHEDULER_LAPSE_RETURN_MS,
@@ -21,7 +21,7 @@ use ezber_core::scheduler::{
     SchedulerRecall, SchedulerSurvey, SchedulerTier, SchedulerWait, SchedulerWaiting,
     scheduler_confirm_draw, scheduler_first_day_rest_ms,
 };
-use ezber_core::study::{STUDY_WINDOW_MS, StudyCounted, StudyLog, StudyShowing};
+use shuhari_core::study::{STUDY_WINDOW_MS, StudyCounted, StudyLog, StudyShowing};
 
 /// Recall falls linearly from 1 at the review to 0 after the state's length in milliseconds.
 struct CurveLinear;
@@ -1069,7 +1069,7 @@ fn a_card_shown_within_the_reshow_gap_waits() {
 }
 
 #[test]
-fn a_card_reviewed_long_ago_and_never_shown_in_ezber_is_on_offer() {
+fn a_card_reviewed_long_ago_and_never_shown_in_shuhari_is_on_offer() {
     // The common case right after a handover: Anki's history only.
     let mut card = reviewed("a", 1_000_000, 900_000);
     card.last_shown_ms = None;
@@ -1080,7 +1080,7 @@ fn a_card_reviewed_long_ago_and_never_shown_in_ezber_is_on_offer() {
 
 #[test]
 fn a_review_counts_as_a_showing() {
-    // Reviewed 30 s ago (in Anki, say) and below the threshold, but never shown in Ezber: it waits out the gap from the review.
+    // Reviewed 30 s ago (in Anki, say) and below the threshold, but never shown in Shuhari: it waits out the gap from the review.
     let mut card = reviewed("a", 40_000, 30_000);
     card.last_shown_ms = None;
     assert_eq!(
@@ -1435,7 +1435,7 @@ fn extreme_times_do_not_overflow() {
 
 /// The phase a history puts its card in, as the session maps it, confirming after ten minutes.
 fn phase_of(history: &HistoryCard, showings_since: u64) -> SchedulerPhase {
-    use ezber_core::history::HistoryLearning;
+    use shuhari_core::history::HistoryLearning;
     match (history.failure_since_lapse(), history.learning()) {
         (Some(_), _) => SchedulerPhase::LapseReturn { showings_since },
         (None, Some(HistoryLearning::Unrecalled)) => SchedulerPhase::Learning,
@@ -1458,11 +1458,11 @@ fn card_real(
     card_id: &str,
     grades: &[(i64, Grade)],
     showings_since: u64,
-) -> SchedulerCard<ezber_core::model::ModelState> {
-    let reviews: Vec<HistoryEzberReview> = grades
+) -> SchedulerCard<shuhari_core::model::ModelState> {
+    let reviews: Vec<HistoryShuhariReview> = grades
         .iter()
         .enumerate()
-        .map(|(index, &(time_ms, grade))| HistoryEzberReview {
+        .map(|(index, &(time_ms, grade))| HistoryShuhariReview {
             review_id: format!("{card_id}-{index}"),
             place: index as i64,
             time_ms,
@@ -1667,7 +1667,7 @@ fn every_card_stands_in_one_place_whatever_is_asked() {
     }
 }
 
-/// A report, not a check: the scheduler on the owner's snapshot with the frozen parameters, at the last review plus an hour. Run with `EZBER_PARITY_DIR=<export dir> cargo test -p ezber-core --test scheduler -- --ignored --nocapture`.
+/// A report, not a check: the scheduler on the owner's snapshot with the frozen parameters, at the last review plus an hour. Run with `EZBER_PARITY_DIR=<export dir> cargo test -p shuhari-core --test scheduler -- --ignored --nocapture`.
 #[test]
 #[ignore = "a report; needs EZBER_PARITY_DIR: the private snapshot's export"]
 fn report_snapshot_scheduler() {
@@ -1684,7 +1684,7 @@ fn report_snapshot_scheduler() {
                 guessable: false,
                 state: model.state(instance.run()).unwrap(),
                 last_review_ms: instance.last_review_ms(),
-                // The snapshot is Anki's alone: no lapse in Ezber, but a card may be in its first day.
+                // The snapshot is Anki's alone: no lapse in Shuhari, but a card may be in its first day.
                 phase: phase_of(&card.history, 0),
             }),
             last_shown_ms: None,

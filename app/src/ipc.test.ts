@@ -18,7 +18,7 @@ function invokeRejecting(value: unknown): Invoke {
 const CARD: ReviewCard = {
   card_id: "anki:1",
   question_document: "<!doctype html>",
-  question_sounds: [{ name: "a.mp3", url: "ezbermedia://localhost/a.mp3" }],
+  question_sounds: [{ name: "a.mp3", url: "shuharimedia://localhost/a.mp3" }],
   pick: "review",
   reason: "due",
   predicted_recall: 0.8,
@@ -395,7 +395,7 @@ describe("the IPC boundary", () => {
     for (const shown of [
       { ...card, history: [{ source: "anki", time_ms: 1, grade: 5, kind: 1, role: "review" }] },
       { ...card, history: [{ source: "anki", time_ms: 1, kind: 1, role: "guess" }] },
-      { ...card, history: [{ source: "ezber", time_ms: 1, grade: 3, stuck: false, guessed: false }] },
+      { ...card, history: [{ source: "shuhari", time_ms: 1, grade: 3, stuck: false, guessed: false }] },
       { ...card, history: [{ source: "other", time_ms: 1 }] },
       { ...card, sides: { ...card.sides, question_sounds: undefined } },
       { ...card, fields: [{ name: "Front" }] },

@@ -15,9 +15,9 @@
 //!
 //! A failure is a status with a `ProtocolError` body: 400 for a request no device sends (an id or a body of the wrong shape), 401 for credentials not taken, 404 for no such route or blob, 408 for a body that did not arrive in time, 409 as above, 413 for a body over its limit, 422 for a blob that does not hash to its id.
 
-use ezber_core::store_file::FILE_SNAPSHOT_SIZE_MAX;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use shuhari_core::store_file::FILE_SNAPSHOT_SIZE_MAX;
 
 /// The error of a write refused as meant for a mailbox no longer the account's, by which the client tells it from other refusals.
 pub const PROTOCOL_MAILBOX_CHANGED: &str = "the mailbox changed since this device read it: the server started again, or the account was set up again";

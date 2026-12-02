@@ -1,11 +1,11 @@
 //! The media scheme handler against a real import: a URL naming a name's stored content maps to that file, everything else is refused, and every response carries the CORS header the page's sound fetches need.
 
-use ezber_app::media_scheme::{
+use shuhari_app::media_scheme::{
     MEDIA_BASE_HTTP, MEDIA_BASE_URL, MEDIA_BASE_WEBKIT, media_request_url, media_respond,
 };
-use ezber_core::media::MediaResolver;
-use ezber_core::template::MediaBase;
-use ezber_core::test_support::SessionScene;
+use shuhari_core::media::MediaResolver;
+use shuhari_core::template::MediaBase;
+use shuhari_core::test_support::SessionScene;
 use tauri::http::{Method, Request, Response, StatusCode, header};
 
 fn resolver(scene: &SessionScene) -> MediaResolver {
@@ -24,7 +24,7 @@ fn get(resolver: &MediaResolver, method: Method, url: &str) -> Response<Vec<u8>>
     media_respond(resolver, &base, &request)
 }
 
-/// `url` as wry hands it to the handler: on Android and Windows it turns the page's `http://ezbermedia.localhost/` back into the scheme's form.
+/// `url` as wry hands it to the handler: on Android and Windows it turns the page's `http://shuharimedia.localhost/` back into the scheme's form.
 fn handed_over(url: &str) -> String {
     url.replacen(MEDIA_BASE_URL, MEDIA_BASE_WEBKIT, 1)
 }
@@ -131,7 +131,7 @@ fn unknown_names_and_urls_the_renderer_never_makes_are_not_found() {
             "{MEDIA_BASE_URL}{}/ses%20u%CC%88.mp3",
             sha(&resolver, "ses ü.mp3")
         ),
-        format!("ezbermedia://other/{house}/house.jpg"),
+        format!("shuharimedia://other/{house}/house.jpg"),
         format!(
             "{MEDIA_BASE_URL}{house}/{}",
             data.replace('/', "%2F").replace(' ', "%20")
@@ -176,15 +176,15 @@ fn only_get_is_answered() {
 fn a_request_is_read_in_the_form_of_either_base_as_wry_hands_it_over() {
     for base in [MEDIA_BASE_WEBKIT, MEDIA_BASE_HTTP] {
         assert_eq!(
-            media_request_url("ezbermedia://localhost/0a1b/house.jpg", base).as_deref(),
+            media_request_url("shuharimedia://localhost/0a1b/house.jpg", base).as_deref(),
             Some(format!("{base}0a1b/house.jpg").as_str()),
             "{base}"
         );
         // No other form reaches the handler; one that did would name nothing.
         for other in [
-            "http://ezbermedia.localhost/0a1b/house.jpg",
-            "ezbermedia://other/0a1b/house.jpg",
-            "ezbermedia:house.jpg",
+            "http://shuharimedia.localhost/0a1b/house.jpg",
+            "shuharimedia://other/0a1b/house.jpg",
+            "shuharimedia:house.jpg",
         ] {
             assert_eq!(media_request_url(other, base), None, "{base} {other}");
         }

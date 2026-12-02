@@ -6,9 +6,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ezber_core::store_event::{EventWire, event_payload_valid};
-use ezber_core::store_file::FileKind;
 use serde::{Deserialize, Serialize};
+use shuhari_core::store_event::{EventWire, event_payload_valid};
+use shuhari_core::store_file::FileKind;
 use zeroize::Zeroizing;
 
 use crate::crypt::{

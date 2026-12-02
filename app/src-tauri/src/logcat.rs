@@ -1,4 +1,4 @@
-//! An Android app's stdout and stderr lead nowhere, so the app's `eprintln!` lines, startup failures included, would vanish: `logcat_stdio_redirect` sends both to logcat under the tag `ezber`, a line at a time. (Tao sends them to logcat too, under `RustStdoutStderr`, but drops any line holding a NUL and lets liblog cut long ones short; this takes its place.)
+//! An Android app's stdout and stderr lead nowhere, so the app's `eprintln!` lines, startup failures included, would vanish: `logcat_stdio_redirect` sends both to logcat under the tag `shuhari`, a line at a time. (Tao sends them to logcat too, under `RustStdoutStderr`, but drops any line holding a NUL and lets liblog cut long ones short; this takes its place.)
 //!
 //! The reader never stops while anything can still write: a reader gone would leave the pipe to fill, after which every `eprintln!` blocks for good, possibly with the session's lock held. So it reads bytes rather than text (a line that is not UTF-8 is converted lossily, not refused), and a read that fails is reported and tried again.
 
@@ -79,7 +79,7 @@ mod android {
     fn logcat_write(priority: c_int, text: &str) {
         let text = CString::new(text.replace('\0', "\\0")).expect("NULs replaced");
         // SAFETY: both pointers are to NUL-terminated strings that outlive the call.
-        unsafe { __android_log_write(priority, c"ezber".as_ptr(), text.as_ptr()) };
+        unsafe { __android_log_write(priority, c"shuhari".as_ptr(), text.as_ptr()) };
     }
 
     /// stdout and stderr sent to logcat, until `finish`.
@@ -94,7 +94,7 @@ mod android {
             if let Err(error) = std::io::stdout().flush() {
                 logcat_write(
                     ANDROID_LOG_ERROR,
-                    &format!("ezber: flushing stdout failed: {error}"),
+                    &format!("shuhari: flushing stdout failed: {error}"),
                 );
             }
             let null = c"/dev/null";
@@ -108,7 +108,7 @@ mod android {
                     logcat_write(
                         ANDROID_LOG_ERROR,
                         &format!(
-                            "ezber: stdout and stderr cannot be closed at exit: {}",
+                            "shuhari: stdout and stderr cannot be closed at exit: {}",
                             std::io::Error::last_os_error()
                         ),
                     );
@@ -120,7 +120,7 @@ mod android {
             if self.ended.recv_timeout(wait).is_err() {
                 logcat_write(
                     ANDROID_LOG_ERROR,
-                    "ezber: the log's reader had not ended at exit; the last lines may be missing",
+                    "shuhari: the log's reader had not ended at exit; the last lines may be missing",
                 );
             }
         }
@@ -134,7 +134,7 @@ mod android {
             logcat_write(
                 ANDROID_LOG_ERROR,
                 &format!(
-                    "ezber: no pipe for stdout and stderr, which will not reach the log: {}",
+                    "shuhari: no pipe for stdout and stderr, which will not reach the log: {}",
                     std::io::Error::last_os_error()
                 ),
             );
@@ -169,7 +169,7 @@ mod android {
                             logcat_write(
                                 ANDROID_LOG_ERROR,
                                 &format!(
-                                    "ezber: reading stdout and stderr failed, trying again: {error}"
+                                    "shuhari: reading stdout and stderr failed, trying again: {error}"
                                 ),
                             );
                             std::thread::sleep(std::time::Duration::from_secs(1));
@@ -181,7 +181,7 @@ mod android {
             logcat_write(
                 ANDROID_LOG_ERROR,
                 &format!(
-                    "ezber: no thread to read stdout and stderr, which will not reach the log: {error}"
+                    "shuhari: no thread to read stdout and stderr, which will not reach the log: {error}"
                 ),
             );
             // SAFETY: closing the write end this function made; the read end was dropped with the closure.
@@ -197,7 +197,7 @@ mod android {
                 logcat_write(
                     ANDROID_LOG_ERROR,
                     &format!(
-                        "ezber: {name} cannot be sent to the log: {}",
+                        "shuhari: {name} cannot be sent to the log: {}",
                         std::io::Error::last_os_error()
                     ),
                 );
@@ -225,8 +225,11 @@ mod tests {
     #[test]
     fn lines_are_sent_whole_however_the_reads_cut_them() {
         let mut lines = LogcatLines::default();
-        assert_eq!(pushed(&mut lines, b"ezber: one\nezber: tw"), ["ezber: one"]);
-        assert_eq!(pushed(&mut lines, b"o\n\nthree"), ["ezber: two", ""]);
+        assert_eq!(
+            pushed(&mut lines, b"shuhari: one\nshuhari: tw"),
+            ["shuhari: one"]
+        );
+        assert_eq!(pushed(&mut lines, b"o\n\nthree"), ["shuhari: two", ""]);
         assert_eq!(pushed(&mut lines, b"\n"), ["three"]);
         assert!(pushed(&mut lines, b"").is_empty());
     }

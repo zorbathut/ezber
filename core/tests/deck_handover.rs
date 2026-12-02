@@ -1,19 +1,19 @@
-//! Handing decks over: what the handover records, which cards that makes Ezber's, the Anki rows that conflict with it, and the histories built from Anki's rows and Ezber's events.
+//! Handing decks over: what the handover records, which cards that makes Shuhari's, the Anki rows that conflict with it, and the histories built from Anki's rows and Shuhari's events.
 
 mod support;
 
-use ezber_core::store::AnkiImportReplace;
+use shuhari_core::store::AnkiImportReplace;
 use std::collections::BTreeMap;
 
-use ezber_core::ErrorUser;
-use ezber_core::anki_read::{AnkiDeck, AnkiDeckKind, AnkiRevlog};
-use ezber_core::card_history::{CardInputs, cards_inputs, collection_inputs, fit_instances};
-use ezber_core::deck_handover::{CardEligibility, CardLeftTo, ConflictKind, cards_eligibility};
-use ezber_core::event::{EventBody, EventHandoverCard, EventRevealButton, card_id_anki};
-use ezber_core::history::{
-    Grade, HistoryAnkiRow, HistoryCard, HistoryCorrection, HistoryEzberReview, HistoryResponse,
+use shuhari_core::ErrorUser;
+use shuhari_core::anki_read::{AnkiDeck, AnkiDeckKind, AnkiRevlog};
+use shuhari_core::card_history::{CardInputs, cards_inputs, collection_inputs, fit_instances};
+use shuhari_core::deck_handover::{CardEligibility, CardLeftTo, ConflictKind, cards_eligibility};
+use shuhari_core::event::{EventBody, EventHandoverCard, EventRevealButton, card_id_anki};
+use shuhari_core::history::{
+    Grade, HistoryAnkiRow, HistoryCard, HistoryCorrection, HistoryResponse, HistoryShuhariReview,
 };
-use ezber_core::session::Session;
+use shuhari_core::session::Session;
 use support::{
     AnkiFixture, FIXTURE_CARD_FILTERED, FIXTURE_DECK_DEFAULT, FIXTURE_DECK_FILTERED,
     FIXTURE_DECK_TURKISH, REVIEW_CARD_LEARNED, REVIEW_CARD_NEW_EARLY, REVIEW_CARD_NEW_LATE,
@@ -269,7 +269,7 @@ fn handing_a_deck_over_again_refreshes_which_cards_anki_has_suspended() {
         ledger.handovers[&FIXTURE_DECK_TURKISH][1].event_id,
         refresh.event_id
     );
-    // The deck has been Ezber's since the first handover: a row between the two is a conflict.
+    // The deck has been Shuhari's since the first handover: a row between the two is a conflict.
     fixture
         .revlog
         .push(revlog_kind(first_ms + 1, REVIEW_CARD_LEARNED, 3, 1));
@@ -339,7 +339,7 @@ fn cards_that_leave_a_handed_over_deck_and_decks_that_vanish_are_reported() {
 }
 
 #[test]
-fn a_card_joining_later_comes_under_ezber_at_the_import_that_shows_it_in_the_deck() {
+fn a_card_joining_later_comes_under_shuhari_at_the_import_that_shows_it_in_the_deck() {
     let scene = SessionScene::new();
     let mut session = imported(&scene);
     session.deck_handover(FIXTURE_DECK_TURKISH).unwrap();
@@ -351,7 +351,7 @@ fn a_card_joining_later_comes_under_ezber_at_the_import_that_shows_it_in_the_dec
     fixture
         .cards
         .push(card_turkish(joined, 1_705_000_000_007, None));
-    // Reviewed in Anki after the handover but before Ezber saw it in the deck: ordinary history.
+    // Reviewed in Anki after the handover but before Shuhari saw it in the deck: ordinary history.
     fixture
         .revlog
         .push(revlog_kind(1_850_000_000_000, joined, 3, 0));
@@ -512,7 +512,7 @@ fn vanished_rows_are_left_out_of_the_history() {
 }
 
 #[test]
-fn merged_anki_and_ezber_histories_match_the_rule_applied_by_hand() {
+fn merged_anki_and_shuhari_histories_match_the_rule_applied_by_hand() {
     let scene = SessionScene::new();
     let mut session = scene.session();
     let mut answered = Vec::new();
@@ -520,7 +520,7 @@ fn merged_anki_and_ezber_histories_match_the_rule_applied_by_hand() {
         // Long enough each time for the learned card to fall below the threshold.
         scene.clock.advance(3 * 365 * support::DAY_MS);
         let card = match session.review_next().unwrap() {
-            ezber_core::session::SessionNext::Presented(card) => card,
+            shuhari_core::session::SessionNext::Presented(card) => card,
             other => panic!("{other:?}"),
         };
         assert_eq!(card.card_id, card_id_anki(REVIEW_CARD_LEARNED));
@@ -577,10 +577,10 @@ fn merged_anki_and_ezber_histories_match_the_rule_applied_by_hand() {
             taken_ms: 4_321,
         },
     ];
-    let ezber: Vec<HistoryEzberReview> = answered
+    let shuhari: Vec<HistoryShuhariReview> = answered
         .iter()
         // A store's own log with no clock stepping back folds in `seq` order: each event's place is its `seq` less one.
-        .map(|(review_id, seq, time_ms, response)| HistoryEzberReview {
+        .map(|(review_id, seq, time_ms, response)| HistoryShuhariReview {
             review_id: review_id.clone(),
             place: *seq - 1,
             time_ms: *time_ms,
@@ -594,7 +594,7 @@ fn merged_anki_and_ezber_histories_match_the_rule_applied_by_hand() {
         grade: Some(Grade::Easy),
         guessed: None,
     }];
-    let by_hand = HistoryCard::from_reviews(&anki, &ezber, &corrections).unwrap();
+    let by_hand = HistoryCard::from_reviews(&anki, &shuhari, &corrections).unwrap();
     let inputs = learned_inputs(&mut session);
     assert_eq!(inputs.history(REVIEW_CARD_LEARNED).unwrap(), by_hand);
     assert_eq!(by_hand.instances().len(), 1);

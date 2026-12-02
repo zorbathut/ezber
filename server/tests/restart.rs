@@ -1,24 +1,24 @@
 //! The server binary stopped and started again, and restored from a copy of its data: devices syncing through it over HTTP lose nothing, at the cost of one whole exchange after each start.
 
-use ezber_core::store::AnkiImportReplace;
+use shuhari_core::store::AnkiImportReplace;
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
-use ezber_core::event::EventRevealButton;
-use ezber_core::history::Grade;
-use ezber_core::session::{Session, SessionNext};
-use ezber_core::store_event::EventWire;
-use ezber_core::test_support::{
+use shuhari_core::event::EventRevealButton;
+use shuhari_core::history::Grade;
+use shuhari_core::session::{Session, SessionNext};
+use shuhari_core::store_event::EventWire;
+use shuhari_core::test_support::{
     AnkiFixture, FIXTURE_DECK_TURKISH, SESSION_START_MS, SessionScene, SyncDevice,
 };
-use ezber_server::{ServerPaths, user_add};
-use ezber_sync::account::account_join;
-use ezber_sync::config::SyncConfig;
-use ezber_sync::{SyncRemote, SyncRound, sync_round};
+use shuhari_server::{ServerPaths, user_add};
+use shuhari_sync::account::account_join;
+use shuhari_sync::config::SyncConfig;
+use shuhari_sync::{SyncRemote, SyncRound, sync_round};
 
-const BINARY: &str = env!("CARGO_BIN_EXE_ezber-server");
+const BINARY: &str = env!("CARGO_BIN_EXE_shuhari-server");
 const HOUR_MS: i64 = 3_600_000;
 const PASSWORD: &str = "test-password-of-the-restarts";
 
@@ -41,7 +41,7 @@ fn start(data: &Path) -> Running {
         .unwrap();
     let base = line
         .trim()
-        .strip_prefix("ezber-server: listening on ")
+        .strip_prefix("shuhari-server: listening on ")
         .unwrap_or_else(|| panic!("{line:?}"))
         .to_string();
     Running { child, base }

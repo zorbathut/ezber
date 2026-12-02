@@ -2,8 +2,8 @@
 
 mod support;
 
-use ezber_core::event_ledger::{EventLedger, events_fold_order};
-use ezber_core::store_event::EventRecord;
+use shuhari_core::event_ledger::{EventLedger, events_fold_order};
+use shuhari_core::store_event::EventRecord;
 
 const HOUR_MS: i64 = 3_600_000;
 const DAY_MS: i64 = 24 * HOUR_MS;
@@ -256,7 +256,7 @@ fn every_committed_fixture_folds_in_seq_order_but_where_its_clock_stepped_back()
         let copy = root.path().join("data");
         dir_copy(&data, &copy);
         let store =
-            support::store_open_mode(&copy, ezber_core::store::StoreOpenMode::ReadOnly).unwrap();
+            support::store_open_mode(&copy, shuhari_core::store::StoreOpenMode::ReadOnly).unwrap();
         let events = store.events().unwrap();
         let seqs: Vec<i64> = events_fold_order(&events)
             .iter()

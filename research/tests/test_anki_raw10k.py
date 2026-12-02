@@ -1,5 +1,5 @@
-from ezber_research.anki_raw10k import _dataset_class, raw_user_parse
-from ezber_research.history import Review
+from shuhari_research.anki_raw10k import _dataset_class, raw_user_parse
+from shuhari_research.history import Review
 
 
 def test_parses_a_dataset_message_and_sorts_each_card_by_time():

@@ -2,22 +2,22 @@
 
 mod support;
 
-use ezber_core::event::EventRevealButton;
-use ezber_core::history::Grade;
-use ezber_core::session::{Session, SessionNext};
-use ezber_core::store::AnkiImportReplace;
-use ezber_core::test_support::{
+use serde_json::json;
+use shuhari_core::event::EventRevealButton;
+use shuhari_core::history::Grade;
+use shuhari_core::session::{Session, SessionNext};
+use shuhari_core::store::AnkiImportReplace;
+use shuhari_core::test_support::{
     AnkiFixture, FIXTURE_DECK_TURKISH, SESSION_START_MS, SessionScene, SyncDevice,
 };
-use ezber_sync::account::{AccountJoined, account_join, account_password_change};
-use ezber_sync::config::SyncConfig;
-use ezber_sync::crypt::{MasterKey, password_keys};
-use ezber_sync::http::HttpTransport;
-use ezber_sync::protocol::{
+use shuhari_sync::account::{AccountJoined, account_join, account_password_change};
+use shuhari_sync::config::SyncConfig;
+use shuhari_sync::crypt::{MasterKey, password_keys};
+use shuhari_sync::http::HttpTransport;
+use shuhari_sync::protocol::{
     ProtocolAccountSetup, protocol_secret_hash, protocol_setup_code_canonical,
 };
-use ezber_sync::{SyncError, SyncRemote, SyncRound, sync_round};
-use serde_json::json;
+use shuhari_sync::{SyncError, SyncRemote, SyncRound, sync_round};
 use support::{PASSWORD, Server, base64_encode, basic, command};
 
 const HOUR_MS: i64 = 3_600_000;
@@ -325,8 +325,8 @@ fn a_reset_under_running_devices_starts_the_account_again_with_a_new_key_and_los
     ));
     assert_eq!(through(&new_a), 0, "nothing sent under the old key");
     // A device holding a key that is not the account's, signed in all the same (a server's mistake), cannot wrap it over the account's: the server compares its key check.
-    let stale_change = ezber_sync::protocol::ProtocolPasswordChange {
-        auth_hash: ezber_sync::protocol::protocol_secret_hash("test-auth-stale"),
+    let stale_change = shuhari_sync::protocol::ProtocolPasswordChange {
+        auth_hash: shuhari_sync::protocol::protocol_secret_hash("test-auth-stale"),
         wrapped_mk: "AAAA".repeat(18),
         key_check: hex::encode(old_c.master_key().keys().check),
         account_salt: hex::encode([0x5b; 16]),
@@ -494,8 +494,8 @@ fn first_exchanges_at_once_and_a_user_added_meanwhile_all_go_through() {
             .map(|device| {
                 let (config, payload) = (&config, &payload);
                 scope.spawn(move || {
-                    let events: Vec<ezber_core::store_event::EventWire> = (0..5000)
-                        .map(|n| ezber_core::store_event::EventWire {
+                    let events: Vec<shuhari_core::store_event::EventWire> = (0..5000)
+                        .map(|n| shuhari_core::store_event::EventWire {
                             number: n + 1,
                             event_id: format!("test-{device}-{n}"),
                             device_id: format!("test-device-{device}"),

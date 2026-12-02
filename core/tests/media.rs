@@ -2,16 +2,16 @@
 
 mod support;
 
-use ezber_core::store::AnkiImportReplace;
+use shuhari_core::store::AnkiImportReplace;
 use std::path::{Path, PathBuf};
 
-use ezber_core::ErrorUser;
-use ezber_core::event::EventBody;
-use ezber_core::media::{
+use shuhari_core::ErrorUser;
+use shuhari_core::event::EventBody;
+use shuhari_core::media::{
     MEDIA_MANIFEST_FORMAT_VERSION, MediaManifest, MediaManifestEntry, media_manifest_path,
     media_manifest_read,
 };
-use ezber_core::store::{StoreOpenMode, StorePaths};
+use shuhari_core::store::{StoreOpenMode, StorePaths};
 use support::{
     AnkiFixture, FIXTURE_CARD_FILTERED, MEDIA_HOUSE, Scene, dir_names, dir_state, error_user,
     sha256_hex, store_open, store_open_mode,
@@ -44,7 +44,7 @@ fn media_import_stores_every_file_and_records_the_referenced_and_missing() {
         summary.media_dir.as_deref(),
         dunce::canonicalize(scene.media_dir()).unwrap().to_str()
     );
-    // The cloze card is the only one Ezber cannot render.
+    // The cloze card is the only one Shuhari cannot render.
     assert_eq!(summary.cards_unsupported, Some(1));
     assert_eq!(
         imported.media.manifest,
@@ -209,7 +209,7 @@ fn media_lookup_by_name() {
 #[cfg(unix)]
 #[test]
 fn media_symbolic_links_and_other_entries_are_skipped_reported_and_never_followed() {
-    use ezber_core::media::{MediaSkipKind, MediaSkipped};
+    use shuhari_core::media::{MediaSkipKind, MediaSkipped};
     let scene = Scene::with_media();
     let outside = scene.root.path().join("outside.jpg");
     std::fs::write(&outside, b"private file outside the media folder").unwrap();
@@ -270,7 +270,7 @@ fn media_folder_that_is_a_symbolic_link_is_not_followed() {
     assert_eq!(imported.summary.media_missing, Some(4));
 }
 
-fn manifest_sha256(store: &mut ezber_core::store::Store) -> String {
+fn manifest_sha256(store: &mut shuhari_core::store::Store) -> String {
     store
         .index()
         .unwrap()
@@ -344,10 +344,10 @@ fn media_manifest_with_later_fields_loads_and_a_newer_format_does_not() {
 
 /// What the index says about the latest import's renderability and media.
 fn derived(
-    store: &mut ezber_core::store::Store,
+    store: &mut shuhari_core::store::Store,
 ) -> (
     Vec<(i64, String)>,
-    Option<ezber_core::anki_index::IndexMedia>,
+    Option<shuhari_core::anki_index::IndexMedia>,
 ) {
     let index = store.index().unwrap();
     (index.cards_unsupported().unwrap(), index.media().unwrap())

@@ -4,15 +4,15 @@ mod support;
 
 use std::path::Path;
 
-use ezber_core::ErrorUser;
-use ezber_core::event::{EventRevealButton, card_id_anki};
-use ezber_core::history::Grade;
-use ezber_core::indicator::IndicatorMinimum;
-use ezber_core::model_source::ModelInUse;
-use ezber_core::scheduler::SchedulerAsk;
-use ezber_core::session::SessionNext;
 use rusqlite::Connection;
 use serde_json::{Value, json};
+use shuhari_core::ErrorUser;
+use shuhari_core::event::{EventRevealButton, card_id_anki};
+use shuhari_core::history::Grade;
+use shuhari_core::indicator::IndicatorMinimum;
+use shuhari_core::model_source::ModelInUse;
+use shuhari_core::scheduler::SchedulerAsk;
+use shuhari_core::session::SessionNext;
 use support::{REVIEW_CARD_LEARNED, SessionScene};
 
 /// Appends a row as another writer might, with the store closed.
@@ -65,7 +65,7 @@ fn scene_reviewed() -> SessionScene {
 }
 
 /// Everything a session does still works, and `check` sees the status.
-fn still_works(scene: &SessionScene, check: impl FnOnce(&ezber_core::session::SessionStatus)) {
+fn still_works(scene: &SessionScene, check: impl FnOnce(&shuhari_core::session::SessionStatus)) {
     let mut session = scene.session_bare();
     session
         .peek(SchedulerAsk::Next, IndicatorMinimum::Setting)
@@ -73,7 +73,7 @@ fn still_works(scene: &SessionScene, check: impl FnOnce(&ezber_core::session::Se
     session.predict(REVIEW_CARD_LEARNED).expect("predict");
     match session.model_fit(&[1], std::num::NonZeroUsize::new(1).unwrap()) {
         Ok(_) => {}
-        Err(ezber_core::Error::User(ErrorUser::FitFallback)) => {}
+        Err(shuhari_core::Error::User(ErrorUser::FitFallback)) => {}
         Err(other) => panic!("fitting failed for another card's event: {other:?}"),
     }
     let status = session.status().expect("status");
@@ -93,7 +93,7 @@ fn still_works(scene: &SessionScene, check: impl FnOnce(&ezber_core::session::Se
     // Every command of the CLI that reads works too.
     let mut session = scene.session_bare();
     let ledger = session.store().ledger().unwrap();
-    ezber_core::deck_handover::decks_summary(
+    shuhari_core::deck_handover::decks_summary(
         session.store().index().expect("the index builds"),
         &ledger,
     )
@@ -151,7 +151,7 @@ fn readable_events_this_version_cannot_use_are_reported_and_left_out() {
     hinted["reveal_button"] = json!("hint");
     hinted.as_object_mut().unwrap().remove("grade");
     let mut other_source = review.clone();
-    other_source["card_id"] = json!("ezber:note-7");
+    other_source["card_id"] = json!("shuhari:note-7");
     let seqs = [
         foreign_insert(
             &data,
@@ -298,7 +298,7 @@ fn a_settings_event_another_writer_made_unusable_keeps_the_previous_values_of_th
     let ledger = session.store().ledger().unwrap();
     let mut earlier = (*ledger).clone();
     earlier.settings.pop();
-    let settings = ezber_core::settings::Settings::current(&earlier);
+    let settings = shuhari_core::settings::Settings::current(&earlier);
     assert_eq!(
         settings.indicator_event_id,
         Some(event_id_of(&data, bad_scheduler))
@@ -310,7 +310,7 @@ fn a_settings_event_another_writer_made_unusable_keeps_the_previous_values_of_th
     );
     assert_eq!(settings.recall_threshold, 0.7);
     earlier.settings.pop();
-    let settings = ezber_core::settings::Settings::current(&earlier);
+    let settings = shuhari_core::settings::Settings::current(&earlier);
     assert_eq!(
         settings.indicator_event_id,
         Some(event_id_of(&data, usable))

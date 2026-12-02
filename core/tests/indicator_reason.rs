@@ -1,6 +1,6 @@
 //! Why the indicator's level is what it is: each case of the rule at its boundary, under both minimums, with and without the efficiency estimate; why new cards do not make a good time; the guessable kind that would and would not have raised the level; and the level the reason gives against the rule as written before the reason existed, over a grid of amounts.
 
-use ezber_core::indicator::{
+use shuhari_core::indicator::{
     INDICATOR_URGENT_MINUTES_MIN, IndicatorAmounts, IndicatorBand, IndicatorEarly, IndicatorLevel,
     IndicatorMinimum, IndicatorNewIntake, IndicatorReason, IndicatorReasonGuessable,
     IndicatorReasonNew, IndicatorReasonRaise, IndicatorReasonSum, IndicatorSettings,

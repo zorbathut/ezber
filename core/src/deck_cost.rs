@@ -1,8 +1,8 @@
 //! What a new card of a deck costs on its first day, in study time, from the log: the figure the intake charges for a new card of that deck (`scheduler::SchedulerIntakeCost::DeckFirstDay`). Pure: a card's inputs in, its figures out; a deck's figure is a pass over its cards' (`deck_cost`).
 //!
-//! **A first day** is a learning run's, as the history rule has it (`history::HistoryInstance::first_day`): from the run's first review through the review after which the card is no longer in its first day (`history::HistoryCard::learning`), that review included. In Ezber that is the follow-up after the hold, or a recall hours after the review before; under Anki, graduation. So an Ezber first day holds the next day's follow-up, and an Anki one ends without Anki's one-day review: the same asymmetry the intake's rests carry (`scheduler::SCHEDULER_FIRST_DAY_REST_HELD_MINUTES` is the follow-up). Each run is one sample; a run closed by a reset while in its first day is left out, its first day never having ended. The session takes the figures over eligible cards only (`deck_handover`), the cards the intake can offer: suspended cards are left out, Anki's leeches among them, so a hard deck's figure may read low.
+//! **A first day** is a learning run's, as the history rule has it (`history::HistoryInstance::first_day`): from the run's first review through the review after which the card is no longer in its first day (`history::HistoryCard::learning`), that review included. In Shuhari that is the follow-up after the hold, or a recall hours after the review before; under Anki, graduation. So a Shuhari first day holds the next day's follow-up, and an Anki one ends without Anki's one-day review: the same asymmetry the intake's rests carry (`scheduler::SCHEDULER_FIRST_DAY_REST_HELD_MINUTES` is the follow-up). Each run is one sample; a run closed by a reset while in its first day is left out, its first day never having ended. The session takes the figures over eligible cards only (`deck_handover`), the cards the intake can offer: suspended cards are left out, Anki's leeches among them, so a hard deck's figure may read low.
 //!
-//! **What counts**, each showing capped at `study::STUDY_SHOWING_MAX_MS`: every graded Anki row in the window (cram rows too: the card was shown), at its revlog `time`; every Ezber showing in it (`card_history::CardInputs::showings`), at its study time: the reviews the history takes in, at their place in its merge order, and the others (abandonments reported shown, reviews the history leaves out), placed among the card's Ezber reviews by fold place, at the time of the review before them (the history's running maximum), or their own end before any. Such a showing with no run open at it, before the card's first run or between a reset and the next run, counts toward the run that comes next: the card was being shown as new. A run with a showing a script drove in its first day, or an Anki row with a negative time, is left out rather than counted at less than it cost.
+//! **What counts**, each showing capped at `study::STUDY_SHOWING_MAX_MS`: every graded Anki row in the window (cram rows too: the card was shown), at its revlog `time`; every Shuhari showing in it (`card_history::CardInputs::showings`), at its study time: the reviews the history takes in, at their place in its merge order, and the others (abandonments reported shown, reviews the history leaves out), placed among the card's Shuhari reviews by fold place, at the time of the review before them (the history's running maximum), or their own end before any. Such a showing with no run open at it, before the card's first run or between a reset and the next run, counts toward the run that comes next: the card was being shown as new. A run with a showing a script drove in its first day, or an Anki row with a negative time, is left out rather than counted at less than it cost.
 //!
 //! **A deck's figure** (`DeckCost`), in whole milliseconds so that it does not depend on the order cards are taken in. With `P` the prior (`scheduler::SCHEDULER_NEW_CARD_FIRST_DAY_MS`) and `k` `DECK_COST_SHRINK_CARDS`, a sum `S` over `n` samples is shrunk to the collection as `(S + k·P) / (n + k)`, rounded; with no samples that is `P`. First the runs whose first day has ended give `E0`. A run still in its first day contributes its minutes so far plus the rest its phase still costs scaled by `E0 / P` (`scheduler::SCHEDULER_FIRST_DAY_REST_UNRECALLED_MINUTES` and the two after it), and never less than `E0`: so a card just started does not count as a cheap one, while a hard card under way raises the figure at once, rather than only once its first day ends the next day. `E0` comes from the ended runs alone, so the figure is not circular. The deck's figure is the shrunk sum of both kinds.
 
@@ -144,7 +144,7 @@ pub fn deck_costs<'a>(
 struct Placed {
     key: HistoryKey,
     ms: Option<i64>,
-    /// An Ezber showing the history does not take in, which may come before the card's first run.
+    /// A Shuhari showing the history does not take in, which may come before the card's first run.
     other: bool,
 }
 
@@ -182,7 +182,7 @@ pub fn deck_cost_card(card_id: i64, inputs: &CardInputs) -> DeckCostCard {
             ),
         };
         placed.push(Placed {
-            key: HistoryKey::ezber(time_ms, showing.place),
+            key: HistoryKey::shuhari(time_ms, showing.place),
             ms: showing.active_ms,
             other,
         });

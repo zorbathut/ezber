@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from ezber_research.split import TooLittleData, fold_boundaries, fold_of
+from shuhari_research.split import TooLittleData, fold_boundaries, fold_of
 
 MIN = 60_000
 

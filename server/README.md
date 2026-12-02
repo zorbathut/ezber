@@ -1,6 +1,6 @@
-# ezber-server
+# shuhari-server
 
-The sync server for Ezber: for each user, a mailbox that numbers the records their devices send as they arrive and gives them back in that order, and the links from their files to blobs; for all users together, the blobs. Everything it keeps was sealed on a device under the account's key: it never sees a password, an event, a file or a file's name. It checks only shapes and, for a blob, that its bytes hash to its id. Each user's data is their own; a blob is shared by the users who send the same bytes (the same media file, sealed under a key made from its content).
+The sync server for Shuhari: for each user, a mailbox that numbers the records their devices send as they arrive and gives them back in that order, and the links from their files to blobs; for all users together, the blobs. Everything it keeps was sealed on a device under the account's key: it never sees a password, an event, a file or a file's name. It checks only shapes and, for a blob, that its bytes hash to its id. Each user's data is their own; a blob is shared by the users who send the same bytes (the same media file, sealed under a key made from its content).
 
 It speaks plain HTTP. Put an HTTPS proxy in front of it, as for any small web service. A device takes a plain `http://` address, but warns at every sync that its traffic travels in the clear (except to its own machine): the data is sealed, but the secret it signs in with is not.
 
@@ -9,7 +9,7 @@ It speaks plain HTTP. Put an HTTPS proxy in front of it, as for any small web se
 The server is supported on Unix only (Linux, say): elsewhere it runs, for tests, but does not make its data directory and files private, and says so when it starts.
 
 ```sh
-ezber-server serve --data-dir /srv/ezber
+shuhari-server serve --data-dir /srv/shuhari
 ```
 
 `--data-dir` must be an absolute path; the directory is created if it is missing, and made its owner's alone (mode 700, tightened if it was open to others). Run the server under a service manager (a systemd unit, say) as a user of its own that owns the data directory. One server serves a data directory at a time; a second refuses to start. A data directory written before devices encrypted what they send (format 1) is refused rather than loaded: nothing of the old kind was deployed, and its passwords and plaintext events cannot be carried over; move it away and add the users again. A device's `sync.json` of that time (which held the password) is likewise refused, with a message to set sync up again.
@@ -19,7 +19,7 @@ It listens on `127.0.0.1:8470`, this machine only, for the proxy to reach. `--li
 ## Users
 
 ```sh
-ezber-server user add --data-dir /srv/ezber owner
+shuhari-server user add --data-dir /srv/shuhari owner
 ```
 
 A name is 1 to 32 lowercase letters, digits, `-` and `_`. `user add` prints a **setup code** (26 letters and digits in groups of four) on its first line: give it to the user. Their first device sets the account up with it and with the password they choose there; the code is used up then. No command takes or shows a password, and the server never receives one: a device stretches the password itself (argon2id, with the user name and a random salt the account's first device drew, which the server gives anyone before signing in) and signs in with a secret derived from it (`auth`). The server keeps only hashes of the setup code and of `auth`, and the salt.
@@ -27,12 +27,12 @@ A name is 1 to 32 lowercase letters, digits, `-` and `_`. `user add` prints a **
 On the devices:
 
 ```sh
-ezber-cli sync-setup --data-dir D --server https://sync.example.org --user owner --password-file owner.password --setup-code-file owner.code   # the first device
-ezber-cli sync-setup --data-dir D --server https://sync.example.org --user owner --password-file owner.password                               # every other
-ezber-cli sync --data-dir D
+shuhari-cli sync-setup --data-dir D --server https://sync.example.org --user owner --password-file owner.password --setup-code-file owner.code   # the first device
+shuhari-cli sync-setup --data-dir D --server https://sync.example.org --user owner --password-file owner.password                               # every other
+shuhari-cli sync --data-dir D
 ```
 
-All of one person's devices use the same user. `ezber-cli sync-password --data-dir D --new-password-file new.password` changes the password; every other device is refused until it is set up again with the new one.
+All of one person's devices use the same user. `shuhari-cli sync-password --data-dir D --new-password-file new.password` changes the password; every other device is refused until it is set up again with the new one.
 
 `user list` lists the users, each `new` (waiting for its first device) or `ready`. `user remove` removes a user and deletes their data. **`user reset`** deletes a user's data and prints a new setup code: every device is refused until the first device sets the account up again (with a new key, so a device that still holds the old one is told to join again rather than sending what no one could read); the devices hold every event and file, and send them all again. Use it for a forgotten password, or after losing a device, since a device holds the account's key.
 
@@ -67,7 +67,7 @@ HTTPS at the proxy still matters: the data is sealed, but `auth` (which signs in
 
 Any proxy that terminates HTTPS and passes requests to `127.0.0.1:8470` will do. It must let through:
 
-- request bodies up to 256 MiB (the largest snapshot, sealed; media files are up to 128 MiB, event batches up to 32 MiB). A proxy's default limit is far smaller (nginx: 1 MB), and then the first sync fails: `ezber-cli sync` reports files refused by "the server or a proxy in front of it" and, for a large batch of events, "the server or a proxy in front of it refused the request as too large (HTTP 413)";
+- request bodies up to 256 MiB (the largest snapshot, sealed; media files are up to 128 MiB, event batches up to 32 MiB). A proxy's default limit is far smaller (nginx: 1 MB), and then the first sync fails: `shuhari-cli sync` reports files refused by "the server or a proxy in front of it" and, for a large batch of events, "the server or a proxy in front of it refused the request as too large (HTTP 413)";
 - a request taking up to 30 minutes to send or receive its body (a large file over a slow phone connection), and up to 2 minutes for the server's first byte of answer (it hashes a blob before it answers);
 - keep-alive: the server closes a connection idle for 30 seconds. A proxy that keeps connections to it open must close them sooner, or it may reuse one the server is closing and answer 502.
 
@@ -109,7 +109,7 @@ sync.example.org {
 }
 ```
 
-**Logging.** `ezber-server` logs no request: it prints where it listens, a warning if that is beyond this machine, how many blobs it deleted at a start if any, internal errors (never credentials or anything a device sent), and once a day, shortly after UTC midnight, the bytes each user uploaded the day before (lost if the server stops before then) (`ezber-server: uploads on 2026-11-18: owner sent 1234 bytes`). A proxy's access log must not record the `Authorization` header (it carries `auth`, or the setup code, merely base64-encoded: either lets its holder read and write the account's mailbox, though not open what is in it) or bodies. Caddy writes no access log without a `log` directive, and is documented to redact `Authorization` in it unless `log_credentials` is set (unverified). nginx's default access log format records no headers or bodies but does record the user name of Basic sign-ins (`$remote_user`). Check yours.
+**Logging.** `shuhari-server` logs no request: it prints where it listens, a warning if that is beyond this machine, how many blobs it deleted at a start if any, internal errors (never credentials or anything a device sent), and once a day, shortly after UTC midnight, the bytes each user uploaded the day before (lost if the server stops before then) (`shuhari-server: uploads on 2026-11-18: owner sent 1234 bytes`). A proxy's access log must not record the `Authorization` header (it carries `auth`, or the setup code, merely base64-encoded: either lets its holder read and write the account's mailbox, though not open what is in it) or bodies. Caddy writes no access log without a `log` directive, and is documented to redact `Authorization` in it unless `log_credentials` is set (unverified). nginx's default access log format records no headers or bodies but does record the user name of Basic sign-ins (`$remote_user`). Check yours.
 
 ## Limits and memory
 

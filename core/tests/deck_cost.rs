@@ -1,22 +1,22 @@
 //! A deck's first-day cost from hand-built card histories (`deck_cost`).
 
-use ezber_core::card_history::{CardInputs, CardStudy};
-use ezber_core::deck_cost::{
+use shuhari_core::card_history::{CardInputs, CardStudy};
+use shuhari_core::deck_cost::{
     DECK_COST_ROUGH_CARDS, DeckCost, DeckCostCard, DeckCostRun, deck_cost, deck_cost_card,
     deck_costs,
 };
-use ezber_core::history::{
+use shuhari_core::history::{
     ANKI_KIND_LEARNING, ANKI_KIND_MANUAL, ANKI_KIND_REVIEW, Grade, HistoryAnkiRow,
-    HistoryCorrection, HistoryEzberReview, HistoryLearning, HistoryResponse,
+    HistoryCorrection, HistoryLearning, HistoryResponse, HistoryShuhariReview,
 };
-use ezber_core::scheduler::SCHEDULER_NEW_CARD_FIRST_DAY_MS;
+use shuhari_core::scheduler::SCHEDULER_NEW_CARD_FIRST_DAY_MS;
 
 const SECOND_MS: i64 = 1_000;
 const MINUTE_MS: i64 = 60 * SECOND_MS;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
 const P: i64 = SCHEDULER_NEW_CARD_FIRST_DAY_MS;
 
-/// A card built up review by review, its Ezber places following their order.
+/// A card built up review by review, its Shuhari places following their order.
 #[derive(Default)]
 struct Card {
     inputs: CardInputs,
@@ -36,10 +36,10 @@ impl Card {
         self
     }
 
-    /// An Ezber review answered at `time_ms` after `active_ms` of study (None: a script drove it).
+    /// A Shuhari review answered at `time_ms` after `active_ms` of study (None: a script drove it).
     fn review(mut self, time_ms: i64, grade: Grade, active_ms: Option<i64>) -> Card {
         self.place += 1;
-        self.inputs.reviews.push(HistoryEzberReview {
+        self.inputs.reviews.push(HistoryShuhariReview {
             review_id: format!("r{}", self.place),
             place: self.place,
             time_ms,
@@ -80,8 +80,8 @@ impl Card {
     }
 }
 
-/// An Ezber first day: shown and failed, recalled a minute later, confirmed ten minutes after, followed up 13 hours later; each showing taking `seconds`.
-fn ezber_day(start_ms: i64, seconds: i64) -> Card {
+/// A Shuhari first day: shown and failed, recalled a minute later, confirmed ten minutes after, followed up 13 hours later; each showing taking `seconds`.
+fn shuhari_day(start_ms: i64, seconds: i64) -> Card {
     let s = Some(seconds * SECOND_MS);
     Card::default()
         .review(start_ms, Grade::Again, s)
@@ -178,8 +178,8 @@ fn decks_are_figured_apart() {
 }
 
 #[test]
-fn an_ezber_first_day_counts_every_showing_through_its_follow_up_and_nothing_after() {
-    let card = ezber_day(HOUR_MS, 20).review(3 * 24 * HOUR_MS, Grade::Good, Some(20 * SECOND_MS));
+fn a_shuhari_first_day_counts_every_showing_through_its_follow_up_and_nothing_after() {
+    let card = shuhari_day(HOUR_MS, 20).review(3 * 24 * HOUR_MS, Grade::Good, Some(20 * SECOND_MS));
     assert_eq!(card.cost(), ended(80 * SECOND_MS));
     // Until the follow-up it is still going on, held after its confirmation.
     let card = Card::default()
@@ -209,13 +209,13 @@ fn each_showing_counts_at_most_a_minute_from_either_source() {
             10 * SECOND_MS,
         );
     assert_eq!(card.cost(), ended(70 * SECOND_MS));
-    let card = ezber_day(HOUR_MS, 600);
+    let card = shuhari_day(HOUR_MS, 600);
     assert_eq!(card.cost(), ended(4 * MINUTE_MS));
 }
 
 #[test]
 fn an_anki_first_day_ends_at_graduation_and_cram_rows_in_it_count() {
-    let cram_kind = ezber_core::history::ANKI_KIND_FILTERED;
+    let cram_kind = shuhari_core::history::ANKI_KIND_FILTERED;
     let mut card = Card::default()
         .anki(HOUR_MS, ANKI_KIND_LEARNING, 1, -60, 10 * SECOND_MS)
         .anki(HOUR_MS + MINUTE_MS, cram_kind, 3, 1, 7 * SECOND_MS)
@@ -239,7 +239,7 @@ fn an_anki_first_day_ends_at_graduation_and_cram_rows_in_it_count() {
 }
 
 #[test]
-fn a_first_day_begun_in_anki_carries_on_in_ezber() {
+fn a_first_day_begun_in_anki_carries_on_in_shuhari() {
     let card = Card::default()
         .anki(HOUR_MS, ANKI_KIND_LEARNING, 1, -60, 10 * SECOND_MS)
         .review(HOUR_MS + MINUTE_MS, Grade::Good, Some(20 * SECOND_MS))
@@ -298,7 +298,7 @@ fn a_correction_that_moves_the_end_of_a_first_day_moves_what_it_counts() {
 
 #[test]
 fn a_card_whose_history_cannot_be_built_counts_nothing() {
-    let mut card = ezber_day(HOUR_MS, 10);
+    let mut card = shuhari_day(HOUR_MS, 10);
     card.inputs.reviews[1].place = card.inputs.reviews[0].place;
     assert_eq!(card.cost(), DeckCostCard::default());
 }
@@ -306,7 +306,7 @@ fn a_card_whose_history_cannot_be_built_counts_nothing() {
 #[test]
 fn a_showing_between_a_reset_and_the_next_run_counts_toward_that_run_and_one_past_a_first_day_toward_none()
  {
-    // Learned in Anki, reset, shown in Ezber and taken down, then learned again in Ezber: the abandonment is the new run's first showing.
+    // Learned in Anki, reset, shown in Shuhari and taken down, then learned again in Shuhari: the abandonment is the new run's first showing.
     let mut card = Card::default()
         .anki(HOUR_MS, ANKI_KIND_LEARNING, 3, 1, 10 * SECOND_MS)
         .anki(2 * HOUR_MS, ANKI_KIND_MANUAL, 0, 0, 0);

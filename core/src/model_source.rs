@@ -319,7 +319,7 @@ struct FrozenCondition {
 
 /// The `model-fit` event loading condition C4 of a research frozen file. The file must be of the format this reads, fitted with the fsrs-rs revision this build runs, and its C4 must be FSRS-7 on exact gaps with parameters `Model::new` accepts.
 ///
-/// The one definition of the format is the research package's `frozen_validate` (`research/src/ezber_research/forward.py`). This reads only the fields the core uses, and refuses in them what that refuses, including what distinguishes format 2 from 1: no top-level `seed`, each condition's `seed`, `seeds_tried` and `training_loss`, and the `added_after_analysis` mark with its reason exactly when it is true. Both sides check the shared sample `research/tests/data/frozen-format-2-sample.json` and the refusals listed in `research/tests/data/frozen-format-2-refused.json`.
+/// The one definition of the format is the research package's `frozen_validate` (`research/src/shuhari_research/forward.py`). This reads only the fields the core uses, and refuses in them what that refuses, including what distinguishes format 2 from 1: no top-level `seed`, each condition's `seed`, `seeds_tried` and `training_loss`, and the `added_after_analysis` mark with its reason exactly when it is true. Both sides check the shared sample `research/tests/data/frozen-format-2-sample.json` and the refusals listed in `research/tests/data/frozen-format-2-refused.json`.
 pub(crate) fn model_frozen_event(path: &Path) -> Result<EventModelFit, Error> {
     let invalid = |detail: String| -> Error {
         ErrorUser::FrozenInvalid {
@@ -773,7 +773,7 @@ pub fn model_refit_due(input: &ModelRefitInput, refit_after_reviews: u64) -> Mod
     }
 }
 
-/// Reviews (Anki rows the history rule uses as reviews, and every Ezber review, a stuck press or a guess included) answered after `cutoff_ms`, or all of them when there is no cutoff: data the model in use has not seen.
+/// Reviews (Anki rows the history rule uses as reviews, and every Shuhari review, a stuck press or a guess included) answered after `cutoff_ms`, or all of them when there is no cutoff: data the model in use has not seen.
 pub fn reviews_after(inputs: &BTreeMap<i64, CardInputs>, cutoff_ms: Option<i64>) -> u64 {
     let cutoff_ms = cutoff_ms.unwrap_or(i64::MIN);
     inputs
@@ -786,17 +786,17 @@ pub fn reviews_after(inputs: &BTreeMap<i64, CardInputs>, cutoff_ms: Option<i64>)
                     history_row_role(row) == HistoryRowRole::Review && row.time_ms > cutoff_ms
                 })
                 .count();
-            let ezber = card
+            let shuhari = card
                 .reviews
                 .iter()
                 .filter(|review| review.time_ms > cutoff_ms)
                 .count();
-            (anki + ezber) as u64
+            (anki + shuhari) as u64
         })
         .sum()
 }
 
-/// The reviews a fit with data cutoff `cutoff_ms` did not see: those `reviews_after` counts, and each Ezber review in `arrived_after` (by event id: those that reached the store after the fit) however early its time.
+/// The reviews a fit with data cutoff `cutoff_ms` did not see: those `reviews_after` counts, and each Shuhari review in `arrived_after` (by event id: those that reached the store after the fit) however early its time.
 pub fn reviews_unseen(
     inputs: &BTreeMap<i64, CardInputs>,
     cutoff_ms: Option<i64>,

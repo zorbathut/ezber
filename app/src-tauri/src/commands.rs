@@ -1,34 +1,34 @@
 //! The commands, as plain functions of the app state: each locks the session, calls the core and maps its outcome to the DTOs. The Tauri wrappers in `ipc` only add the runtime around these, so everything here is testable without one.
 
-use ezber_core::store::AnkiImportReplace;
+use shuhari_core::store::AnkiImportReplace;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::MutexGuard;
 
-use ezber_core::anki_package::PackageLimits;
-use ezber_core::anki_read::AnkiDeckKind;
-use ezber_core::anki_snapshot::SnapshotStored;
-use ezber_core::answer_time::{
+use shuhari_core::anki_package::PackageLimits;
+use shuhari_core::anki_read::AnkiDeckKind;
+use shuhari_core::anki_snapshot::SnapshotStored;
+use shuhari_core::answer_time::{
     ANSWER_TIME_OBSERVATIONS_MIN, AnswerSecondsSource as CoreAnswerSource,
 };
-use ezber_core::card_browse::{CardBrowseSource, CardBrowseState};
-use ezber_core::deck_handover::{CardLeftTo, ConflictKind};
-use ezber_core::deck_import::{
+use shuhari_core::card_browse::{CardBrowseSource, CardBrowseState};
+use shuhari_core::deck_handover::{CardLeftTo, ConflictKind};
+use shuhari_core::deck_import::{
     DeckImportOptions, DeckImportPlan as CoreDeckImportPlan,
     DeckImportPlanNotetype as CoreDeckImportPlanNotetype, deck_import_prepare, deck_import_store,
 };
-use ezber_core::efficiency::{
+use shuhari_core::efficiency::{
     EFFICIENCY_RECALL_THRESHOLD_RANGE, EfficiencyKeyPart, EfficiencyNotReady,
     EfficiencyReferenceNone, EfficiencyUnsupported,
 };
-use ezber_core::event::{
+use shuhari_core::event::{
     EventFocusLapse, EventImport, EventLearningConfirm, EventModelFitChosen,
     EventModelFitKeptReason, EventModelFitRequest, EventModelKind, EventModelSource, EventPayload,
     EventRevealButton, EventReview, EventSchedulerReason, card_id_anki, card_id_anki_parse,
 };
-use ezber_core::guessable::{GUESSABLE_ANSWER_SHARE_MIN, GUESSABLE_DECK_CARDS_MIN};
-use ezber_core::history::{Grade, HistoryRowRole};
-use ezber_core::indicator::{
+use shuhari_core::guessable::{GUESSABLE_ANSWER_SHARE_MIN, GUESSABLE_DECK_CARDS_MIN};
+use shuhari_core::history::{Grade, HistoryRowRole};
+use shuhari_core::indicator::{
     INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_CARDS_MIN, INDICATOR_REFERENCE_COLLECTION_MIN,
     INDICATOR_URGENT_MINUTES_MIN, Indicator as CoreIndicator, IndicatorBand as CoreBand,
     IndicatorDeckHeld as CoreDeckHeld, IndicatorEfficiency, IndicatorLevel as CoreLevel,
@@ -38,28 +38,28 @@ use ezber_core::indicator::{
     IndicatorReferenceKind, IndicatorReferenceUnknown as CoreReferenceUnknown,
     indicator_urgent_cutoff,
 };
-use ezber_core::media::MediaSkipKind as CoreSkipKind;
-use ezber_core::model::ModelCrossing;
-use ezber_core::model_fingerprint::{
+use shuhari_core::media::MediaSkipKind as CoreSkipKind;
+use shuhari_core::model::ModelCrossing;
+use shuhari_core::model_fingerprint::{
     MODEL_FINGERPRINT_LAPSE_THRESHOLD, MODEL_FINGERPRINT_RECALL_AFTER_MS,
     MODEL_FINGERPRINT_TWO_PASSES_GAP_MS, MODEL_WORKLOAD_DAYS, ModelFingerprint, ModelFitKind,
 };
-use ezber_core::model_source::ModelRefitDue;
-use ezber_core::scheduler::{
+use shuhari_core::model_source::ModelRefitDue;
+use shuhari_core::scheduler::{
     SchedulerAnomalyKind, SchedulerAsk, SchedulerChoice, SchedulerIntakeState, SchedulerLearners,
     SchedulerReason,
 };
-use ezber_core::session::{
+use shuhari_core::session::{
     Session, SessionBrowseJob, SessionModelComparison, SessionModelRefit, SessionModelStatus,
     SessionNext, SessionOutlook, SessionStatus, SessionWritten,
 };
-use ezber_core::settings::SettingsChange;
-use ezber_core::store::anki_import_prepare;
-use ezber_core::{Error, ErrorUser};
+use shuhari_core::settings::SettingsChange;
+use shuhari_core::store::anki_import_prepare;
+use shuhari_core::{Error, ErrorUser};
 
-use ezber_sync::SyncError;
-use ezber_sync::account::account_password_check;
-use ezber_sync::config::{sync_config_read, sync_server_url_check, sync_user_check};
+use shuhari_sync::SyncError;
+use shuhari_sync::account::account_password_check;
+use shuhari_sync::config::{sync_config_read, sync_server_url_check, sync_user_check};
 use zeroize::Zeroizing;
 
 use crate::app_state::{AppSession, AppState, WriteSend};
@@ -1259,7 +1259,7 @@ pub fn settings_set(
     Ok(written(state, locked, outcome, WriteSend::Now))
 }
 
-/// The setting in force, for the front end. Settings in force hold only words this version knows (`ezber_core::settings::Settings::scheduler_check`), so another is a bug.
+/// The setting in force, for the front end. Settings in force hold only words this version knows (`shuhari_core::settings::Settings::scheduler_check`), so another is a bug.
 fn learning_confirm_dto(setting: &EventLearningConfirm) -> Result<LearningConfirm, ErrorReport> {
     match setting {
         EventLearningConfirm::Randomised => Ok(LearningConfirm::Randomised),
@@ -1635,11 +1635,11 @@ pub fn browse_card(
                         HistoryRowRole::Ungraded => BrowseAnkiRole::Ungraded,
                     },
                 },
-                CardBrowseSource::Ezber {
+                CardBrowseSource::Shuhari {
                     stuck,
                     guessed,
                     corrected,
-                } => BrowseReview::Ezber {
+                } => BrowseReview::Shuhari {
                     time_ms: review.time_ms,
                     grade: rating(review.grade),
                     stuck,
@@ -1673,7 +1673,7 @@ fn sync_setup_failed(error: SyncError) -> ErrorReport {
     }
 }
 
-/// Sets sync up with a server as `ezber-cli sync-setup` does (joining the account, `ezber_sync::account::account_join`), in place of any settings there were, and starts a round. Settings no server could take are refused at once, with `account_join`'s words; the join itself runs on a thread of its own (`sync_run::SyncStarter::account_join_start`), which Home follows in `SyncState::account`.
+/// Sets sync up with a server as `shuhari-cli sync-setup` does (joining the account, `shuhari_sync::account::account_join`), in place of any settings there were, and starts a round. Settings no server could take are refused at once, with `account_join`'s words; the join itself runs on a thread of its own (`sync_run::SyncStarter::account_join_start`), which Home follows in `SyncState::account`.
 pub fn sync_setup(state: &AppState, request: SyncSetupRequest) -> Result<SyncState, ErrorReport> {
     sync_withheld_refuse(state)?;
     let password = Zeroizing::new(request.password);
@@ -1713,7 +1713,7 @@ fn sync_withheld_refuse(state: &AppState) -> Result<(), ErrorReport> {
 /// `account_join`'s words for an empty password, which it does not export; a test holds them to its.
 const SYNC_PASSWORD_EMPTY: &str = "the password is empty";
 
-/// Gives the account a new password, as `ezber-cli sync-password` does (`ezber_sync::account::account_password_change`), on a thread of its own (`sync_run::SyncStarter::password_change_start`). A password too short, sync not set up or withheld, or the server no longer taking this device, is refused at once.
+/// Gives the account a new password, as `shuhari-cli sync-password` does (`shuhari_sync::account::account_password_change`), on a thread of its own (`sync_run::SyncStarter::password_change_start`). A password too short, sync not set up or withheld, or the server no longer taking this device, is refused at once.
 pub fn sync_password_change(
     state: &AppState,
     request: SyncPasswordChangeRequest,
@@ -1800,7 +1800,7 @@ mod tests {
 
     #[test]
     fn every_reason_goes_to_the_front_end_field_for_field() {
-        use ezber_core::indicator::IndicatorReasonRaise as CoreReasonRaise;
+        use shuhari_core::indicator::IndicatorReasonRaise as CoreReasonRaise;
         // Every figure distinct, so a field read into another shows.
         let core_sum = |base: f64| CoreReasonSum {
             due_minutes: base + 0.1,

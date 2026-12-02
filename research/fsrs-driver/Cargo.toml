@@ -2,7 +2,7 @@
 name = "fsrs-driver"
 version = "0.1.0"
 edition = "2024"
-description = "Fit and query the reference FSRS implementation over JSON, for the Ezber backtests."
+description = "Fit and query the reference FSRS implementation over JSON, for the Shuhari backtests."
 license = "MIT"
 publish = false
 

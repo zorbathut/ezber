@@ -1,15 +1,15 @@
-//! Expected answer seconds: medians by outcome over Anki's review rows and a person's Ezber reviews of cards past their first day, the default when there are too few, the floor, and the live additions agreeing with a rebuild.
+//! Expected answer seconds: medians by outcome over Anki's review rows and a person's Shuhari reviews of cards past their first day, the default when there are too few, the floor, and the live additions agreeing with a rebuild.
 
 use std::collections::BTreeMap;
 
-use ezber_core::anki_read::AnkiRevlog;
-use ezber_core::answer_time::{
+use shuhari_core::anki_read::AnkiRevlog;
+use shuhari_core::answer_time::{
     ANSWER_TIME_CAP_MS, ANSWER_TIME_DEFAULT_SECONDS, ANSWER_TIME_FLOOR_SECONDS,
     ANSWER_TIME_OBSERVATIONS_MIN, AnswerSeconds, AnswerSecondsSource, AnswerTimes,
 };
-use ezber_core::card_history::{CardInputs, cards_inputs};
-use ezber_core::event::{EventReview, EventReviewCorrection, event_payload_parse};
-use ezber_core::event_ledger::{EventLedger, LedgerEntry};
+use shuhari_core::card_history::{CardInputs, cards_inputs};
+use shuhari_core::event::{EventReview, EventReviewCorrection, event_payload_parse};
+use shuhari_core::event_ledger::{EventLedger, LedgerEntry};
 
 const T0: i64 = 1_800_000_000_000;
 
@@ -32,7 +32,7 @@ fn row_of_kind(id: i64, kind: i64, ease: i64, time: i64) -> AnkiRevlog {
     }
 }
 
-/// A Learning row that graduates card 1 at the start of time, so that its Ezber reviews are past its first day; itself no observation.
+/// A Learning row that graduates card 1 at the start of time, so that its Shuhari reviews are past its first day; itself no observation.
 fn graduated() -> AnkiRevlog {
     row_of_kind(0, 0, 3, 5_000)
 }
@@ -263,7 +263,7 @@ fn too_few_observations_or_none_of_one_outcome_use_the_default() {
 }
 
 #[test]
-fn ezber_reviews_count_as_study_times_them_and_scripted_ones_not_at_all() {
+fn shuhari_reviews_count_as_study_times_them_and_scripted_ones_not_at_all() {
     let mut revlog = rows(1, 150, 3, |_| 1_000);
     revlog.push(graduated());
     revlog.extend(rows(1_000, 49, 1, |_| 1_000));
@@ -362,8 +362,8 @@ fn a_correction_counts_wherever_it_sorts_against_its_review() {
 }
 
 #[test]
-fn ezber_reviews_count_only_past_the_card_s_first_day_never_a_first_exposure() {
-    // Card 1 has no Learning row, so its Ezber reviews open a run: shown (Again), recalled, confirmed, held, and the fourth review ends the first day; only the fifth is past it.
+fn shuhari_reviews_count_only_past_the_card_s_first_day_never_a_first_exposure() {
+    // Card 1 has no Learning row, so its Shuhari reviews open a run: shown (Again), recalled, confirmed, held, and the fourth review ends the first day; only the fifth is past it.
     let revlog = enough();
     let base = seconds(&revlog, &EventLedger::default());
     let reviews: Vec<_> = [1, 3, 3, 3, 1]

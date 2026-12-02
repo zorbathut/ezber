@@ -2,22 +2,22 @@
 
 mod support;
 
-use ezber_core::store::AnkiImportReplace;
+use shuhari_core::store::AnkiImportReplace;
 use std::num::NonZeroUsize;
 
-use ezber_core::event::{
+use shuhari_core::event::{
     EventBody, EventModelFitKeptReason, EventModelFitRequest, EventRevealButton,
 };
-use ezber_core::history::Grade;
-use ezber_core::model::{
+use shuhari_core::history::Grade;
+use shuhari_core::model::{
     MODEL_DEFAULT_PARAMETERS, MODEL_FIT_TARGETS_MIN, ModelError, ModelFallback, ModelFit,
     ModelFitTooLittle, ModelItems,
 };
-use ezber_core::model_source::{
+use shuhari_core::model_source::{
     ModelFitRequest, ModelInUse, ModelRefitDue, ModelRefitInput, model_refit_due,
 };
-use ezber_core::session::{Session, SessionFitOutOfDate, SessionFitStored, SessionNext};
-use ezber_core::settings::SettingsChange;
+use shuhari_core::session::{Session, SessionFitOutOfDate, SessionFitStored, SessionNext};
+use shuhari_core::settings::SettingsChange;
 use support::{AnkiFixture, FIXTURE_DECK_TURKISH, SessionScene};
 
 fn threads() -> NonZeroUsize {
@@ -44,7 +44,7 @@ fn in_use_parameters(session: &mut Session) -> Vec<f32> {
         .parameters
 }
 
-fn written(stored: SessionFitStored) -> Box<ezber_core::session::SessionFitted> {
+fn written(stored: SessionFitStored) -> Box<shuhari_core::session::SessionFitted> {
     match stored {
         SessionFitStored::Written(fitted) => fitted,
         SessionFitStored::OutOfDate(why) => panic!("out of date: {why:?}"),
@@ -217,8 +217,8 @@ fn a_fit_that_lands_while_a_card_is_up_leaves_the_card_to_be_finished_under_the_
     assert_eq!(session.live_verify().unwrap(), Vec::<String>::new());
     let next = session
         .peek(
-            ezber_core::scheduler::SchedulerAsk::Next,
-            ezber_core::indicator::IndicatorMinimum::Zero,
+            shuhari_core::scheduler::SchedulerAsk::Next,
+            shuhari_core::indicator::IndicatorMinimum::Zero,
         )
         .unwrap();
     assert_eq!(next.model_fit_event_id, stored.written.event.event_id);
@@ -472,11 +472,11 @@ fn parameters_falling() -> Vec<f32> {
 
 #[test]
 fn an_automatic_first_fit_records_its_choice_by_kind_and_one_asked_for_chooses_by_loss() {
-    use ezber_core::event::{EventModelFitChosen, EventModelKind};
+    use shuhari_core::event::{EventModelFitChosen, EventModelKind};
     // Seed 1 trains for real (its recall levels off, at the lower loss); seed 2 stands in with parameters whose recall keeps falling.
     let falling = parameters_falling();
     let mixed = |items: &ModelItems, seed: u64| match seed {
-        1 => ezber_core::model::model_fit(items, 1),
+        1 => shuhari_core::model::model_fit(items, 1),
         _ => Ok(ModelFit {
             parameters: falling.clone(),
             fallback: ModelFallback::None,

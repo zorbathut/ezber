@@ -1,4 +1,4 @@
-from ezber_research.history import builder_view, cram_count, fsrs_era_start_ms, instances_from_log, Review
+from shuhari_research.history import builder_view, cram_count, fsrs_era_start_ms, instances_from_log, Review
 
 from tests.support.logs import DAY_MS, MINUTE_MS, cram, early, learn, relearn, reset, rev, set_due
 

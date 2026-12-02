@@ -163,7 +163,7 @@ pub struct LedgerUnreadable {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EventLedger {
     pub imports: Vec<LedgerEntry<EventImport>>,
-    /// Every handover of each deck, in fold order. The first makes the deck Ezber's; each later one refreshes which of its cards Anki has suspended.
+    /// Every handover of each deck, in fold order. The first makes the deck Shuhari's; each later one refreshes which of its cards Anki has suspended.
     pub handovers: BTreeMap<i64, Vec<LedgerEntry<EventDeckHandover>>>,
     /// Every settings event, in fold order; the latest usable one is in force (`settings::Settings::current`).
     pub settings: Vec<LedgerEntry<EventSettings>>,
@@ -232,7 +232,7 @@ impl EventLedger {
         self.imports.last()
     }
 
-    /// The time of the first handover of a deck: from then on it is Ezber's.
+    /// The time of the first handover of a deck: from then on it is Shuhari's.
     pub fn handover_first_ms(&self, deck_id: i64) -> Option<i64> {
         self.handovers
             .get(&deck_id)

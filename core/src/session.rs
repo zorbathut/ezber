@@ -68,7 +68,7 @@ use crate::event_ledger::{
 use crate::guessable::{GuessableRule, GuessableShare, guessable_first_sight, guessable_kind};
 use crate::history::{
     Grade, HistoryInForce, HistoryInstance, HistoryLearning, HistoryResponse, HistoryRowRole,
-    ezber_in_force, history_row_role,
+    history_row_role, shuhari_in_force,
 };
 use crate::indicator::{
     INDICATOR_DECK_RATE_DAYS, INDICATOR_REFERENCE_COLLECTION_MIN, Indicator, IndicatorCrossing,
@@ -1657,7 +1657,7 @@ pub struct SessionStatus {
     pub deck_imports_stale: Vec<DeckImportStale>,
     /// None when the latest import recorded no media (made before media was imported) or there is none.
     pub media: Option<IndexMedia>,
-    /// Cards of the latest import Ezber cannot render, by id, with why.
+    /// Cards of the latest import Shuhari cannot render, by id, with why.
     pub unsupported: Vec<(i64, String)>,
     pub conflicts: Vec<Conflict>,
     pub decks: Vec<DeckSummary>,
@@ -1968,11 +1968,11 @@ struct BrowseStatuses {
     import_event_id: String,
     ledger: Arc<EventLedger>,
     statuses: HashMap<i64, CardBrowseStatus>,
-    /// Why cards the index cannot account for are shown as ones Ezber cannot show (`browse_status`), by card id.
+    /// Why cards the index cannot account for are shown as ones Shuhari cannot show (`browse_status`), by card id.
     problems: HashMap<i64, String>,
 }
 
-/// A card's browsing state (see `card_browse::CardBrowseState` for the rules): from its entry, its eligibility, its history inputs and, with a model in use, the live state. A card these do not account for (no eligibility, or eligible and not in the live state) is one Ezber cannot show, with why, so that it never stops the listing of the others.
+/// A card's browsing state (see `card_browse::CardBrowseState` for the rules): from its entry, its eligibility, its history inputs and, with a model in use, the live state. A card these do not account for (no eligibility, or eligible and not in the live state) is one Shuhari cannot show, with why, so that it never stops the listing of the others.
 fn browse_status(
     entry: &CardBrowseEntry,
     eligibility: Option<&CardEligibility>,
@@ -1997,7 +1997,7 @@ fn browse_status(
         )
     };
     let Some(eligibility) = eligibility else {
-        return unsupported("the index does not say whether Ezber may show it");
+        return unsupported("the index does not say whether Shuhari may show it");
     };
     let state = if entry.unsupported.is_some() {
         CardBrowseState::Unsupported
@@ -2280,7 +2280,7 @@ impl Session {
         Ok(merged)
     }
 
-    /// Hands a deck of the latest import over to Ezber, or, for a deck already handed over, refreshes which of its cards Anki has suspended.
+    /// Hands a deck of the latest import over to Shuhari, or, for a deck already handed over, refreshes which of its cards Anki has suspended.
     pub fn deck_handover(&mut self, deck_id: i64) -> Result<SessionWritten, Error> {
         let event = deck_handover_event(self.store.index()?, deck_id)?;
         self.append_rebuilding(&event, |ledger, event_id| {
@@ -2317,7 +2317,7 @@ impl Session {
         })
     }
 
-    /// Fits the model to every usable card history (Anki's and Ezber's) with each of `seeds`, on up to `threads` threads, and makes the best fit the model in use unless the model in use does as well on the same reviews (see `model_source::model_fit_decide`); that outcome is recorded too. Refused, writing nothing, when every seed falls back to the library's defaults (`ErrorUser::FitFallback`). A fit asked for: `model_fit_job`, `SessionFitJob::run` and `model_fit_store` in one call.
+    /// Fits the model to every usable card history (Anki's and Shuhari's) with each of `seeds`, on up to `threads` threads, and makes the best fit the model in use unless the model in use does as well on the same reviews (see `model_source::model_fit_decide`); that outcome is recorded too. Refused, writing nothing, when every seed falls back to the library's defaults (`ErrorUser::FitFallback`). A fit asked for: `model_fit_job`, `SessionFitJob::run` and `model_fit_store` in one call.
     pub fn model_fit(
         &mut self,
         seeds: &[u64],
@@ -2629,7 +2629,7 @@ impl Session {
             .ok_or_else(unknown)?;
         let deck = entry.deck.clone();
         let status = browse_status_of(statuses, card_id)?;
-        // Why the listing has it as one Ezber cannot show where rendering alone would not say: a card the index cannot account for.
+        // Why the listing has it as one Shuhari cannot show where rendering alone would not say: a card the index cannot account for.
         let unsupported = entry
             .unsupported
             .clone()
@@ -2706,7 +2706,7 @@ impl Session {
                 }
             })
             .collect();
-        let in_force = match ezber_in_force(&inputs.reviews, &inputs.corrections) {
+        let in_force = match shuhari_in_force(&inputs.reviews, &inputs.corrections) {
             Ok(in_force) => Some(in_force),
             Err(error) => {
                 // The same failure makes the history unusable, so `problem` already says why; the reviews are listed as pressed.
@@ -2726,7 +2726,7 @@ impl Session {
             history.push(CardBrowseReview {
                 time_ms: review.time_ms,
                 grade,
-                source: CardBrowseSource::Ezber {
+                source: CardBrowseSource::Shuhari {
                     stuck: review.response == HistoryResponse::Stuck,
                     guessed,
                     corrected: in_force.is_some()

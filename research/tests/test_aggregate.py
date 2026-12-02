@@ -1,7 +1,7 @@
 import pytest
 
-from ezber_research.aggregate import aggregate_reports, bootstrap_mean_over_users
-from ezber_research.report_markdown import aggregate_markdown
+from shuhari_research.aggregate import aggregate_reports, bootstrap_mean_over_users
+from shuhari_research.report_markdown import aggregate_markdown
 
 
 def report(difference, real, state_real=True, beyond=True, carry=0.01, sd=(0.4, 0.3)):

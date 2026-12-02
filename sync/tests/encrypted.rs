@@ -1,14 +1,14 @@
-//! The server as a round uses it, sealed and opened with the account's key (`ezber_sync::encrypted::EncryptedRemote`), over a server in memory that sees only what is sealed.
+//! The server as a round uses it, sealed and opened with the account's key (`shuhari_sync::encrypted::EncryptedRemote`), over a server in memory that sees only what is sealed.
 
 mod support;
 
-use ezber_core::store_event::EventWire;
-use ezber_core::store_file::FileKind;
-use ezber_sync::crypt::MasterKey;
-use ezber_sync::encrypted::EncryptedRemote;
-use ezber_sync::protocol::PROTOCOL_EVENTS_BODY_MAX;
-use ezber_sync::{SyncError, SyncRemote};
 use sha2::{Digest, Sha256};
+use shuhari_core::store_event::EventWire;
+use shuhari_core::store_file::FileKind;
+use shuhari_sync::crypt::MasterKey;
+use shuhari_sync::encrypted::EncryptedRemote;
+use shuhari_sync::protocol::PROTOCOL_EVENTS_BODY_MAX;
+use shuhari_sync::{SyncError, SyncRemote};
 use support::{Faults, MemoryServer, TransportFaulty, remote};
 
 fn event(id: &str, payload: &str) -> EventWire {
@@ -311,8 +311,8 @@ fn a_link_naming_another_file_than_its_id_says_is_passed_over() {
         .unwrap();
     drop(device);
     let keys = support::key_test().keys();
-    let id_one = ezber_sync::crypt::link_id(&keys.index, "media", &media_name(&one));
-    let id_two = ezber_sync::crypt::link_id(&keys.index, "media", &media_name(&two));
+    let id_one = shuhari_sync::crypt::link_id(&keys.index, "media", &media_name(&one));
+    let id_two = shuhari_sync::crypt::link_id(&keys.index, "media", &media_name(&two));
     // Swapped between ids: neither opens.
     let mut swapped = server.clone();
     let (a, b) = (
@@ -333,17 +333,17 @@ fn a_link_naming_another_file_than_its_id_says_is_passed_over() {
         .file_get(FileKind::Media, &media_name(&one))
         .unwrap();
     assert_eq!(first, one);
-    let opened = ezber_sync::crypt::record_open(
+    let opened = shuhari_sync::crypt::record_open(
         &keys.record,
-        &ezber_sync::crypt::link_associated(&id_one),
+        &shuhari_sync::crypt::link_associated(&id_one),
         &server.links[&id_one],
     )
     .unwrap();
     let mut plain: serde_json::Value = serde_json::from_slice(&opened).unwrap();
     plain["name"] = serde_json::json!(other);
-    let resealed = ezber_sync::crypt::record_seal(
+    let resealed = shuhari_sync::crypt::record_seal(
         &keys.record,
-        &ezber_sync::crypt::link_associated(&id_one),
+        &shuhari_sync::crypt::link_associated(&id_one),
         &serde_json::to_vec(&plain).unwrap(),
     );
     server.links.insert(id_one, resealed);

@@ -4,17 +4,17 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use ezber_core::anki_read::AnkiCollection;
-use ezber_core::anki_render::anki_card_render;
-use ezber_core::template::{
+use html5gum::{DefaultEmitter, Token, Tokenizer};
+use shuhari_core::anki_read::AnkiCollection;
+use shuhari_core::anki_render::anki_card_render;
+use shuhari_core::template::{
     CardPart, CardRendered, CardSide, CardSource, Feature, Field, MediaBase, MediaUrl,
     MediaVersions, NotetypeKind, TEMPLATE_NESTING_MAX, TemplateProblem, Unsupported,
     UnsupportedReason, card_answer_key, card_render, card_render_css, css_prepare,
     html_attribute_allowed, html_element_allowed,
 };
-use html5gum::{DefaultEmitter, Token, Tokenizer};
 
-const BASE: &str = "ezbermedia://localhost/";
+const BASE: &str = "shuharimedia://localhost/";
 
 fn base() -> MediaBase {
     MediaBase::new(BASE).unwrap()
@@ -964,8 +964,8 @@ fn image_sources_outside_the_media_folder_are_refused() {
         ("//e.com/a.png", remote("//e.com/a.png")),
         (r"\\e.com\a.png", remote(r"\\e.com\a.png")),
         (
-            "ezbermedia://localhost/other.png",
-            scheme("ezbermedia://localhost/other.png"),
+            "shuharimedia://localhost/other.png",
+            scheme("shuharimedia://localhost/other.png"),
         ),
         ("file:///etc/passwd", scheme("file:///etc/passwd")),
         ("javascript:alert(1)", scheme("javascript:alert(1)")),
@@ -1256,7 +1256,7 @@ fn media_base_must_be_a_scheme_url_ending_in_a_slash_without_markup_characters()
     assert!(MediaBase::new(BASE).is_ok());
     for bad in [
         "",
-        "ezbermedia://localhost",
+        "shuharimedia://localhost",
         "localhost/",
         "1x://a/",
         "a b://x/",
@@ -1422,7 +1422,7 @@ fn frame_document_wraps_a_side_like_ankis_reviewer() {
     };
     let charset = position(r#"<meta charset="utf-8">"#);
     let policy = position(
-        r#"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ezbermedia: data:; font-src ezbermedia: data:; media-src 'none'; object-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">"#,
+        r#"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src shuharimedia: data:; font-src shuharimedia: data:; media-src 'none'; object-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">"#,
     );
     let reviewer = position("max-height: 95vh");
     let style = position("<style>.card{color:red}</style>");
@@ -1438,7 +1438,7 @@ fn frame_document_wraps_a_side_like_ankis_reviewer() {
 }
 
 /// The base wry serves the media scheme under on Android (`http://<scheme>.localhost/`).
-const BASE_HTTP: &str = "http://ezbermedia.localhost/";
+const BASE_HTTP: &str = "http://shuharimedia.localhost/";
 
 fn render_front_under(value: &str, base: &str) -> Result<CardRendered, Unsupported> {
     card_render(
@@ -1462,13 +1462,13 @@ fn frame_document_allows_media_from_an_http_base_s_origin_not_from_all_of_http()
     let card = render_front_under(r#"<img src="a.png">"#, BASE_HTTP).unwrap();
     assert_eq!(
         card.question().html(),
-        r#"<img src="http://ezbermedia.localhost/a.png">"#
+        r#"<img src="http://shuharimedia.localhost/a.png">"#
     );
     assert!(card.frame_document(CardSide::Question).contains(
-        r#"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src http://ezbermedia.localhost data:; font-src http://ezbermedia.localhost data:; media-src 'none'; object-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">"#
+        r#"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src http://shuharimedia.localhost data:; font-src http://shuharimedia.localhost data:; media-src 'none'; object-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">"#
     ));
     // A card's own URL on that origin is remote, as any http URL is: only the renderer's rewriting points there.
-    let url = "http://ezbermedia.localhost/b.png";
+    let url = "http://shuharimedia.localhost/b.png";
     assert_eq!(
         render_front_under(&format!(r#"<img src="{url}">"#), BASE_HTTP).unwrap_err(),
         feature(CardPart::Question, Feature::MediaRemote { url: url.into() })

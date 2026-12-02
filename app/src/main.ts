@@ -23,12 +23,12 @@ const app = appModelCreate({
   },
   soundsCreate: (onError) => soundPlayerCreate(soundDepsBrowser(onError)),
   // Only Android has a back key; elsewhere Tauri has no listener to register.
-  backButtonListen: __EZBER_ANDROID__
+  backButtonListen: __SHUHARI_ANDROID__
     ? (onBack) =>
         backButtonListen(
           (handler) => onBackButtonPress(handler),
           onBack,
-          (error) => console.error("[ezber] the back key", error),
+          (error) => console.error("[shuhari] the back key", error),
         )
     : undefined,
 });
@@ -50,19 +50,19 @@ getCurrentWindow()
     try {
       await app.close();
     } catch (error) {
-      console.error("[ezber] taking down the card at close failed", error);
+      console.error("[shuhari] taking down the card at close failed", error);
     }
   })
-  .catch((error) => console.error("[ezber] cannot watch for the window closing; a card left up will be taken down without its focus lapses", error));
+  .catch((error) => console.error("[shuhari] cannot watch for the window closing; a card left up will be taken down without its focus lapses", error));
 
 async function start(): Promise<void> {
   await app.start();
   const script = app.model.info?.selfdrive;
   // Compiled in only for development builds, so release assets do not carry the self-drive at all.
-  if (__EZBER_SELFDRIVE__ && script !== undefined) {
+  if (__SHUHARI_SELFDRIVE__ && script !== undefined) {
     const { selfdriveRun } = await import("./selfdrive");
     await selfdriveRun(script, { app, run, now });
   }
 }
 
-start().catch((error) => console.error("[ezber] start failed", error));
+start().catch((error) => console.error("[shuhari] start failed", error));

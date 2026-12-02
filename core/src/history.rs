@@ -1,15 +1,15 @@
-//! Model histories: a card's learning runs ("instances"), built from its Anki revlog rows and its Ezber reviews.
+//! Model histories: a card's learning runs ("instances"), built from its Anki revlog rows and its Shuhari reviews.
 //!
-//! The rule is the research package's (`research/src/ezber_research/history.py`, `instances_from_log`), which the memory model was validated under; it is ported exactly for Anki rows and extended to Ezber reviews, which carry no review kind. Gaps stay integer milliseconds here; the model converts them to days.
+//! The rule is the research package's (`research/src/shuhari_research/history.py`, `instances_from_log`), which the memory model was validated under; it is ported exactly for Anki rows and extended to Shuhari reviews, which carry no review kind. Gaps stay integer milliseconds here; the model converts them to days.
 //!
-//! The rule is applied to whatever Anki rows it is given. Rows Anki logs for a card after it was handed over to Ezber (Anki's own rescheduling, a reset, a review on the phone) are the caller's to filter and report as conflicts before calling; this module stays a faithful port.
+//! The rule is applied to whatever Anki rows it is given. Rows Anki logs for a card after it was handed over to Shuhari (Anki's own rescheduling, a reset, a review on the phone) are the caller's to filter and report as conflicts before calling; this module stays a faithful port.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use crate::model::MODEL_DAY_MS;
 
-/// How long after the previous review of its run an Ezber failure must come to be a lapse rather than relearning in the same sitting (`HistoryCard::lapses`), and an Anki Learning row's pass to end the card's first day (`HistoryCard::learning`). Above the same-sitting spacings Ezber plans (ten minutes at most) and below its twelve-hour hold; on the owner's Anki rows, counting failures at least this far apart matches Anki's lapse count on 737 of 775 cards (4,231 against 4,241 in all).
+/// How long after the previous review of its run a Shuhari failure must come to be a lapse rather than relearning in the same sitting (`HistoryCard::lapses`), and an Anki Learning row's pass to end the card's first day (`HistoryCard::learning`). Above the same-sitting spacings Shuhari plans (ten minutes at most) and below its twelve-hour hold; on the owner's Anki rows, counting failures at least this far apart matches Anki's lapse count on 737 of 775 cards (4,231 against 4,241 in all).
 pub const HISTORY_LAPSE_GAP_MIN_MS: i64 = 4 * 3_600_000;
 
 /// Values of Anki's revlog `type` column (RevlogReviewKind) that the rule distinguishes.
@@ -68,7 +68,7 @@ pub struct HistoryAnkiRow {
     pub taken_ms: i64,
 }
 
-/// How the user answered an Ezber review.
+/// How the user answered a Shuhari review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HistoryResponse {
     Graded(Grade),
@@ -76,21 +76,21 @@ pub enum HistoryResponse {
     Stuck,
 }
 
-/// One Ezber review of the card.
+/// One Shuhari review of the card.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HistoryEzberReview {
+pub struct HistoryShuhariReview {
     /// Identifies the review for corrections (the review event's id).
     pub review_id: String,
-    /// The review event's place in the fold (`event_ledger::LedgerEntry::place`): Ezber's own events are ordered by it.
+    /// The review event's place in the fold (`event_ledger::LedgerEntry::place`): Shuhari's own events are ordered by it.
     pub place: i64,
-    /// When the answer was given. Among one card's Ezber reviews, times must not decrease in `place` order; the caller sees to that (`card_history` does).
+    /// When the answer was given. Among one card's Shuhari reviews, times must not decrease in `place` order; the caller sees to that (`card_history` does).
     pub time_ms: i64,
     pub response: HistoryResponse,
     /// Whether the user marked the grade as a guess.
     pub guessed: bool,
 }
 
-/// A later change to an Ezber review's grade, its guess mark or both (an undo followed by a different answer); a field left `None` leaves what was in force.
+/// A later change to a Shuhari review's grade, its guess mark or both (an undo followed by a different answer); a field left `None` leaves what was in force.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryCorrection {
     pub review_id: String,
@@ -107,19 +107,19 @@ pub struct HistoryReview {
     pub grade: Grade,
 }
 
-/// Where an entry of a card's history falls in the rule's merge order: by answer time; at one millisecond Anki rows first, then Ezber reviews by place in the fold.
+/// Where an entry of a card's history falls in the rule's merge order: by answer time; at one millisecond Anki rows first, then Shuhari reviews by place in the fold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct HistoryKey {
     pub time_ms: i64,
     pub source: HistorySource,
-    /// An Ezber review's place in the fold; 0 for an Anki row.
+    /// A Shuhari review's place in the fold; 0 for an Anki row.
     pub place: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum HistorySource {
     Anki,
-    Ezber,
+    Shuhari,
 }
 
 impl HistoryKey {
@@ -131,10 +131,10 @@ impl HistoryKey {
         }
     }
 
-    pub fn ezber(time_ms: i64, place: i64) -> HistoryKey {
+    pub fn shuhari(time_ms: i64, place: i64) -> HistoryKey {
         HistoryKey {
             time_ms,
-            source: HistorySource::Ezber,
+            source: HistorySource::Shuhari,
             place,
         }
     }
@@ -283,10 +283,10 @@ impl<'a> HistoryRun<'a> {
     }
 }
 
-/// An Ezber review the model counts as not recalled.
+/// A Shuhari review the model counts as not recalled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HistoryFailure {
-    /// As the history has it (`HistoryEzberReview::time_ms`).
+    /// As the history has it (`HistoryShuhariReview::time_ms`).
     pub time_ms: i64,
     /// The review's place in the fold.
     pub place: i64,
@@ -338,14 +338,14 @@ pub struct HistoryCard {
     lapses: usize,
     failure_since_lapse: Option<HistoryFailure>,
     learning: Option<HistoryLearning>,
-    /// The places in the fold of the Ezber reviews made with a run open and its first day over, in fold order.
-    ezber_past_first_day: Vec<i64>,
+    /// The places in the fold of the Shuhari reviews made with a run open and its first day over, in fold order.
+    shuhari_past_first_day: Vec<i64>,
 }
 
 impl HistoryCard {
-    /// The places in the fold of the Ezber reviews made of the card past its first day: with a run open whose first day was over before the review. Never a first exposure, nor a review of a first day, the one that ends it included.
-    pub fn ezber_past_first_day(&self) -> &[i64] {
-        &self.ezber_past_first_day
+    /// The places in the fold of the Shuhari reviews made of the card past its first day: with a run open whose first day was over before the review. Never a first exposure, nor a review of a first day, the one that ends it included.
+    pub fn shuhari_past_first_day(&self) -> &[i64] {
+        &self.shuhari_past_first_day
     }
 
     pub fn instances(&self) -> &[HistoryInstance] {
@@ -360,12 +360,12 @@ impl HistoryCard {
             .count()
     }
 
-    /// The card's lapses, the one definition of them: each Anki row Again on a Review row (as Anki counts its own lapses), and each Ezber review the model counts as not recalled (Again, a stuck press or a guess) made at least `HISTORY_LAPSE_GAP_MIN_MS` after the previous review of its run, in a run past the learning part of its first day (`learning`: its confirmation passed). Failures before that, its first exposure and a failed confirmation among them, are learning, however long after the review before; failures within the gap are relearning in the same sitting.
+    /// The card's lapses, the one definition of them: each Anki row Again on a Review row (as Anki counts its own lapses), and each Shuhari review the model counts as not recalled (Again, a stuck press or a guess) made at least `HISTORY_LAPSE_GAP_MIN_MS` after the previous review of its run, in a run past the learning part of its first day (`learning`: its confirmation passed). Failures before that, its first exposure and a failed confirmation among them, are learning, however long after the review before; failures within the gap are relearning in the same sitting.
     pub fn lapses(&self) -> usize {
         self.lapses
     }
 
-    /// The card's latest review, while the card has lapsed in Ezber (`lapses`) and not been recalled since: that lapse or a failure after it, in the open run. The scheduler brings such a card back after a spacing (`scheduler::SchedulerPhase::LapseReturn`). It ends at the first successful recall, at any Anki review (Anki's rows after a handover are conflicts the user is told of) and at a reset.
+    /// The card's latest review, while the card has lapsed in Shuhari (`lapses`) and not been recalled since: that lapse or a failure after it, in the open run. The scheduler brings such a card back after a spacing (`scheduler::SchedulerPhase::LapseReturn`). It ends at the first successful recall, at any Anki review (Anki's rows after a handover are conflicts the user is told of) and at a reset.
     pub fn failure_since_lapse(&self) -> Option<HistoryFailure> {
         self.failure_since_lapse
     }
@@ -379,21 +379,21 @@ impl HistoryCard {
         self.learning
     }
 
-    /// Build a card's history from its Anki rows, its Ezber reviews and the corrections of those reviews. The result does not depend on the order of any of the three lists.
+    /// Build a card's history from its Anki rows, its Shuhari reviews and the corrections of those reviews. The result does not depend on the order of any of the three lists.
     ///
     /// The Anki rule (`instances_from_log`): a new instance starts at each graded Learning row that does not directly follow another graded Learning row, which covers both a card's first introduction and a later reset that was never logged. A logged reset (Manual with a zero factor) ends the current instance. Rows before the first learning run, ungraded rows and cram rows (Filtered with a zero factor) are dropped; cram rows do not interrupt a learning run, while an ungraded row does.
     ///
-    /// Ezber reviews carry no kind. One starts an instance when the card has none open (it was never learned, a reset closed its last run, or it has only rows from before its first learning run) and otherwise continues the open one. An Anki Learning row directly after an Ezber review continues the run too: Anki logs Learning rows for a card it still thinks is new, which is not a reset. A stuck press counts as Again, and a correction replaces its review's grade, its guess mark, or both.
+    /// Shuhari reviews carry no kind. One starts an instance when the card has none open (it was never learned, a reset closed its last run, or it has only rows from before its first learning run) and otherwise continues the open one. An Anki Learning row directly after a Shuhari review continues the run too: Anki logs Learning rows for a card it still thinks is new, which is not a reset. A stuck press counts as Again, and a correction replaces its review's grade, its guess mark, or both.
     ///
     /// A review marked as a guess counts as not recalled: Again, whatever grade was pressed and wherever it falls in its run, so a guess on a run's first showing is a first exposure (see `HistoryInForce::model_grade`).
     ///
-    /// Rows and reviews are merged by answer time. At one millisecond, Anki rows come first (Anki's history precedes a card's handover), and Ezber reviews follow in fold order (`place`).
+    /// Rows and reviews are merged by answer time. At one millisecond, Anki rows come first (Anki's history precedes a card's handover), and Shuhari reviews follow in fold order (`place`).
     pub fn from_reviews(
         anki_rows: &[HistoryAnkiRow],
-        ezber_reviews: &[HistoryEzberReview],
+        shuhari_reviews: &[HistoryShuhariReview],
         corrections: &[HistoryCorrection],
     ) -> Result<HistoryCard, HistoryError> {
-        let mut entries: Vec<Entry> = Vec::with_capacity(anki_rows.len() + ezber_reviews.len());
+        let mut entries: Vec<Entry> = Vec::with_capacity(anki_rows.len() + shuhari_reviews.len());
         for row in anki_rows {
             if row.ease != 0 && Grade::from_rating(row.ease).is_none() {
                 return Err(HistoryError::AnkiEase {
@@ -403,9 +403,9 @@ impl HistoryCard {
             }
             entries.push(Entry::Anki(*row));
         }
-        let in_force = ezber_in_force(ezber_reviews, corrections)?;
-        for (review, in_force) in ezber_reviews.iter().zip(in_force) {
-            entries.push(Entry::Ezber {
+        let in_force = shuhari_in_force(shuhari_reviews, corrections)?;
+        for (review, in_force) in shuhari_reviews.iter().zip(in_force) {
+            entries.push(Entry::Shuhari {
                 time_ms: review.time_ms,
                 place: review.place,
                 grade: in_force.model_grade(),
@@ -428,14 +428,14 @@ impl HistoryCard {
             .filter(|row| row.kind == ANKI_KIND_REVIEW && row.ease == 1)
             .count();
         let mut open = false;
-        // Whether the open run has lapsed in Ezber since its last successful recall, and its latest review if that is a failure since then.
+        // Whether the open run has lapsed in Shuhari since its last successful recall, and its latest review if that is a failure since then.
         let mut lapsed = false;
         let mut failure_since_lapse = None;
         // Where the open run stands in its first day; None once it is over, or with no run open.
         let mut learning: Option<HistoryLearning> = None;
         // Whether an Anki Learning row here would continue the run rather than start one.
         let mut learning_continues = false;
-        let mut ezber_past_first_day = Vec::new();
+        let mut shuhari_past_first_day = Vec::new();
         for entry in entries {
             match entry {
                 Entry::Anki(row) => {
@@ -485,13 +485,13 @@ impl HistoryCard {
                     }
                     learning_continues = is_learning;
                 }
-                Entry::Ezber {
+                Entry::Shuhari {
                     time_ms,
                     place,
                     grade,
                 } => {
                     if open && learning.is_none() {
-                        ezber_past_first_day.push(place);
+                        shuhari_past_first_day.push(place);
                     }
                     if open {
                         let run = &instance_last(&mut instances).reviews;
@@ -507,7 +507,8 @@ impl HistoryCard {
                         }
                     } else {
                         lapsed = false;
-                        instances.push(HistoryInstance::opened(HistoryKey::ezber(time_ms, place)));
+                        instances
+                            .push(HistoryInstance::opened(HistoryKey::shuhari(time_ms, place)));
                         open = true;
                         learning = Some(HistoryLearning::Unrecalled);
                     }
@@ -517,7 +518,7 @@ impl HistoryCard {
                         &mut instances,
                         before,
                         learning,
-                        HistoryKey::ezber(time_ms, place),
+                        HistoryKey::shuhari(time_ms, place),
                     );
                     instance_last(&mut instances)
                         .reviews
@@ -537,7 +538,7 @@ impl HistoryCard {
             lapses,
             failure_since_lapse,
             learning: if open { learning } else { None },
-            ezber_past_first_day,
+            shuhari_past_first_day,
         })
     }
 
@@ -642,7 +643,7 @@ fn instance_last(instances: &mut [HistoryInstance]) -> &mut HistoryInstance {
 
 enum Entry {
     Anki(HistoryAnkiRow),
-    Ezber {
+    Shuhari {
         time_ms: i64,
         place: i64,
         /// As the model counts it (`HistoryInForce::model_grade`).
@@ -653,7 +654,7 @@ enum Entry {
 fn entry_key(entry: &Entry) -> HistoryKey {
     match *entry {
         Entry::Anki(row) => HistoryKey::anki(row.time_ms),
-        Entry::Ezber { time_ms, place, .. } => HistoryKey::ezber(time_ms, place),
+        Entry::Shuhari { time_ms, place, .. } => HistoryKey::shuhari(time_ms, place),
     }
 }
 
@@ -661,7 +662,7 @@ fn entry_order(a: &Entry, b: &Entry) -> Ordering {
     entry_key(a).cmp(&entry_key(b))
 }
 
-/// What is in force for an Ezber review after its corrections.
+/// What is in force for a Shuhari review after its corrections.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HistoryInForce {
     /// None for a stuck press no correction has graded.
@@ -681,15 +682,15 @@ impl HistoryInForce {
     }
 }
 
-/// Each Ezber review's grade and guess mark after corrections, in the reviews' order: for each of the two, the latest correction in the fold that carries it wins.
-pub fn ezber_in_force(
-    reviews: &[HistoryEzberReview],
+/// Each Shuhari review's grade and guess mark after corrections, in the reviews' order: for each of the two, the latest correction in the fold that carries it wins.
+pub fn shuhari_in_force(
+    reviews: &[HistoryShuhariReview],
     corrections: &[HistoryCorrection],
 ) -> Result<Vec<HistoryInForce>, HistoryError> {
     let mut index_of: BTreeMap<&str, usize> = BTreeMap::new();
     for (index, review) in reviews.iter().enumerate() {
         if index_of.insert(&review.review_id, index).is_some() {
-            return Err(HistoryError::EzberDuplicate {
+            return Err(HistoryError::ShuhariDuplicate {
                 review_id: review.review_id.clone(),
             });
         }
@@ -711,7 +712,7 @@ pub fn ezber_in_force(
         .collect();
     places.sort_unstable();
     if let Some(pair) = places.windows(2).find(|pair| pair[0] == pair[1]) {
-        return Err(HistoryError::EzberPlaceDuplicate { place: pair[0] });
+        return Err(HistoryError::ShuhariPlaceDuplicate { place: pair[0] });
     }
     let mut ordered: Vec<&HistoryCorrection> = corrections.iter().collect();
     ordered.sort_by_key(|correction| correction.place);
@@ -737,12 +738,12 @@ pub enum HistoryError {
     AnkiEase { time_ms: i64, ease: i64 },
     #[error("two Anki revlog rows of one card have the id {time_ms}")]
     AnkiDuplicate { time_ms: i64 },
-    #[error("two Ezber reviews of one card have the id {review_id:?}")]
-    EzberDuplicate { review_id: String },
+    #[error("two Shuhari reviews of one card have the id {review_id:?}")]
+    ShuhariDuplicate { review_id: String },
     #[error("a correction refers to review {review_id:?}, which is not a review of this card")]
     CorrectionUnknown { review_id: String },
-    #[error("two Ezber events of one card have the place {place} in the fold")]
-    EzberPlaceDuplicate { place: i64 },
+    #[error("two Shuhari events of one card have the place {place} in the fold")]
+    ShuhariPlaceDuplicate { place: i64 },
     #[error("a review at {time_ms} cannot follow one at {last_review_ms}")]
     ReviewBeforeLast { time_ms: i64, last_review_ms: i64 },
 }

@@ -1,10 +1,10 @@
 import numpy as np
 import pandas as pd
 
-from ezber_research.backtest import BASELINES, CONDITIONS, backtest_run
-from ezber_research.model_fsrs import FitResult
-from ezber_research.report import BREAKDOWN_PAIRS, COMPARISONS, SET_ALL, SET_INTER, SET_INTER_ROUNDED, calibration_by_prediction, disagreement_buckets, report_build, scored_on_all, target_sets
-from ezber_research.report_markdown import report_markdown
+from shuhari_research.backtest import BASELINES, CONDITIONS, backtest_run
+from shuhari_research.model_fsrs import FitResult
+from shuhari_research.report import BREAKDOWN_PAIRS, COMPARISONS, SET_ALL, SET_INTER, SET_INTER_ROUNDED, calibration_by_prediction, disagreement_buckets, report_build, scored_on_all, target_sets
+from shuhari_research.report_markdown import report_markdown
 
 from tests.support.histories import NEXT_DAY_AT_S, synthetic_logs
 from tests.support.logs import MINUTE_MS

@@ -1,16 +1,16 @@
-//! What folding a merged log of about 100,000 events costs: reading the ledger (with the fold's sort), building the live state, and answering a card while the store holds an event stamped later than its clock, when every answer drops the live state and the next decision builds it again. A measurement, not a check: `cargo test --release -p ezber-core --test sync_measure -- --ignored --nocapture`.
+//! What folding a merged log of about 100,000 events costs: reading the ledger (with the fold's sort), building the live state, and answering a card while the store holds an event stamped later than its clock, when every answer drops the live state and the next decision builds it again. A measurement, not a check: `cargo test --release -p shuhari-core --test sync_measure -- --ignored --nocapture`.
 
 mod support;
 
-use ezber_core::store::AnkiImportReplace;
+use shuhari_core::store::AnkiImportReplace;
 use std::time::Instant;
 
-use ezber_core::event::EventRevealButton;
-use ezber_core::history::Grade;
-use ezber_core::indicator::IndicatorMinimum;
-use ezber_core::scheduler::SchedulerAsk;
-use ezber_core::session::{Session, SessionNext};
-use ezber_core::store_event::EventWire;
+use shuhari_core::event::EventRevealButton;
+use shuhari_core::history::Grade;
+use shuhari_core::indicator::IndicatorMinimum;
+use shuhari_core::scheduler::SchedulerAsk;
+use shuhari_core::session::{Session, SessionNext};
+use shuhari_core::store_event::EventWire;
 use support::{
     AnkiFixture, DAY_MS, FIXTURE_DECK_TURKISH, Mailbox, SESSION_START_MS, SessionScene, SyncDevice,
     WIDE_CARD_FIRST,
@@ -99,11 +99,11 @@ fn sync_measure_a_merged_log_of_100k_events() {
     let events = a.session.store().events().unwrap();
     let read_ms = start.elapsed().as_millis();
     let start = Instant::now();
-    let ledger = ezber_core::event_ledger::EventLedger::read(&events);
+    let ledger = shuhari_core::event_ledger::EventLedger::read(&events);
     let ledger_ms = start.elapsed().as_millis();
     assert_eq!(ledger.reviews.len(), EVENTS + 1);
     let start = Instant::now();
-    ezber_core::event_ledger::events_fold_order(&events);
+    shuhari_core::event_ledger::events_fold_order(&events);
     let sort_ms = start.elapsed().as_millis();
 
     // The live state built from the log, then a decision on it.

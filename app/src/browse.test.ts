@@ -289,10 +289,10 @@ describe("the Browse screen's wording", () => {
       { source: "anki", time_ms: 1, kind: 3, role: "cram" },
       { source: "anki", time_ms: 1, kind: 4, role: "reset" },
       { source: "anki", time_ms: 1, kind: 4, role: "ungraded" },
-      { source: "ezber", time_ms: 1, grade: 3, stuck: false, guessed: false, corrected: false },
-      { source: "ezber", time_ms: 1, grade: 3, stuck: false, guessed: true, corrected: true },
-      { source: "ezber", time_ms: 1, stuck: true, guessed: false, corrected: false },
-      { source: "ezber", time_ms: 1, grade: 2, stuck: true, guessed: false, corrected: true },
+      { source: "shuhari", time_ms: 1, grade: 3, stuck: false, guessed: false, corrected: false },
+      { source: "shuhari", time_ms: 1, grade: 3, stuck: false, guessed: true, corrected: true },
+      { source: "shuhari", time_ms: 1, stuck: true, guessed: false, corrected: false },
+      { source: "shuhari", time_ms: 1, grade: 2, stuck: true, guessed: false, corrected: true },
     ];
     const texts = reviews.map(browseReviewText);
     expect(new Set(texts).size).toBe(reviews.length);

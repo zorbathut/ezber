@@ -24,8 +24,8 @@ pub fn deck_package_choose(app: &tauri::AppHandle) -> Result<DeckPackageChosen, 
     let path = path
         .into_os_string()
         .into_string()
-        .map_err(|path| ezber_core::ErrorUser::PathNotUtf8 { path: path.into() })
-        .map_err(ezber_core::Error::from)?;
+        .map_err(|path| shuhari_core::ErrorUser::PathNotUtf8 { path: path.into() })
+        .map_err(shuhari_core::Error::from)?;
     Ok(DeckPackageChosen::Chosen { path })
 }
 

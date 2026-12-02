@@ -2,18 +2,18 @@
 
 mod support;
 
-use ezber_core::store::AnkiImportReplace;
+use shuhari_core::store::AnkiImportReplace;
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 
-use ezber_core::efficiency::EfficiencyRecipe;
-use ezber_core::event::{EventRevealButton, EventSchedulerGuessable, EventSchedulerReason};
-use ezber_core::guessable::GuessableRule;
-use ezber_core::history::Grade;
-use ezber_core::indicator::IndicatorMinimum;
-use ezber_core::scheduler::{SchedulerAsk, SchedulerOffer, SchedulerReason, SchedulerSurvey};
-use ezber_core::session::{Session, SessionNext, session_record_guessable_rule};
-use ezber_core::settings::SettingsChange;
+use shuhari_core::efficiency::EfficiencyRecipe;
+use shuhari_core::event::{EventRevealButton, EventSchedulerGuessable, EventSchedulerReason};
+use shuhari_core::guessable::GuessableRule;
+use shuhari_core::history::Grade;
+use shuhari_core::indicator::IndicatorMinimum;
+use shuhari_core::scheduler::{SchedulerAsk, SchedulerOffer, SchedulerReason, SchedulerSurvey};
+use shuhari_core::session::{Session, SessionNext, session_record_guessable_rule};
+use shuhari_core::settings::SettingsChange;
 use support::{
     AnkiFixture, GUESSABLE_ALIKE as ALIKE, SessionScene, WIDE_CARD_FIRST, guessable_alike_fixture,
     wide_note_of,
@@ -37,7 +37,7 @@ fn recipe_small() -> EfficiencyRecipe {
 }
 
 fn card_alike(index: i64) -> String {
-    ezber_core::event::card_id_anki(WIDE_CARD_FIRST + index)
+    shuhari_core::event::card_id_anki(WIDE_CARD_FIRST + index)
 }
 
 fn answer(session: &mut Session, grade: Grade) {
@@ -189,7 +189,10 @@ fn a_card_passed_on_first_sight_is_of_the_guessable_kind_only_when_its_answer_is
             .level
     };
     let level_new = level(&mut session);
-    assert_eq!(level_new, ezber_core::indicator::IndicatorLevel::TimeToBurn);
+    assert_eq!(
+        level_new,
+        shuhari_core::indicator::IndicatorLevel::TimeToBurn
+    );
     // The scheduler offers the released ones first, as early, and puts the first of them up.
     let SessionNext::Presented(card) = session.review_next().unwrap() else {
         panic!("a card not yet due")
@@ -242,7 +245,7 @@ fn a_card_whose_answer_is_its_own_is_never_of_the_guessable_kind() {
 
 #[test]
 fn a_record_states_the_rule_of_the_guessable_kind_and_one_without_or_with_a_later_word_loads() {
-    use ezber_core::event::{
+    use shuhari_core::event::{
         EventSchedulerRecord, event_payload_parse, event_payload_write, event_write_check,
     };
     let (_scene, mut session) = scene_early(&guessable_alike_fixture());
@@ -319,7 +322,7 @@ fn a_record_is_worked_out_again_from_the_answers_of_its_own_import_after_a_later
     let flagged = guessable[0].clone();
     let released = early[2].clone();
     let note_of =
-        |card_id: &str| wide_note_of(ezber_core::event::card_id_anki_parse(card_id).unwrap());
+        |card_id: &str| wide_note_of(shuhari_core::event::card_id_anki_parse(card_id).unwrap());
     let SessionNext::Presented(first) = session.review_next().unwrap() else {
         panic!("an early card")
     };
@@ -333,7 +336,7 @@ fn a_record_is_worked_out_again_from_the_answers_of_its_own_import_after_a_later
         .into_iter()
         .rev()
         .find_map(|event| match event.body() {
-            Ok(ezber_core::event::EventBody::Review(review)) => Some(review.scheduler),
+            Ok(shuhari_core::event::EventBody::Review(review)) => Some(review.scheduler),
             _ => None,
         })
         .unwrap();

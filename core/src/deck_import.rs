@@ -12,7 +12,7 @@
 //!
 //! A store with no import merges into the package's own collection with every row of its notes, cards, revlog, decks, note types, fields, templates and graves deleted, so a deck package can be the first thing imported.
 //!
-//! **Known limits**, not defects: the merged collection is not guaranteed to be a file Anki would take back as it is (the sort field of other notes after a note type's sort field changes, the `tags` table, deck-config ids a created deck names that `deck_config` may lack: Ezber reads none of them); a store whose first import is a deck package has no `Default` deck; and adding cards to a deck changes how its existing cards' answers stand among the deck's (`guessable`).
+//! **Known limits**, not defects: the merged collection is not guaranteed to be a file Anki would take back as it is (the sort field of other notes after a note type's sort field changes, the `tags` table, deck-config ids a created deck names that `deck_config` may lack: Shuhari reads none of them); a store whose first import is a deck package has no `Default` deck; and adding cards to a deck changes how its existing cards' answers stand among the deck's (`guessable`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -138,7 +138,7 @@ pub struct DeckImportPlanDeck {
     /// As Anki shows it: the collection's name for a deck that exists, the name it is created with otherwise.
     pub name: String,
     pub created: bool,
-    /// Whether Ezber schedules it: handed over before, or created (and so handed over) by this import.
+    /// Whether Shuhari schedules it: handed over before, or created (and so handed over) by this import.
     pub handed_over: bool,
 }
 

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from ezber_research.model_fsrs import DriverError, FsrsDriver, run_subprocess
+from shuhari_research.model_fsrs import DriverError, FsrsDriver, run_subprocess
 
 pytestmark = pytest.mark.slow
 

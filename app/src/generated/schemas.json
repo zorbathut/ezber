@@ -177,7 +177,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "An Ezber review, with the grade and guess mark in force; no grade for a stuck press no correction graded.",
+              "description": "A Shuhari review, with the grade and guess mark in force; no grade for a stuck press no correction graded.",
               "properties": {
                 "corrected": {
                   "type": "boolean"
@@ -192,7 +192,7 @@
                   "type": "boolean"
                 },
                 "source": {
-                  "const": "ezber",
+                  "const": "shuhari",
                   "type": "string"
                 },
                 "stuck": {
@@ -252,7 +252,7 @@
           "oneOf": [
             {
               "additionalProperties": false,
-              "description": "Ezber cannot show it.",
+              "description": "Shuhari cannot show it.",
               "properties": {
                 "kind": {
                   "const": "unsupported",
@@ -433,7 +433,7 @@
         },
         "prediction": {
           "$ref": "#/$defs/BrowsePrediction",
-          "description": "Absent with no model in use, or for a card Ezber does not schedule or has no history."
+          "description": "Absent with no model in use, or for a card Shuhari does not schedule or has no history."
         },
         "problem": {
           "description": "Why the card's history cannot be used, if it cannot.",
@@ -446,7 +446,7 @@
         },
         "sides": {
           "$ref": "#/$defs/BrowseSides",
-          "description": "Absent when Ezber cannot show the card; `unsupported` says why."
+          "description": "Absent when Shuhari cannot show the card; `unsupported` says why."
         },
         "state": {
           "$ref": "#/$defs/BrowseState"
@@ -493,7 +493,7 @@
               "type": "string"
             },
             "reviews": {
-              "description": "Its Anki reviews and Ezber reviews.",
+              "description": "Its Anki reviews and Shuhari reviews.",
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
@@ -517,7 +517,7 @@
           "oneOf": [
             {
               "additionalProperties": false,
-              "description": "Ezber cannot show it.",
+              "description": "Shuhari cannot show it.",
               "properties": {
                 "kind": {
                   "const": "unsupported",
@@ -725,17 +725,17 @@
           "oneOf": [
             {
               "const": "created",
-              "description": "The collection lacks it: created, and handed over to Ezber.",
+              "description": "The collection lacks it: created, and handed over to Shuhari.",
               "type": "string"
             },
             {
               "const": "handed-over",
-              "description": "It exists and Ezber schedules it.",
+              "description": "It exists and Shuhari schedules it.",
               "type": "string"
             },
             {
               "const": "not-handed-over",
-              "description": "It exists and is not handed over: Ezber does not schedule its cards until it is.",
+              "description": "It exists and is not handed over: Shuhari does not schedule its cards until it is.",
               "type": "string"
             },
             {
@@ -984,17 +984,17 @@
           "oneOf": [
             {
               "const": "created",
-              "description": "The collection lacks it: created, and handed over to Ezber.",
+              "description": "The collection lacks it: created, and handed over to Shuhari.",
               "type": "string"
             },
             {
               "const": "handed-over",
-              "description": "It exists and Ezber schedules it.",
+              "description": "It exists and Shuhari schedules it.",
               "type": "string"
             },
             {
               "const": "not-handed-over",
-              "description": "It exists and is not handed over: Ezber does not schedule its cards until it is.",
+              "description": "It exists and is not handed over: Shuhari does not schedule its cards until it is.",
               "type": "string"
             },
             {
@@ -2051,7 +2051,7 @@
           "type": "string"
         },
         "EfficiencyNotReadyWhy": {
-          "description": "Why the efficiency table for the model and settings in use is not ready (`ezber_core::efficiency::EfficiencyNotReady`).",
+          "description": "Why the efficiency table for the model and settings in use is not ready (`shuhari_core::efficiency::EfficiencyNotReady`).",
           "oneOf": [
             {
               "const": "absent",
@@ -2077,7 +2077,7 @@
         },
         "GuessableCommon": {
           "additionalProperties": false,
-          "description": "When a card's answer is common in its deck, one of the conditions of the guessable kind (`ezber_core::guessable::GuessableShare::common`): on at least `share_cards` in every `share_of` of the deck's cards with an answer, in a deck of at least `deck_answered_min` of them.",
+          "description": "When a card's answer is common in its deck, one of the conditions of the guessable kind (`shuhari_core::guessable::GuessableShare::common`): on at least `share_cards` in every `share_of` of the deck's cards with an answer, in a deck of at least `deck_answered_min` of them.",
           "properties": {
             "deck_answered_min": {
               "format": "uint64",
@@ -2104,7 +2104,7 @@
         },
         "Indicator": {
           "additionalProperties": false,
-          "description": "What the usefulness indicator says for the scheduler's own choice now (`ezber_core::indicator::Indicator`), with the numbers behind it. Minutes are of work at the expected minutes per card; rates are card-days per minute.",
+          "description": "What the usefulness indicator says for the scheduler's own choice now (`shuhari_core::indicator::Indicator`), with the numbers behind it. Minutes are of work at the expected minutes per card; rates are card-days per minute.",
           "properties": {
             "amount_max_minutes": {
               "format": "double",
@@ -2305,7 +2305,7 @@
         },
         "IndicatorBand": {
           "additionalProperties": false,
-          "description": "Cards not due of one kind at or above an efficiency cut-off, and their expected minutes (`ezber_core::indicator::IndicatorBand`).",
+          "description": "Cards not due of one kind at or above an efficiency cut-off, and their expected minutes (`shuhari_core::indicator::IndicatorBand`).",
           "properties": {
             "cards": {
               "format": "uint64",
@@ -2360,7 +2360,7 @@
             },
             "held": {
               "$ref": "#/$defs/IndicatorDeckHeld",
-              "description": "Why its new cards out of their re-show gap do not come by themselves, when that is their own first day's cost (`ezber_core::indicator::IndicatorDeckHeld`)."
+              "description": "Why its new cards out of their re-show gap do not come by themselves, when that is their own first day's cost (`shuhari_core::indicator::IndicatorDeckHeld`)."
             },
             "introduced_recent": {
               "format": "uint64",
@@ -2440,7 +2440,7 @@
           ]
         },
         "IndicatorEfficiency": {
-          "description": "The model's estimate of the efficiency of work not due (`ezber_core::indicator::IndicatorEfficiency`).",
+          "description": "The model's estimate of the efficiency of work not due (`shuhari_core::indicator::IndicatorEfficiency`).",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -2550,7 +2550,7 @@
           ]
         },
         "IndicatorLevel": {
-          "description": "The usefulness indicator's level (`ezber_core::indicator::IndicatorLevel`): the owner's five, and `below-good` while the three lowest cannot be told apart (the efficiency of work not due is not estimated). A closed set: the core computes it now.",
+          "description": "The usefulness indicator's level (`shuhari_core::indicator::IndicatorLevel`): the owner's five, and `below-good` while the three lowest cannot be told apart (the efficiency of work not due is not estimated). A closed set: the core computes it now.",
           "enum": [
             "work-now",
             "good-time",
@@ -2562,7 +2562,7 @@
           "type": "string"
         },
         "IndicatorMinimum": {
-          "description": "The minimum amount of work a level below work now was read against (`ezber_core::indicator::IndicatorMinimum`): the setting's (`Indicator::amount_min_minutes`), to decide whether to start, as Home reads it; or none, while reviewing, as each card and the nothing-due screen carry it. A closed set: the core computes it now.",
+          "description": "The minimum amount of work a level below work now was read against (`shuhari_core::indicator::IndicatorMinimum`): the setting's (`Indicator::amount_min_minutes`), to decide whether to start, as Home reads it; or none, while reviewing, as each card and the nothing-due screen carry it. A closed set: the core computes it now.",
           "enum": [
             "setting",
             "zero"
@@ -2570,7 +2570,7 @@
           "type": "string"
         },
         "IndicatorReason": {
-          "description": "Why the level is what it is and not the one above (`ezber_core::indicator::IndicatorReason`), with the numbers the rule read; the core decides every case, and the front end only puts it in words. `minimum_minutes` is the minimum in force (0 while reviewing, as `minimum` says). `guessable` is the early work left out at `short`'s cut-off as it could be answered by guessing, when there is any.",
+          "description": "Why the level is what it is and not the one above (`shuhari_core::indicator::IndicatorReason`), with the numbers the rule read; the core decides every case, and the front end only puts it in words. `minimum_minutes` is the minimum in force (0 while reviewing, as `minimum` says). `guessable` is the early work left out at `short`'s cut-off as it could be answered by guessing, when there is any.",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -2813,7 +2813,7 @@
         },
         "IndicatorReasonGuessable": {
           "additionalProperties": false,
-          "description": "Early work of the guessable kind left out at the cut-off a reason below a good time says fell short (`minutes`), and the level counting the guessable kind would give, when higher (`ezber_core::indicator::IndicatorReasonGuessable`).",
+          "description": "Early work of the guessable kind left out at the cut-off a reason below a good time says fell short (`minutes`), and the level counting the guessable kind would give, when higher (`shuhari_core::indicator::IndicatorReasonGuessable`).",
           "properties": {
             "minutes": {
               "format": "double",
@@ -2829,7 +2829,7 @@
           "type": "object"
         },
         "IndicatorReasonNew": {
-          "description": "Why new cards do not make a good time, below one (`ezber_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the cheapest new card's first day more than the whole target, the target used (new cards again at `admits_at_ms` if no more study comes; absent when the target leaves no room for one even then), or the new cards that fit (perhaps none) falling short of the minimum.",
+          "description": "Why new cards do not make a good time, below one (`shuhari_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the cheapest new card's first day more than the whole target, the target used (new cards again at `admits_at_ms` if no more study comes; absent when the target leaves no room for one even then), or the new cards that fit (perhaps none) falling short of the minimum.",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -2919,7 +2919,7 @@
         },
         "IndicatorReasonRaise": {
           "additionalProperties": false,
-          "description": "The level counting the guessable kind would give, the cut-off it would be reached at, and the guessable minutes there (`ezber_core::indicator::IndicatorReasonRaise`).",
+          "description": "The level counting the guessable kind would give, the cut-off it would be reached at, and the guessable minutes there (`shuhari_core::indicator::IndicatorReasonRaise`).",
           "properties": {
             "cutoff": {
               "format": "double",
@@ -2942,7 +2942,7 @@
         },
         "IndicatorReasonSum": {
           "additionalProperties": false,
-          "description": "Due work and early work at a cut-off, against the minimum in force (`ezber_core::indicator::IndicatorReasonSum`): `total_minutes` is the sum the rule read, to be shown beside the minimum. With no efficiency estimate there is no early work.",
+          "description": "Due work and early work at a cut-off, against the minimum in force (`shuhari_core::indicator::IndicatorReasonSum`): `total_minutes` is the sum the rule read, to be shown beside the minimum. With no efficiency estimate there is no early work.",
           "properties": {
             "cutoff": {
               "format": "double",
@@ -3063,7 +3063,7 @@
         },
         "IndicatorUnfinished": {
           "additionalProperties": false,
-          "description": "Cards left unfinished (`ezber_core::indicator::IndicatorUnfinished`), shown beside the level: lapse returns on offer, failed earlier and due back, and cards in their first day, each with its minutes.",
+          "description": "Cards left unfinished (`shuhari_core::indicator::IndicatorUnfinished`), shown beside the level: lapse returns on offer, failed earlier and due back, and cards in their first day, each with its minutes.",
           "properties": {
             "first_day_cards": {
               "format": "uint64",
@@ -3111,7 +3111,7 @@
         },
         "OutlookIntake": {
           "additionalProperties": false,
-          "description": "The day's target and what holds new cards back (`ezber_core::scheduler::SchedulerIntakeState`): study minutes in the last 24 hours (every showing, those of cards not yet due included, which the intake does not count: this is not the figure that holds new cards back), the minutes the cards in their first day still cost, whether new cards come by themselves, how many fit, and when they come again if not now.",
+          "description": "The day's target and what holds new cards back (`shuhari_core::scheduler::SchedulerIntakeState`): study minutes in the last 24 hours (every showing, those of cards not yet due included, which the intake does not count: this is not the figure that holds new cards back), the minutes the cards in their first day still cost, whether new cards come by themselves, how many fit, and when they come again if not now.",
           "properties": {
             "admits_at_ms": {
               "format": "int64",
@@ -3160,7 +3160,7 @@
         },
         "OutlookLearners": {
           "additionalProperties": false,
-          "description": "Learners not yet reviewed (`ezber_core::scheduler::SchedulerLearners`): re-shows, confirmations and follow-ups on offer, re-shows and confirmations waiting, and the earliest moment one is on offer.",
+          "description": "Learners not yet reviewed (`shuhari_core::scheduler::SchedulerLearners`): re-shows, confirmations and follow-ups on offer, re-shows and confirmations waiting, and the earliest moment one is on offer.",
           "properties": {
             "first_at_ms": {
               "format": "int64",
@@ -3184,7 +3184,7 @@
           "type": "object"
         },
         "ReferenceOver": {
-          "description": "What a reference (the reference rate of urgency, or the reference minute of efficiency) was taken over (`ezber_core::indicator::IndicatorReferenceKind`): the collection's cards, or the efficiency table's grid states, the model's own, when the collection had only `collection_cards` (fewer than `collection_min`).",
+          "description": "What a reference (the reference rate of urgency, or the reference minute of efficiency) was taken over (`shuhari_core::indicator::IndicatorReferenceKind`): the collection's cards, or the efficiency table's grid states, the model's own, when the collection had only `collection_cards` (fewer than `collection_min`).",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -3227,7 +3227,7 @@
           ]
         },
         "ReferenceUnknownWhy": {
-          "description": "Why there is no reference rate (`ezber_core::indicator::IndicatorReferenceUnknown`).",
+          "description": "Why there is no reference rate (`shuhari_core::indicator::IndicatorReferenceUnknown`).",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -3356,7 +3356,7 @@
             },
             {
               "const": "lapse-return",
-              "description": "A card lapsed in Ezber, back after its spacing.",
+              "description": "A card lapsed in Shuhari, back after its spacing.",
               "type": "string"
             },
             {
@@ -3471,7 +3471,7 @@
           "type": "string"
         },
         "EfficiencyNotReadyWhy": {
-          "description": "Why the efficiency table for the model and settings in use is not ready (`ezber_core::efficiency::EfficiencyNotReady`).",
+          "description": "Why the efficiency table for the model and settings in use is not ready (`shuhari_core::efficiency::EfficiencyNotReady`).",
           "oneOf": [
             {
               "const": "absent",
@@ -3497,7 +3497,7 @@
         },
         "GuessableCommon": {
           "additionalProperties": false,
-          "description": "When a card's answer is common in its deck, one of the conditions of the guessable kind (`ezber_core::guessable::GuessableShare::common`): on at least `share_cards` in every `share_of` of the deck's cards with an answer, in a deck of at least `deck_answered_min` of them.",
+          "description": "When a card's answer is common in its deck, one of the conditions of the guessable kind (`shuhari_core::guessable::GuessableShare::common`): on at least `share_cards` in every `share_of` of the deck's cards with an answer, in a deck of at least `deck_answered_min` of them.",
           "properties": {
             "deck_answered_min": {
               "format": "uint64",
@@ -3524,7 +3524,7 @@
         },
         "Indicator": {
           "additionalProperties": false,
-          "description": "What the usefulness indicator says for the scheduler's own choice now (`ezber_core::indicator::Indicator`), with the numbers behind it. Minutes are of work at the expected minutes per card; rates are card-days per minute.",
+          "description": "What the usefulness indicator says for the scheduler's own choice now (`shuhari_core::indicator::Indicator`), with the numbers behind it. Minutes are of work at the expected minutes per card; rates are card-days per minute.",
           "properties": {
             "amount_max_minutes": {
               "format": "double",
@@ -3725,7 +3725,7 @@
         },
         "IndicatorBand": {
           "additionalProperties": false,
-          "description": "Cards not due of one kind at or above an efficiency cut-off, and their expected minutes (`ezber_core::indicator::IndicatorBand`).",
+          "description": "Cards not due of one kind at or above an efficiency cut-off, and their expected minutes (`shuhari_core::indicator::IndicatorBand`).",
           "properties": {
             "cards": {
               "format": "uint64",
@@ -3780,7 +3780,7 @@
             },
             "held": {
               "$ref": "#/$defs/IndicatorDeckHeld",
-              "description": "Why its new cards out of their re-show gap do not come by themselves, when that is their own first day's cost (`ezber_core::indicator::IndicatorDeckHeld`)."
+              "description": "Why its new cards out of their re-show gap do not come by themselves, when that is their own first day's cost (`shuhari_core::indicator::IndicatorDeckHeld`)."
             },
             "introduced_recent": {
               "format": "uint64",
@@ -3860,7 +3860,7 @@
           ]
         },
         "IndicatorEfficiency": {
-          "description": "The model's estimate of the efficiency of work not due (`ezber_core::indicator::IndicatorEfficiency`).",
+          "description": "The model's estimate of the efficiency of work not due (`shuhari_core::indicator::IndicatorEfficiency`).",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -3970,7 +3970,7 @@
           ]
         },
         "IndicatorLevel": {
-          "description": "The usefulness indicator's level (`ezber_core::indicator::IndicatorLevel`): the owner's five, and `below-good` while the three lowest cannot be told apart (the efficiency of work not due is not estimated). A closed set: the core computes it now.",
+          "description": "The usefulness indicator's level (`shuhari_core::indicator::IndicatorLevel`): the owner's five, and `below-good` while the three lowest cannot be told apart (the efficiency of work not due is not estimated). A closed set: the core computes it now.",
           "enum": [
             "work-now",
             "good-time",
@@ -3982,7 +3982,7 @@
           "type": "string"
         },
         "IndicatorMinimum": {
-          "description": "The minimum amount of work a level below work now was read against (`ezber_core::indicator::IndicatorMinimum`): the setting's (`Indicator::amount_min_minutes`), to decide whether to start, as Home reads it; or none, while reviewing, as each card and the nothing-due screen carry it. A closed set: the core computes it now.",
+          "description": "The minimum amount of work a level below work now was read against (`shuhari_core::indicator::IndicatorMinimum`): the setting's (`Indicator::amount_min_minutes`), to decide whether to start, as Home reads it; or none, while reviewing, as each card and the nothing-due screen carry it. A closed set: the core computes it now.",
           "enum": [
             "setting",
             "zero"
@@ -3990,7 +3990,7 @@
           "type": "string"
         },
         "IndicatorReason": {
-          "description": "Why the level is what it is and not the one above (`ezber_core::indicator::IndicatorReason`), with the numbers the rule read; the core decides every case, and the front end only puts it in words. `minimum_minutes` is the minimum in force (0 while reviewing, as `minimum` says). `guessable` is the early work left out at `short`'s cut-off as it could be answered by guessing, when there is any.",
+          "description": "Why the level is what it is and not the one above (`shuhari_core::indicator::IndicatorReason`), with the numbers the rule read; the core decides every case, and the front end only puts it in words. `minimum_minutes` is the minimum in force (0 while reviewing, as `minimum` says). `guessable` is the early work left out at `short`'s cut-off as it could be answered by guessing, when there is any.",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -4233,7 +4233,7 @@
         },
         "IndicatorReasonGuessable": {
           "additionalProperties": false,
-          "description": "Early work of the guessable kind left out at the cut-off a reason below a good time says fell short (`minutes`), and the level counting the guessable kind would give, when higher (`ezber_core::indicator::IndicatorReasonGuessable`).",
+          "description": "Early work of the guessable kind left out at the cut-off a reason below a good time says fell short (`minutes`), and the level counting the guessable kind would give, when higher (`shuhari_core::indicator::IndicatorReasonGuessable`).",
           "properties": {
             "minutes": {
               "format": "double",
@@ -4249,7 +4249,7 @@
           "type": "object"
         },
         "IndicatorReasonNew": {
-          "description": "Why new cards do not make a good time, below one (`ezber_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the cheapest new card's first day more than the whole target, the target used (new cards again at `admits_at_ms` if no more study comes; absent when the target leaves no room for one even then), or the new cards that fit (perhaps none) falling short of the minimum.",
+          "description": "Why new cards do not make a good time, below one (`shuhari_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the cheapest new card's first day more than the whole target, the target used (new cards again at `admits_at_ms` if no more study comes; absent when the target leaves no room for one even then), or the new cards that fit (perhaps none) falling short of the minimum.",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -4339,7 +4339,7 @@
         },
         "IndicatorReasonRaise": {
           "additionalProperties": false,
-          "description": "The level counting the guessable kind would give, the cut-off it would be reached at, and the guessable minutes there (`ezber_core::indicator::IndicatorReasonRaise`).",
+          "description": "The level counting the guessable kind would give, the cut-off it would be reached at, and the guessable minutes there (`shuhari_core::indicator::IndicatorReasonRaise`).",
           "properties": {
             "cutoff": {
               "format": "double",
@@ -4362,7 +4362,7 @@
         },
         "IndicatorReasonSum": {
           "additionalProperties": false,
-          "description": "Due work and early work at a cut-off, against the minimum in force (`ezber_core::indicator::IndicatorReasonSum`): `total_minutes` is the sum the rule read, to be shown beside the minimum. With no efficiency estimate there is no early work.",
+          "description": "Due work and early work at a cut-off, against the minimum in force (`shuhari_core::indicator::IndicatorReasonSum`): `total_minutes` is the sum the rule read, to be shown beside the minimum. With no efficiency estimate there is no early work.",
           "properties": {
             "cutoff": {
               "format": "double",
@@ -4483,7 +4483,7 @@
         },
         "IndicatorUnfinished": {
           "additionalProperties": false,
-          "description": "Cards left unfinished (`ezber_core::indicator::IndicatorUnfinished`), shown beside the level: lapse returns on offer, failed earlier and due back, and cards in their first day, each with its minutes.",
+          "description": "Cards left unfinished (`shuhari_core::indicator::IndicatorUnfinished`), shown beside the level: lapse returns on offer, failed earlier and due back, and cards in their first day, each with its minutes.",
           "properties": {
             "first_day_cards": {
               "format": "uint64",
@@ -4531,7 +4531,7 @@
         },
         "OutlookIntake": {
           "additionalProperties": false,
-          "description": "The day's target and what holds new cards back (`ezber_core::scheduler::SchedulerIntakeState`): study minutes in the last 24 hours (every showing, those of cards not yet due included, which the intake does not count: this is not the figure that holds new cards back), the minutes the cards in their first day still cost, whether new cards come by themselves, how many fit, and when they come again if not now.",
+          "description": "The day's target and what holds new cards back (`shuhari_core::scheduler::SchedulerIntakeState`): study minutes in the last 24 hours (every showing, those of cards not yet due included, which the intake does not count: this is not the figure that holds new cards back), the minutes the cards in their first day still cost, whether new cards come by themselves, how many fit, and when they come again if not now.",
           "properties": {
             "admits_at_ms": {
               "format": "int64",
@@ -4580,7 +4580,7 @@
         },
         "OutlookLearners": {
           "additionalProperties": false,
-          "description": "Learners not yet reviewed (`ezber_core::scheduler::SchedulerLearners`): re-shows, confirmations and follow-ups on offer, re-shows and confirmations waiting, and the earliest moment one is on offer.",
+          "description": "Learners not yet reviewed (`shuhari_core::scheduler::SchedulerLearners`): re-shows, confirmations and follow-ups on offer, re-shows and confirmations waiting, and the earliest moment one is on offer.",
           "properties": {
             "first_at_ms": {
               "format": "int64",
@@ -4604,7 +4604,7 @@
           "type": "object"
         },
         "ReferenceOver": {
-          "description": "What a reference (the reference rate of urgency, or the reference minute of efficiency) was taken over (`ezber_core::indicator::IndicatorReferenceKind`): the collection's cards, or the efficiency table's grid states, the model's own, when the collection had only `collection_cards` (fewer than `collection_min`).",
+          "description": "What a reference (the reference rate of urgency, or the reference minute of efficiency) was taken over (`shuhari_core::indicator::IndicatorReferenceKind`): the collection's cards, or the efficiency table's grid states, the model's own, when the collection had only `collection_cards` (fewer than `collection_min`).",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -4647,7 +4647,7 @@
           ]
         },
         "ReferenceUnknownWhy": {
-          "description": "Why there is no reference rate (`ezber_core::indicator::IndicatorReferenceUnknown`).",
+          "description": "Why there is no reference rate (`shuhari_core::indicator::IndicatorReferenceUnknown`).",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -4776,7 +4776,7 @@
             },
             {
               "const": "lapse-return",
-              "description": "A card lapsed in Ezber, back after its spacing.",
+              "description": "A card lapsed in Shuhari, back after its spacing.",
               "type": "string"
             },
             {
@@ -5186,7 +5186,7 @@
           ]
         },
         "EfficiencyNotReadyWhy": {
-          "description": "Why the efficiency table for the model and settings in use is not ready (`ezber_core::efficiency::EfficiencyNotReady`).",
+          "description": "Why the efficiency table for the model and settings in use is not ready (`shuhari_core::efficiency::EfficiencyNotReady`).",
           "oneOf": [
             {
               "const": "absent",
@@ -5284,7 +5284,7 @@
         },
         "GuessableCommon": {
           "additionalProperties": false,
-          "description": "When a card's answer is common in its deck, one of the conditions of the guessable kind (`ezber_core::guessable::GuessableShare::common`): on at least `share_cards` in every `share_of` of the deck's cards with an answer, in a deck of at least `deck_answered_min` of them.",
+          "description": "When a card's answer is common in its deck, one of the conditions of the guessable kind (`shuhari_core::guessable::GuessableShare::common`): on at least `share_cards` in every `share_of` of the deck's cards with an answer, in a deck of at least `deck_answered_min` of them.",
           "properties": {
             "deck_answered_min": {
               "format": "uint64",
@@ -5510,7 +5510,7 @@
         },
         "Indicator": {
           "additionalProperties": false,
-          "description": "What the usefulness indicator says for the scheduler's own choice now (`ezber_core::indicator::Indicator`), with the numbers behind it. Minutes are of work at the expected minutes per card; rates are card-days per minute.",
+          "description": "What the usefulness indicator says for the scheduler's own choice now (`shuhari_core::indicator::Indicator`), with the numbers behind it. Minutes are of work at the expected minutes per card; rates are card-days per minute.",
           "properties": {
             "amount_max_minutes": {
               "format": "double",
@@ -5711,7 +5711,7 @@
         },
         "IndicatorBand": {
           "additionalProperties": false,
-          "description": "Cards not due of one kind at or above an efficiency cut-off, and their expected minutes (`ezber_core::indicator::IndicatorBand`).",
+          "description": "Cards not due of one kind at or above an efficiency cut-off, and their expected minutes (`shuhari_core::indicator::IndicatorBand`).",
           "properties": {
             "cards": {
               "format": "uint64",
@@ -5766,7 +5766,7 @@
             },
             "held": {
               "$ref": "#/$defs/IndicatorDeckHeld",
-              "description": "Why its new cards out of their re-show gap do not come by themselves, when that is their own first day's cost (`ezber_core::indicator::IndicatorDeckHeld`)."
+              "description": "Why its new cards out of their re-show gap do not come by themselves, when that is their own first day's cost (`shuhari_core::indicator::IndicatorDeckHeld`)."
             },
             "introduced_recent": {
               "format": "uint64",
@@ -5846,7 +5846,7 @@
           ]
         },
         "IndicatorEfficiency": {
-          "description": "The model's estimate of the efficiency of work not due (`ezber_core::indicator::IndicatorEfficiency`).",
+          "description": "The model's estimate of the efficiency of work not due (`shuhari_core::indicator::IndicatorEfficiency`).",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -5956,7 +5956,7 @@
           ]
         },
         "IndicatorLevel": {
-          "description": "The usefulness indicator's level (`ezber_core::indicator::IndicatorLevel`): the owner's five, and `below-good` while the three lowest cannot be told apart (the efficiency of work not due is not estimated). A closed set: the core computes it now.",
+          "description": "The usefulness indicator's level (`shuhari_core::indicator::IndicatorLevel`): the owner's five, and `below-good` while the three lowest cannot be told apart (the efficiency of work not due is not estimated). A closed set: the core computes it now.",
           "enum": [
             "work-now",
             "good-time",
@@ -5968,7 +5968,7 @@
           "type": "string"
         },
         "IndicatorMinimum": {
-          "description": "The minimum amount of work a level below work now was read against (`ezber_core::indicator::IndicatorMinimum`): the setting's (`Indicator::amount_min_minutes`), to decide whether to start, as Home reads it; or none, while reviewing, as each card and the nothing-due screen carry it. A closed set: the core computes it now.",
+          "description": "The minimum amount of work a level below work now was read against (`shuhari_core::indicator::IndicatorMinimum`): the setting's (`Indicator::amount_min_minutes`), to decide whether to start, as Home reads it; or none, while reviewing, as each card and the nothing-due screen carry it. A closed set: the core computes it now.",
           "enum": [
             "setting",
             "zero"
@@ -5976,7 +5976,7 @@
           "type": "string"
         },
         "IndicatorReason": {
-          "description": "Why the level is what it is and not the one above (`ezber_core::indicator::IndicatorReason`), with the numbers the rule read; the core decides every case, and the front end only puts it in words. `minimum_minutes` is the minimum in force (0 while reviewing, as `minimum` says). `guessable` is the early work left out at `short`'s cut-off as it could be answered by guessing, when there is any.",
+          "description": "Why the level is what it is and not the one above (`shuhari_core::indicator::IndicatorReason`), with the numbers the rule read; the core decides every case, and the front end only puts it in words. `minimum_minutes` is the minimum in force (0 while reviewing, as `minimum` says). `guessable` is the early work left out at `short`'s cut-off as it could be answered by guessing, when there is any.",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -6219,7 +6219,7 @@
         },
         "IndicatorReasonGuessable": {
           "additionalProperties": false,
-          "description": "Early work of the guessable kind left out at the cut-off a reason below a good time says fell short (`minutes`), and the level counting the guessable kind would give, when higher (`ezber_core::indicator::IndicatorReasonGuessable`).",
+          "description": "Early work of the guessable kind left out at the cut-off a reason below a good time says fell short (`minutes`), and the level counting the guessable kind would give, when higher (`shuhari_core::indicator::IndicatorReasonGuessable`).",
           "properties": {
             "minutes": {
               "format": "double",
@@ -6235,7 +6235,7 @@
           "type": "object"
         },
         "IndicatorReasonNew": {
-          "description": "Why new cards do not make a good time, below one (`ezber_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the cheapest new card's first day more than the whole target, the target used (new cards again at `admits_at_ms` if no more study comes; absent when the target leaves no room for one even then), or the new cards that fit (perhaps none) falling short of the minimum.",
+          "description": "Why new cards do not make a good time, below one (`shuhari_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the cheapest new card's first day more than the whole target, the target used (new cards again at `admits_at_ms` if no more study comes; absent when the target leaves no room for one even then), or the new cards that fit (perhaps none) falling short of the minimum.",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -6325,7 +6325,7 @@
         },
         "IndicatorReasonRaise": {
           "additionalProperties": false,
-          "description": "The level counting the guessable kind would give, the cut-off it would be reached at, and the guessable minutes there (`ezber_core::indicator::IndicatorReasonRaise`).",
+          "description": "The level counting the guessable kind would give, the cut-off it would be reached at, and the guessable minutes there (`shuhari_core::indicator::IndicatorReasonRaise`).",
           "properties": {
             "cutoff": {
               "format": "double",
@@ -6348,7 +6348,7 @@
         },
         "IndicatorReasonSum": {
           "additionalProperties": false,
-          "description": "Due work and early work at a cut-off, against the minimum in force (`ezber_core::indicator::IndicatorReasonSum`): `total_minutes` is the sum the rule read, to be shown beside the minimum. With no efficiency estimate there is no early work.",
+          "description": "Due work and early work at a cut-off, against the minimum in force (`shuhari_core::indicator::IndicatorReasonSum`): `total_minutes` is the sum the rule read, to be shown beside the minimum. With no efficiency estimate there is no early work.",
           "properties": {
             "cutoff": {
               "format": "double",
@@ -6469,7 +6469,7 @@
         },
         "IndicatorUnfinished": {
           "additionalProperties": false,
-          "description": "Cards left unfinished (`ezber_core::indicator::IndicatorUnfinished`), shown beside the level: lapse returns on offer, failed earlier and due back, and cards in their first day, each with its minutes.",
+          "description": "Cards left unfinished (`shuhari_core::indicator::IndicatorUnfinished`), shown beside the level: lapse returns on offer, failed earlier and due back, and cards in their first day, each with its minutes.",
           "properties": {
             "first_day_cards": {
               "format": "uint64",
@@ -6499,7 +6499,7 @@
           "type": "object"
         },
         "LearningConfirm": {
-          "description": "How a new card's confirmation delay is chosen (`ezber_core::event::EventLearningConfirm`): randomised per card, or fixed at a minute or ten. A closed set: the settings in force hold only words this version knows.",
+          "description": "How a new card's confirmation delay is chosen (`shuhari_core::event::EventLearningConfirm`): randomised per card, or fixed at a minute or ten. A closed set: the settings in force hold only words this version knows.",
           "enum": [
             "randomised",
             "1m",
@@ -6844,7 +6844,7 @@
           "type": "object"
         },
         "ModelKind": {
-          "description": "Which of the two kinds of fit a model is, named for what it predicts (see `ezber_core::model_fingerprint::ModelFitKind`). `other` carries a word a later version wrote in the log; a kind this version works out is never `other`.",
+          "description": "Which of the two kinds of fit a model is, named for what it predicts (see `shuhari_core::model_fingerprint::ModelFitKind`). `other` carries a word a later version wrote in the log; a kind this version works out is never `other`.",
           "oneOf": [
             {
               "enum": [
@@ -6872,7 +6872,7 @@
           "oneOf": [
             {
               "const": "fit",
-              "description": "Fitted by Ezber to the store's reviews.",
+              "description": "Fitted by Shuhari to the store's reviews.",
               "type": "string"
             },
             {
@@ -6901,7 +6901,7 @@
         },
         "OutlookIntake": {
           "additionalProperties": false,
-          "description": "The day's target and what holds new cards back (`ezber_core::scheduler::SchedulerIntakeState`): study minutes in the last 24 hours (every showing, those of cards not yet due included, which the intake does not count: this is not the figure that holds new cards back), the minutes the cards in their first day still cost, whether new cards come by themselves, how many fit, and when they come again if not now.",
+          "description": "The day's target and what holds new cards back (`shuhari_core::scheduler::SchedulerIntakeState`): study minutes in the last 24 hours (every showing, those of cards not yet due included, which the intake does not count: this is not the figure that holds new cards back), the minutes the cards in their first day still cost, whether new cards come by themselves, how many fit, and when they come again if not now.",
           "properties": {
             "admits_at_ms": {
               "format": "int64",
@@ -6950,7 +6950,7 @@
         },
         "OutlookLearners": {
           "additionalProperties": false,
-          "description": "Learners not yet reviewed (`ezber_core::scheduler::SchedulerLearners`): re-shows, confirmations and follow-ups on offer, re-shows and confirmations waiting, and the earliest moment one is on offer.",
+          "description": "Learners not yet reviewed (`shuhari_core::scheduler::SchedulerLearners`): re-shows, confirmations and follow-ups on offer, re-shows and confirmations waiting, and the earliest moment one is on offer.",
           "properties": {
             "first_at_ms": {
               "format": "int64",
@@ -6974,7 +6974,7 @@
           "type": "object"
         },
         "ReferenceOver": {
-          "description": "What a reference (the reference rate of urgency, or the reference minute of efficiency) was taken over (`ezber_core::indicator::IndicatorReferenceKind`): the collection's cards, or the efficiency table's grid states, the model's own, when the collection had only `collection_cards` (fewer than `collection_min`).",
+          "description": "What a reference (the reference rate of urgency, or the reference minute of efficiency) was taken over (`shuhari_core::indicator::IndicatorReferenceKind`): the collection's cards, or the efficiency table's grid states, the model's own, when the collection had only `collection_cards` (fewer than `collection_min`).",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -7017,7 +7017,7 @@
           ]
         },
         "ReferenceUnknownWhy": {
-          "description": "Why there is no reference rate (`ezber_core::indicator::IndicatorReferenceUnknown`).",
+          "description": "Why there is no reference rate (`shuhari_core::indicator::IndicatorReferenceUnknown`).",
           "oneOf": [
             {
               "additionalProperties": false,
@@ -7131,7 +7131,7 @@
               "type": "integer"
             },
             "eligible": {
-              "description": "Cards Ezber schedules; 0 unless handed over.",
+              "description": "Cards Shuhari schedules; 0 unless handed over.",
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
@@ -7225,7 +7225,7 @@
               "type": "string"
             },
             "automatic": {
-              "description": "For a fit: whether the app started it by itself, and whether, as an automatic first fit, it was chosen as the lowest loss of the kind whose recall keeps falling rather than the lowest of all (`ezber_core::model_source::model_fit_choose`).",
+              "description": "For a fit: whether the app started it by itself, and whether, as an automatic first fit, it was chosen as the lowest loss of the kind whose recall keeps falling rather than the lowest of all (`shuhari_core::model_source::model_fit_choose`).",
               "type": "boolean"
             },
             "chosen_by_kind": {
@@ -7336,7 +7336,7 @@
         },
         "StatusModelFingerprint": {
           "additionalProperties": false,
-          "description": "A model's fingerprint (see `ezber_core::model_fingerprint`).",
+          "description": "A model's fingerprint (see `shuhari_core::model_fingerprint`).",
           "properties": {
             "first_good_due": {
               "$ref": "#/$defs/ModelDue",
@@ -7410,7 +7410,7 @@
         },
         "StatusModelFit": {
           "additionalProperties": false,
-          "description": "Fitting the model: what the app's fitting is doing, and where the model stands against the rule for fitting it automatically (`ezber_core::model_source::model_refit_due`).",
+          "description": "Fitting the model: what the app's fitting is doing, and where the model stands against the rule for fitting it automatically (`shuhari_core::model_source::model_refit_due`).",
           "properties": {
             "due": {
               "$ref": "#/$defs/ModelFitDue"
@@ -7453,7 +7453,7 @@
           "description": "A refit that kept the model in use: no fit beat it, on the same reviews, by the margin for their kinds.",
           "properties": {
             "automatic": {
-              "description": "Whether the app started the refit by itself, and whether it kept the model in use only because an automatic refit never switches from the kind whose recall keeps falling to the one that levels off (`ezber_core::model_source::model_fit_choose`).",
+              "description": "Whether the app started the refit by itself, and whether it kept the model in use only because an automatic refit never switches from the kind whose recall keeps falling to the one that levels off (`shuhari_core::model_source::model_fit_choose`).",
               "type": "boolean"
             },
             "best_kind": {
@@ -7725,7 +7725,7 @@
               "type": "number"
             },
             "amount_min_minutes": {
-              "description": "The usefulness indicator's settings (see `ezber_core::settings::Settings`).",
+              "description": "The usefulness indicator's settings (see `shuhari_core::settings::Settings`).",
               "format": "double",
               "type": "number"
             },
@@ -7930,7 +7930,7 @@
           "type": "array"
         },
         "unsupported": {
-          "description": "Cards of the latest import Ezber cannot render, counted by reason, sorted by reason.",
+          "description": "Cards of the latest import Shuhari cannot render, counted by reason, sorted by reason.",
           "items": {
             "$ref": "#/$defs/StatusUnsupported"
           },
@@ -8085,7 +8085,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "`unencrypted`: plain HTTP to another machine (`ezber_sync::http::server_url_check`).",
+              "description": "`unencrypted`: plain HTTP to another machine (`shuhari_sync::http::server_url_check`).",
               "properties": {
                 "kind": {
                   "const": "set-up",
@@ -8209,7 +8209,7 @@
           "type": "object"
         },
         "SyncJoined": {
-          "description": "How the device joined the account (`ezber_sync::account::AccountJoined`).",
+          "description": "How the device joined the account (`shuhari_sync::account::AccountJoined`).",
           "oneOf": [
             {
               "enum": [
@@ -8346,7 +8346,7 @@
           "oneOf": [
             {
               "additionalProperties": false,
-              "description": "This device's clock and the server's differ by more than `ezber_sync::SYNC_CLOCK_SKEW_WARN_MS`.",
+              "description": "This device's clock and the server's differ by more than `shuhari_sync::SYNC_CLOCK_SKEW_WARN_MS`.",
               "properties": {
                 "kind": {
                   "const": "clock-skew",
@@ -8567,7 +8567,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Records written by a newer version of Ezber, passed over likewise.",
+              "description": "Records written by a newer version of Shuhari, passed over likewise.",
               "properties": {
                 "count": {
                   "format": "uint64",
@@ -8809,7 +8809,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "`unencrypted`: plain HTTP to another machine (`ezber_sync::http::server_url_check`).",
+              "description": "`unencrypted`: plain HTTP to another machine (`shuhari_sync::http::server_url_check`).",
               "properties": {
                 "kind": {
                   "const": "set-up",
@@ -8933,7 +8933,7 @@
           "type": "object"
         },
         "SyncJoined": {
-          "description": "How the device joined the account (`ezber_sync::account::AccountJoined`).",
+          "description": "How the device joined the account (`shuhari_sync::account::AccountJoined`).",
           "oneOf": [
             {
               "enum": [
@@ -9070,7 +9070,7 @@
           "oneOf": [
             {
               "additionalProperties": false,
-              "description": "This device's clock and the server's differ by more than `ezber_sync::SYNC_CLOCK_SKEW_WARN_MS`.",
+              "description": "This device's clock and the server's differ by more than `shuhari_sync::SYNC_CLOCK_SKEW_WARN_MS`.",
               "properties": {
                 "kind": {
                   "const": "clock-skew",
@@ -9291,7 +9291,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Records written by a newer version of Ezber, passed over likewise.",
+              "description": "Records written by a newer version of Shuhari, passed over likewise.",
               "properties": {
                 "count": {
                   "format": "uint64",
@@ -9533,7 +9533,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "`unencrypted`: plain HTTP to another machine (`ezber_sync::http::server_url_check`).",
+              "description": "`unencrypted`: plain HTTP to another machine (`shuhari_sync::http::server_url_check`).",
               "properties": {
                 "kind": {
                   "const": "set-up",
@@ -9657,7 +9657,7 @@
           "type": "object"
         },
         "SyncJoined": {
-          "description": "How the device joined the account (`ezber_sync::account::AccountJoined`).",
+          "description": "How the device joined the account (`shuhari_sync::account::AccountJoined`).",
           "oneOf": [
             {
               "enum": [
@@ -9794,7 +9794,7 @@
           "oneOf": [
             {
               "additionalProperties": false,
-              "description": "This device's clock and the server's differ by more than `ezber_sync::SYNC_CLOCK_SKEW_WARN_MS`.",
+              "description": "This device's clock and the server's differ by more than `shuhari_sync::SYNC_CLOCK_SKEW_WARN_MS`.",
               "properties": {
                 "kind": {
                   "const": "clock-skew",
@@ -10015,7 +10015,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Records written by a newer version of Ezber, passed over likewise.",
+              "description": "Records written by a newer version of Shuhari, passed over likewise.",
               "properties": {
                 "count": {
                   "format": "uint64",
@@ -10257,7 +10257,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "`unencrypted`: plain HTTP to another machine (`ezber_sync::http::server_url_check`).",
+              "description": "`unencrypted`: plain HTTP to another machine (`shuhari_sync::http::server_url_check`).",
               "properties": {
                 "kind": {
                   "const": "set-up",
@@ -10381,7 +10381,7 @@
           "type": "object"
         },
         "SyncJoined": {
-          "description": "How the device joined the account (`ezber_sync::account::AccountJoined`).",
+          "description": "How the device joined the account (`shuhari_sync::account::AccountJoined`).",
           "oneOf": [
             {
               "enum": [
@@ -10518,7 +10518,7 @@
           "oneOf": [
             {
               "additionalProperties": false,
-              "description": "This device's clock and the server's differ by more than `ezber_sync::SYNC_CLOCK_SKEW_WARN_MS`.",
+              "description": "This device's clock and the server's differ by more than `shuhari_sync::SYNC_CLOCK_SKEW_WARN_MS`.",
               "properties": {
                 "kind": {
                   "const": "clock-skew",
@@ -10739,7 +10739,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Records written by a newer version of Ezber, passed over likewise.",
+              "description": "Records written by a newer version of Shuhari, passed over likewise.",
               "properties": {
                 "count": {
                   "format": "uint64",
@@ -10981,7 +10981,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "`unencrypted`: plain HTTP to another machine (`ezber_sync::http::server_url_check`).",
+              "description": "`unencrypted`: plain HTTP to another machine (`shuhari_sync::http::server_url_check`).",
               "properties": {
                 "kind": {
                   "const": "set-up",
@@ -11105,7 +11105,7 @@
           "type": "object"
         },
         "SyncJoined": {
-          "description": "How the device joined the account (`ezber_sync::account::AccountJoined`).",
+          "description": "How the device joined the account (`shuhari_sync::account::AccountJoined`).",
           "oneOf": [
             {
               "enum": [
@@ -11242,7 +11242,7 @@
           "oneOf": [
             {
               "additionalProperties": false,
-              "description": "This device's clock and the server's differ by more than `ezber_sync::SYNC_CLOCK_SKEW_WARN_MS`.",
+              "description": "This device's clock and the server's differ by more than `shuhari_sync::SYNC_CLOCK_SKEW_WARN_MS`.",
               "properties": {
                 "kind": {
                   "const": "clock-skew",
@@ -11463,7 +11463,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Records written by a newer version of Ezber, passed over likewise.",
+              "description": "Records written by a newer version of Shuhari, passed over likewise.",
               "properties": {
                 "count": {
                   "format": "uint64",
@@ -11705,7 +11705,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "`unencrypted`: plain HTTP to another machine (`ezber_sync::http::server_url_check`).",
+              "description": "`unencrypted`: plain HTTP to another machine (`shuhari_sync::http::server_url_check`).",
               "properties": {
                 "kind": {
                   "const": "set-up",
@@ -11829,7 +11829,7 @@
           "type": "object"
         },
         "SyncJoined": {
-          "description": "How the device joined the account (`ezber_sync::account::AccountJoined`).",
+          "description": "How the device joined the account (`shuhari_sync::account::AccountJoined`).",
           "oneOf": [
             {
               "enum": [
@@ -11966,7 +11966,7 @@
           "oneOf": [
             {
               "additionalProperties": false,
-              "description": "This device's clock and the server's differ by more than `ezber_sync::SYNC_CLOCK_SKEW_WARN_MS`.",
+              "description": "This device's clock and the server's differ by more than `shuhari_sync::SYNC_CLOCK_SKEW_WARN_MS`.",
               "properties": {
                 "kind": {
                   "const": "clock-skew",
@@ -12187,7 +12187,7 @@
             },
             {
               "additionalProperties": false,
-              "description": "Records written by a newer version of Ezber, passed over likewise.",
+              "description": "Records written by a newer version of Shuhari, passed over likewise.",
               "properties": {
                 "count": {
                   "format": "uint64",

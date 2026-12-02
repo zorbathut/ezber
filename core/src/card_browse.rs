@@ -42,7 +42,7 @@ pub struct CardBrowseEntry {
     pub deck: String,
     pub question: String,
     pub answer: String,
-    /// Why Ezber cannot show it, if it cannot.
+    /// Why Shuhari cannot show it, if it cannot.
     pub unsupported: Option<String>,
     /// Anki has it suspended in the import in force.
     pub anki_suspended: bool,
@@ -103,7 +103,7 @@ impl CardBrowseJob {
             let notetype = note.and_then(|note| notetypes.get(&note.mid));
             let (question, answer) = renderer.texts(&card, note, notetype);
             let deck_id = card.deck_home();
-            // A card whose home deck the collection lacks is listed, under no deck, as one Ezber cannot show.
+            // A card whose home deck the collection lacks is listed, under no deck, as one Shuhari cannot show.
             let (deck, deck_missing) = match decks.get(&deck_id) {
                 Some(deck) => (deck.clone(), None),
                 None => (
@@ -180,10 +180,10 @@ pub fn browse_text_short(text: &str) -> String {
 }
 
 /// Where a card stands, for the listing. The first rule that applies decides:
-/// 1. `Unsupported`: Ezber cannot render it.
-/// 2. `Suspended`: in a handed-over deck, as Ezber has it (suspended in Anki at the latest handover that lists it, or when first seen in the deck: `deck_handover::CardEligibility`), which is what decides whether Ezber shows it; in a deck not handed over, as Anki has it now.
-/// 3. `Anki`: its deck has not been handed over, so Anki schedules it and Ezber never shows it.
-/// 4. Of the cards Ezber schedules: without an open learning run, `New` when it has never been reviewed and `Reset` when it has (Anki's "Forget" started it over); `Learning` in its first day and `Relearning` with a lapse return pending, both on the scheduler's own timers; otherwise `Scheduled`, due when its predicted recall falls below the threshold (the crossing the live state keeps for every card, so no model is run for a listing). `Unscheduled` when there is no model in use, or its history cannot be used.
+/// 1. `Unsupported`: Shuhari cannot render it.
+/// 2. `Suspended`: in a handed-over deck, as Shuhari has it (suspended in Anki at the latest handover that lists it, or when first seen in the deck: `deck_handover::CardEligibility`), which is what decides whether Shuhari shows it; in a deck not handed over, as Anki has it now.
+/// 3. `Anki`: its deck has not been handed over, so Anki schedules it and Shuhari never shows it.
+/// 4. Of the cards Shuhari schedules: without an open learning run, `New` when it has never been reviewed and `Reset` when it has (Anki's "Forget" started it over); `Learning` in its first day and `Relearning` with a lapse return pending, both on the scheduler's own timers; otherwise `Scheduled`, due when its predicted recall falls below the threshold (the crossing the live state keeps for every card, so no model is run for a listing). `Unscheduled` when there is no model in use, or its history cannot be used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CardBrowseState {
     Unsupported,
@@ -200,7 +200,7 @@ pub enum CardBrowseState {
     Unscheduled,
 }
 
-/// A card's state and how many times it has been reviewed: its Anki rows that are reviews (`history::history_row_role`) and its Ezber reviews used, stuck presses included.
+/// A card's state and how many times it has been reviewed: its Anki rows that are reviews (`history::history_row_role`) and its Shuhari reviews used, stuck presses included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CardBrowseStatus {
     pub state: CardBrowseState,
@@ -249,8 +249,8 @@ pub struct CardBrowseRendered {
 pub enum CardBrowseSource {
     /// An Anki revlog row: its `type` column, and what the history makes of it.
     Anki { kind: i64, role: HistoryRowRole },
-    /// An Ezber review: a stuck press, marked as a guess, corrected since (its grade and mark are then those in force).
-    Ezber {
+    /// A Shuhari review: a stuck press, marked as a guess, corrected since (its grade and mark are then those in force).
+    Shuhari {
         stuck: bool,
         guessed: bool,
         corrected: bool,
@@ -283,10 +283,10 @@ pub struct CardBrowseDetail {
     pub notetype: Option<String>,
     pub tags: Vec<String>,
     pub fields: Vec<CardBrowseField>,
-    /// The rendered sides, or why Ezber cannot show the card.
+    /// The rendered sides, or why Shuhari cannot show the card.
     pub rendered: Result<CardBrowseRendered, String>,
     pub status: CardBrowseStatus,
-    /// The history the model is given, by time: the Anki rows of the import in force and the Ezber reviews used.
+    /// The history the model is given, by time: the Anki rows of the import in force and the Shuhari reviews used.
     pub history: Vec<CardBrowseReview>,
     /// Anki rows after the card's handover that are not reviews (`deck_handover::ConflictKind::Dropped`), left out of the history.
     pub anki_rows_dropped: usize,

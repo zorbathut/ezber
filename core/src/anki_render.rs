@@ -11,7 +11,7 @@ use crate::template::{
 };
 
 /// The base `anki_cards_render` renders under: only the media names matter there, never the URLs.
-const MEDIA_BASE_LISTING: &str = "ezber-listing:/";
+const MEDIA_BASE_LISTING: &str = "shuhari-listing:/";
 
 /// Why a card cannot be shown: the renderer refuses it, or the collection does not hold what rendering it needs.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

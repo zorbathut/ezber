@@ -141,7 +141,7 @@ Things that look *less* promising than their popularity suggests: learning style
   - Spacing works beyond word lists: concepts, procedures, math, classroom content. Notes the extremely limited classroom uptake.
 - Kim, A. S. N., Wong-Kee-You, A. M. B., Wiseheart, M., & Rosenbaum, R. S. (2019). The spacing effect stands up to big data. *Behavior Research Methods*, 51, 1485–1497. [doi:10.3758/s13428-018-1184-7](https://doi.org/10.3758/s13428-018-1184-7)
   - Local: `kim2019-spacing-big-data.pdf` (+ `.txt`) — free copy via www.yorku.ca (published version (Wiseheart lab, York))
-  - Longitudinal data from 10,514 people (~220,000 data points) in naturally occurring workplace training show that lab spacing effects hold "in the wild". Methodologically relevant to mining Ezber's own review logs.
+  - Longitudinal data from 10,514 people (~220,000 data points) in naturally occurring workplace training show that lab spacing effects hold "in the wild". Methodologically relevant to mining Shuhari's own review logs.
 - Kornell, N., Castel, A. D., Eich, T. S., & Bjork, R. A. (2010). Spacing as the friend of both memory and induction in young and older adults. *Psychology and Aging*, 25(2), 498–503. [doi:10.1037/a0017807](https://doi.org/10.1037/a0017807)
   - Local: `kornell2010-spacing-memory-induction-aging.pdf` (+ `.txt`) — free copy via bjorklab.psych.ucla.edu (published version (Bjork lab))
   - Spacing helps category induction as well as memory, in young and older adults, while learners still judge massing to be better.
@@ -684,7 +684,7 @@ Things that look *less* promising than their popularity suggests: learning style
   - L2-specific meta-analysis: spacing helps vocabulary and grammar, with larger benefits for longer spacing and delayed posttests.
 - Nakata, T. (2011). Computer-assisted second language vocabulary learning in a paired-associate paradigm: A critical investigation of flashcard software. *Computer Assisted Language Learning*, 24(1), 17–38. [doi:10.1080/09588221.2010.520675](https://doi.org/10.1080/09588221.2010.520675)
   - Local: **lead only** (only paywalled (T&F); only unofficial Scribd copy seen)
-  - Evaluates nine flashcard programs against research-derived criteria (input/output modes, retrieval, spacing, increasing retrieval effort, set size, word selection, multiple encodings). Essentially a requirements checklist for Ezber's vocab features.
+  - Evaluates nine flashcard programs against research-derived criteria (input/output modes, retrieval, spacing, increasing retrieval effort, set size, word selection, multiple encodings). Essentially a requirements checklist for Shuhari's vocab features.
 - Nakata, T. (2015). Effects of expanding and equal spacing on second language vocabulary learning: Does gradually increasing spacing increase vocabulary learning? *Studies in Second Language Acquisition*, 37(4), 677–711. [doi:10.1017/S0272263114000825](https://doi.org/10.1017/S0272263114000825)
   - Local: **lead only** (only paywalled (CUP); related data may be in Nakata's 2013 VUW PhD thesis (Optimising second language vocabulary learning from flashcards), not checked)
   - Computer-based L2 vocabulary: expanding vs equal spacing differed little. Absolute spacing mattered more.

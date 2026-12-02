@@ -24,8 +24,8 @@ pub struct ErrorReport {
     pub message: String,
 }
 
-impl From<&ezber_core::Error> for ErrorReport {
-    fn from(error: &ezber_core::Error) -> ErrorReport {
+impl From<&shuhari_core::Error> for ErrorReport {
+    fn from(error: &shuhari_core::Error) -> ErrorReport {
         let report = error.report();
         let kind = match report.kind.as_str() {
             "user" => ErrorKind::User,
@@ -50,8 +50,8 @@ impl From<&ezber_core::Error> for ErrorReport {
     }
 }
 
-impl From<ezber_core::Error> for ErrorReport {
-    fn from(error: ezber_core::Error) -> ErrorReport {
+impl From<shuhari_core::Error> for ErrorReport {
+    fn from(error: shuhari_core::Error) -> ErrorReport {
         ErrorReport::from(&error)
     }
 }
@@ -257,11 +257,11 @@ pub struct DeckImportRunRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum DeckImportDeckState {
-    /// The collection lacks it: created, and handed over to Ezber.
+    /// The collection lacks it: created, and handed over to Shuhari.
     Created,
-    /// It exists and Ezber schedules it.
+    /// It exists and Shuhari schedules it.
     HandedOver,
-    /// It exists and is not handed over: Ezber does not schedule its cards until it is.
+    /// It exists and is not handed over: Shuhari does not schedule its cards until it is.
     NotHandedOver,
     /// The collection lacks it and no card is added to it: not created.
     NotCreated,
@@ -426,7 +426,7 @@ pub struct StatusDeck {
     /// Suspended in Anki now.
     pub suspended: u64,
     pub unsupported: u64,
-    /// Cards Ezber schedules; 0 unless handed over.
+    /// Cards Shuhari schedules; 0 unless handed over.
     pub eligible: u64,
     /// When the deck was first handed over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -475,7 +475,7 @@ pub struct StatusModel {
     /// For a frozen file made after its snapshot had been analysed: the file's reason, so that it is not taken for a pre-registered check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_after_analysis: Option<String>,
-    /// For a fit: whether the app started it by itself, and whether, as an automatic first fit, it was chosen as the lowest loss of the kind whose recall keeps falling rather than the lowest of all (`ezber_core::model_source::model_fit_choose`).
+    /// For a fit: whether the app started it by itself, and whether, as an automatic first fit, it was chosen as the lowest loss of the kind whose recall keeps falling rather than the lowest of all (`shuhari_core::model_source::model_fit_choose`).
     pub automatic: bool,
     pub chosen_by_kind: bool,
     /// What the model says about fixed histories and the eligible cards; absent, with `fingerprint_problem` saying why, if it gives a fixed history no memory state.
@@ -491,7 +491,7 @@ pub struct StatusModel {
     pub replaced: Option<StatusModelReplaced>,
 }
 
-/// Which of the two kinds of fit a model is, named for what it predicts (see `ezber_core::model_fingerprint::ModelFitKind`). `other` carries a word a later version wrote in the log; a kind this version works out is never `other`.
+/// Which of the two kinds of fit a model is, named for what it predicts (see `shuhari_core::model_fingerprint::ModelFitKind`). `other` carries a word a later version wrote in the log; a kind this version works out is never `other`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum ModelKind {
@@ -516,7 +516,7 @@ pub enum ModelDue {
     },
 }
 
-/// A model's fingerprint (see `ezber_core::model_fingerprint`).
+/// A model's fingerprint (see `shuhari_core::model_fingerprint`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StatusModelFingerprint {
@@ -566,7 +566,7 @@ pub struct StatusModelKept {
     pub margin_same_kind: f64,
     pub margin_other_kind: f64,
     pub training_targets: u64,
-    /// Whether the app started the refit by itself, and whether it kept the model in use only because an automatic refit never switches from the kind whose recall keeps falling to the one that levels off (`ezber_core::model_source::model_fit_choose`).
+    /// Whether the app started the refit by itself, and whether it kept the model in use only because an automatic refit never switches from the kind whose recall keeps falling to the one that levels off (`shuhari_core::model_source::model_fit_choose`).
     pub automatic: bool,
     pub kind_guard: bool,
     /// The best fit compared with the model in use (from the model in use to it); absent, with `comparison_problem` saying why, if it cannot be.
@@ -595,7 +595,7 @@ pub struct StatusModelReplaced {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum ModelSource {
-    /// Fitted by Ezber to the store's reviews.
+    /// Fitted by Shuhari to the store's reviews.
     Fit,
     /// A research package frozen file.
     FrozenFile,
@@ -611,7 +611,7 @@ pub struct StatusSettings {
     pub recall_threshold: f32,
     pub reshow_gap_ms: i64,
     pub learning_confirm: LearningConfirm,
-    /// The usefulness indicator's settings (see `ezber_core::settings::Settings`).
+    /// The usefulness indicator's settings (see `shuhari_core::settings::Settings`).
     pub amount_min_minutes: f64,
     pub amount_max_minutes: f64,
     /// A multiple of the indicator's reference rate, not a rate.
@@ -629,7 +629,7 @@ pub struct StatusSettings {
     pub indicator_event_id: Option<String>,
 }
 
-/// How a new card's confirmation delay is chosen (`ezber_core::event::EventLearningConfirm`): randomised per card, or fixed at a minute or ten. A closed set: the settings in force hold only words this version knows.
+/// How a new card's confirmation delay is chosen (`shuhari_core::event::EventLearningConfirm`): randomised per card, or fixed at a minute or ten. A closed set: the settings in force hold only words this version knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 pub enum LearningConfirm {
     #[serde(rename = "randomised")]
@@ -695,7 +695,7 @@ pub enum SchedulerAnomalyKind {
     ShownAfterNow,
 }
 
-/// Learners not yet reviewed (`ezber_core::scheduler::SchedulerLearners`): re-shows, confirmations and follow-ups on offer, re-shows and confirmations waiting, and the earliest moment one is on offer.
+/// Learners not yet reviewed (`shuhari_core::scheduler::SchedulerLearners`): re-shows, confirmations and follow-ups on offer, re-shows and confirmations waiting, and the earliest moment one is on offer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[ts(optional_fields)]
@@ -706,7 +706,7 @@ pub struct OutlookLearners {
     pub first_at_ms: Option<i64>,
 }
 
-/// The day's target and what holds new cards back (`ezber_core::scheduler::SchedulerIntakeState`): study minutes in the last 24 hours (every showing, those of cards not yet due included, which the intake does not count: this is not the figure that holds new cards back), the minutes the cards in their first day still cost, whether new cards come by themselves, how many fit, and when they come again if not now.
+/// The day's target and what holds new cards back (`shuhari_core::scheduler::SchedulerIntakeState`): study minutes in the last 24 hours (every showing, those of cards not yet due included, which the intake does not count: this is not the figure that holds new cards back), the minutes the cards in their first day still cost, whether new cards come by themselves, how many fit, and when they come again if not now.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[ts(optional_fields)]
@@ -724,7 +724,7 @@ pub struct OutlookIntake {
     pub cheapest_minutes: Option<f64>,
 }
 
-/// The usefulness indicator's level (`ezber_core::indicator::IndicatorLevel`): the owner's five, and `below-good` while the three lowest cannot be told apart (the efficiency of work not due is not estimated). A closed set: the core computes it now.
+/// The usefulness indicator's level (`shuhari_core::indicator::IndicatorLevel`): the owner's five, and `below-good` while the three lowest cannot be told apart (the efficiency of work not due is not estimated). A closed set: the core computes it now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum IndicatorLevel {
@@ -736,7 +736,7 @@ pub enum IndicatorLevel {
     BelowGood,
 }
 
-/// The minimum amount of work a level below work now was read against (`ezber_core::indicator::IndicatorMinimum`): the setting's (`Indicator::amount_min_minutes`), to decide whether to start, as Home reads it; or none, while reviewing, as each card and the nothing-due screen carry it. A closed set: the core computes it now.
+/// The minimum amount of work a level below work now was read against (`shuhari_core::indicator::IndicatorMinimum`): the setting's (`Indicator::amount_min_minutes`), to decide whether to start, as Home reads it; or none, while reviewing, as each card and the nothing-due screen carry it. A closed set: the core computes it now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum IndicatorMinimum {
@@ -744,7 +744,7 @@ pub enum IndicatorMinimum {
     Zero,
 }
 
-/// Due work and early work at a cut-off, against the minimum in force (`ezber_core::indicator::IndicatorReasonSum`): `total_minutes` is the sum the rule read, to be shown beside the minimum. With no efficiency estimate there is no early work.
+/// Due work and early work at a cut-off, against the minimum in force (`shuhari_core::indicator::IndicatorReasonSum`): `total_minutes` is the sum the rule read, to be shown beside the minimum. With no efficiency estimate there is no early work.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IndicatorReasonSum {
@@ -754,7 +754,7 @@ pub struct IndicatorReasonSum {
     pub total_minutes: f64,
 }
 
-/// Why new cards do not make a good time, below one (`ezber_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the cheapest new card's first day more than the whole target, the target used (new cards again at `admits_at_ms` if no more study comes; absent when the target leaves no room for one even then), or the new cards that fit (perhaps none) falling short of the minimum.
+/// Why new cards do not make a good time, below one (`shuhari_core::indicator::IndicatorReasonNew`): no unseen card on offer, a daily target of 0, the cheapest new card's first day more than the whole target, the target used (new cards again at `admits_at_ms` if no more study comes; absent when the target leaves no room for one even then), or the new cards that fit (perhaps none) falling short of the minimum.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 #[schemars(deny_unknown_fields)]
@@ -775,7 +775,7 @@ pub enum IndicatorReasonNew {
     },
 }
 
-/// Early work of the guessable kind left out at the cut-off a reason below a good time says fell short (`minutes`), and the level counting the guessable kind would give, when higher (`ezber_core::indicator::IndicatorReasonGuessable`).
+/// Early work of the guessable kind left out at the cut-off a reason below a good time says fell short (`minutes`), and the level counting the guessable kind would give, when higher (`shuhari_core::indicator::IndicatorReasonGuessable`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[ts(optional_fields)]
@@ -785,7 +785,7 @@ pub struct IndicatorReasonGuessable {
     pub raise: Option<IndicatorReasonRaise>,
 }
 
-/// The level counting the guessable kind would give, the cut-off it would be reached at, and the guessable minutes there (`ezber_core::indicator::IndicatorReasonRaise`).
+/// The level counting the guessable kind would give, the cut-off it would be reached at, and the guessable minutes there (`shuhari_core::indicator::IndicatorReasonRaise`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IndicatorReasonRaise {
@@ -794,7 +794,7 @@ pub struct IndicatorReasonRaise {
     pub minutes: f64,
 }
 
-/// Why the level is what it is and not the one above (`ezber_core::indicator::IndicatorReason`), with the numbers the rule read; the core decides every case, and the front end only puts it in words. `minimum_minutes` is the minimum in force (0 while reviewing, as `minimum` says). `guessable` is the early work left out at `short`'s cut-off as it could be answered by guessing, when there is any.
+/// Why the level is what it is and not the one above (`shuhari_core::indicator::IndicatorReason`), with the numbers the rule read; the core decides every case, and the front end only puts it in words. `minimum_minutes` is the minimum in force (0 while reviewing, as `minimum` says). `guessable` is the early work left out at `short`'s cut-off as it could be answered by guessing, when there is any.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 #[schemars(deny_unknown_fields)]
@@ -861,7 +861,7 @@ pub enum IndicatorReason {
     },
 }
 
-/// Cards left unfinished (`ezber_core::indicator::IndicatorUnfinished`), shown beside the level: lapse returns on offer, failed earlier and due back, and cards in their first day, each with its minutes.
+/// Cards left unfinished (`shuhari_core::indicator::IndicatorUnfinished`), shown beside the level: lapse returns on offer, failed earlier and due back, and cards in their first day, each with its minutes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IndicatorUnfinished {
@@ -879,7 +879,7 @@ pub struct IndicatorReturning {
     pub first_at_ms: i64,
 }
 
-/// What a reference (the reference rate of urgency, or the reference minute of efficiency) was taken over (`ezber_core::indicator::IndicatorReferenceKind`): the collection's cards, or the efficiency table's grid states, the model's own, when the collection had only `collection_cards` (fewer than `collection_min`).
+/// What a reference (the reference rate of urgency, or the reference minute of efficiency) was taken over (`shuhari_core::indicator::IndicatorReferenceKind`): the collection's cards, or the efficiency table's grid states, the model's own, when the collection had only `collection_cards` (fewer than `collection_min`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 #[schemars(deny_unknown_fields)]
@@ -891,7 +891,7 @@ pub enum ReferenceOver {
     },
 }
 
-/// Why there is no reference rate (`ezber_core::indicator::IndicatorReferenceUnknown`).
+/// Why there is no reference rate (`shuhari_core::indicator::IndicatorReferenceUnknown`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 #[schemars(deny_unknown_fields)]
@@ -922,7 +922,7 @@ pub enum IndicatorReference {
     },
 }
 
-/// Cards not due of one kind at or above an efficiency cut-off, and their expected minutes (`ezber_core::indicator::IndicatorBand`).
+/// Cards not due of one kind at or above an efficiency cut-off, and their expected minutes (`shuhari_core::indicator::IndicatorBand`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IndicatorBand {
@@ -931,7 +931,7 @@ pub struct IndicatorBand {
     pub minutes: f64,
 }
 
-/// Why the efficiency table for the model and settings in use is not ready (`ezber_core::efficiency::EfficiencyNotReady`).
+/// Why the efficiency table for the model and settings in use is not ready (`shuhari_core::efficiency::EfficiencyNotReady`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum EfficiencyNotReadyWhy {
@@ -945,7 +945,7 @@ pub enum EfficiencyNotReadyWhy {
     Unsupported,
 }
 
-/// The model's estimate of the efficiency of work not due (`ezber_core::indicator::IndicatorEfficiency`).
+/// The model's estimate of the efficiency of work not due (`shuhari_core::indicator::IndicatorEfficiency`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 #[schemars(deny_unknown_fields)]
@@ -975,7 +975,7 @@ pub enum IndicatorEfficiency {
     },
 }
 
-/// When a card's answer is common in its deck, one of the conditions of the guessable kind (`ezber_core::guessable::GuessableShare::common`): on at least `share_cards` in every `share_of` of the deck's cards with an answer, in a deck of at least `deck_answered_min` of them.
+/// When a card's answer is common in its deck, one of the conditions of the guessable kind (`shuhari_core::guessable::GuessableShare::common`): on at least `share_cards` in every `share_of` of the deck's cards with an answer, in a deck of at least `deck_answered_min` of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GuessableCommon {
@@ -1000,7 +1000,7 @@ pub struct IndicatorDeck {
     pub first_day_minutes: f64,
     pub first_days: u64,
     pub first_day_rough: bool,
-    /// Why its new cards out of their re-show gap do not come by themselves, when that is their own first day's cost (`ezber_core::indicator::IndicatorDeckHeld`).
+    /// Why its new cards out of their re-show gap do not come by themselves, when that is their own first day's cost (`shuhari_core::indicator::IndicatorDeckHeld`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<IndicatorDeckHeld>,
 }
@@ -1040,7 +1040,7 @@ pub struct IndicatorAnswerSeconds {
     pub observations_min: u64,
 }
 
-/// What the usefulness indicator says for the scheduler's own choice now (`ezber_core::indicator::Indicator`), with the numbers behind it. Minutes are of work at the expected minutes per card; rates are card-days per minute.
+/// What the usefulness indicator says for the scheduler's own choice now (`shuhari_core::indicator::Indicator`), with the numbers behind it. Minutes are of work at the expected minutes per card; rates are card-days per minute.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[ts(optional_fields)]
@@ -1149,7 +1149,7 @@ pub struct Status {
     pub deck_imports_stale: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<StatusMedia>,
-    /// Cards of the latest import Ezber cannot render, counted by reason, sorted by reason.
+    /// Cards of the latest import Shuhari cannot render, counted by reason, sorted by reason.
     pub unsupported: Vec<StatusUnsupported>,
     pub conflicts_kept: u64,
     pub conflicts_dropped: u64,
@@ -1176,7 +1176,7 @@ pub struct Status {
     pub model_fit: StatusModelFit,
 }
 
-/// Fitting the model: what the app's fitting is doing, and where the model stands against the rule for fitting it automatically (`ezber_core::model_source::model_refit_due`).
+/// Fitting the model: what the app's fitting is doing, and where the model stands against the rule for fitting it automatically (`shuhari_core::model_source::model_refit_due`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[ts(optional_fields)]
@@ -1355,7 +1355,7 @@ pub enum ReviewPick {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum ReviewReason {
-    /// A card lapsed in Ezber, back after its spacing.
+    /// A card lapsed in Shuhari, back after its spacing.
     LapseReturn,
     /// A card in its first day, back after its re-show gap until its first successful recall.
     Learning,
@@ -1541,7 +1541,7 @@ pub struct ReviewCorrectRequest {
 
 // Sync
 
-/// The settings to sync with a server, as the user typed them; checked and used as `ezber-cli sync-setup` uses them (`ezber_sync::account::account_join`).
+/// The settings to sync with a server, as the user typed them; checked and used as `shuhari-cli sync-setup` uses them (`shuhari_sync::account::account_join`).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[ts(optional_fields)]
@@ -1564,7 +1564,7 @@ impl std::fmt::Debug for SyncSetupRequest {
     }
 }
 
-/// A new password for the account, as the user typed it (twice, compared on Home); checked as `ezber-cli sync-password` checks it (`ezber_sync::account::account_password_change`).
+/// A new password for the account, as the user typed it (twice, compared on Home); checked as `shuhari-cli sync-password` checks it (`shuhari_sync::account::account_password_change`).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SyncPasswordChangeRequest {
@@ -1634,7 +1634,7 @@ pub enum SyncAccount {
     PasswordChangeFailed { message: String, bug: bool },
 }
 
-/// How the device joined the account (`ezber_sync::account::AccountJoined`).
+/// How the device joined the account (`shuhari_sync::account::AccountJoined`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum SyncJoined {
@@ -1651,7 +1651,7 @@ pub enum SyncJoined {
 #[schemars(deny_unknown_fields)]
 pub enum SyncConfigState {
     None,
-    /// `unencrypted`: plain HTTP to another machine (`ezber_sync::http::server_url_check`).
+    /// `unencrypted`: plain HTTP to another machine (`shuhari_sync::http::server_url_check`).
     SetUp {
         server_url: String,
         user: String,
@@ -1749,7 +1749,7 @@ pub enum SyncFileKind {
 #[serde(tag = "kind", rename_all = "kebab-case")]
 #[schemars(deny_unknown_fields)]
 pub enum SyncWarning {
-    /// This device's clock and the server's differ by more than `ezber_sync::SYNC_CLOCK_SKEW_WARN_MS`.
+    /// This device's clock and the server's differ by more than `shuhari_sync::SYNC_CLOCK_SKEW_WARN_MS`.
     ClockSkew { local_ms: i64, server_ms: i64 },
     /// Larger than a server takes, so not sent.
     FileTooLarge {
@@ -1783,7 +1783,7 @@ pub enum SyncWarning {
     MediaUnserved { message: String },
     /// Records on the server no device of this account could have written (damaged, or not sealed under its key), passed over by the rounds since the app started or the settings last changed.
     RecordsUnreadable { count: u64 },
-    /// Records written by a newer version of Ezber, passed over likewise.
+    /// Records written by a newer version of Shuhari, passed over likewise.
     RecordsNewer { count: u64 },
     /// A deck import that the events received left merged into another collection than the one in force before it, as the core words it.
     DeckImportStale { message: String },
@@ -1815,7 +1815,7 @@ pub struct BrowseSearchRequest {
 #[schemars(deny_unknown_fields)]
 #[ts(optional_fields)]
 pub enum BrowseState {
-    /// Ezber cannot show it.
+    /// Shuhari cannot show it.
     Unsupported,
     Suspended,
     /// Its deck has not been handed over: Anki schedules it.
@@ -1844,7 +1844,7 @@ pub struct BrowseRow {
     pub deck: String,
     pub question: String,
     pub answer: String,
-    /// Its Anki reviews and Ezber reviews.
+    /// Its Anki reviews and Shuhari reviews.
     pub reviews: u64,
     pub state: BrowseState,
 }
@@ -1917,8 +1917,8 @@ pub enum BrowseReview {
         kind: i64,
         role: BrowseAnkiRole,
     },
-    /// An Ezber review, with the grade and guess mark in force; no grade for a stuck press no correction graded.
-    Ezber {
+    /// A Shuhari review, with the grade and guess mark in force; no grade for a stuck press no correction graded.
+    Shuhari {
         time_ms: i64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(type = "1 | 2 | 3 | 4")]
@@ -1953,7 +1953,7 @@ pub struct BrowseCard {
     pub notetype: Option<String>,
     pub tags: Vec<String>,
     pub fields: Vec<BrowseField>,
-    /// Absent when Ezber cannot show the card; `unsupported` says why.
+    /// Absent when Shuhari cannot show the card; `unsupported` says why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sides: Option<BrowseSides>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1967,7 +1967,7 @@ pub struct BrowseCard {
     /// Why the card's history cannot be used, if it cannot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
-    /// Absent with no model in use, or for a card Ezber does not schedule or has no history.
+    /// Absent with no model in use, or for a card Shuhari does not schedule or has no history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prediction: Option<BrowsePrediction>,
 }

@@ -1,12 +1,12 @@
 //! A device's sync settings: kept beside the store, readable by their owner only, checked when written and when read.
 
-use ezber_core::store::StorePaths;
-use ezber_core::test_support::store_open;
-use ezber_sync::SyncError;
-use ezber_sync::config::{
+use shuhari_core::store::StorePaths;
+use shuhari_core::test_support::store_open;
+use shuhari_sync::SyncError;
+use shuhari_sync::config::{
     SyncConfig, sync_config_path, sync_config_read, sync_config_remove, sync_config_write,
 };
-use ezber_sync::crypt::{MasterKey, PasswordKeys};
+use shuhari_sync::crypt::{MasterKey, PasswordKeys};
 
 /// Keys as a sign-in gives them, made without stretching a password.
 fn keys() -> (PasswordKeys, MasterKey) {

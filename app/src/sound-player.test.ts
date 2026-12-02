@@ -3,7 +3,7 @@ import type { MediaSound } from "./generated/ipc";
 import { type SoundDeps, soundDepsBrowser, soundPlayerCreate } from "./sound-player";
 
 function sound(name: string): MediaSound {
-  return { name, url: `ezbermedia://localhost/${name}` };
+  return { name, url: `shuharimedia://localhost/${name}` };
 }
 
 /** Fake media: every sound "plays" until the test ends it. */
@@ -67,10 +67,10 @@ describe("the sound player", () => {
     const player = soundPlayerCreate(deps);
     player.play([sound("a.mp3"), sound("b.ogg")]);
     await settle();
-    expect(events).toEqual(["fetch ezbermedia://localhost/a.mp3", "play blob:1"]);
+    expect(events).toEqual(["fetch shuharimedia://localhost/a.mp3", "play blob:1"]);
     end("blob:1");
     await settle();
-    expect(events).toEqual(["fetch ezbermedia://localhost/a.mp3", "play blob:1", "revoke blob:1", "fetch ezbermedia://localhost/b.ogg", "play blob:2"]);
+    expect(events).toEqual(["fetch shuharimedia://localhost/a.mp3", "play blob:1", "revoke blob:1", "fetch shuharimedia://localhost/b.ogg", "play blob:2"]);
     end("blob:2");
     await settle();
     expect(events.at(-1)).toBe("revoke blob:2");
@@ -85,7 +85,7 @@ describe("the sound player", () => {
     player.play([sound("c.mp3")]);
     await settle();
     expect(events).toContain("stop blob:1");
-    expect(events.filter((event) => event.startsWith("fetch"))).toEqual(["fetch ezbermedia://localhost/a.mp3", "fetch ezbermedia://localhost/c.mp3"]);
+    expect(events.filter((event) => event.startsWith("fetch"))).toEqual(["fetch shuharimedia://localhost/a.mp3", "fetch shuharimedia://localhost/c.mp3"]);
     player.stop();
     await settle();
     expect(events).toContain("stop blob:2");
@@ -108,7 +108,7 @@ describe("the sound player", () => {
     player.play([sound("later.mp3"), sound("b.mp3")]);
     await settle();
     expect(errors).toEqual([]);
-    expect(events).toEqual(["fetch ezbermedia://localhost/later.mp3", "fetch ezbermedia://localhost/b.mp3", "play blob:1"]);
+    expect(events).toEqual(["fetch shuharimedia://localhost/later.mp3", "fetch shuharimedia://localhost/b.mp3", "play blob:1"]);
   });
 });
 
@@ -121,11 +121,11 @@ describe("the browser's media for the sound player", () => {
     const errors: unknown[] = [];
     const deps = soundDepsBrowser((error) => errors.push(error));
     vi.stubGlobal("fetch", async () => new Response(null, { status: 404 }));
-    await expect(deps.fetchBlob("ezbermedia://localhost/later.mp3")).resolves.toBeUndefined();
+    await expect(deps.fetchBlob("shuharimedia://localhost/later.mp3")).resolves.toBeUndefined();
     vi.stubGlobal("fetch", async () => new Response(null, { status: 500 }));
-    await expect(deps.fetchBlob("ezbermedia://localhost/broken.mp3")).rejects.toThrow("500");
+    await expect(deps.fetchBlob("shuharimedia://localhost/broken.mp3")).rejects.toThrow("500");
     vi.stubGlobal("fetch", async () => new Response("sound", { status: 200 }));
-    await expect(deps.fetchBlob("ezbermedia://localhost/here.mp3")).resolves.toBeInstanceOf(Blob);
+    await expect(deps.fetchBlob("shuharimedia://localhost/here.mp3")).resolves.toBeInstanceOf(Blob);
     expect(errors).toEqual([]);
   });
 });

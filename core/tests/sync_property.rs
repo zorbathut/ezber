@@ -2,13 +2,13 @@
 
 mod support;
 
-use ezber_core::store::AnkiImportReplace;
+use shuhari_core::store::AnkiImportReplace;
 use std::collections::{BTreeMap, BTreeSet};
 
-use ezber_core::event::{EventBody, EventRevealButton};
-use ezber_core::history::Grade;
-use ezber_core::session::{Session, SessionNext, SessionPhase};
-use ezber_core::{Error, ErrorUser};
+use shuhari_core::event::{EventBody, EventRevealButton};
+use shuhari_core::history::Grade;
+use shuhari_core::session::{Session, SessionNext, SessionPhase};
+use shuhari_core::{Error, ErrorUser};
 use support::{
     AnkiFixture, FIXTURE_DECK_TURKISH, Mailbox, SESSION_START_MS, SessionScene, SyncDevice,
     mailbox_receive, mailbox_send,
@@ -317,7 +317,7 @@ fn reached_count(session: &mut Session, reached: &mut Reached) {
 fn written_not_last(session: &mut Session) -> u64 {
     let events = session.store().events().unwrap();
     let mut place_of = BTreeMap::new();
-    for (place, event) in ezber_core::event_ledger::events_fold_order(&events)
+    for (place, event) in shuhari_core::event_ledger::events_fold_order(&events)
         .into_iter()
         .enumerate()
     {

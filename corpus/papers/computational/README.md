@@ -157,7 +157,7 @@ Reference papers on computational memory models and algorithmic review schedulin
 - **Randazzo (2022).** *Memory Models for Spaced Repetition Systems*. MSc thesis, Politecnico di Milano.
   - Local: `randazzo2022-memory-models-srs-thesis.pdf`.
   - Data: Anki review logs (author's and a public sample).
-  - Systematic comparison of memory models on Anki logs, including a DASH-style RNN variant (DASH[RNN]) and an SM-17/18-style model. Methodologically close to what Ezber needs.
+  - Systematic comparison of memory models on Anki logs, including a DASH-style RNN variant (DASH[RNN]) and an SM-17/18-style model. Methodologically close to what Shuhari needs.
 - **Lindsey (2014).** *Probabilistic Models of Student Learning and Forgetting*. PhD thesis, University of Colorado.
   - **Lead.** On CU Scholar, https://scholar.colorado.edu/downloads/q811kk00z; fetch blocked.
   - The full DASH and Bayesian-nonparametric treatment.
@@ -224,7 +224,7 @@ Reference papers on computational memory models and algorithmic review schedulin
   - Separates the memory model from the scheduler, reviews KARL, and reports small FSRS-plus-note-sibling experiments (best AUC about 0.64 on 4.4k reviews). Names the main blocker: no public dataset joins card text and review logs at scale.
 - **Randazzo & Campbell (2026).** "Formalizing memory models." AnkiHub community post.
   - Local: `web/randazzo-campbell-formalizing-memory-models.md`.
-  - A formal interface for memory models that covers SM-2, FSRS and content-aware models: what a model consumes (collection, card and note content, review history) and what it outputs. Directly relevant to designing Ezber's model API so it does not foreclose content-aware models.
+  - A formal interface for memory models that covers SM-2, FSRS and content-aware models: what a model consumes (collection, card and note content, review history) and what it outputs. Directly relevant to designing Shuhari's model API so it does not foreclose content-aware models.
 - **Lee, Bae, Kim et al. (2024).** "Language model can do knowledge tracing: Simple but effective method to integrate language model and knowledge tracing task." arXiv 2406.02893.
   - Local: `lee2024-language-model-can-do-kt.pdf`.
   - Data: public KT benchmarks with question text.
@@ -460,7 +460,7 @@ KT predicts correctness on a stream of items tagged with skills. It is relevant 
   - Train/test splitting (by learner, time or item), global versus per-learner averaging, and data filtering each change conclusions.
 - **Pelánek, Řihák & Papoušek (2016).** "Impact of data collection on interpretation and evaluation of student models." LAK 2016.
   - Local: `pelanek2016-impact-data-collection-evaluation.pdf`.
-  - **Selection and attrition bias.** The adaptive policy that generated the logs (and learner dropout) shapes them, which biases learning curves and model comparisons. This applies directly to evaluating a model on logs produced by FSRS or by Ezber's own scheduler.
+  - **Selection and attrition bias.** The adaptive policy that generated the logs (and learner dropout) shapes them, which biases learning curves and model comparisons. This applies directly to evaluating a model on logs produced by FSRS or by Shuhari's own scheduler.
 - **Effenberger & Pelánek (2020).** "Impact of methodological choices on the evaluation of student models." AIED 2020.
   - Local: `effenberger2020-methodological-choices-evaluation.pdf`.
   - Empirical: metric, filtering and cross-validation choices reorder model rankings.

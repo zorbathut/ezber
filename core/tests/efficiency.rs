@@ -3,7 +3,7 @@
 use std::num::NonZeroUsize;
 use std::path::Path;
 
-use ezber_core::efficiency::{
+use shuhari_core::efficiency::{
     EFFICIENCY_BINS_DIFFICULTY_EDGES, EFFICIENCY_BINS_STABILITY, EFFICIENCY_BINS_STABILITY_DAYS,
     EFFICIENCY_DISTANCE_LN_STABILITY, EFFICIENCY_MINUTES_DIFFERENCE_MIN, EFFICIENCY_RECALL_GRID,
     EFFICIENCY_RECALL_THRESHOLD_RANGE, EFFICIENCY_TABLE_VERSION, EFFICIENCY_WEIGHT_OFFSET,
@@ -12,9 +12,9 @@ use ezber_core::efficiency::{
     EfficiencyUnsupported, efficiency_bracket, efficiency_draw, efficiency_grid, efficiency_of,
     efficiency_policy, efficiency_recipe, efficiency_reference, efficiency_table_build,
 };
-use ezber_core::history::{Grade, HistoryInstance, HistoryReview};
-use ezber_core::indicator::indicator_integrate;
-use ezber_core::model::{MODEL_DAY_MS, MODEL_FSRS_REVISION, Model, ModelState};
+use shuhari_core::history::{Grade, HistoryInstance, HistoryReview};
+use shuhari_core::indicator::indicator_integrate;
+use shuhari_core::model::{MODEL_DAY_MS, MODEL_FSRS_REVISION, Model, ModelState};
 
 /// The frozen seed-1 parameters: condition C4 of the pre-registered frozen file.
 fn model_frozen() -> Model {
@@ -686,7 +686,7 @@ struct FrozenEfficiency {
     values: Vec<f64>,
 }
 
-/// Slow (about 5 seconds on 32 threads in a release build; run with `cargo test --release -p ezber-core --test efficiency -- --ignored`): the table built by the program's recipe for the frozen seed-1 parameters against the one stage 0 measured with the scratch program.
+/// Slow (about 5 seconds on 32 threads in a release build; run with `cargo test --release -p shuhari-core --test efficiency -- --ignored`): the table built by the program's recipe for the frozen seed-1 parameters against the one stage 0 measured with the scratch program.
 ///
 /// The grids differ in detail (the scratch deck drew each answer's seconds from the owner's log, this one takes their mean), and each table carries the noise of its 64 replicates, which stage 0 measured at a median of 8 to 16% in efficiency between independent builds. So the aggregates are held tightly and single states loosely: the grid's size within 10%; the slope pooled over the scratch grid's places within 6% at every recall checked (2026-11-12: within 4%); each place's efficiency within a median of 25% at each recall checked (2026-11-12: 8 to 17%).
 #[test]

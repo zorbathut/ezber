@@ -1,4 +1,4 @@
-//! `ezber-server`: serve a data directory, and manage its users. See `server/README.md` for running it behind an HTTPS proxy.
+//! `shuhari-server`: serve a data directory, and manage its users. See `server/README.md` for running it behind an HTTPS proxy.
 
 use std::io::Write as _;
 use std::net::SocketAddr;
@@ -6,13 +6,13 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
-use ezber_server::{
+use shuhari_server::{
     SERVER_LISTEN_DEFAULT, ServerError, ServerLimits, ServerPaths, serve, user_add, user_list,
     user_remove, user_reset,
 };
 
 #[derive(Parser)]
-#[command(name = "ezber-server", about = "The Ezber sync server")]
+#[command(name = "shuhari-server", about = "The Shuhari sync server")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -98,13 +98,13 @@ fn run(command: &Command) -> Result<(), ServerError> {
     match command {
         Command::Serve { data, listen } => {
             serve(paths(data)?, listen, ServerLimits::DEFAULT, |address| {
-                println!("ezber-server: listening on http://{address}");
+                println!("shuhari-server: listening on http://{address}");
                 if let Some(warning) = listen_warning(address) {
-                    eprintln!("ezber-server: {warning}");
+                    eprintln!("shuhari-server: {warning}");
                 }
                 // A failed flush loses only this line; the server goes on.
                 if let Err(error) = std::io::stdout().flush() {
-                    eprintln!("ezber-server: writing to stdout: {error}");
+                    eprintln!("shuhari-server: writing to stdout: {error}");
                 }
             })
         }
@@ -130,19 +130,19 @@ fn run(command: &Command) -> Result<(), ServerError> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    ezber_server::files_private();
+    shuhari_server::files_private();
     match run(&cli.command) {
         Ok(()) => ExitCode::SUCCESS,
         // The data directory unusable is the machine's state, which the operator can fix.
         Err(error @ (ServerError::User(_) | ServerError::Io { .. })) => {
-            eprintln!("ezber-server: {error}");
+            eprintln!("shuhari-server: {error}");
             ExitCode::FAILURE
         }
         // Another process (a running server, a backup) holding server.db for longer than a command waits: try again.
         Err(ServerError::Sqlite(rusqlite::Error::SqliteFailure(error, _)))
             if error.code == rusqlite::ErrorCode::DatabaseBusy =>
         {
-            eprintln!("ezber-server: server.db is busy: another process holds it; try again");
+            eprintln!("shuhari-server: server.db is busy: another process holds it; try again");
             ExitCode::FAILURE
         }
         Err(error) => panic!("internal error: {error:?}"),

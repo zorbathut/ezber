@@ -54,20 +54,20 @@ pub fn log_file_redirect() {
         Ok(rotated) => rotated,
         Err(error) => {
             debug_output(&format!(
-                "ezber: no log file; stdout and stderr go nowhere: {error}"
+                "shuhari: no log file; stdout and stderr go nowhere: {error}"
             ));
             return;
         }
     };
     eprintln!(
-        "ezber: starting, process {}, version {}, build {}",
+        "shuhari: starting, process {}, version {}, build {}",
         std::process::id(),
         env!("CARGO_PKG_VERSION"),
         option_env!("EZBER_BUILD_ID").unwrap_or("unnamed"),
     );
     if let Some(error) = rotated {
         eprintln!(
-            "ezber: the log could not be moved aside as {LOG_FILE_PREVIOUS}, and grows on: {error}"
+            "shuhari: the log could not be moved aside as {LOG_FILE_PREVIOUS}, and grows on: {error}"
         );
     }
 }

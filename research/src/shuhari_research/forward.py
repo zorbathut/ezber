@@ -13,14 +13,14 @@ from itertools import pairwise
 import numpy as np
 import pandas as pd
 
-from ezber_research.analysis_compare import INTERVAL_QUANTILES, PRACTICAL_BAR, cluster_bootstrap_mean, condition_metrics, paired_difference
-from ezber_research.backtest import BASELINE_MOVING_INTER, BASELINES, CONDITIONS, TRAIN_INTER, FsrsRunner, Instance, baselines_run, instance_gaps, instances_from_logs, items_build, stream_times, targets_table
-from ezber_research.baseline import MOVING_AVERAGE_START, MOVING_AVERAGE_STEP
-from ezber_research.elapsed import DAY_S
-from ezber_research.history import Review, fsrs_era_start_ms
-from ezber_research.metrics import CLIP, log_loss
-from ezber_research.model_fsrs import FallbackError
-from ezber_research.report import SET_ALL, SET_INTER, target_sets
+from shuhari_research.analysis_compare import INTERVAL_QUANTILES, PRACTICAL_BAR, cluster_bootstrap_mean, condition_metrics, paired_difference
+from shuhari_research.backtest import BASELINE_MOVING_INTER, BASELINES, CONDITIONS, TRAIN_INTER, FsrsRunner, Instance, baselines_run, instance_gaps, instances_from_logs, items_build, stream_times, targets_table
+from shuhari_research.baseline import MOVING_AVERAGE_START, MOVING_AVERAGE_STEP
+from shuhari_research.elapsed import DAY_S
+from shuhari_research.history import Review, fsrs_era_start_ms
+from shuhari_research.metrics import CLIP, log_loss
+from shuhari_research.model_fsrs import FallbackError
+from shuhari_research.report import SET_ALL, SET_INTER, target_sets
 
 log = logging.getLogger(__name__)
 
