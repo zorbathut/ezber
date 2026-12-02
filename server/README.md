@@ -60,6 +60,7 @@ The data is unreadable without the account's key. What the server, and whoever r
 - **A reset** (`user reset`) is the remedy for both: the first device to give the new code sets the account up with a **new** salt and key, so old sign-in values (an old device's `sync.json`) stop working even if the same password is chosen again; every other device signs in again, and each sends everything it holds again. After losing a device, still choose a new password: the device holds `auth`, from which the old password can be guessed offline.
 - **A lost answer** to changing the password: the device tries the new password once before saying it was not changed.
 - **A forgotten password** also means a reset: nothing on the server can be read without it, and the devices re-upload what they hold.
+- **Data from before the rename from Ezber** (a server run as `ezber-server`) was sealed under the encryption's old labels, which no device reads now, and an old server refuses the new builds' blob uploads. Replacing it is a step of the switch in the repository's `CLAUDE.md` ("Switching from Ezber"): deploy this server, then reset the user once, at the point the checklist says.
 
 ## HTTPS in front
 

@@ -75,7 +75,7 @@ cd app
 SHUHARI_DATA_DIR=/path/to/scratch-store npx tauri dev
 ```
 
-A release build uses `SHUHARI_DATA_DIR` if it is set and otherwise `$XDG_DATA_HOME/shuhari` (by default `~/.local/share/shuhari`).
+A release build uses `SHUHARI_DATA_DIR` if it is set and otherwise `$XDG_DATA_HOME/shuhari` (by default `~/.local/share/shuhari`). The project was called Ezber until 2026-12-01: a release build will not start while a store is still in the old folder, `$XDG_DATA_HOME/ezber` (`~/.local/share/ezber`), until it is moved to the new one, leaving a file in its place, as `CLAUDE.md` ("Switching from Ezber") lays out with the rest of the switch.
 
 **Copies of a store that syncs.** A store set up to sync holds its credentials and the account's key in `sync.json`, and a copy of it syncs as the original. Remove `sync.json` from any scratch copy before using it. Development builds of the app sync only when `SHUHARI_SYNC_ALLOW=1` is set.
 
