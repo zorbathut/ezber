@@ -237,8 +237,8 @@ def test_a_file_of_format_1_still_validates_and_scores_as_it_did():
 
 
 DATA = Path(__file__).resolve().parent / "data"
-# The pre-registered file's SHA-256. It is never rewritten, apart from the one edit to its `source.path` that DESIGN.md section 11 records: a change here means the file was modified.
-PRE_REGISTERED_SHA256 = "a21a1388982d99488915b1e1ee2b8fdf256de2301204da5624bc83fe647be215"
+# The pre-registered file's SHA-256. It is never rewritten, apart from the two edits to its `source.path` that DESIGN.md section 11 records: a change here means the file was modified.
+PRE_REGISTERED_SHA256 = "57677f9f22f28201fa29af6c25e278a9ed7f5a409b5ee7fecab2dcb5d77c8f9a"
 
 
 def test_the_pre_registered_file_is_byte_for_byte_the_one_committed():
