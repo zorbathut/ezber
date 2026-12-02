@@ -527,7 +527,7 @@ The owner suspected the model trusts new cards too much. Checked on the history:
 - **With no model, nothing is scheduled**; Home says the first fit is running.
 - **The card frame is built once per document and swapped only when the next is painted**; header and footer have fixed heights. The owner saw a flicker on every key in real use: the frame was being rebuilt on every state update, each rebuild began blank, and grading removed the frame while loading. A side's keys and buttons are accepted only once that side has been reported on screen, so a key cannot act on a card not yet visible (found in review: a quick second key after leaving the undo view graded the card underneath).
 - **Media in a card is addressed by its content hash**, so a file a later import changes is never shown stale.
-- **Not verified on a real display:** that large pictures decode before the swap, and focus with real keys. The release build is made with `npx tauri build --no-bundle` in `app/` and keeps its data in `~/.local/share/ezber`.
+- **Not verified on a real display:** that large pictures decode before the swap, and focus with real keys. The release build is made with `npx tauri build --no-bundle` in `app/` and keeps its data in `~/.local/share/shuhari`.
 
 ### Left to build
 

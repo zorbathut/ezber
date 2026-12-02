@@ -62,9 +62,9 @@ uv run pytest
 **The command line.** Every command takes `--data-dir`, the absolute path of a store's directory. To import an Anki collection into a new store (Anki must be closed) and look at the result:
 
 ```bash
-cargo run -p shuhari-cli -- import --data-dir ~/ezber-store --collection "path/to/collection.anki2"
-cargo run -p shuhari-cli -- status --data-dir ~/ezber-store
-cargo run -p shuhari-cli -- fit --data-dir ~/ezber-store     # or model-default, for a short history
+cargo run -p shuhari-cli -- import --data-dir ~/shuhari-store --collection "path/to/collection.anki2"
+cargo run -p shuhari-cli -- status --data-dir ~/shuhari-store
+cargo run -p shuhari-cli -- fit --data-dir ~/shuhari-store     # or model-default, for a short history
 cargo run -p shuhari-cli -- --help
 ```
 
@@ -75,7 +75,7 @@ cd app
 EZBER_DATA_DIR=/path/to/scratch-store npx tauri dev
 ```
 
-A release build uses `EZBER_DATA_DIR` if it is set and otherwise `$XDG_DATA_HOME/ezber` (by default `~/.local/share/ezber`).
+A release build uses `EZBER_DATA_DIR` if it is set and otherwise `$XDG_DATA_HOME/shuhari` (by default `~/.local/share/shuhari`).
 
 **Copies of a store that syncs.** A store set up to sync holds its credentials and the account's key in `sync.json`, and a copy of it syncs as the original. Remove `sync.json` from any scratch copy before using it. Development builds of the app sync only when `EZBER_SYNC_ALLOW=1` is set.
 

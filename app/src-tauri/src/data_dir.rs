@@ -1,19 +1,41 @@
 //! Where the app keeps its data. A development build never touches the real data directory: it refuses to start unless `EZBER_DATA_DIR` names one, and refuses one that is the real directory under another name. A release build uses `EZBER_DATA_DIR` if it is set and otherwise the real directory, where the store creates itself by its own rules on first start:
 //!
-//! - On Linux (and any Unix but Android) the XDG data directory, `$XDG_DATA_HOME/ezber` (by default `~/.local/share/ezber`).
-//! - On Windows `<Local AppData>\ezber-store`, the folder found by asking the system for the user's Local AppData (`win32::known_folder`), not by `%LOCALAPPDATA%`. Not `%LOCALAPPDATA%\Shuhari`, which is where the per-user installer puts the app itself (and where its updates and uninstaller work), nor Tauri's app data folder named by the identifier, which the uninstaller offers to delete; and not under the roaming `%APPDATA%`, which a domain may copy to other machines, where the copy would carry this device's id and sync credentials and sync as this device. Windows compares names without regard to case, and so does the development build's check.
+//! - On Linux (and any Unix but Android) the XDG data directory, `$XDG_DATA_HOME/shuhari` (by default `~/.local/share/shuhari`).
+//! - On Windows `<Local AppData>\shuhari-store`, the folder found by asking the system for the user's Local AppData (`win32::known_folder`), not by `%LOCALAPPDATA%`. Not `%LOCALAPPDATA%\Shuhari`, which is where the per-user installer puts the app itself (and where its updates and uninstaller work), nor Tauri's app data folder named by the identifier, which the uninstaller offers to delete; and not under the roaming `%APPDATA%`, which a domain may copy to other machines, where the copy would carry this device's id and sync credentials and sync as this device. Windows compares names without regard to case, and so does the development build's check.
+//!
+//! Before the program was renamed from Ezber the real directory was `ezber` (on Windows `ezber-store`) in the same place. A store there is moved by hand, once, with the app closed; until it is, a release build refuses to start, as it does while both folders hold a store, rather than start a store of its own beside the real one (`data_dir_moved_check`). A file left at the old path in place of the folder, saying where it went, counts as moved; it also stops an old build from making an empty store there. A development build refuses both folders.
 //!
 //! On Android the store is in the app's private directory instead (`run_android` in `lib.rs`).
 
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
+use shuhari_core::store::StorePaths;
+
 use crate::dto::{ErrorKind, ErrorReport};
 
 pub const DATA_DIR_ENV: &str = "EZBER_DATA_DIR";
 
-/// The store's folder under the user's Local AppData on Windows.
-pub const DATA_DIR_WINDOWS: &str = "ezber-store";
+/// The names of the real data directory's folder (`data_dir_default`).
+struct DataDirNames {
+    /// In the XDG data directory, on Unix.
+    #[cfg_attr(windows, allow(dead_code))]
+    xdg: &'static str,
+    /// Under the user's Local AppData, on Windows.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    windows: &'static str,
+}
+
+const DATA_DIR_NAMES: DataDirNames = DataDirNames {
+    xdg: "shuhari",
+    windows: "shuhari-store",
+};
+
+/// The names from before the program was renamed from Ezber.
+const DATA_DIR_NAMES_LEGACY: DataDirNames = DataDirNames {
+    xdg: "ezber",
+    windows: "ezber-store",
+};
 
 /// The environment the data directory (and the Anki collection the import suggests) is resolved from: the variables everywhere, and on Windows the user's known folders.
 #[derive(Clone, Debug, Default)]
@@ -95,17 +117,71 @@ pub fn data_dir_resolve(env: &DataDirEnv, debug: bool) -> Result<PathBuf, ErrorR
                 "this is a development build: set {DATA_DIR_ENV} to the absolute path of a scratch data directory. A development build never uses the real one."
             ),
         )),
-        None => data_dir_real(env),
+        None => {
+            let real = data_dir_real(env)?;
+            data_dir_moved_check(env, &real)?;
+            Ok(real)
+        }
     }
 }
 
 /// The directory a release build uses when `EZBER_DATA_DIR` is not set.
-#[cfg(windows)]
 fn data_dir_real(env: &DataDirEnv) -> Result<PathBuf, ErrorReport> {
+    data_dir_default(env, &DATA_DIR_NAMES)
+}
+
+/// Where the real directory was before the program was renamed from Ezber.
+fn data_dir_legacy(env: &DataDirEnv) -> Result<PathBuf, ErrorReport> {
+    data_dir_default(env, &DATA_DIR_NAMES_LEGACY)
+}
+
+/// Refuses, for a release build, to use the real directory while a store is still in the real directory's folder from before the rename: whether or not the new one holds a store too, the store the user has used is not the one the app would open.
+fn data_dir_moved_check(env: &DataDirEnv, real: &Path) -> Result<(), ErrorReport> {
+    let legacy = data_dir_legacy(env)?;
+    if !dir_holds_store(&legacy)? {
+        return Ok(());
+    }
+    if dir_holds_store(real)? {
+        return Err(ErrorReport::app(
+            ErrorKind::User,
+            "data-dir-both",
+            format!(
+                "both {} and {} hold a store: the first is the folder from before the program was renamed from Ezber. Keep the one in use, and move the other out of the way, leaving a file at {} in its place",
+                legacy.display(),
+                real.display(),
+                legacy.display()
+            ),
+        ));
+    }
+    Err(ErrorReport::app(
+        ErrorKind::User,
+        "data-dir-not-moved",
+        format!(
+            "the store is still in {}, its folder from before the program was renamed from Ezber: with the app closed, move that folder to {} (rename it), and leave a file at {} in its place",
+            legacy.display(),
+            real.display(),
+            legacy.display()
+        ),
+    ))
+}
+
+/// Whether `dir` is a directory with a store in it. A file at `dir` (left in place of a folder moved away) is no store.
+fn dir_holds_store(dir: &Path) -> Result<bool, ErrorReport> {
+    match std::fs::metadata(dir) {
+        Ok(metadata) if metadata.is_dir() => Ok(StorePaths::new(dir).log_present()?),
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(ErrorReport::internal(format!("{}: {error}", dir.display()))),
+    }
+}
+
+/// The directory a release build uses when `EZBER_DATA_DIR` is not set, under the folder names `names`.
+#[cfg(windows)]
+fn data_dir_default(env: &DataDirEnv, names: &DataDirNames) -> Result<PathBuf, ErrorReport> {
     env.local_app_data
         .as_ref()
         .filter(|local| local.is_absolute())
-        .map(|local| local.join(DATA_DIR_WINDOWS))
+        .map(|local| local.join(names.windows))
         .ok_or_else(|| {
             ErrorReport::app(
                 ErrorKind::User,
@@ -115,13 +191,13 @@ fn data_dir_real(env: &DataDirEnv) -> Result<PathBuf, ErrorReport> {
         })
 }
 
-/// The directory a release build uses when `EZBER_DATA_DIR` is not set.
+/// The directory a release build uses when `EZBER_DATA_DIR` is not set, under the folder names `names`.
 #[cfg(not(windows))]
-fn data_dir_real(env: &DataDirEnv) -> Result<PathBuf, ErrorReport> {
+fn data_dir_default(env: &DataDirEnv, names: &DataDirNames) -> Result<PathBuf, ErrorReport> {
     if let Some(xdg) = path_absolute(&env.xdg_data_home) {
-        return Ok(xdg.join("ezber"));
+        return Ok(xdg.join(names.xdg));
     }
-    path_absolute(&env.home).map(|home| home.join(".local/share/ezber")).ok_or_else(|| {
+    path_absolute(&env.home).map(|home| home.join(".local/share").join(names.xdg)).ok_or_else(|| {
         ErrorReport::app(
             ErrorKind::User,
             "data-dir-unknown",
@@ -155,21 +231,24 @@ fn path_same(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Refuses, for a development build, a directory that is the real one under another name.
+/// Refuses, for a development build, a directory that is the real one under another name, or the real one's from before the rename from Ezber.
 fn data_dir_not_real(env: &DataDirEnv, given: &Path) -> Result<(), ErrorReport> {
+    let given = path_resolved(given);
     // Without HOME or XDG_DATA_HOME (on Windows, the known folder) there is no real directory to collide with.
-    let Ok(real) = data_dir_real(env) else {
-        return Ok(());
-    };
-    if path_same(&path_resolved(given), &path_resolved(&real)) {
-        return Err(ErrorReport::app(
-            ErrorKind::User,
-            "data-dir-real",
-            format!(
-                "{DATA_DIR_ENV} names the real data directory ({}); a development build needs a scratch directory",
-                real.display()
-            ),
-        ));
+    for real in [data_dir_real(env), data_dir_legacy(env)]
+        .into_iter()
+        .flatten()
+    {
+        if path_same(&given, &path_resolved(&real)) {
+            return Err(ErrorReport::app(
+                ErrorKind::User,
+                "data-dir-real",
+                format!(
+                    "{DATA_DIR_ENV} names the real data directory ({}); a development build needs a scratch directory",
+                    real.display()
+                ),
+            ));
+        }
     }
     Ok(())
 }
@@ -255,7 +334,7 @@ mod tests {
     fn a_development_build_refuses_the_real_data_dir_however_it_is_named() {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().join("home");
-        let real = home.join(".local/share/ezber");
+        let real = home.join(".local/share/shuhari");
         std::fs::create_dir_all(&real).unwrap();
         let link = root.path().join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();
@@ -263,8 +342,8 @@ mod tests {
         for given in [
             real.clone(),
             link.clone(),
-            home.join(".local/share/./ezber"),
-            home.join(".local/share/ezber/"),
+            home.join(".local/share/./shuhari"),
+            home.join(".local/share/shuhari/"),
         ] {
             let error = refused(data_dir_resolve(
                 &env(Some(given.to_str().unwrap()), None, Some(home_text)),
@@ -273,10 +352,10 @@ mod tests {
             assert_eq!(error.code, "data-dir-real", "{}", given.display());
         }
         let xdg = root.path().join("xdg");
-        std::fs::create_dir_all(xdg.join("ezber")).unwrap();
+        std::fs::create_dir_all(xdg.join("shuhari")).unwrap();
         let error = refused(data_dir_resolve(
             &env(
-                Some(xdg.join("ezber").to_str().unwrap()),
+                Some(xdg.join("shuhari").to_str().unwrap()),
                 Some(xdg.to_str().unwrap()),
                 Some(home_text),
             ),
@@ -288,6 +367,73 @@ mod tests {
             data_dir_resolve(
                 &env(Some(scratch.to_str().unwrap()), None, Some(home_text)),
                 true
+            )
+            .unwrap(),
+            scratch
+        );
+    }
+
+    /// A store in the folder from before the rename from Ezber stops a release build until it is moved, whatever its log is named; so does one in each folder; a file left in place of the old folder, or the old folder holding no store, does not. A development build refuses the old folder as it does the new.
+    #[cfg(unix)]
+    #[test]
+    fn a_release_build_refuses_while_a_store_is_in_the_folder_from_before_the_rename() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let home_text = home.to_str().unwrap();
+        let old = home.join(".local/share/ezber");
+        let new = home.join(".local/share/shuhari");
+        let resolve = |debug| data_dir_resolve(&env(None, None, Some(home_text)), debug);
+        let code = |result: Result<PathBuf, ErrorReport>| {
+            let error = result.expect_err("refused");
+            assert_eq!(error.kind, ErrorKind::User, "{error:?}");
+            assert!(error.message.contains(old.to_str().unwrap()), "{error:?}");
+            error.code
+        };
+        assert_eq!(resolve(false).unwrap(), new, "neither folder exists yet");
+        std::fs::create_dir_all(&old).unwrap();
+        assert_eq!(resolve(false).unwrap(), new, "an old folder with no store");
+        for log in ["ezber.db", "shuhari.db"] {
+            std::fs::write(old.join(log), b"").unwrap();
+            assert_eq!(code(resolve(false)), "data-dir-not-moved", "{log}");
+            std::fs::create_dir_all(&new).unwrap();
+            std::fs::write(new.join("shuhari.db"), b"").unwrap();
+            assert_eq!(code(resolve(false)), "data-dir-both", "{log}");
+            std::fs::remove_dir_all(&new).unwrap();
+            std::fs::remove_file(old.join(log)).unwrap();
+        }
+        // Moved, and a file left in its place.
+        std::fs::write(old.join("ezber.db"), b"").unwrap();
+        std::fs::rename(&old, &new).unwrap();
+        std::fs::write(&old, b"moved to ~/.local/share/shuhari").unwrap();
+        assert_eq!(resolve(false).unwrap(), new);
+        // Under XDG_DATA_HOME alike.
+        let xdg = root.path().join("xdg");
+        std::fs::create_dir_all(xdg.join("ezber")).unwrap();
+        std::fs::write(xdg.join("ezber/ezber.db"), b"").unwrap();
+        let error = data_dir_resolve(
+            &env(None, Some(xdg.to_str().unwrap()), Some(home_text)),
+            false,
+        )
+        .expect_err("refused");
+        assert_eq!(error.code, "data-dir-not-moved");
+        // A development build refuses either folder, store or none.
+        for given in [&old, &new, &home.join(".local/share/./ezber/")] {
+            let error = refused(data_dir_resolve(
+                &env(Some(given.to_str().unwrap()), None, Some(home_text)),
+                true,
+            ));
+            assert_eq!(error.code, "data-dir-real", "{}", given.display());
+        }
+        // Given a directory, a release build uses it, wherever the store of the default directory is.
+        let scratch = root.path().join("scratch");
+        assert_eq!(
+            data_dir_resolve(
+                &env(
+                    Some(scratch.to_str().unwrap()),
+                    Some(xdg.to_str().unwrap()),
+                    Some(home_text)
+                ),
+                false
             )
             .unwrap(),
             scratch
@@ -325,15 +471,15 @@ mod tests {
         );
         assert_eq!(
             data_dir_resolve(&env(None, Some("/x"), Some("/h")), false).unwrap(),
-            PathBuf::from("/x/ezber")
+            PathBuf::from("/x/shuhari")
         );
         assert_eq!(
             data_dir_resolve(&env(None, Some("relative"), Some("/h")), false).unwrap(),
-            PathBuf::from("/h/.local/share/ezber")
+            PathBuf::from("/h/.local/share/shuhari")
         );
         assert_eq!(
             data_dir_resolve(&env(None, Some(""), Some("/h")), false).unwrap(),
-            PathBuf::from("/h/.local/share/ezber")
+            PathBuf::from("/h/.local/share/shuhari")
         );
         assert_eq!(
             refused(data_dir_resolve(&env(None, None, None), false)).code,
@@ -363,7 +509,7 @@ mod tests {
         );
         assert_eq!(
             data_dir_resolve(&env_windows(None, Some(local)), false).unwrap(),
-            local.join("ezber-store")
+            local.join("shuhari-store")
         );
         assert_eq!(
             refused(data_dir_resolve(&env_windows(None, None), false)).code,
@@ -377,6 +523,24 @@ mod tests {
             .code,
             "data-dir-unknown"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_a_release_build_refuses_while_a_store_is_in_the_folder_from_before_the_rename() {
+        let root = tempfile::tempdir().unwrap();
+        let local = root.path().join("Local");
+        std::fs::create_dir_all(local.join("ezber-store")).unwrap();
+        let resolve = || data_dir_resolve(&env_windows(None, Some(&local)), false);
+        assert_eq!(resolve().unwrap(), local.join("shuhari-store"));
+        std::fs::write(local.join(r"ezber-store\ezber.db"), b"").unwrap();
+        assert_eq!(resolve().expect_err("refused").code, "data-dir-not-moved");
+        std::fs::create_dir_all(local.join("shuhari-store")).unwrap();
+        std::fs::write(local.join(r"shuhari-store\shuhari.db"), b"").unwrap();
+        assert_eq!(resolve().expect_err("refused").code, "data-dir-both");
+        std::fs::remove_dir_all(local.join("ezber-store")).unwrap();
+        std::fs::write(local.join("ezber-store"), b"moved").unwrap();
+        assert_eq!(resolve().unwrap(), local.join("shuhari-store"));
     }
 
     #[cfg(windows)]
@@ -400,17 +564,19 @@ mod tests {
         // Before the store exists, and after.
         for _ in 0..2 {
             for name in [
+                r"Local\shuhari-store",
+                r"LOCAL\SHUHARI-STORE",
+                r"local\.\Shuhari-Store",
+                r"Local\shuhari-store\",
+                r"Local\shuhari-store.",
+                r"Local\shuhari-store ",
+                r"Local\shuhari-store. .",
                 r"Local\ezber-store",
                 r"LOCAL\EZBER-STORE",
-                r"local\.\Ezber-Store",
-                r"Local\ezber-store\",
-                r"Local\ezber-store.",
-                r"Local\ezber-store ",
-                r"Local\ezber-store. .",
             ] {
                 assert_eq!(real_named(name), "data-dir-real", "{name}");
             }
-            std::fs::create_dir_all(local.join("ezber-store")).unwrap();
+            std::fs::create_dir_all(local.join("shuhari-store")).unwrap();
         }
         let scratch = root.path().join("scratch");
         assert_eq!(

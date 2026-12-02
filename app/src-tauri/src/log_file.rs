@@ -1,4 +1,4 @@
-//! A Windows release build has no console (`windows_subsystem = "windows"` in `main.rs`), so what the app writes to stdout and stderr, its `eprintln!` lines and a panic's message among them, would vanish: `log_file_redirect` appends both to `<Local AppData>\ezber-logs\app.log`. That covers whatever Rust code in this process writes through the standard library's handles. It does not cover a C library writing through its own C runtime's stdio, which took its handles when it started, nor WebView2, which runs in processes of its own.
+//! A Windows release build has no console (`windows_subsystem = "windows"` in `main.rs`), so what the app writes to stdout and stderr, its `eprintln!` lines and a panic's message among them, would vanish: `log_file_redirect` appends both to `<Local AppData>\shuhari-logs\app.log`. That covers whatever Rust code in this process writes through the standard library's handles. It does not cover a C library writing through its own C runtime's stdio, which took its handles when it started, nor WebView2, which runs in processes of its own.
 //!
 //! **One file, appended to.** Every run appends, each starting with a line that names it, and the file is opened shared, so a second launch's lines (a second launch stops at the store's lock) follow the first's rather than displacing them. Once the file is over `LOG_FILE_ROTATE_BYTES` at a start, it becomes `app.previous.log`, replacing the one before: a rename of a live file happens only then, and an instance still writing to it goes on writing to the renamed file.
 //!
@@ -9,7 +9,7 @@ use std::path::Path;
 
 /// The logs' folder under the user's Local AppData.
 #[cfg(windows)]
-pub const LOG_DIR: &str = "ezber-logs";
+pub const LOG_DIR: &str = "shuhari-logs";
 
 /// The log.
 pub const LOG_FILE: &str = "app.log";
