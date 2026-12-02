@@ -141,7 +141,7 @@ pub fn store_open_at(dir: &Path, time_ms: i64, seed: u64) -> Store {
 
 /// Makes every append to the store's log fail (as a full disk would), or stops doing so, by a trigger added from outside.
 pub fn log_append_fail(data: &Path, fail: bool) {
-    let connection = Connection::open(data.join("ezber.db")).expect("log opens");
+    let connection = Connection::open(data.join("shuhari.db")).expect("log opens");
     let sql = if fail {
         "CREATE TRIGGER test_append_fail BEFORE INSERT ON event BEGIN SELECT RAISE(ABORT, 'test: appending fails'); END;"
     } else {
@@ -1133,7 +1133,14 @@ pub fn store_copy_before(data: &std::path::Path, seq: i64, to: &std::path::Path)
         }
     }
     copy(data, to);
-    let connection = rusqlite::Connection::open(to.join("ezber.db")).unwrap();
+    let paths = shuhari_core::store::StorePaths::new(to);
+    // A fixture's copy not opened yet keeps the log's name from before the rename from Ezber.
+    let log = if paths.log.exists() {
+        paths.log
+    } else {
+        paths.log_legacy
+    };
+    let connection = rusqlite::Connection::open(log).unwrap();
     let trigger: String = connection
         .query_row(
             "SELECT sql FROM sqlite_master WHERE name = 'event_append_only_delete'",

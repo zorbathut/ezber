@@ -1089,7 +1089,7 @@ fn the_index_rebuilt_from_the_log_is_the_one_the_import_made() {
     store.index().unwrap();
     drop(store);
     // Bring the full log back over the prefix store's index.
-    std::fs::copy(data.join("ezber.db"), prefix.join("ezber.db")).unwrap();
+    std::fs::copy(data.join("shuhari.db"), prefix.join("shuhari.db")).unwrap();
     let mut store = support::store_open(&prefix);
     store.index().unwrap();
     assert_eq!(store.index_rebuilt(), None, "the prefix was applied on top");

@@ -879,7 +879,7 @@ fn a_card_keeps_the_arm_of_its_first_recorded_assignment() {
         extra: Default::default(),
     };
     shuhari_core::event::event_write_check(&abandoned).unwrap();
-    let connection = rusqlite::Connection::open(scene.scene.data.join("ezber.db")).unwrap();
+    let connection = rusqlite::Connection::open(scene.scene.data.join("shuhari.db")).unwrap();
     connection
         .execute(
             "INSERT INTO event (event_id, device_id, format_version, time_ms, utc_offset_minutes, kind, payload) VALUES ('merged-1', 'another-device', 1, ?1, 0, 'review-abandoned', ?2)",
@@ -997,7 +997,7 @@ fn reviews_of_cards_not_yet_due_leave_room_for_the_next_new_card_and_the_old_rul
     let unstated = tempfile::tempdir().unwrap();
     let unstated_data = unstated.path().join("data");
     support::store_copy_before(&scene.scene.data, i64::MAX, &unstated_data);
-    let connection = rusqlite::Connection::open(unstated_data.join("ezber.db")).unwrap();
+    let connection = rusqlite::Connection::open(unstated_data.join("shuhari.db")).unwrap();
     connection
         .execute_batch(
             "DROP TRIGGER event_append_only_update;

@@ -1,11 +1,11 @@
 //! The store: a data directory holding the event log, the Anki snapshots, the index cache and backups of the log.
 //!
-//! - `ezber.db` — the event log (`event`, see `store_event`) and `meta` (format version, device id). Persisted format.
+//! - `shuhari.db` — the event log (`event`, see `store_event`) and `meta` (format version, device id). Persisted format. A store written before the project was renamed has it as `ezber.db`, which opening renames (`log_legacy_rename`).
 //! - `snapshots/<sha256>.anki2.zst` — every imported collection, whole (see `anki_snapshot`). Persisted.
 //! - `media/<sha256>` and `media-manifests/<sha256>.json` — the media of every import, and which name stood for which file (see `media`). Persisted.
 //! - `index.db` — a cache derived from the snapshots and the import events (see `anki_index`). Deletable at any time, opened only when something needs it, so the log stays readable whatever state the cache or the snapshots are in.
-//! - `backups/` — online backups of `ezber.db`, written when the log has grown since the last; never deleted automatically.
-//! - `tmp/` — scratch files, every one named with `TMP_PREFIX`; such a file left there by a crash is removed at open. Nothing else in `tmp/` is touched.
+//! - `backups/` — online backups of `shuhari.db`, written when the log has grown since the last; never deleted automatically.
+//! - `tmp/` — scratch files, every one named with `TMP_PREFIX` (or, left by a build from before the rename, `TMP_PREFIX_LEGACY`); such a file left there by a crash is removed at open. Nothing else in `tmp/` is touched.
 //! - `lock` — held with an exclusive advisory lock for as long as a `Store` is open, so only one process uses the directory at a time.
 //!
 //! A store is created only in a missing or completely empty directory, and removing one that a failed first import created (`discard_new`) removes only files whose names show they are ours, and directories only once empty: nothing a user put there is ever deleted.
@@ -55,7 +55,7 @@ use crate::store_event::{
 use crate::store_file::{FileRef, file_name_valid, file_path, import_files};
 use crate::{Error, ErrorUser};
 
-/// The format version of `ezber.db` this program writes and the newest it reads. A database with a newer version is refused. Version 2 added `event.origin_seq` (see `store_event::EVENT_SCHEMA`). A store of version 1 is read and written as it is, so that a store that never syncs can still be opened by a build of version 1; it is brought to version 2 by its first merge, after a backup (`log_migrate`).
+/// The format version of `shuhari.db` this program writes and the newest it reads. A database with a newer version is refused. Version 2 added `event.origin_seq` (see `store_event::EVENT_SCHEMA`). A store of version 1 is read and written as it is, so that a store that never syncs can still be opened by a build of version 1; it is brought to version 2 by its first merge, after a backup (`log_migrate`).
 pub const STORE_FORMAT_VERSION: i64 = 2;
 
 /// Part of the persisted format: `format_version`, `device_id`, and for each mailbox this store has exchanged events with, `mailbox-received-through:<mailbox id>` (the mailbox's number for the last event merged from it) and `mailbox-sent-through:<mailbox id>` (the `seq` of the last event of this store's own sent to it); see `Store::mailbox_cursors`. The device id is fixed when the database is created; the triggers keep it so.
@@ -74,6 +74,8 @@ const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct StorePaths {
     pub dir: PathBuf,
     pub log: PathBuf,
+    /// Where the log was before the project was renamed (Ezber to Shuhari); a log there is moved to `log` at open (`log_legacy_rename`).
+    pub log_legacy: PathBuf,
     pub index: PathBuf,
     pub snapshots: PathBuf,
     pub media: PathBuf,
@@ -87,7 +89,8 @@ impl StorePaths {
     pub fn new(dir: &Path) -> StorePaths {
         StorePaths {
             dir: dir.to_path_buf(),
-            log: dir.join("ezber.db"),
+            log: dir.join(LOG_NAME),
+            log_legacy: dir.join(LOG_NAME_LEGACY),
             index: dir.join("index.db"),
             snapshots: dir.join("snapshots"),
             media: dir.join("media"),
@@ -97,14 +100,35 @@ impl StorePaths {
             lock: dir.join("lock"),
         }
     }
+
+    /// Whether a log is here, under its name or its name from before the rename: whether the directory holds a store.
+    pub fn log_present(&self) -> Result<bool, Error> {
+        Ok(self.log.try_exists().map_err(io_error(&self.log))?
+            || self
+                .log_legacy
+                .try_exists()
+                .map_err(io_error(&self.log_legacy))?)
+    }
 }
+
+/// The log's file name.
+const LOG_NAME: &str = "shuhari.db";
+
+/// The log's file name before the project was renamed from Ezber. Part of the persisted format: a store of then must still open.
+const LOG_NAME_LEGACY: &str = "ezber.db";
+
+/// What SQLite may keep beside a database, each found by the database's own name with this appended: the rollback journal (which holds what a crash interrupted, and must stay with its database), and the write-ahead log and its index, should the log ever have been switched to WAL by hand.
+const LOG_COMPANION_SUFFIXES: [&str; 3] = ["-journal", "-wal", "-shm"];
 
 pub(crate) fn sqlite_busy_timeout_set(connection: &Connection) -> Result<(), Error> {
     Ok(connection.busy_timeout(SQLITE_BUSY_TIMEOUT)?)
 }
 
 /// Every scratch file's name starts with this, so that sweeping `tmp/` removes only our own files.
-pub const TMP_PREFIX: &str = "ezber-tmp-";
+pub const TMP_PREFIX: &str = "shuhari-tmp-";
+
+/// `TMP_PREFIX` before the project was renamed: a scratch file so named, left by a crash of a build from then, is ours too.
+const TMP_PREFIX_LEGACY: &str = "ezber-tmp-";
 
 /// A scratch file in the store's `tmp/`, on the same filesystem as its final place, named `TMP_PREFIX`, `prefix`, random characters and `suffix`.
 pub(crate) fn file_temp(
@@ -181,7 +205,7 @@ pub enum StoreOpenMode {
     CreateIfMissing,
     /// Open an existing store for reading and writing.
     Existing,
-    /// Open an existing store without writing to the log or its backups. The index cache may still be rebuilt.
+    /// Open an existing store without writing to the log or its backups. The index cache may still be rebuilt, and a log under its name from before the rename is renamed (`log_legacy_rename`), which changes none of its bytes.
     ReadOnly,
 }
 
@@ -302,7 +326,7 @@ pub struct Store {
     paths: StorePaths,
     mode: StoreOpenMode,
     log: Connection,
-    /// The format version of `ezber.db`: 1 until a store of version 1 first merges (`log_migrate`).
+    /// The format version of `shuhari.db`: 1 until a store of version 1 first merges (`log_migrate`).
     log_format: i64,
     index: Option<AnkiIndex>,
     index_rebuilt: Option<IndexRebuildReason>,
@@ -374,9 +398,63 @@ fn file_name_ours(dir_name: &str, name: &str) -> bool {
         "media" => hash(name),
         "media-manifests" => name.strip_suffix(".json").is_some_and(hash),
         "backups" => backup_seq(name).is_some(),
-        "tmp" => name.starts_with(TMP_PREFIX),
+        "tmp" => name.starts_with(TMP_PREFIX) || name.starts_with(TMP_PREFIX_LEGACY),
         _ => false,
     }
+}
+
+/// The file SQLite keeps beside the database at `log` with `suffix` (one of `LOG_COMPANION_SUFFIXES`).
+fn log_companion(log: &Path, suffix: &str) -> PathBuf {
+    let mut name = log.as_os_str().to_os_string();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// Moves a log still under its name from before the rename (`LOG_NAME_LEGACY`) to `LOG_NAME`, with whatever SQLite keeps beside it (`LOG_COMPANION_SUFFIXES`) moved first and made durable before the log moves, so that a crash part way leaves each piece findable by the database it belongs to: a rollback journal never ends up under another database's name, where SQLite would not roll it back. Only ever called under the lock, before anything reads the log. Refused, with nothing moved, when a log is under both names (which one is the store cannot be told), when a companion is under the old name with no log beside it (it belongs to no database here), or when a companion would replace one already there.
+fn log_legacy_rename(paths: &StorePaths) -> Result<(), Error> {
+    let exists = |path: &Path| path.try_exists().map_err(io_error(path));
+    let refused = |detail: String| -> Error {
+        ErrorUser::StoreInvalid {
+            path: paths.dir.clone(),
+            detail,
+        }
+        .into()
+    };
+    if !exists(&paths.log_legacy)? {
+        for suffix in LOG_COMPANION_SUFFIXES {
+            if exists(&log_companion(&paths.log_legacy, suffix))? {
+                return Err(refused(format!(
+                    "it holds {LOG_NAME_LEGACY}{suffix}, which SQLite keeps beside the log under its name before the program was renamed, but no {LOG_NAME_LEGACY}: it may hold changes a crash left half done, which belong to a log that is not here; find that log and put it back beside it"
+                )));
+            }
+        }
+        return Ok(());
+    }
+    if exists(&paths.log)? {
+        return Err(refused(format!(
+            "it holds both {LOG_NAME} and {LOG_NAME_LEGACY}, the log's name before the program was renamed; keep the one that is the store, move the other out of the directory"
+        )));
+    }
+    let mut moved = false;
+    for suffix in LOG_COMPANION_SUFFIXES {
+        let from = log_companion(&paths.log_legacy, suffix);
+        if !exists(&from)? {
+            continue;
+        }
+        let to = log_companion(&paths.log, suffix);
+        if exists(&to)? {
+            return Err(refused(format!(
+                "it holds both {LOG_NAME_LEGACY}{suffix} and {LOG_NAME}{suffix}, which SQLite keeps beside a log, and only {LOG_NAME_LEGACY} as the log; which belongs to it cannot be told"
+            )));
+        }
+        std::fs::rename(&from, &to).map_err(io_error(&from))?;
+        moved = true;
+    }
+    if moved {
+        dir_sync(&paths.dir)?;
+    }
+    std::fs::rename(&paths.log_legacy, &paths.log).map_err(io_error(&paths.log_legacy))?;
+    dir_sync(&paths.dir)
 }
 
 fn log_open(path: &Path, mode: StoreOpenMode) -> Result<Connection, Error> {
@@ -390,7 +468,7 @@ fn log_open(path: &Path, mode: StoreOpenMode) -> Result<Connection, Error> {
     Ok(connection)
 }
 
-/// Creates `ezber.db` complete in a scratch file and moves it into place, so a crash never leaves a half-made store.
+/// Creates `shuhari.db` complete in a scratch file and moves it into place, so a crash never leaves a half-made store.
 fn log_create(paths: &StorePaths, random: &mut dyn Random) -> Result<(), Error> {
     let temp = file_temp(paths, "shuhari-", ".db")?.into_temp_path();
     {
@@ -495,13 +573,16 @@ fn tmp_sweep(paths: &StorePaths) -> Result<u64, Error> {
     Ok(swept)
 }
 
-const BACKUP_PREFIX: &str = "ezber-";
+const BACKUP_PREFIX: &str = "shuhari-";
+/// `BACKUP_PREFIX` before the project was renamed: backups so named are ours too, and count toward whether the log has grown since the last.
+const BACKUP_PREFIX_LEGACY: &str = "ezber-";
 const BACKUP_SEQ_MARK: &str = "-seq";
 const BACKUP_SUFFIX: &str = ".db";
 
 /// The highest event `seq` a backup file holds, from its name; None for a name not of our backups.
 fn backup_seq(name: &str) -> Option<i64> {
-    name.strip_prefix(BACKUP_PREFIX)?
+    name.strip_prefix(BACKUP_PREFIX)
+        .or_else(|| name.strip_prefix(BACKUP_PREFIX_LEGACY))?
         .strip_suffix(BACKUP_SUFFIX)?
         .rsplit_once(BACKUP_SEQ_MARK)?
         .1
@@ -630,7 +711,7 @@ impl Store {
     ) -> Result<Store, Error> {
         let paths = StorePaths::new(dir);
         let mut dir_created = false;
-        if !paths.log.try_exists().map_err(io_error(&paths.log))? {
+        if !paths.log_present()? {
             if mode != StoreOpenMode::CreateIfMissing {
                 return Err(ErrorUser::StoreMissing {
                     dir: dir.to_path_buf(),
@@ -648,6 +729,7 @@ impl Store {
             }
         }
         let lock = store_lock(&paths)?;
+        log_legacy_rename(&paths)?;
         // Looked at again under the lock: another process may have created the store meanwhile.
         let created = if paths.log.try_exists().map_err(io_error(&paths.log))? {
             false
@@ -1620,7 +1702,10 @@ mod tests {
             paths.snapshots.join(format!("{hash}.anki2.zst")),
             paths.media.join(&hash),
             paths.media_manifests.join(format!("{hash}.json")),
+            paths.tmp.join("shuhari-tmp-left.db"),
+            // Left by a build from before the rename from Ezber.
             paths.tmp.join("ezber-tmp-left.db"),
+            paths.backups.join("ezber-20260101T000000.000Z-seq0.db"),
         ];
         let foreign = [
             paths.snapshots.join("notes.txt"),
@@ -1644,5 +1729,68 @@ mod tests {
             "a directory left empty goes"
         );
         assert!(dir.exists(), "the directory still holds someone's files");
+    }
+
+    /// A log under its name from before the rename moves to its name now, and what SQLite keeps beside it moves with it, each by the name SQLite looks for; a log under both names is refused, and nothing is moved.
+    #[test]
+    fn a_log_under_its_old_name_moves_with_its_journal() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = StorePaths::new(root.path());
+        std::fs::write(&paths.log_legacy, b"log").unwrap();
+        std::fs::write(root.path().join("ezber.db-journal"), b"journal").unwrap();
+        log_legacy_rename(&paths).unwrap();
+        assert_eq!(std::fs::read(&paths.log).unwrap(), b"log");
+        assert_eq!(
+            std::fs::read(root.path().join("shuhari.db-journal")).unwrap(),
+            b"journal"
+        );
+        assert!(!paths.log_legacy.exists());
+        assert!(!root.path().join("ezber.db-journal").exists());
+        // Nothing under the old name: nothing to do.
+        log_legacy_rename(&paths).unwrap();
+        assert_eq!(std::fs::read(&paths.log).unwrap(), b"log");
+
+        std::fs::write(&paths.log_legacy, b"other").unwrap();
+        let Err(Error::User(ErrorUser::StoreInvalid { .. })) = log_legacy_rename(&paths) else {
+            panic!("a log under both names is refused");
+        };
+        assert_eq!(std::fs::read(&paths.log).unwrap(), b"log");
+        assert_eq!(std::fs::read(&paths.log_legacy).unwrap(), b"other");
+    }
+
+    /// A companion under the old name with no old log beside it, or one that would replace a companion of the new name, is refused, and nothing moves.
+    #[test]
+    fn a_companion_under_its_old_name_is_never_left_behind_or_put_over_another() {
+        let refused = |paths: &StorePaths| {
+            let Err(Error::User(ErrorUser::StoreInvalid { .. })) = log_legacy_rename(paths) else {
+                panic!("refused");
+            };
+        };
+        let root = tempfile::tempdir().unwrap();
+        let paths = StorePaths::new(root.path());
+        std::fs::write(&paths.log, b"log").unwrap();
+        std::fs::write(root.path().join("ezber.db-journal"), b"orphan").unwrap();
+        refused(&paths);
+        assert_eq!(dir_listing(root.path()), ["ezber.db-journal", "shuhari.db"]);
+
+        let root = tempfile::tempdir().unwrap();
+        let paths = StorePaths::new(root.path());
+        std::fs::write(&paths.log_legacy, b"log").unwrap();
+        std::fs::write(root.path().join("ezber.db-wal"), b"old").unwrap();
+        std::fs::write(root.path().join("shuhari.db-wal"), b"new").unwrap();
+        refused(&paths);
+        assert_eq!(
+            dir_listing(root.path()),
+            ["ezber.db", "ezber.db-wal", "shuhari.db-wal"]
+        );
+    }
+
+    fn dir_listing(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
     }
 }

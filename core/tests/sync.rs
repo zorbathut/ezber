@@ -379,7 +379,7 @@ fn reviews_lost_by_a_restore_and_a_later_one_on_the_restored_store_end_on_the_la
         session,
     } = a;
     drop(session);
-    std::fs::copy(&backup, data.join("ezber.db")).unwrap();
+    std::fs::copy(&backup, data.join("shuhari.db")).unwrap();
     let mut a = SyncDevice::open(&data, clock.peek() + DAY_MS, 57);
     let (good, card) = review(&mut a, Grade::Good);
     assert_eq!(card, card_id_anki(REVIEW_CARD_LEARNED));
@@ -537,7 +537,7 @@ fn a_store_restored_from_a_backup_takes_its_own_later_events_back_and_sends_only
         session,
     } = a;
     drop(session);
-    std::fs::copy(&backup, data.join("ezber.db")).unwrap();
+    std::fs::copy(&backup, data.join("shuhari.db")).unwrap();
     let mut a = SyncDevice::open(&data, clock.peek(), 47);
     assert!(
         a.session

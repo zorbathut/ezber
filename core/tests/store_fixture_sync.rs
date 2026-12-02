@@ -50,7 +50,8 @@ fn store_fixture_v2_sync1_loads() {
     let data = root.path().join("data");
     // The store writes backups and the index on open, so work on a copy.
     copy_dir(&fixture_sync1_dir().join("data"), &data);
-    let format: i64 = rusqlite::Connection::open(StorePaths::new(&data).log)
+    // The fixture's log has its name from before the rename from Ezber until it is opened.
+    let format: i64 = rusqlite::Connection::open(StorePaths::new(&data).log_legacy)
         .unwrap()
         .query_row(
             "SELECT value FROM meta WHERE key = 'format_version'",
@@ -74,7 +75,7 @@ fn store_fixture_v2_sync1_loads() {
     let fresh = root.path().join("fresh");
     drop(support::store_open(&fresh));
     assert_eq!(
-        schema(&StorePaths::new(&data).log),
+        schema(&StorePaths::new(&data).log_legacy),
         schema(&StorePaths::new(&fresh).log)
     );
     let store = store_open_mode(&data, StoreOpenMode::Existing).expect("the fixture loads");
@@ -233,7 +234,7 @@ fn store_fixture_v2_sync1_write() {
     let paths = StorePaths::new(&scene.scene.data);
     let data_out = out.join("data");
     std::fs::create_dir_all(&data_out).unwrap();
-    std::fs::copy(&paths.log, data_out.join("ezber.db")).unwrap();
+    std::fs::copy(&paths.log, data_out.join("shuhari.db")).unwrap();
     for dir in ["snapshots", "media", "media-manifests"] {
         if scene.scene.data.join(dir).exists() {
             copy_dir(&scene.scene.data.join(dir), &data_out.join(dir));

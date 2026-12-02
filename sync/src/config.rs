@@ -167,7 +167,7 @@ pub fn sync_config_write(paths: &StorePaths, config: &SyncConfig) -> Result<(), 
     let io = |error: std::io::Error| SyncError::Config {
         detail: format!("writing {}: {error}", sync_config_path(paths).display()),
     };
-    if !paths.log.try_exists().map_err(io)? {
+    if !paths.log_present().map_err(SyncError::Core)? {
         return Err(SyncError::Config {
             detail: format!("there is no store at {}", paths.dir.display()),
         });

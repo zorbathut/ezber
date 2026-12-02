@@ -4108,7 +4108,7 @@ mod tests {
         let frozen =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../research/frozen/owner-2026-11-10.json");
         model_load_run(&data, &frozen).unwrap_or_else(|_| panic!("model load"));
-        let log = data.data_dir.join("ezber.db");
+        let log = data.data_dir.join("shuhari.db");
         let before = std::fs::read(&log).unwrap();
         next_run(&data).unwrap_or_else(|_| panic!("next"));
         assert_eq!(std::fs::read(&log).unwrap(), before);

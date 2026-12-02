@@ -115,8 +115,8 @@ fn unknown_names_and_urls_the_renderer_never_makes_are_not_found() {
         format!("{MEDIA_BASE_URL}{house}/font.woff2"),
         format!("{MEDIA_BASE_URL}{house}/nothing.png"),
         // Paths out of the media folder, and forms the renderer never writes.
-        format!("{MEDIA_BASE_URL}{house}/..%2Fezber.db"),
-        format!("{MEDIA_BASE_URL}{house}/..%2F..%2Fezber.db"),
+        format!("{MEDIA_BASE_URL}{house}/..%2Fshuhari.db"),
+        format!("{MEDIA_BASE_URL}{house}/..%2F..%2Fshuhari.db"),
         format!("{MEDIA_BASE_URL}{house}/../house.jpg"),
         format!("{MEDIA_BASE_URL}{house}/%2E%2E"),
         format!("{MEDIA_BASE_URL}..%2F{house}/house.jpg"),

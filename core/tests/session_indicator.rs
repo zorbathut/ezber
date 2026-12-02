@@ -600,7 +600,7 @@ fn records_of_the_rule_before_read_against_the_setting_s_minimum_and_without_it_
     let unstated = tempfile::tempdir().unwrap();
     let unstated_data = unstated.path().join("data");
     support::store_copy_before(&scene.scene.data, i64::MAX, &unstated_data);
-    let connection = rusqlite::Connection::open(unstated_data.join("ezber.db")).unwrap();
+    let connection = rusqlite::Connection::open(unstated_data.join("shuhari.db")).unwrap();
     connection
         .execute_batch(
             "DROP TRIGGER event_append_only_update;

@@ -1,4 +1,4 @@
-//! Appending to and reading the event log, the `event` table of `ezber.db`.
+//! Appending to and reading the event log, the `event` table of `shuhari.db`.
 //!
 //! The table is append-only: triggers refuse UPDATE, DELETE and an INSERT that would replace a row, and this module offers neither. Rows are read and exported exactly as stored, so nothing an older or newer writer put there is lost.
 //!

@@ -17,7 +17,7 @@ use support::{REVIEW_CARD_LEARNED, SessionScene};
 
 /// Appends a row as another writer might, with the store closed.
 fn foreign_insert(data: &Path, kind: &str, payload: &str) -> i64 {
-    let connection = Connection::open(data.join("ezber.db")).unwrap();
+    let connection = Connection::open(data.join("shuhari.db")).unwrap();
     connection
         .execute(
             "INSERT INTO event (event_id, device_id, format_version, time_ms, utc_offset_minutes, kind, payload) VALUES (lower(hex(randomblob(16))), 'other-device', 1, 1800000500000, 0, ?1, ?2)",
@@ -28,7 +28,7 @@ fn foreign_insert(data: &Path, kind: &str, payload: &str) -> i64 {
 }
 
 fn event_id_of(data: &Path, seq: i64) -> String {
-    Connection::open(data.join("ezber.db"))
+    Connection::open(data.join("shuhari.db"))
         .unwrap()
         .query_row("SELECT event_id FROM event WHERE seq = ?1", [seq], |row| {
             row.get(0)
@@ -38,7 +38,7 @@ fn event_id_of(data: &Path, seq: i64) -> String {
 
 /// The payload of the first event of `kind`.
 fn payload_of(data: &Path, kind: &str) -> Value {
-    let connection = Connection::open(data.join("ezber.db")).unwrap();
+    let connection = Connection::open(data.join("shuhari.db")).unwrap();
     let text: String = connection
         .query_row(
             "SELECT payload FROM event WHERE kind = ?1 ORDER BY seq LIMIT 1",

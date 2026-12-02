@@ -282,6 +282,141 @@ fn store_backup_written_only_when_log_grew() {
     assert_eq!(backed_up, 2);
 }
 
+/// A backup named as a build from before the rename from Ezber named them counts as one: a store opened again after the rename with nothing new needs none.
+#[test]
+fn store_backup_named_before_the_rename_counts() {
+    let scene = Scene::new();
+    let backups = StorePaths::new(&scene.data).backups;
+    let mut store = store_open_at(&scene.data, 1_800_000_000_000, 1);
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
+    drop(store);
+    let store = store_open_at(&scene.data, 1_800_000_100_000, 1);
+    let StoreBackup::Written(written) = &store.opened().backup else {
+        panic!("the log grew: {:?}", store.opened().backup)
+    };
+    let name = written.file_name().unwrap().to_str().unwrap();
+    let legacy = backups.join(name.replacen("shuhari-", "ezber-", 1));
+    assert_ne!(written, &legacy);
+    std::fs::rename(written, &legacy).unwrap();
+    drop(store);
+    let store = store_open_at(&scene.data, 1_800_000_200_000, 1);
+    assert!(
+        matches!(store.opened().backup, StoreBackup::NotNeeded),
+        "{:?}",
+        store.opened().backup
+    );
+    drop(store);
+    assert_eq!(dir_names(&backups).len(), 1);
+}
+
+/// A store whose log is under its name from before the rename from Ezber opens in every mode, the log renamed and its events all there; a directory holding a log under both names is refused untouched.
+#[test]
+fn store_log_named_before_the_rename_is_renamed_at_open() {
+    let scene = Scene::new();
+    let paths = StorePaths::new(&scene.data);
+    let mut store = store_open(&scene.data);
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
+    drop(store);
+    for mode in [
+        StoreOpenMode::ReadOnly,
+        StoreOpenMode::Existing,
+        StoreOpenMode::CreateIfMissing,
+    ] {
+        std::fs::rename(&paths.log, &paths.log_legacy).unwrap();
+        assert!(paths.log_present().unwrap());
+        let store = store_open_mode(&scene.data, mode).unwrap();
+        assert!(!store.opened().created, "{mode:?}");
+        assert_eq!(store.events().unwrap().len(), 1, "{mode:?}");
+        drop(store);
+        assert!(paths.log.exists() && !paths.log_legacy.exists(), "{mode:?}");
+    }
+
+    std::fs::copy(&paths.log, &paths.log_legacy).unwrap();
+    let names = dir_names(&scene.data);
+    for mode in [StoreOpenMode::ReadOnly, StoreOpenMode::Existing] {
+        assert!(matches!(
+            error_user(store_open_mode(&scene.data, mode)),
+            ErrorUser::StoreInvalid { .. }
+        ));
+    }
+    assert_eq!(dir_names(&scene.data), names);
+}
+
+/// Set for the child process of `store_log_named_before_the_rename_with_a_hot_journal_is_rolled_back_at_open`: the store's directory.
+const HOT_JOURNAL_CHILD_ENV: &str = "EZBER_TEST_HOT_JOURNAL_CHILD";
+
+/// A writer of the old build killed mid-transaction leaves a rollback journal beside `ezber.db` and half its changes in it; opening the store renames both, and SQLite rolls the change back under the new name.
+#[test]
+fn store_log_named_before_the_rename_with_a_hot_journal_is_rolled_back_at_open() {
+    if let Some(data) = std::env::var_os(HOT_JOURNAL_CHILD_ENV) {
+        // The child: a change to every page of a table, too large for its page cache, so that SQLite writes part of it over the database's pages before the commit, then a crash.
+        let connection = Connection::open(Path::new(&data).join("ezber.db")).unwrap();
+        connection
+            .execute_batch(
+                "PRAGMA cache_size = 1; BEGIN; UPDATE test_bulk SET value = zeroblob(500);",
+            )
+            .unwrap();
+        std::process::abort();
+    }
+    let bulk = |log: &Path| -> String {
+        Connection::open(log)
+            .unwrap()
+            .query_row(
+                "SELECT group_concat(hex(value), ',') FROM (SELECT value FROM test_bulk ORDER BY n)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let scene = Scene::new();
+    let paths = StorePaths::new(&scene.data);
+    let mut store = store_open(&scene.data);
+    store
+        .anki_import(&scene.collection, AnkiImportReplace::IfNoDeckImport)
+        .unwrap();
+    drop(store);
+    Connection::open(&paths.log)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE test_bulk (n INTEGER PRIMARY KEY, value BLOB NOT NULL); WITH RECURSIVE k(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM k WHERE n < 400) INSERT INTO test_bulk SELECT n, randomblob(500) FROM k;",
+        )
+        .unwrap();
+    std::fs::rename(&paths.log, &paths.log_legacy).unwrap();
+    let bulk_before = bulk(&paths.log_legacy);
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "store_log_named_before_the_rename_with_a_hot_journal_is_rolled_back_at_open",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(HOT_JOURNAL_CHILD_ENV, &scene.data)
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "the child crashed");
+    let journal_legacy = scene.data.join("ezber.db-journal");
+    assert!(std::fs::metadata(&journal_legacy).unwrap().len() > 0);
+    let store = store_open_mode(&scene.data, StoreOpenMode::Existing).unwrap();
+    assert_eq!(store.events().unwrap().len(), 1);
+    drop(store);
+    assert!(!paths.log_legacy.exists() && !journal_legacy.exists());
+    assert!(
+        !scene.data.join("shuhari.db-journal").exists(),
+        "rolled back"
+    );
+    let connection = Connection::open(&paths.log).unwrap();
+    let integrity: String = connection
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(integrity, "ok");
+    drop(connection);
+    assert_eq!(bulk(&paths.log), bulk_before, "the change was rolled back");
+}
+
 #[test]
 fn store_read_only_open_writes_no_backup() {
     let scene = Scene::new();
@@ -326,17 +461,19 @@ fn store_open_sweeps_only_its_own_scratch_files() {
     std::fs::write(tmp.join("thesis/chapter1.tex"), b"mine").unwrap();
     std::fs::write(tmp.join("notes.txt"), b"mine").unwrap();
     // A directory with our prefix is still not ours: we never create directories there.
-    std::fs::create_dir_all(tmp.join("ezber-tmp-not-a-file")).unwrap();
-    std::fs::write(tmp.join("ezber-tmp-not-a-file/inside"), b"mine").unwrap();
-    std::fs::write(tmp.join("ezber-tmp-crashed.anki2"), b"half a copy").unwrap();
+    std::fs::create_dir_all(tmp.join("shuhari-tmp-not-a-file")).unwrap();
+    std::fs::write(tmp.join("shuhari-tmp-not-a-file/inside"), b"mine").unwrap();
+    std::fs::write(tmp.join("shuhari-tmp-crashed.anki2"), b"half a copy").unwrap();
+    // Left by a build from before the rename from Ezber.
+    std::fs::write(tmp.join("ezber-tmp-crashed.db"), b"half a log").unwrap();
     let store = store_open_mode(&dir, StoreOpenMode::ReadOnly).unwrap();
-    assert_eq!(store.opened().tmp_swept, 1);
+    assert_eq!(store.opened().tmp_swept, 2);
     assert_eq!(
         dir_names(&tmp),
-        ["ezber-tmp-not-a-file", "notes.txt", "thesis"]
+        ["notes.txt", "shuhari-tmp-not-a-file", "thesis"]
     );
     assert!(tmp.join("thesis/chapter1.tex").exists());
-    assert!(tmp.join("ezber-tmp-not-a-file/inside").exists());
+    assert!(tmp.join("shuhari-tmp-not-a-file/inside").exists());
 }
 
 #[test]
@@ -556,7 +693,7 @@ fn store_fixture_v1_write() {
     let paths = StorePaths::new(&scene.data);
     let data_out = out.join("data");
     std::fs::create_dir_all(data_out.join("snapshots")).unwrap();
-    std::fs::copy(&paths.log, data_out.join("ezber.db")).unwrap();
+    std::fs::copy(&paths.log, data_out.join("shuhari.db")).unwrap();
     for name in dir_names(&paths.snapshots) {
         std::fs::copy(
             paths.snapshots.join(&name),
@@ -592,7 +729,7 @@ fn store_ledger_kept_is_the_log_s_after_each_append_and_after_a_write_past_the_s
     assert_ne!(*after, *before);
     assert_eq!(*after, fresh(&mut session));
     // A row another connection appends, as no writer of ours can while the store is open, is read all the same.
-    Connection::open(scene.scene.data.join("ezber.db"))
+    Connection::open(scene.scene.data.join("shuhari.db"))
         .unwrap()
         .execute(
             "INSERT INTO event (event_id, device_id, format_version, time_ms, utc_offset_minutes, kind, payload) SELECT 'outside', device_id, format_version, time_ms + 1, utc_offset_minutes, kind, payload FROM event ORDER BY seq DESC LIMIT 1",
@@ -645,8 +782,9 @@ fn store_v1_opened_read_only_is_read_and_left_as_it_was() {
     let root = tempfile::tempdir().unwrap();
     let data = root.path().join("data");
     copy_dir(&fixture_dir().join("data"), &data);
-    let log = StorePaths::new(&data).log;
-    let before = std::fs::read(&log).unwrap();
+    let paths = StorePaths::new(&data);
+    // The fixture's log has its name from before the rename from Ezber until it is opened.
+    let before = std::fs::read(&paths.log_legacy).unwrap();
     let store =
         store_open_mode(&data, StoreOpenMode::ReadOnly).expect("a v1 store opens read-only");
     let events = store.events().unwrap();
@@ -654,11 +792,15 @@ fn store_v1_opened_read_only_is_read_and_left_as_it_was() {
     assert!(events.iter().all(|event| event.origin_seq.is_none()));
     assert_eq!(store.ledger().unwrap().imports.len(), 2);
     drop(store);
-    assert_eq!(std::fs::read(&log).unwrap(), before, "nothing written");
+    assert_eq!(
+        std::fs::read(&paths.log).unwrap(),
+        before,
+        "nothing written"
+    );
     assert!(!StorePaths::new(&data).backups.exists());
 }
 
-/// The schema of `ezber.db` as SQLite states it, its tables, columns and triggers.
+/// The schema of `shuhari.db` as SQLite states it, its tables, columns and triggers.
 fn log_schema(log: &Path) -> Vec<String> {
     let connection = Connection::open(log).unwrap();
     let mut statement = connection
@@ -687,9 +829,10 @@ fn store_v1_used_without_merging_stays_v1() {
     let root = tempfile::tempdir().unwrap();
     let data = root.path().join("data");
     copy_dir(&fixture_dir().join("data"), &data);
+    // The fixture's log has its name from before the rename from Ezber until it is opened.
+    let schema = log_schema(&StorePaths::new(&data).log_legacy);
+    let rows = event_rows_quoted(&StorePaths::new(&data).log_legacy);
     let log = StorePaths::new(&data).log;
-    let schema = log_schema(&log);
-    let rows = event_rows_quoted(&log);
     let mut store = store_open_mode(&data, StoreOpenMode::Existing).expect("a v1 store opens");
     let scene = Scene::new();
     let imported = store
@@ -719,8 +862,9 @@ fn store_v1_is_brought_to_v2_by_its_first_merge_after_a_backup() {
     let root = tempfile::tempdir().unwrap();
     let data = root.path().join("data");
     copy_dir(&fixture_dir().join("data"), &data);
+    // The fixture's log has its name from before the rename from Ezber until it is opened.
+    let rows = event_rows_quoted(&StorePaths::new(&data).log_legacy);
     let log = StorePaths::new(&data).log;
-    let rows = event_rows_quoted(&log);
     let store = store_open_mode(&data, StoreOpenMode::Existing).unwrap();
     let backups_before = dir_names(&StorePaths::new(&data).backups);
     let mut session = shuhari_core::session::Session::new(
@@ -755,9 +899,10 @@ fn store_v1_is_not_migrated_without_its_backup() {
     let root = tempfile::tempdir().unwrap();
     let data = root.path().join("data");
     copy_dir(&fixture_dir().join("data"), &data);
+    // The fixture's log has its name from before the rename from Ezber until it is opened.
+    let rows = event_rows_quoted(&StorePaths::new(&data).log_legacy);
+    let schema = log_schema(&StorePaths::new(&data).log_legacy);
     let log = StorePaths::new(&data).log;
-    let rows = event_rows_quoted(&log);
-    let schema = log_schema(&log);
     let store = store_open_mode(&data, StoreOpenMode::Existing).unwrap();
     let mut session = shuhari_core::session::Session::new(
         store,

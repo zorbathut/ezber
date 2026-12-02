@@ -973,11 +973,12 @@ fn every_failure_carries_the_protocol_s_error_body() {
     }
 }
 
-/// Starting clears the server's own leftovers in `tmp/`, and nothing else there.
+/// Starting clears the server's own leftovers in `tmp/`, those of a server from before the rename from Ezber among them, and nothing else there.
 #[test]
 fn a_start_clears_only_the_server_s_own_leftovers_in_tmp() {
     let mut server = Server::start();
     let tmp = server.data().join("tmp");
+    std::fs::write(tmp.join("shuhari-server-tmp-left-by-a-crash"), b"x").unwrap();
     std::fs::write(tmp.join("ezber-server-tmp-left-by-a-crash"), b"x").unwrap();
     std::fs::write(tmp.join("someone-else-s"), b"x").unwrap();
     server.restart();
