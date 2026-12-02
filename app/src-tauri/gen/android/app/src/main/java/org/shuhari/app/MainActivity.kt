@@ -1,4 +1,4 @@
-package dev.ezber.app
+package org.shuhari.app
 
 import android.os.Bundle
 import android.view.View

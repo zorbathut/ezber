@@ -1,0 +1,5 @@
+<!-- The debug build's name on the phone, so that it can be told from the release app beside it (it is an app of its own, `org.shuhari.app.debug`); it takes the place of `src/main`'s for that build only. -->
+<resources>
+    <string name="app_name">"Shuhari (debug)"</string>
+    <string name="main_activity_title">"Shuhari (debug)"</string>
+</resources>

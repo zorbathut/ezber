@@ -322,7 +322,7 @@ pub fn run_android() {
                     ErrorReport::internal(format!("the app's data directory is unknown: {error}"))
                 })
                 // The app data directory is the app's whole private directory (`/data/user/0/<id>`, the WebView's own files among others), so the store takes a directory of its own in it.
-                .map(|dir| dir.join("ezber"));
+                .map(|dir| dir.join("shuhari"));
             if let Ok(dir) = &dir {
                 eprintln!("shuhari: the store is in {}", dir.display());
             }
